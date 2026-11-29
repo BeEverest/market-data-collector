@@ -1549,7 +1549,22 @@ function buildSidebar(){
   applySidebarCollapsed();
 }
 function renderViews(){
+  // 原地重渲染会重建视图 DOM：先记住各看板已选/默认日期区间，重建后恢复，
+  // 避免 fillDeferredData() 把「近一年」默认起始日重置为空而退化成按后端默认全量取数。
+  const ranges = {};
+  $$('#views .view').forEach(v=>{
+    const s = v.querySelector('[data-range-start]')?.value || '';
+    const e = v.querySelector('[data-range-end]')?.value || '';
+    if(s || e) ranges[v.id] = {s, e};
+  });
   $('#views').innerHTML = Object.entries(VIEWS).map(([k,v])=>`<section class="view ${k===curView?'active':''}" id="v-${k}">${v()}</section>`).join('');
+  Object.entries(ranges).forEach(([id, r])=>{
+    const v = byId(id); if(!v) return;
+    const s = v.querySelector('[data-range-start]'), e = v.querySelector('[data-range-end]');
+    if(s && r.s) s.value = r.s;
+    if(e && r.e) e.value = r.e;
+  });
+  applyDefaultRanges();
   hydrateTables();
 }
 function switchView(id){
@@ -3011,12 +3026,13 @@ bindEvents();
   fillDeferredData();
 })();
 
-/* 看板日期控件默认近一年（依赖 status 里的最近交易日） */
+/* 看板日期控件默认近一年（依赖 status 里的最近交易日）；只补空值，不覆盖用户已选/快捷范围 */
 function applyDefaultRanges(){
   if(!LAST) return;
   const e = new Date(LAST); const st = new Date(e); st.setMonth(st.getMonth()-12);
-  $$('[data-range-start]').forEach(x=>x.value=st.toISOString().slice(0,10));
-  $$('[data-range-end]').forEach(x=>x.value=LAST);
+  const lo = st.toISOString().slice(0,10);
+  $$('[data-range-start]').forEach(x=>{ if(!x.value) x.value = lo; });
+  $$('[data-range-end]').forEach(x=>{ if(!x.value) x.value = LAST; });
 }
 
 /* 首屏之后的补充数据：目录、各类配置、交易快照、调度窗口、监控总览 */

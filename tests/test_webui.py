@@ -287,6 +287,32 @@ class TestWebPage:
         assert gdp_pairs[LATEST_MONTH] is None  # 季度点不伪造月度值
         assert page._js_errors == []
 
+    def test_dashboard_default_range_last_year_not_full_load(self, page):
+        """首屏补齐数据重渲染后，默认区间仍是近一年，并显式回传起始日期，不退化成全量加载。"""
+        reqs: list[str] = []
+        page.on("request", lambda r: reqs.append(r.url) if "/api/dashboard?" in r.url else None)
+        page.wait_for_function("() => window.__APP_DATA_READY === true", timeout=20000)
+        page.locator('.mod[data-mod="dashboard"]').click()
+        with page.expect_response(lambda r: "/api/dashboard" in r.url, timeout=30000):
+            page.locator('.fn[data-view="dashmacro"]').click()
+        page.wait_for_timeout(300)
+
+        state = page.evaluate("""() => ({
+          start: document.querySelector('#v-dashmacro [data-range-start]')?.value || '',
+          end: document.querySelector('#v-dashmacro [data-range-end]')?.value || '',
+          activeMonths: document.querySelector('#v-dashmacro .seg-btn.active[data-months]')?.dataset.months,
+          expectedStart: shiftMonth(LAST, -12),
+          last: LAST
+        })""")
+        assert state["start"] == state["expectedStart"]
+        assert state["end"] == state["last"]
+        assert state["activeMonths"] == "12"
+        scoped_urls = [u for u in reqs if "macro_start=" in u]
+        assert scoped_urls
+        assert "months=12" in scoped_urls[-1]
+        assert "macro_start=" + state["start"] in scoped_urls[-1]
+        assert page._js_errors == []
+
     def test_dashboard_date_range_filter_updates_chart1(self, page):
         """看板日期区间真实回传后端并重绘图1。"""
         _switch(page, "dashmacro")

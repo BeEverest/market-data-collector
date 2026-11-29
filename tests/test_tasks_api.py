@@ -205,8 +205,10 @@ class TestSchedulerFlow:
         data = client.get("/api/scheduler").json()
         assert {p["key"] for p in data["presets"]} == {
             "collect_process", "collect_only", "process_only", "custom"}
-        assert {s["stage"] for s in data["stages"]} == {"collect", "derived", "trade", "dw"}
-        assert [s["stage"] for s in data["flow"]] == ["collect", "derived", "trade", "dw"]
+        assert {s["stage"] for s in data["stages"]} == {
+            "collect", "collect_trade", "derived", "trade", "dw"}
+        assert [s["stage"] for s in data["flow"]] == [
+            "collect", "collect_trade", "derived", "trade", "dw"]
         assert data["flow_summary"].startswith("数据采集 → ")
 
     def test_custom_flow_switches_pipeline_to_custom(self, client):
@@ -232,7 +234,7 @@ class TestSchedulerFlow:
         client.post("/api/scheduler", json={"flow": ["collect", "dw"]})
         r = client.post("/api/scheduler", json={"pipeline": "collect_only"})
         # 生效的是预设模板，自定义步骤在库里已清空，避免下次切回 custom 时残留
-        assert [s["stage"] for s in r.json()["config"]["flow"]] == ["collect"]
+        assert [s["stage"] for s in r.json()["config"]["flow"]] == ["collect", "collect_trade"]
         assert storage.get_scheduler_config(db_path)["flow"] == []
 
     def test_catch_up_minutes_bounds(self, client):
@@ -265,3 +267,23 @@ class TestOrchestrationTask:
         again = wait_task(client, r.json()["task_id"])
         assert again["kind"] == "orchestration"
         assert [s["stage"] for s in again["steps"]] == ["derived"]
+
+    def test_collect_trade_step_uses_scheduled_run_type(self, client, monkeypatch):
+        """编排的交易采集步骤必须真正触发交易原始采集，且以 scheduled 口径记录。
+
+        这是「交易指标当日采集未完成」的根因回归：旧逻辑把交易采集藏在
+        trigger=='定时调度' 分支里，编排模式（trigger='定时编排'）永远跳过。
+        """
+        calls = []
+        monkeypatch.setattr(web_app, "_do_collect_trade",
+                            lambda **kw: calls.append(kw) or "交易 6 源采集完成")
+        r = client.post("/api/tasks", json={
+            "kind": "orchestration",
+            "params": {"steps": [{"stage": "collect_trade"}]},
+        })
+        assert r.status_code == 200
+        task = wait_task(client, r.json()["task_id"])
+        assert task["status"] == "success"
+        assert [s["stage"] for s in task["steps"]] == ["collect_trade"]
+        assert len(calls) == 1
+        assert calls[0]["run_type"] == "scheduled"

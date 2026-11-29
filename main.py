@@ -476,10 +476,30 @@ def _finish_trade(monitor: Monitor, raw: dict[str, pd.DataFrame], config: dict) 
         "congestion": storage.upsert_trade_congestion(db_path, raw.get("congestion"), monitor.run_id),
         "risk_premium": storage.upsert_trade_risk_premium(db_path, raw.get("risk_premium"), monitor.run_id),
     }
-    # 采集统计：交易按原始源类别细分
+    # 采集统计：交易按原始源类别细分。
+    # 完成度口径 = 当日接口是否成功执行，而非是否有新行：两融/快照等源在回溯日
+    # 数据已存在时返回 0 行（幂等未新增），但接口执行成功，仍应计入"已采集"，
+    # 否则周末总览会因为"成功但 0 行"误报未完成。
+    source_iface = {
+        "exchange": ("trade.sse_deal_daily", "trade.szse_summary"),
+        "margin": ("trade.margin_account",),
+        "snapshot": ("trade.stock_snapshot",),
+        "breadth": ("trade.market_breadth",),
+        "congestion": ("trade.congestion",),
+        "risk_premium": ("trade.risk_premium",),
+    }
+    succeeded = {(r.get("interface_key") or "") for r in getattr(monitor, "records", [])
+                 if r.get("status") == "success"}
     stat_records = []
-    for source, df in raw.items():
-        if df is None or df.empty:
+    for source in raw:  # raw 的键即本次实际采集的源（由 sources 配置决定）
+        df = raw.get(source)
+        if df is None:
+            continue
+        # 该源任一接口成功即视为已采集；若监控无记录（极端兼容）则按有数据兜底
+        iface_keys = source_iface.get(source, ())
+        ok = (any(k in succeeded for k in iface_keys)
+              if iface_keys else not df.empty)
+        if not ok:
             continue
         stat_records.append({
             "run_id": monitor.run_id, "run_type": monitor.run_type,

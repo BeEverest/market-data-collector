@@ -1235,13 +1235,13 @@ class TestSchedulerOrchestrationPage:
         # 默认不是自定义 → 步骤勾选行隐藏
         assert page.locator("#dpSchedFlowRow").is_hidden()
 
-        # 选「自定义编排」→ 展开 4 个步骤勾选框
+        # 选「自定义编排」→ 展开 5 个步骤勾选框
         page.select_option("#dpSchedPipeline", "custom")
         page.wait_for_selector("#dpSchedFlowRow", state="visible", timeout=5000)
-        assert page.locator("#dpSchedFlowRow [data-sched-stage]").count() == 4
+        assert page.locator("#dpSchedFlowRow [data-sched-stage]").count() == 5
 
         # 只留「派生指标重算」，保存后生效编排只剩这一步
-        for stage in ("collect", "trade", "dw"):
+        for stage in ("collect", "collect_trade", "trade", "dw"):
             page.uncheck(f"#dpSchedFlowRow [data-sched-stage='{stage}']")
         page.click('[data-act="save-sched"]')
         page.wait_for_timeout(800)

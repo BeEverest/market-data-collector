@@ -642,11 +642,12 @@ def _do_collect(macro_only: bool = False, etf_only: bool = False,
 
 
 def _do_collect_trade(sources: list[str] | None = None, start: str | None = None,
-                      end: str | None = None, trigger: str = "Web") -> str:
-    """采集交易原始数据（只落库），供 Web 后台任务调用。"""
+                      end: str | None = None, trigger: str = "Web",
+                      run_type: str = "interface") -> str:
+    """采集交易原始数据（只落库），供 Web 后台任务与定时编排调用。"""
     config = _cfg()
     db_path = _db_path(config)
-    monitor = Monitor(MAIN_BASE, run_type="interface", history_path=_history_path(config),
+    monitor = Monitor(MAIN_BASE, run_type=run_type, history_path=_history_path(config),
                       db_path=db_path)
     tag = f"【{trigger}】"
     logger.info("%s交易原始采集开始：源=%s | 区间=%s~%s", tag,
@@ -701,6 +702,10 @@ FLOW_STAGES: dict[str, dict] = {
         "name": "数据采集", "category": CATEGORY_COLLECT,
         "desc": "按采集范围抓取宏观 / ETF / 指数，按业务键幂等写库",
     },
+    "collect_trade": {
+        "name": "交易数据采集", "category": CATEGORY_COLLECT,
+        "desc": "采集交易 6 类原始数据（交易所/两融/快照/宽度/集中度/风险溢价），只落库、不计算",
+    },
     "derived": {
         "name": "派生指标重算", "category": CATEGORY_PROCESS,
         "desc": "由原始宏观观测推导派生指标（依赖采集结果）",
@@ -717,8 +722,8 @@ FLOW_STAGES: dict[str, dict] = {
 
 # 编排模板：顺序即执行顺序
 PIPELINE_PRESETS: dict[str, list[str]] = {
-    "collect_process": ["collect", "derived", "trade", "dw"],
-    "collect_only": ["collect"],
+    "collect_process": ["collect", "collect_trade", "derived", "trade", "dw"],
+    "collect_only": ["collect", "collect_trade"],
     "process_only": ["derived", "trade", "dw"],
     "custom": [],
 }
@@ -790,6 +795,12 @@ def _flow_runners() -> dict:
             index_only=(run_type == "index"), trigger="定时编排",
         )
 
+    def _collect_trade_stage(params: dict, handle) -> str:
+        # 交易采集独立于 run_type（后者只约束宏观/ETF/指数范围）；
+        # 编排显式选中本步骤即采集，落库统计 run_type=scheduled 以区别于手动 interface。
+        sources = params.get("sources") or None
+        return _do_collect_trade(sources=sources, trigger="定时编排", run_type="scheduled")
+
     def _derived_stage(params: dict, handle) -> str:
         n = _recompute_derived(_cfg(), trigger="定时编排")
         return f"派生指标 {n} 行"
@@ -804,8 +815,8 @@ def _flow_runners() -> dict:
         result = dw_etl.rebuild_all(_require_db(_cfg()))
         return f"DWS {result['dws']['rows']} 行 / 清理快照 {result['ads_cleared']} 份"
 
-    return {"collect": _collect_stage, "derived": _derived_stage,
-            "trade": _trade_stage, "dw": _dw_stage}
+    return {"collect": _collect_stage, "collect_trade": _collect_trade_stage,
+            "derived": _derived_stage, "trade": _trade_stage, "dw": _dw_stage}
 
 
 def _do_orchestration(handle) -> str:

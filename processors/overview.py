@@ -24,6 +24,7 @@ TRADE_SOURCES = [
     ("snapshot", "个股快照"), ("breadth", "涨跌家数"),
     ("congestion", "成交集中度"), ("risk_premium", "风险溢价率"),
 ]
+TRADE_LABELS = {code: name for code, name in TRADE_SOURCES}
 TRADE_TABLES = {
     "exchange": "trade_exchange_raw", "margin": "trade_margin_raw",
     "snapshot": "trade_snapshot_raw", "breadth": "trade_breadth_raw",
@@ -43,6 +44,22 @@ def _etf_group(code: str, tags: dict) -> str:
     return "其他"
 
 
+def _trade_sources(config: dict) -> list[str]:
+    """交易应收源来自配置真相源 config.json 的 trade.sources（保序去重）。
+
+    配置为空时回退到目录全集，避免预期口径为 0 导致完成度恒为 100%。
+    """
+    raw = (config or {}).get("trade", {}).get("sources") or []
+    valid = {code for code, _ in TRADE_SOURCES}
+    seen, sources = set(), []
+    for s in raw:
+        s = str(s).strip()
+        if s in valid and s not in seen:
+            seen.add(s)
+            sources.append(s)
+    return sources or [code for code, _ in TRADE_SOURCES]
+
+
 def build_overview_summary(db_path, config: dict, days: int = 14,
                            recent_tasks: list[dict] | None = None) -> dict:
     """构建总览一次性数据；db_path 为空时也返回带预期口径的空结构。"""
@@ -54,6 +71,7 @@ def build_overview_summary(db_path, config: dict, days: int = 14,
     etf_tags = etf_cfg.get("tags", {}) or {}
     etf_codes = sorted({_zfill(c) for c in (etf_cfg.get("codes") or etf_tags.keys())})
     index_codes = sorted({_zfill(c) for c in (index_cfg.get("codes") or [])})
+    trade_sources = _trade_sources(cfg)
 
     macro_items = macro_catalog()
     macro_group = {str(it["code"]): IFACE_NAMES.get(it["iface"], str(it["iface"]))
@@ -70,7 +88,7 @@ def build_overview_summary(db_path, config: dict, days: int = 14,
         expected["etf"][_etf_group(code, etf_tags)] += 1
     for code in index_codes:
         expected["index"][code] = 1
-    for source, label in TRADE_SOURCES:
+    for source in trade_sources:
         expected["trade"][source] = 1
 
     group_of = {
@@ -80,14 +98,14 @@ def build_overview_summary(db_path, config: dict, days: int = 14,
         group_of[("ETF", code)] = _etf_group(code, etf_tags)
     for code in index_codes:
         group_of[("指数", code)] = code
-    for source, _ in TRADE_SOURCES:
+    for source in trade_sources:
         group_of[("交易", source)] = source
 
     sub_names = {
         "macro": {g: g for g in expected["macro"]},
         "etf": {g: g for g in expected["etf"]},
         "index": {c: index_names.get(c, c) for c in expected["index"]},
-        "trade": {s: label for s, label in TRADE_SOURCES},
+        "trade": {s: TRADE_LABELS.get(s, s) for s in expected["trade"]},
     }
 
     asset_rows = {"macro": defaultdict(int), "etf": defaultdict(int),

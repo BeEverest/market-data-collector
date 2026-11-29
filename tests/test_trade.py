@@ -4,9 +4,11 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
+import main
 import storage
 from collectors import ak_compat
 from collectors import trade as trade_collector
+from monitor import Monitor
 from processors.dashboard import build_trade_charts
 from processors.trade import (
     INDICATORS, compute_trade, latest_snapshot, margin_policy_for, recompute_trade,
@@ -482,3 +484,43 @@ def test_indicator_codes():
         "FINANCING_TO_FLOAT_MV", "FINANCING_BUY_PCT", "DEBT_INVESTORS",
         "RISK_PREMIUM",
     }
+
+
+class TestFinishTradeStats:
+    """_finish_trade 采集统计口径：成功执行的源即计入当日完成度（含成功但 0 行）。"""
+
+    @staticmethod
+    def _monitor(base, db_path):
+        return Monitor(base, run_type="scheduled", db_path=db_path)
+
+    def test_success_but_empty_source_counts_as_collected(self, base, config, db_path):
+        """周末回溯日数据已存在时两融/快照返回 0 行，接口成功仍应计入已采集。"""
+        mon = self._monitor(base, db_path)
+        mon.records = [
+            {"interface_key": "trade.margin_account", "status": "success", "rows": 0},
+            {"interface_key": "trade.stock_snapshot", "status": "success", "rows": 0},
+            {"interface_key": "trade.market_breadth", "status": "failed",
+             "rows": 0, "error": "接口不可用"},
+        ]
+        raw = {
+            "margin": pd.DataFrame(),           # 成功但 0 行 -> 应计入
+            "snapshot": pd.DataFrame(),          # 成功但 0 行 -> 应计入
+            "breadth": pd.DataFrame(),           # 接口失败 -> 不计入
+        }
+        main._finish_trade(mon, raw, config)
+        stats = storage.read_collection_stats(db_path)
+        trade_codes = set(stats.loc[stats["category"] == "交易", "code"])
+        assert trade_codes == {"margin", "snapshot"}
+        # rows 如实记录为 0，不虚增采集量
+        assert int(stats.loc[stats["code"] == "margin", "rows"].iloc[0]) == 0
+
+    def test_failed_source_excluded_from_stats(self, base, config, db_path):
+        """接口失败的源不计入当日完成度，即使返回了部分数据。"""
+        mon = self._monitor(base, db_path)
+        mon.records = [
+            {"interface_key": "trade.congestion", "status": "failed", "error": "502"},
+        ]
+        raw = {"congestion": pd.DataFrame([{"trade_date": "2026-11-27", "congestion": 10.0}])}
+        main._finish_trade(mon, raw, config)
+        stats = storage.read_collection_stats(db_path)
+        assert stats.empty or "congestion" not in set(stats.loc[stats["category"] == "交易", "code"])

@@ -1610,14 +1610,14 @@ const VIEWS = {
           return `<label class="switch-row" title="${esc(s.desc||'')}" style="margin-right:12px">
             <input type="checkbox" data-sched-stage="${s.stage}" ${on?'checked':''}> ${i+1}. ${esc(s.name)}</label>`;
         }).join('')}
-        <span class="hint">按「采集 → 派生 → 交易 → 数仓」固定顺序执行，勾选即参与；未勾选的步骤跳过</span>
+        <span class="hint">按「数据采集 → 交易数据采集 → 派生 → 交易计算 → 数仓」固定顺序执行，勾选即参与；未勾选的步骤跳过</span>
       </div>
       <div class="tc-row" style="margin-top:6px"><span class="hint">当前编排：<b>${esc(S.scheduler?.flow_summary||'—')}</b></span></div>
       <div class="tc-row tc-row-foot"><button class="btn btn-primary btn-sm" data-act="save-sched">保存调度配置</button><button class="btn btn-sm" data-act="sched-run-now"><i class="ti ti-player-play"></i> 立即触发一次</button></div>
       <div class="tc-note">宏观采集窗口：${mw.start} ~ ${mw.end}（当前月 + 前 ${lb} 月）· 采集完成后自动增量重算 · 每天仅触发一次 · 忙时跳过不补跑</div></div></div></div>
     <div class="card"><div class="card-header"><h3><i class="ti ti-info-circle" style="color:var(--muted)"></i> 触发逻辑说明</h3></div><div class="card-body"><ol class="steps">
       <li><b>触发条件</b>：进入触发时刻后 <b>补跑窗口</b>（默认 30 分钟）内触发一次，同一天只触发一次。判定顺序：未启用 → 未到点 → 超过补跑窗口（放弃本轮）→ 今日已触发（库里有当天调度记录，重启也不会重复）→ 已有任务运行中则<b>排队等待</b>而不是丢弃。每一步的取舍都会写进实时日志。</li>
-      <li><b>任务编排</b>：一次触发提交<b>一个编排任务</b>，按「数据采集 → 派生指标重算 → 交易指标重算 → 数仓分层重建」顺序串行执行；预设模板可直接选，选「自定义编排」可勾选参与步骤。每个步骤的开始/结束时间、耗时、结果单独落库，任务详情里能直接看出卡在哪一步。</li>
+      <li><b>任务编排</b>：一次触发提交<b>一个编排任务</b>，按「数据采集 → 交易数据采集 → 派生指标重算 → 交易指标重算 → 数仓分层重建」顺序串行执行；预设模板可直接选，选「自定义编排」可勾选参与步骤。每个步骤的开始/结束时间、耗时、结果单独落库，任务详情里能直接看出卡在哪一步。</li>
       <li><b>失败策略</b>：默认「前序失败即中止」，后续步骤标记为「已跳过」；也可让某一步失败后继续跑后面的步骤（例如采集部分接口失败，仍先把已有数据的派生指标算出来）。</li>
       <li><b>派生增量重算</b>：读取写入 <code>macro_observation</code> 的原始 <code>(指标, 月份)</code>，经依赖映射推导受影响的派生行，<b>只重算这些目标行</b>并按 <code>biz_key</code> 幂等 upsert。</li>
       <li><b>手动重算（兜底）</b>：「全部」全量重算并整表替换；「按月」「按指标」按业务键幂等覆盖只影响目标子集，在「数据处理」模块操作。</li>

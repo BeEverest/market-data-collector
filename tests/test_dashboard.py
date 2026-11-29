@@ -1004,6 +1004,21 @@ class TestOverviewSummary:
         assert data["daily"][1]["categories"]["index"]["actual"] == 0
         assert data["daily"][0]["categories"]["macro"]["actual"] == 1
 
+    def test_trade_expected_follows_config_source_of_truth(self, db_path, config):
+        """交易应收源来自 config.trade.sources，不硬编码；risk_premium 纳入后预期为 6。"""
+        cfg = dict(config)
+        cfg["trade"] = {"sources": ["exchange", "breadth", "risk_premium"]}
+        out = build_overview_summary(db_path, cfg, days=3)
+        trade = next(c for c in out["categories"] if c["key"] == "trade")
+        assert trade["expected"] == 3
+        # 资产表里有但配置未列的源归入「其他」，保持分布总量守恒
+        assert {"exchange", "breadth", "risk_premium"} <= {s["key"] for s in trade["subs"]}
+        # 配置为空时回退目录全集，不再出现预期 0 的退化口径
+        cfg["trade"] = {"sources": []}
+        out2 = build_overview_summary(db_path, cfg, days=3)
+        trade2 = next(c for c in out2["categories"] if c["key"] == "trade")
+        assert trade2["expected"] == 6
+
     def test_summary_keeps_recent_tasks(self, db_path, config):
         tasks = [{"id": "t1", "name": "全量采集", "status": "success"}]
         out = build_overview_summary(db_path, config, days=3, recent_tasks=tasks)

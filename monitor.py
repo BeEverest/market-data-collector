@@ -256,8 +256,19 @@ class Monitor:
 
     # ---------- 报告 ----------
     def build_report(self, history: pd.DataFrame | None = None,
-                     stats_df: pd.DataFrame | None = None) -> dict[str, pd.DataFrame]:
-        """生成监控报告：运行总览 / 失败明细 / 接口健康度 / 调用明细 / 采集量统计。"""
+                     stats_df: pd.DataFrame | None = None,
+                     sections: set[str] | None = None) -> dict[str, pd.DataFrame]:
+        """生成监控报告：运行总览 / 失败明细 / 接口健康度 / 调用明细 / 采集量统计。
+
+        sections 指定只生成哪些分片（中文分片名）；为 None 时全量生成。
+        首屏只需要「运行总览」（几 KB），失败明细的重跑比对与调用明细/采集量统计
+        （近 1MB）都是 O(n²) 或大表，按需加载才不会把首屏拖到两秒以上。
+        """
+        only = set(sections) if sections else None
+
+        def want(name: str) -> bool:
+            return only is None or name in only
+
         hist = self.load(self.history_path, self.db_path) if history is None else history
         if hist.empty:
             msg = pd.DataFrame([["暂无监控记录，请先运行一次采集。"]], columns=["提示"])
@@ -267,124 +278,139 @@ class Monitor:
                 "rows": "采集行数", "collected_at": "统计时间",
             }) if stats_df is not None and not stats_df.empty
                 else pd.DataFrame([["暂无采集量统计，请先运行一次采集。"]], columns=["提示"]))
-            return {"运行总览": msg, "失败明细": msg, "接口健康度": msg,
+            full = {"运行总览": msg, "失败明细": msg, "接口健康度": msg,
                     "调用明细": msg, "采集量统计": empty_stat}
+            return {k: v for k, v in full.items() if want(k)}
 
         # 1) 运行总览
-        overview = []
-        for run_id, g in hist.groupby("run_id", sort=False):
-            total = len(g)
-            failed = int((g["status"] == "failed").sum())
-            overview.append({
-                "运行ID": run_id,
-                "运行日期": g["run_date"].iloc[0],
-                "运行时间": g["run_time"].iloc[0],  # 精确到时分秒的运行时刻
-                "运行类型": g["run_type"].iloc[0],
-                "接口调用数": total,
-                "成功数": total - failed,
-                "失败数": failed,
-                "成功率(%)": round((total - failed) / total * 100, 1),
-                "总耗时(秒)": round(g["duration_sec"].sum(), 2),
-            })
-        # 运行总览按运行时间倒序展示；同一时刻用运行ID稳定倒序，避免同日多批次顺序颠倒。
-        overview_df = (pd.DataFrame(overview)
-                       .sort_values(["运行时间", "运行ID"], ascending=[False, False], na_position="last")
-                       .reset_index(drop=True))
+        overview_df = pd.DataFrame()
+        if want("运行总览"):
+            overview = []
+            for run_id, g in hist.groupby("run_id", sort=False):
+                total = len(g)
+                failed = int((g["status"] == "failed").sum())
+                overview.append({
+                    "运行ID": run_id,
+                    "运行日期": g["run_date"].iloc[0],
+                    "运行时间": g["run_time"].iloc[0],  # 精确到时分秒的运行时刻
+                    "运行类型": g["run_type"].iloc[0],
+                    "接口调用数": total,
+                    "成功数": total - failed,
+                    "失败数": failed,
+                    "成功率(%)": round((total - failed) / total * 100, 1),
+                    "总耗时(秒)": round(g["duration_sec"].sum(), 2),
+                })
+            # 运行总览按运行时间倒序展示；同一时刻用运行ID稳定倒序，避免同日多批次顺序颠倒。
+            overview_df = (pd.DataFrame(overview)
+                           .sort_values(["运行时间", "运行ID"],
+                                        ascending=[False, False], na_position="last")
+                           .reset_index(drop=True))
 
         # 2) 失败明细，并标注是否已在后续批次重跑成功
-        fails = hist[hist["status"] == "failed"].copy()
-        if fails.empty:
-            fail_df = pd.DataFrame([["无失败记录"]], columns=["提示"])
-        else:
-            def params_equal(a, b) -> bool:
-                try:
-                    return json.loads(a or "{}") == json.loads(b or "{}")
-                except (json.JSONDecodeError, TypeError):
-                    return a == b
+        fail_df = pd.DataFrame()
+        if want("失败明细"):
+            fails = hist[hist["status"] == "failed"].copy()
+            if fails.empty:
+                fail_df = pd.DataFrame([["无失败记录"]], columns=["提示"])
+            else:
+                def params_equal(a, b) -> bool:
+                    try:
+                        return json.loads(a or "{}") == json.loads(b or "{}")
+                    except (json.JSONDecodeError, TypeError):
+                        return a == b
 
-            outcomes = []
-            for _, r in fails.iterrows():
-                later = hist[
-                    (hist["interface_key"] == r["interface_key"])
-                    & hist["params"].apply(lambda p: params_equal(p, r["params"]))
-                    & (hist["status"] == "success")
-                    & (hist["run_type"] == "retry")
-                    & (hist["run_time"] > r["run_time"])
-                ]
-                if later.empty:
-                    outcome = "未重跑成功"
-                else:
-                    first = later.sort_values("run_time").iloc[0]
-                    outcome = f"已重跑成功（{first['run_date']} / {first['run_id']}）"
-                outcomes.append(outcome)
-            fails["重跑结果"] = outcomes
-            fails["任务ID"] = fails.apply(
-                lambda r: failure_task_id(r["interface_key"], r["params"]), axis=1
-            )
-            fails["失败详情"] = fails.apply(lambda r: format_failure_detail(r), axis=1)
-            # 失败明细同样按运行时间倒序；同一时刻用运行ID稳定倒序。
-            fails = fails.sort_values(["run_time", "run_id"], ascending=[False, False])
-            fail_df = fails[[
-                "任务ID", "run_date", "run_time", "run_id", "category", "interface_name",
-                "params", "attempts", "error", "重跑结果", "失败详情",
-            ]].rename(columns={
-                "任务ID": "任务ID", "run_date": "失败日期", "run_time": "运行时间",
-                "run_id": "运行ID", "category": "类别", "interface_name": "接口名称",
-                "params": "调用参数", "attempts": "尝试次数", "error": "失败原因",
-            }).reset_index(drop=True)
+                outcomes = []
+                for _, r in fails.iterrows():
+                    later = hist[
+                        (hist["interface_key"] == r["interface_key"])
+                        & hist["params"].apply(lambda p: params_equal(p, r["params"]))
+                        & (hist["status"] == "success")
+                        & (hist["run_type"] == "retry")
+                        & (hist["run_time"] > r["run_time"])
+                    ]
+                    if later.empty:
+                        outcome = "未重跑成功"
+                    else:
+                        first = later.sort_values("run_time").iloc[0]
+                        outcome = f"已重跑成功（{first['run_date']} / {first['run_id']}）"
+                    outcomes.append(outcome)
+                fails["重跑结果"] = outcomes
+                fails["任务ID"] = fails.apply(
+                    lambda r: failure_task_id(r["interface_key"], r["params"]), axis=1
+                )
+                fails["失败详情"] = fails.apply(lambda r: format_failure_detail(r), axis=1)
+                # 失败明细同样按运行时间倒序；同一时刻用运行ID稳定倒序。
+                fails = fails.sort_values(["run_time", "run_id"], ascending=[False, False])
+                fail_df = fails[[
+                    "任务ID", "run_date", "run_time", "run_id", "category", "interface_name",
+                    "params", "attempts", "error", "重跑结果", "失败详情",
+                ]].rename(columns={
+                    "任务ID": "任务ID", "run_date": "失败日期", "run_time": "运行时间",
+                    "run_id": "运行ID", "category": "类别", "interface_name": "接口名称",
+                    "params": "调用参数", "attempts": "尝试次数", "error": "失败原因",
+                }).reset_index(drop=True)
 
         # 3) 接口健康度
-        health = []
-        for key, g in hist.groupby("interface_key"):
-            total = len(g)
-            failed_g = g[g["status"] == "failed"]
-            last_fail = failed_g.sort_values("run_time")
-            health.append({
-                "接口键": key,
-                "接口名称": g["interface_name"].iloc[0],
-                "类别": g["category"].iloc[0],
-                "累计调用": total,
-                "成功数": total - len(failed_g),
-                "失败数": len(failed_g),
-                "成功率(%)": round((total - len(failed_g)) / total * 100, 1),
-                "最近失败日期": last_fail["run_date"].iloc[-1] if not last_fail.empty else "",
-                "最近失败原因": last_fail["error"].iloc[-1] if not last_fail.empty else "",
-            })
-        health_df = pd.DataFrame(health).sort_values("失败数", ascending=False).reset_index(drop=True)
+        health_df = pd.DataFrame()
+        if want("接口健康度"):
+            health = []
+            for key, g in hist.groupby("interface_key"):
+                total = len(g)
+                failed_g = g[g["status"] == "failed"]
+                last_fail = failed_g.sort_values("run_time")
+                health.append({
+                    "接口键": key,
+                    "接口名称": g["interface_name"].iloc[0],
+                    "类别": g["category"].iloc[0],
+                    "累计调用": total,
+                    "成功数": total - len(failed_g),
+                    "失败数": len(failed_g),
+                    "成功率(%)": round((total - len(failed_g)) / total * 100, 1),
+                    "最近失败日期": last_fail["run_date"].iloc[-1] if not last_fail.empty else "",
+                    "最近失败原因": last_fail["error"].iloc[-1] if not last_fail.empty else "",
+                })
+            health_df = (pd.DataFrame(health).sort_values("失败数", ascending=False)
+                         .reset_index(drop=True))
 
         # 4) 调用明细（全量，便于审计）
-        detail_df = hist.sort_values("run_time", ascending=False)[[
-            "run_date", "run_time", "run_id", "run_type", "category",
-            "interface_key", "interface_name", "params", "status",
-            "attempts", "rows", "error", "duration_sec",
-        ]].rename(columns={
-            "run_date": "运行日期", "run_time": "运行时间", "run_id": "运行ID",
-            "run_type": "运行类型", "category": "类别", "interface_key": "接口键",
-            "interface_name": "接口名称", "params": "调用参数", "status": "状态",
-            "attempts": "尝试次数", "rows": "数据行数", "error": "失败原因",
-            "duration_sec": "耗时(秒)",
-        }).reset_index(drop=True)
+        detail_df = pd.DataFrame()
+        if want("调用明细"):
+            detail_df = hist.sort_values("run_time", ascending=False)[[
+                "run_date", "run_time", "run_id", "run_type", "category",
+                "interface_key", "interface_name", "params", "status",
+                "attempts", "rows", "error", "duration_sec",
+            ]].rename(columns={
+                "run_date": "运行日期", "run_time": "运行时间", "run_id": "运行ID",
+                "run_type": "运行类型", "category": "类别", "interface_key": "接口键",
+                "interface_name": "接口名称", "params": "调用参数", "status": "状态",
+                "attempts": "尝试次数", "rows": "数据行数", "error": "失败原因",
+                "duration_sec": "耗时(秒)",
+            }).reset_index(drop=True)
 
-        if stats_df is not None and not stats_df.empty:
-            stat_out = stats_df.rename(columns={
-                "run_id": "运行ID", "run_type": "运行类型", "run_date": "运行日期",
-                "category": "类别口径", "code": "细分口径", "name": "名称",
-                "rows": "采集行数", "collected_at": "统计时间",
-            })
-            stat_out = stat_out[[
-                "运行日期", "运行ID", "运行类型", "类别口径", "细分口径", "名称",
-                "采集行数", "统计时间",
-            ]].reset_index(drop=True)
-        else:
-            stat_out = pd.DataFrame([["暂无采集量统计，请先运行一次采集。"]], columns=["提示"])
+        # 5) 采集量统计
+        stat_out = pd.DataFrame()
+        if want("采集量统计"):
+            if stats_df is not None and not stats_df.empty:
+                stat_out = stats_df.rename(columns={
+                    "run_id": "运行ID", "run_type": "运行类型", "run_date": "运行日期",
+                    "category": "类别口径", "code": "细分口径", "name": "名称",
+                    "rows": "采集行数", "collected_at": "统计时间",
+                })
+                stat_out = stat_out[[
+                    "运行日期", "运行ID", "运行类型", "类别口径", "细分口径", "名称",
+                    "采集行数", "统计时间",
+                ]].reset_index(drop=True)
+            else:
+                stat_out = pd.DataFrame([["暂无采集量统计，请先运行一次采集。"]], columns=["提示"])
 
-        return {
+        full = {
             "运行总览": overview_df,
             "失败明细": fail_df,
             "接口健康度": health_df,
             "调用明细": detail_df,
             "采集量统计": stat_out,
         }
+        return {k: v for k, v in full.items() if want(k)}
 
     def export_report(self, base_dir: Path, run_ts: str | None = None,
                       output_dir: str | Path | None = None) -> Path:

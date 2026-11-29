@@ -161,7 +161,10 @@ function modal(title, body, onOk, okText='确认'){
   </div></div>`;
   root._onOk = onOk;
 }
-function closeModal(){ byId('modalRoot').innerHTML = ''; }
+function closeModal(){
+  if(typeof stopTaskDetailTimer === 'function') stopTaskDetailTimer();
+  byId('modalRoot').innerHTML = '';
+}
 
 /* ETF 分组标签：可多选枚举（与后端 /api/etf/config 的 tag_options 保持一致，作为回退） */
 const ETF_TAG_OPTIONS = ["汇金", "上证50", "沪深300", "中证A500", "中证1000", "科创50", "创业板", "黄金", "宽基"];
@@ -398,7 +401,8 @@ async function submitJob(url, payload, label){
   appendLog(`[${label}] 任务已提交`, 'INFO');
   try {
     const res = await postJSON(url, payload);
-    const jobId = res.job_id;
+    // 异步数据处理任务返回 task_id，采集任务返回 job_id，两者都按任务轮询
+    const jobId = res.task_id || res.job_id;
     appendLog(`[${label}] 已生成 job_id=${jobId||'—'}`, 'INFO');
     await pollLiveOnce();
     if(!jobId){ setBusy(false); toast(`${label}已提交（无任务句柄）`,'ok'); loadStatus(); return; }
@@ -418,6 +422,121 @@ async function submitJob(url, payload, label){
     }, 1200);
   } catch(e){ setBusy(false); toast(`${label}提交失败：${e.message}`,'err'); appendLog(`[${label}] 提交失败：${e.message}`,'ERROR'); }
 }
+/* ---------------- 任务中心（采集任务 / 数据处理任务 / 编排任务） ---------------- */
+const TASK_STATE = {tasks:[], counts:{}, running:false, filter:'all',
+                    page:1, pages:1, total:0, pageSize:20};
+let TASK_TIMER = null;
+function stopTaskTimer(){ if(TASK_TIMER){ clearInterval(TASK_TIMER); TASK_TIMER=null; } }
+function startTaskTimer(){
+  stopTaskTimer();
+  // 页面停留时每 3 秒刷新一次，离开自动停，避免后台空转
+  TASK_TIMER = setInterval(()=>{ if(curView==='tasks') loadTasks({silent:true}); else stopTaskTimer(); }, 3000);
+}
+/* 调度页的「未保存选择」：切换视图或后台刷新会整块重渲染，如果只看已保存配置，
+   用户刚勾的步骤会被悄悄重置。这里把 UI 选择单独记一份，保存成功后清空回落服务端值。 */
+let SCHED_UI = {pipeline:null, stages:null};
+function schedUiPipeline(){
+  return SCHED_UI.pipeline || S.scheduler?.pipeline || 'collect_process';
+}
+function schedUiStages(){
+  if(SCHED_UI.stages) return SCHED_UI.stages.slice();
+  return (S.scheduler?.flow||[]).map(f=>f.stage);
+}
+/* 从调度页勾选框读出自定义编排步骤：按后端给的阶段顺序排列，避免勾选顺序影响执行顺序 */
+function currentSchedFlow(){
+  const order = (S.scheduler?.stages||[]).map(s=>s.stage);
+  const picked = $$('[data-sched-stage]').filter(x=>x.checked).map(x=>x.dataset.schedStage);
+  return order.filter(s=>picked.includes(s)).map(s=>({stage:s, on_error:'stop'}));
+}
+async function loadTasks(opts){
+  opts = opts || {};
+  const q = new URLSearchParams();
+  if(['collect','process','flow'].includes(TASK_STATE.filter)) q.set('category', TASK_STATE.filter);
+  else if(TASK_STATE.filter==='running') q.set('status','running');
+  else if(TASK_STATE.filter==='failed') q.set('status','failed');
+  q.set('page', String(TASK_STATE.page));
+  q.set('page_size', String(TASK_STATE.pageSize));
+  try{
+    const res = await api('/api/tasks?'+q.toString());
+    TASK_STATE.tasks = res.tasks||[];
+    TASK_STATE.counts = res.counts||{};
+    TASK_STATE.running = !!res.running;
+    TASK_STATE.total = res.total||0;
+    TASK_STATE.pages = res.pages||1;
+    // 后端会把越界页码钳到最后一页，这里同步回来，分页条才不会显示不存在的页
+    if(res.page) TASK_STATE.page = res.page;
+    if(curView==='tasks') rerenderView('tasks');
+  }catch(e){ if(!opts.silent) toast('任务列表加载失败：'+e.message,'err'); }
+}
+async function openTaskDetail(id){
+  let t;
+  try { t = await api('/api/tasks/'+encodeURIComponent(id)); }
+  catch(e){ toast('任务详情加载失败：'+e.message,'err'); return; }
+  const esc2 = x => esc(x==null?'':String(x));
+  const logs = (t.logs||[]).slice(-300).map(l=>
+    `<div class="log-line"><span class="t">${esc2(l.time)}</span> <span class="${esc2(l.level)}">${esc2(l.message)}</span></div>`).join('');
+  const err = t.error ? `<div class="clean-result" style="border-color:var(--err);color:var(--err)">${esc2(t.error)}</div>` : '';
+  const params = JSON.stringify(t.params||{}, null, 2);
+  // 编排任务：每步的开始/结束、耗时、结果单独展示，一眼看出卡在哪一步
+  const steps = t.steps||[];
+  const stepTag = st => {
+    const map = {pending:['等待','bg-secondary'],running:['执行中','bg-blue'],
+                 success:['成功','bg-green'],failed:['失败','bg-red'],
+                 skipped:['已跳过','bg-secondary'],cancelled:['已取消','bg-secondary']};
+    const [txt,cls] = map[st] || [st||'—','bg-secondary'];
+    return `<span class="tag ${cls}">${esc(txt)}</span>`;
+  };
+  const stepBlock = steps.length ? `<div class="card" style="margin:10px 0 0"><div class="card-header">
+      <h3><i class="ti ti-sitemap" style="color:var(--blue)"></i> 编排步骤</h3>
+      <span class="sub">共 ${steps.length} 步 · 串行执行</span></div><div class="card-body">
+      <div class="table-responsive"><table class="table table-sm"><thead><tr>
+        <th style="width:40px">#</th><th>步骤</th><th>状态</th><th>开始</th><th>耗时</th><th>结果 / 错误</th>
+      </tr></thead><tbody>${steps.map((s,i)=>`<tr>
+        <td>${i+1}</td><td>${esc2(s.name||s.stage)}</td><td>${stepTag(s.status)}</td>
+        <td>${esc2(s.start_at||'—')}</td>
+        <td>${s.duration_ms==null?'—':(s.duration_ms<1000?s.duration_ms+' ms':(s.duration_ms/1000).toFixed(1)+' s')}</td>
+        <td>${esc2(s.error||s.result||'—')}</td></tr>`).join('')}</tbody></table></div></div></div>` : '';
+  const body = `<div class="table-responsive"><table class="table table-sm"><tbody>
+      <tr><th style="width:110px">任务ID</th><td><code>${esc2(t.id)}</code></td></tr>
+      <tr><th>类型</th><td>${esc2(t.name||t.kind)}（${esc2(t.category==='process'?'数据处理任务':(t.category==='flow'?'编排任务':'采集任务'))}）</td></tr>
+      <tr><th>触发方式</th><td>${esc2(t.trigger)}</td></tr>
+      <tr><th>状态</th><td>${esc2(t.status)}</td></tr>
+      <tr><th>入队 / 开始 / 结束</th><td>${esc2(t.queued_at)} / ${esc2(t.start_at)} / ${esc2(t.end_at)}</td></tr>
+      <tr><th>耗时</th><td>${t.duration_ms==null?'—':t.duration_ms+' ms'}</td></tr>
+      <tr><th>结果</th><td>${esc2(t.result||'—')}</td></tr>
+      <tr><th>参数</th><td><pre style="margin:0;white-space:pre-wrap;font-size:11px">${esc2(params)}</pre></td></tr>
+    </tbody></table></div>
+    ${stepBlock}
+    ${err}
+    <div class="log-panel" style="display:block;margin-top:10px"><div class="log-head"><span>执行日志 · 最近 ${(t.logs||[]).length} 条</span></div>
+      <div class="log-body-wrap" style="max-height:320px;overflow:auto"><div>${logs || '<div class="hint" style="padding:10px">暂无日志</div>'}</div></div></div>`;
+  byId('modalRoot').innerHTML = `<div class="modal-mask"><div class="modal-box" style="max-width:860px">
+    <div class="modal-head"><i class="ti ti-list-check" style="color:var(--blue)"></i>任务详情</div>
+    <div class="modal-body">${body}</div>
+    <div class="modal-foot"><button class="btn btn-sm" data-act="modal-cancel">关闭</button></div>
+  </div></div>`;
+  byId('modalRoot')._onOk = null;
+  // 运行中的任务每 2 秒自动刷新详情，能看着步骤一步步往前走
+  if(['queued','running'].includes(t.status)){
+    stopTaskDetailTimer();
+    TASK_DETAIL_ID = id;
+    TASK_DETAIL_TIMER = setInterval(()=>{
+      if(!TASK_DETAIL_ID) return;
+      const cur = TASK_STATE.tasks.find(x=>x.id===TASK_DETAIL_ID);
+      // 列表里已结束就停轮询；列表还没刷新到则继续刷新详情
+      if(cur && !['queued','running'].includes(cur.status)){ stopTaskDetailTimer(); return; }
+      openTaskDetail(TASK_DETAIL_ID);
+    }, 2000);
+  } else {
+    stopTaskDetailTimer();
+  }
+}
+let TASK_DETAIL_TIMER = null, TASK_DETAIL_ID = null;
+function stopTaskDetailTimer(){
+  if(TASK_DETAIL_TIMER){ clearInterval(TASK_DETAIL_TIMER); TASK_DETAIL_TIMER = null; }
+  TASK_DETAIL_ID = null;
+}
+
 /* ==========================================================================
  * 真实数据加载层：把后端 API 响应映射为视图函数所需的变量
  * ========================================================================== */
@@ -517,11 +636,14 @@ async function loadTradeLatest(){
     ];
   } catch(e){ console.warn('trade latest', e); }
 }
-async function loadMonitor(){
+async function loadMonitor(sections){
   try {
-    const rep = await api('/api/monitor/report');
+    // 首屏只要「运行总览」（几 KB）；调用明细/采集量统计近 1MB，进运维页才拉全量
+    const q = sections && sections.length ? ('?section='+sections.join(',')) : '';
+    const rep = await api('/api/monitor/report'+q);
     const map = {overview:'运行总览', failures:'失败明细', health:'接口健康度', detail:'调用明细', stats:'采集量统计'};
     Object.entries(map).forEach(([k,cn])=>{
+      if(!(cn in rep)) return;
       const rows = (rep[cn]||[]).filter(r=>!r['提示']);
       MONITOR_RAW[k] = rows;
       MONITOR_DATA[k] = rows.map(r=>Object.values(r).map(v=>v==null?'—':v));
@@ -719,7 +841,9 @@ async function loadDashboard(){
   } catch(e){ console.warn('loadDashboard', e); }
 }
 async function loadAllBase(){
-  await Promise.allSettled([loadStatus(), loadCatalog(), loadConfigs(), loadTradeLatest(), loadMonitor(), loadScheduleWindows()]);
+  // 监控报表单独按需加载：首屏只要 overview，完整报表留到进入运维页时再拉
+  await Promise.allSettled([loadStatus(), loadCatalog(), loadConfigs(), loadTradeLatest(),
+                            loadScheduleWindows(), loadMonitor(['overview'])]);
 }
 
 /* ---------------- 导航结构（覆盖原系统全部功能） ---------------- */
@@ -767,6 +891,7 @@ const NAV = {
       {id:'mon-detail',name:'调用明细',icon:'list'},
       {id:'mon-stats',name:'采集量统计',icon:'chart-bar'},
     ]},
+    {cap:'任务管理',items:[{id:'tasks',name:'任务中心',icon:'list-check'}]},
     {cap:'调度管理',items:[{id:'tasksched',name:'任务调度',icon:'calendar-clock'}]},
   ]},
 };
@@ -1275,8 +1400,72 @@ const VIEWS = {
   'mon-health':()=>monitorView('health'), 'mon-detail':()=>monitorView('detail'),
   'mon-stats':()=>monitorView('stats'),
 
+  /* ---------------- 运维监控：任务中心 ---------------- */
+  tasks:()=>{
+    const T = TASK_STATE;
+    const stTag = (st)=>{
+      const map = {queued:['排队中','bg-secondary'],running:['运行中','bg-blue'],
+                   success:['成功','bg-green'],failed:['失败','bg-red'],cancelled:['已取消','bg-secondary']};
+      const [txt,cls] = map[st] || [st||'—','bg-secondary'];
+      return `<span class="tag ${cls}">${esc(txt)}</span>`;
+    };
+    const catName = c => c==='process' ? '数据处理' : (c==='flow' ? '编排' : '采集');
+    const dur = ms => ms==null ? '—' : (ms<1000 ? ms+' ms' : (ms/1000).toFixed(1)+' s');
+    // 编排任务用「成功步数/总步数」直观表示卡在第几步
+    const stepCell = t => {
+      const steps = t.steps||[];
+      if(!steps.length) return '—';
+      const ok = steps.filter(s=>s.status==='success').length;
+      const bad = steps.some(s=>s.status==='failed');
+      return `<span class="tag ${bad?'bg-red':(ok===steps.length?'bg-green':'bg-blue')}">${ok}/${steps.length} 步</span>`;
+    };
+    const rows = (T.tasks||[]).map(t=>[
+      `<code>${esc(t.id)}</code>`,
+      esc(catName(t.category)),
+      esc(t.name||t.kind),
+      esc(t.trigger||'—'),
+      stTag(t.status),
+      esc(t.start_at||t.queued_at||'—'),
+      dur(t.duration_ms),
+      stepCell(t),
+      `<button class="btn btn-sm" data-act="task-detail" data-id="${esc(t.id)}">详情</button> `
+      + (['queued','running'].includes(t.status)
+          ? `<button class="btn btn-sm" data-act="task-cancel" data-id="${esc(t.id)}">取消</button>`
+          : `<button class="btn btn-sm" data-act="task-retry" data-id="${esc(t.id)}">重试</button>`),
+    ]);
+    const f = T.filter||'all';
+    const fbtn = (v,label)=>`<button class="btn btn-sm ${f===v?'btn-primary':''}" data-act="task-filter" data-filter="${v}">${label}</button>`;
+    const page = T.page||1, pages = T.pages||1, total = T.total||0;
+    const sizeSel = `<select class="form-select" data-act="task-pagesize" style="width:auto">
+        ${[20,50,100].map(n=>`<option value="${n}" ${T.pageSize===n?'selected':''}>${n} 条/页</option>`).join('')}
+      </select>`;
+    const pager = `<div class="ctl-params" style="margin-top:12px;align-items:center">
+        <span class="hint">共 ${fmt(total)} 条 · 第 ${page}/${pages} 页 · 按入队时间倒序</span>
+        <span style="flex:1"></span>
+        ${sizeSel}
+        <button class="btn btn-sm" data-act="task-page" data-page="${page-1}" ${page<=1?'disabled':''}>上一页</button>
+        <button class="btn btn-sm" data-act="task-page" data-page="${page+1}" ${page>=pages?'disabled':''}>下一页</button>
+      </div>`;
+    return head('任务中心','采集 / 数据处理 / 编排任务 · 排队执行 · 执行留痕')
+      + `<div class="card"><div class="card-header"><h3><i class="ti ti-list-check" style="color:var(--blue)"></i> 任务队列</h3>
+          <span class="sub">单 worker 串行执行 · ${T.running?'有任务运行中':'空闲'}</span></div><div class="card-body">
+        <div class="ctl-params" style="margin-bottom:12px">
+          ${fbtn('all','全部')}${fbtn('collect','采集任务')}${fbtn('process','数据处理')}${fbtn('flow','编排任务')}${fbtn('running','进行中')}${fbtn('failed','失败')}
+          <span style="flex:1"></span>
+          <button class="btn btn-sm" data-act="task-refresh"><i class="ti ti-refresh"></i> 刷新</button>
+          <button class="btn btn-primary btn-sm" data-act="task-run-process"><i class="ti ti-calculator"></i> 执行数据处理批任务</button>
+        </div>
+        <div class="table-responsive">${rows.length
+          ? tbl(['任务ID','类别','任务','触发','状态','开始时间','耗时','编排进度','操作'], rows)
+          : '<div class="hint">暂无任务记录。可在「采集控制台」提交采集，或执行数据处理任务。</div>'}</div>
+        ${pages>1 || total>0 ? pager : ''}
+      </div></div>`;
+  },
+
   tasksched:()=>{
     const W = SCHED_WINDOWS || {};
+    const curPl = schedUiPipeline();
+    const curStages = schedUiStages();
     const mw = (W.macro&&W.macro.start) ? W.macro : macroSchedWindow();
     const lb = Number(W.macro?.months ? W.macro.months-1 : (S.scheduler?.macro_lookback_months ?? 2));
     const win = (a,b)=> (a||'—') + ' ~ ' + (b||'—');
@@ -1297,13 +1486,24 @@ const VIEWS = {
     ]);
     return head('任务调度','每日定时调度 · 采集完成后自动增量重算')+`<div class="trigger-grid" style="grid-template-columns:1fr">
     <div class="trigger-card"><div class="tc-head"><h3>⏰ 定时调度 <small>主触发</small></h3><label class="switch-row"><input type="checkbox" id="dpSchedEnabled" ${S.scheduler?.enabled?'checked':''}> 启用</label></div><div class="tc-body">
-      <div class="tc-row"><label>触发时刻</label><input class="prec-input" type="time" id="dpSchedTime" value="${esc(S.scheduler?.time||'')}" style="width:100px"><label>采集范围</label><select class="form-select" id="dpSchedRunType" style="width:160px">${[['full','全量 full'],['macro','仅宏观 macro（滚动窗口）'],['etf','仅 ETF etf'],['index','仅指数 index']].map(([v,l])=>`<option value="${v}" ${S.scheduler?.run_type===v?'selected':''}>${l}</option>`).join('')}</select><label>宏观回溯月数</label><input class="prec-input" type="number" id="dpSchedLookback" min="0" max="12" value="${lb}" style="width:64px"><label>下次运行</label><span class="hint" id="dpSchedNext">${S.scheduler.next_run}</span></div>
+      <div class="tc-row"><label>触发时刻</label><input class="prec-input" type="time" id="dpSchedTime" value="${esc(S.scheduler?.time||'')}" style="width:100px"><label>采集范围</label><select class="form-select" id="dpSchedRunType" style="width:160px">${[['full','全量 full'],['macro','仅宏观 macro（滚动窗口）'],['etf','仅 ETF etf'],['index','仅指数 index']].map(([v,l])=>`<option value="${v}" ${S.scheduler?.run_type===v?'selected':''}>${l}</option>`).join('')}</select><label>任务编排</label><select class="form-select" id="dpSchedPipeline" style="width:190px" data-act="sched-pipeline">${(S.scheduler?.presets||[{key:'collect_process',label:'采集 + 处理（推荐）'}]).map(p=>`<option value="${p.key}" ${curPl===p.key?'selected':''}>${p.label}</option>`).join('')}</select><label>补跑窗口</label><input class="prec-input" type="number" id="dpSchedCatchUp" min="0" max="720" value="${S.scheduler?.catch_up_minutes ?? 30}" style="width:64px" title="服务在触发时刻没运行时，启动后多少分钟内仍补跑一次"><span class="hint">分钟</span><label>宏观回溯月数</label><input class="prec-input" type="number" id="dpSchedLookback" min="0" max="12" value="${lb}" style="width:64px"><label>下次运行</label><span class="hint" id="dpSchedNext">${S.scheduler.next_run}</span></div>
+      <div class="tc-row" id="dpSchedFlowRow" style="display:${curPl==='custom'?'flex':'none'};flex-wrap:wrap;gap:8px">
+        <label>编排步骤</label>
+        ${(S.scheduler?.stages||[]).map((s,i)=>{
+          const on = curStages.includes(s.stage);
+          return `<label class="switch-row" title="${esc(s.desc||'')}" style="margin-right:12px">
+            <input type="checkbox" data-sched-stage="${s.stage}" ${on?'checked':''}> ${i+1}. ${esc(s.name)}</label>`;
+        }).join('')}
+        <span class="hint">按「采集 → 派生 → 交易 → 数仓」固定顺序执行，勾选即参与；未勾选的步骤跳过</span>
+      </div>
+      <div class="tc-row" style="margin-top:6px"><span class="hint">当前编排：<b>${esc(S.scheduler?.flow_summary||'—')}</b></span></div>
       <div class="tc-row tc-row-foot"><button class="btn btn-primary btn-sm" data-act="save-sched">保存调度配置</button><button class="btn btn-sm" data-act="sched-run-now"><i class="ti ti-player-play"></i> 立即触发一次</button></div>
       <div class="tc-note">宏观采集窗口：${mw.start} ~ ${mw.end}（当前月 + 前 ${lb} 月）· 采集完成后自动增量重算 · 每天仅触发一次 · 忙时跳过不补跑</div></div></div></div>
     <div class="card"><div class="card-header"><h3><i class="ti ti-info-circle" style="color:var(--muted)"></i> 触发逻辑说明</h3></div><div class="card-body"><ol class="steps">
-      <li><b>触发条件</b>：服务运行时按本页配置每日到点触发一次，同一天只触发一次；未启用 / 未到点 / 今日已触发 / 任务占用时不执行，日志中给出原因。</li>
-      <li><b>步骤 1~5</b>：触发 → 提交采集任务 → 宏观 / ETF / 指数采集 → 写 SQLite 业务表（幂等 upsert）→ 采集完成统计，全程写入实时监控日志。</li>
-      <li><b>步骤 6/6 派生增量重算</b>：按本次 <code>run_id</code> 读取写入 <code>macro_observation</code> 的原始 <code>(指标, 月份)</code>，经依赖映射推导受影响的派生行，<b>只重算这些目标行</b>并按 <code>biz_key</code> 幂等 upsert。</li>
+      <li><b>触发条件</b>：进入触发时刻后 <b>补跑窗口</b>（默认 30 分钟）内触发一次，同一天只触发一次。判定顺序：未启用 → 未到点 → 超过补跑窗口（放弃本轮）→ 今日已触发（库里有当天调度记录，重启也不会重复）→ 已有任务运行中则<b>排队等待</b>而不是丢弃。每一步的取舍都会写进实时日志。</li>
+      <li><b>任务编排</b>：一次触发提交<b>一个编排任务</b>，按「数据采集 → 派生指标重算 → 交易指标重算 → 数仓分层重建」顺序串行执行；预设模板可直接选，选「自定义编排」可勾选参与步骤。每个步骤的开始/结束时间、耗时、结果单独落库，任务详情里能直接看出卡在哪一步。</li>
+      <li><b>失败策略</b>：默认「前序失败即中止」，后续步骤标记为「已跳过」；也可让某一步失败后继续跑后面的步骤（例如采集部分接口失败，仍先把已有数据的派生指标算出来）。</li>
+      <li><b>派生增量重算</b>：读取写入 <code>macro_observation</code> 的原始 <code>(指标, 月份)</code>，经依赖映射推导受影响的派生行，<b>只重算这些目标行</b>并按 <code>biz_key</code> 幂等 upsert。</li>
       <li><b>手动重算（兜底）</b>：「全部」全量重算并整表替换；「按月」「按指标」按业务键幂等覆盖只影响目标子集，在「数据处理」模块操作。</li>
       <li><b>宏观滚动窗口</b>：定时调度宏观采集 <code>${mw.start} ~ ${mw.end}</code>（当前月 + 前 ${lb} 月，可通过上方「宏观回溯月数」调整）。宏观月度数据多在次月发布，只采当月会漏掉刚发布的上月数据；窗口内按业务键幂等 upsert，重复采集不产生冗余。</li>
       <li><b>看板联动</b>：数据看板各图直接读取派生表，重算完成后自动生效。</li>
@@ -1367,6 +1567,8 @@ function switchView(id){
   if(id==='etfcalc') setTimeout(()=>loadEtfCalc(), 30);
   if(id.startsWith('prev-')) setTimeout(()=>loadPreview(id.replace('prev-','')).then(()=>rerenderView(id)), 30);
   if(id.startsWith('mon-')) setTimeout(()=>loadMonitor().then(()=>rerenderView(id)), 30);
+  if(id==='tasks') setTimeout(()=>{ loadTasks(); startTaskTimer(); }, 30);
+  if(id!=='tasks') stopTaskTimer();
   if(id==='tasksched') setTimeout(()=>loadScheduleWindows().then(()=>rerenderView('tasksched')), 30);
   if(id==='etfcfg'||id==='tradecfg') setTimeout(()=>loadScheduleWindows().then(()=>rerenderView(id)), 30);
   window.scrollTo({top:0,behavior:'smooth'});
@@ -2323,12 +2525,59 @@ function handleAction(act, btn, e){
       const tm = $('#dpSchedTime')?.value || S.scheduler?.time || '08:30';
       const rt = $('#dpSchedRunType')?.value || 'full';
       const lb = Number($('#dpSchedLookback')?.value ?? 2);
-      postJSON('/api/scheduler', {enabled:en, time:tm, run_type:rt, macro_lookback_months:lb})
-        .then(()=>{ toast('调度配置已保存','ok'); Promise.all([loadStatus(),loadScheduleWindows()]).then(()=>rerenderView('tasksched')); })
+      const pl = $('#dpSchedPipeline')?.value || 'collect_process';
+      const cu = Number($('#dpSchedCatchUp')?.value ?? 30);
+      const payload = {enabled:en, time:tm, run_type:rt, catch_up_minutes:cu, macro_lookback_months:lb};
+      if(pl==='custom'){
+        const flow = currentSchedFlow();
+        if(!flow.length){ toast('自定义编排至少勾选 1 个步骤','err'); break; }
+        payload.flow = flow;
+      } else {
+        payload.pipeline = pl;
+      }
+      postJSON('/api/scheduler', payload)
+        .then(()=>{
+          SCHED_UI = {pipeline:null, stages:null};   // 保存成功，回落服务端配置
+          toast('调度配置已保存','ok');
+          Promise.all([loadStatus(),loadScheduleWindows()]).then(()=>rerenderView('tasksched'));
+        })
         .catch(err=>toast('保存失败：'+err.message,'err'));
       break;
     }
-    case 'sched-run-now': submitJob('/api/collect', {macro_only:false,etf_only:false,index_only:false}, '定时调度立即触发'); break;
+    case 'sched-pipeline': {
+      // 切到「自定义编排」时才展开步骤勾选框；切回预设则折叠，避免误以为预设也能改
+      SCHED_UI.pipeline = btn.value;
+      if(btn.value==='custom' && !SCHED_UI.stages){
+        // 首次进入自定义：以当前生效编排为起点，用户只改需要改的
+        SCHED_UI.stages = (S.scheduler?.flow||[]).map(f=>f.stage);
+      }
+      const row = byId('dpSchedFlowRow');
+      if(row) row.style.display = (btn.value==='custom') ? 'flex' : 'none';
+      break;
+    }
+    case 'sched-step': {
+      SCHED_UI.pipeline = 'custom';
+      SCHED_UI.stages = $$('[data-sched-stage]').filter(x=>x.checked).map(x=>x.dataset.schedStage);
+      const el = byId('dpSchedFlowRow');
+      if(el) el.style.display = 'flex';
+      const sel = $('#dpSchedPipeline'); if(sel) sel.value = 'custom';
+      break;
+    }
+    case 'sched-run-now': {
+      // 「立即触发一次」= 按当前编排跑一个编排任务，与定时触发走同一执行体
+      const pl = $('#dpSchedPipeline')?.value || S.scheduler?.pipeline || 'collect_process';
+      const rt = $('#dpSchedRunType')?.value || 'full';
+      const params = {pipeline:pl, run_type:rt};
+      if(pl==='custom'){
+        const flow = currentSchedFlow();
+        if(!flow.length){ toast('自定义编排至少勾选 1 个步骤','err'); break; }
+        params.steps = flow;
+      }
+      postJSON('/api/tasks', {kind:'orchestration', params:params})
+        .then(r=>{ toast('编排任务已提交：'+(r.task_id||''),'ok'); loadTasks(); })
+        .catch(e=>toast('提交失败：'+e.message,'err'));
+      break;
+    }
     case 'etf-add': { openEtfAddModal(); break; }
     case 'idx-add': { openIndexAddModal(); break; }
     case 'macro-add': { openMacroAddModal(); break; }
@@ -2529,7 +2778,43 @@ function handleAction(act, btn, e){
       break;
     }
     case 'recalc-all': {
-      submitJob('/api/derived/recompute', {month:'', code:''}, '宏观指标全量重算'); break;
+      // 全量重算可能耗时较久，异步提交后在任务中心跟踪进度
+      submitJob('/api/derived/recompute', {month:'', code:'', async:true}, '宏观指标全量重算'); break;
+    }
+    /* 任务中心 */
+    case 'task-refresh': loadTasks().then(()=>toast('任务列表已刷新','ok')); break;
+    case 'task-filter': {
+      TASK_STATE.filter = btn.dataset.filter || 'all';
+      TASK_STATE.page = 1;   // 换筛选条件回到第一页，否则可能停在越界页
+      loadTasks(); break;
+    }
+    case 'task-page': {
+      const p = Number(btn.dataset.page||1);
+      if(!Number.isFinite(p) || p<1 || p>TASK_STATE.pages) break;
+      TASK_STATE.page = p; loadTasks(); break;
+    }
+    case 'task-pagesize': {
+      TASK_STATE.pageSize = Number(btn.value||20);
+      TASK_STATE.page = 1; loadTasks(); break;
+    }
+    case 'task-detail': openTaskDetail(btn.dataset.id); break;
+    case 'task-cancel': {
+      postJSON('/api/tasks/'+encodeURIComponent(btn.dataset.id)+'/cancel', {})
+        .then(r=>{ toast(r.reason||'已请求取消','ok'); loadTasks(); })
+        .catch(e=>toast('取消失败：'+e.message,'err'));
+      break;
+    }
+    case 'task-retry': {
+      postJSON('/api/tasks/'+encodeURIComponent(btn.dataset.id)+'/retry', {})
+        .then(r=>{ toast('已重新提交：'+(r.task_id||''),'ok'); loadTasks(); })
+        .catch(e=>toast('重试失败：'+e.message,'err'));
+      break;
+    }
+    case 'task-run-process': {
+      postJSON('/api/tasks', {kind:'process_batch', params:{}})
+        .then(r=>{ toast('数据处理批任务已提交：'+(r.task_id||''),'ok'); loadTasks(); })
+        .catch(e=>toast('提交失败：'+e.message,'err'));
+      break;
     }
     case 'recalc-month': case 'recalc-code': {
       const m = view?.querySelector('[data-derived-recalc-month]')?.value||DERIVED_MONTH;
@@ -2538,10 +2823,10 @@ function handleAction(act, btn, e){
       break;
     }
     case 'etfcalc-refresh': loadEtfCalc().then(()=>toast('ETF 计算已按当前日期范围刷新','ok')); break;
-    case 'trade-recalc-all': submitJob('/api/trade/recompute', {}, '交易指标全量重算'); break;
+    case 'trade-recalc-all': submitJob('/api/trade/recompute', {full:true, async:true}, '交易指标全量重算'); break;
     case 'trade-recalc-date': {
       const d = view?.querySelector('[data-trade-recalc-date]')?.value||LAST;
-      submitJob('/api/trade/recompute', {trade_date:d}, `交易指标重算(${d})`); break;
+      submitJob('/api/trade/recompute', {trade_date:d, async:true}, `交易指标重算(${d})`); break;
     }
     /* 表格内操作 */
     case 'row-expand': case 'monitor-expand': case 'retry-one': case 'etf-share-detail': case 'download': handleTableAction(act,btn); break;
@@ -2686,6 +2971,9 @@ function bindEvents(){
       }
     }
     if(t.matches('[data-clean-cat] [data-act="clean-cat"]')) handleAction('clean-cat',t,e);
+    if(t.matches('[data-act="task-pagesize"]')) handleAction('task-pagesize',t,e);
+    if(t.matches('[data-sched-stage]')) handleAction('sched-step',t,e);
+    if(t.matches('[data-act="sched-pipeline"]')) handleAction('sched-pipeline',t,e);
   });
   document.addEventListener('input', e=>{
     if(e.target.matches('[data-import-file]')) {
@@ -2704,20 +2992,45 @@ $('#hdTime').textContent = now();
 setInterval(()=>{ $('#hdTime').textContent = now(); },1000);
 bindEvents();
 (async function init(){
-  await loadAllBase();
+  // 首屏只等 /api/status（约 0.3 秒）就先渲染骨架，其余数据后台补齐后原地重渲染。
+  // 之前要等 6 个接口全部返回才 render，其中 /api/catalog 会现拉东方财富全量
+  // ETF 列表（16 页、十几秒），页面就一直是白屏。
+  window.__APP_DATA_READY = false;
+  await loadStatus();
   $('#hdDate').textContent = LAST ? ('交易日 ' + LAST) : '—';
-    buildSidebar();
+  buildSidebar();
   renderViews();
-  // 看板日期控件默认近一年
-  if(LAST){ const e=new Date(LAST); const st=new Date(e); st.setMonth(st.getMonth()-12);
-    $$('[data-range-start]').forEach(x=>x.value=st.toISOString().slice(0,10));
-    $$('[data-range-end]').forEach(x=>x.value=LAST); }
+  applyDefaultRanges();
   switchView('ovCollect');
   // 预热日志面板
   pollLiveOnce();
   setInterval(pollLiveOnce, 4000);
   // 采集数量卡片定时刷新（后台定时调度完成后自动更新，无需手动刷新页面）
   setInterval(()=>{ if(curView==='console') refreshSummaryCards(); }, 15000);
+  // 其余基础数据后台加载，不阻塞首屏
+  fillDeferredData();
 })();
+
+/* 看板日期控件默认近一年（依赖 status 里的最近交易日） */
+function applyDefaultRanges(){
+  if(!LAST) return;
+  const e = new Date(LAST); const st = new Date(e); st.setMonth(st.getMonth()-12);
+  $$('[data-range-start]').forEach(x=>x.value=st.toISOString().slice(0,10));
+  $$('[data-range-end]').forEach(x=>x.value=LAST);
+}
+
+/* 首屏之后的补充数据：目录、各类配置、交易快照、调度窗口、监控总览 */
+async function fillDeferredData(){
+  await Promise.allSettled([loadCatalog(), loadConfigs(), loadTradeLatest(),
+                            loadScheduleWindows(), loadMonitor(['overview'])]);
+  $('#hdDate').textContent = LAST ? ('交易日 ' + LAST) : '—';
+  // 所有视图都要按补齐后的数据重渲染：首屏骨架渲染时目录/配置还是空的，
+  // 只重渲染当前视图会让其它页停留在空表格上（切过去也不会自愈）。
+  renderViews();
+  if(curView==='ovCollect') renderOverview();
+  else if(curView && curView.startsWith('dash')) renderDash();   // 重建 DOM 后重画图表
+  // 供自动化测试与「数据是否就绪」判断使用：补齐并重渲染后才置 true
+  window.__APP_DATA_READY = true;
+}
 
 

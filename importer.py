@@ -40,8 +40,11 @@ def get_fund_name_map() -> dict[str, str]:
         return _name_map_cache
     mapping: dict[str, str] = {}
     try:
-        import akshare as ak
-        df = ak.fund_etf_fund_daily_em()
+        from collectors.ak_compat import resolve as _resolve_ak
+        df = _resolve_ak("fund_etf_fund_daily_em")()
+        # 新版接口（fund_etf_spot_em）列名为「代码 / 名称」，旧版为「基金代码 / 基金简称」
+        if {"代码", "名称"}.issubset(df.columns):
+            df = df.rename(columns={"代码": "基金代码", "名称": "基金简称"})
         if {"基金代码", "基金简称"}.issubset(df.columns):
             mapping = dict(zip(
                 df["基金代码"].astype(str).str.zfill(6),

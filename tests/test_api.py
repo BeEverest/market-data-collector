@@ -335,7 +335,7 @@ class TestRetryTaskApi:
     def test_retry_task_endpoint_submits_job(self, client, monkeypatch):
         called = {}
 
-        def fake_submit(kind, func):
+        def fake_submit(kind, func, **kwargs):
             called["kind"] = kind
             called["func"] = func
             return "fake-job-id"
@@ -344,7 +344,7 @@ class TestRetryTaskApi:
         resp = client.post("/api/retry/task", json={"task_id": "abc123"})
         assert resp.status_code == 200
         assert resp.json()["job_id"] == "fake-job-id"
-        assert called["kind"] == "retry"
+        assert called["kind"] == "retry_failed"
         assert callable(called["func"])
 
 

@@ -24,6 +24,7 @@ from datetime import date, datetime, timedelta
 import pandas as pd
 
 import storage
+from collectors import ak_compat
 from collectors.trade_calendar import last_completed_trade_day
 from monitor import describe_failure
 
@@ -112,7 +113,7 @@ def _collect_exchange(start_date: str, end_date: str, *, retries: int,
         # 上交所
         started = time.time()
         try:
-            sse = _fetch_with_retry(lambda: ak.stock_sse_deal_daily(date=ymd),
+            sse = _fetch_with_retry(lambda: ak_compat.resolve("stock_sse_deal_daily")(date=ymd),
                                     retries=retries, retry_interval=retry_interval)
             # 接口为长表：首列「单日情况」=[挂牌数/市价总值/流通市值/成交金额/成交量...]，
             # 「股票」等为数据列。按行名取值。
@@ -142,7 +143,7 @@ def _collect_exchange(start_date: str, end_date: str, *, retries: int,
         # 深交所
         started = time.time()
         try:
-            szse = _fetch_with_retry(lambda: ak.stock_szse_summary(date=ymd),
+            szse = _fetch_with_retry(lambda: ak_compat.resolve("stock_szse_summary")(date=ymd),
                                      retries=retries, retry_interval=retry_interval)
             szse_stock = szse[szse["证券类别"] == "股票"]
             if szse_stock.empty:
@@ -261,7 +262,7 @@ def _collect_snapshot(start_date: str, end_date: str, *, retries: int,
                 started=started, attempts=0, rows=0)
         logger.info("[交易·快照] %s", reason)
         return pd.DataFrame()
-    raw = _fetch_with_retry(ak.stock_zh_a_spot,
+    raw = _fetch_with_retry(ak_compat.resolve("stock_zh_a_spot"),
                             retries=retries, retry_interval=retry_interval)
     if raw.empty:
         reason = "全A快照接口返回空数据"
@@ -349,7 +350,7 @@ def _breadth_from_snapshot(start_date: str, end_date: str, *, db_path,
     # 已落库快照无覆盖时才走实时新浪；快照只有当日，不能补历史
     import akshare as ak
 
-    snap = ak.stock_zh_a_spot()
+    snap = ak_compat.resolve("stock_zh_a_spot")()
     day = _sina_snapshot_trade_date()
     if not (start_date <= day <= end_date):
         raise RuntimeError(

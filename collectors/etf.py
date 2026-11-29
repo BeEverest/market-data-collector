@@ -121,21 +121,30 @@ def _report(monitor, *, key: str, name: str, status: str, params: dict,
 
 
 def get_fund_name_map() -> dict[str, str]:
-    """代码 -> 完整简称，优先使用交易所简称，此处仅作补全。"""
+    """代码 -> 完整简称，优先使用交易所简称，此处仅作补全。
+
+    只在成功拿到数据时写缓存：历史上失败也会缓存空字典，导致后续所有调用都返回
+    空、名称永久缺失且无法自愈。
+    """
     global _name_map_cache
     if _name_map_cache is not None:
         return _name_map_cache
-    _name_map_cache = {}
+    mapping: dict[str, str] = {}
     try:
-        import akshare as ak
-        df = ak.fund_etf_fund_daily_em()
+        from collectors.ak_compat import resolve as _resolve_ak
+        df = _resolve_ak("fund_etf_fund_daily_em")()
+        # 新版接口（fund_etf_spot_em）列名为「代码 / 名称」，旧版为「基金代码 / 基金简称」
+        if {"代码", "名称"}.issubset(df.columns):
+            df = df.rename(columns={"代码": "基金代码", "名称": "基金简称"})
         if {"基金代码", "基金简称"}.issubset(df.columns):
-            _name_map_cache = dict(
+            mapping = dict(
                 zip(df["基金代码"].astype(str).str.zfill(6), df["基金简称"].astype(str))
             )
     except Exception as exc:
         logger.debug("ETF 名称映射获取失败（不影响主流程）：%s", exc)
-    return _name_map_cache
+    if mapping:
+        _name_map_cache = mapping
+    return mapping
 
 
 _listing_date_cache: dict[str, str] = {}
@@ -223,11 +232,11 @@ def get_listing_dates(
 
 def get_trade_dates(start: str, end: str | None = None, *, monitor=None) -> list[str]:
     """返回区间内交易日列表，格式 YYYY-MM-DD。"""
-    import akshare as ak
+    from collectors.ak_compat import trade_calendar
 
     started = time.time()
     try:
-        calendar = ak.tool_trade_date_hist_sina()
+        calendar = trade_calendar()
         dates = pd.to_datetime(calendar["trade_date"], errors="coerce").dt.strftime("%Y-%m-%d")
         mask = dates >= start
         if end:

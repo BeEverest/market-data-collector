@@ -24,6 +24,7 @@ from datetime import datetime
 import pandas as pd
 import requests
 
+from collectors import ak_compat
 from monitor import describe_failure, describe_http_failure
 
 logger = logging.getLogger(__name__)
@@ -190,6 +191,12 @@ def _fetch(ak, fn_name: str, *, monitor=None, retries: int = 1,
     call_params.setdefault("interface", fn_name)
     is_fred = fn_name.startswith("fred_")
     call_params.setdefault("source", "FRED CSV" if is_fred else "akshare")
+    if not is_fred:
+        # 仅在「实际调的接口名 ≠ 逻辑名」时标注（例如 akshare 改名），
+        # 未改名时不重复记录，避免监控参数里出现与 interface 相同的冗余字段。
+        actual_name = ak_compat.resolve_name(fn_name)
+        if actual_name and actual_name != fn_name:
+            call_params.setdefault("akshare_interface", actual_name)
     if is_fred and fn_name in FRED_SERIES:
         call_params.setdefault("series_id", FRED_SERIES[fn_name])
     if is_fred:
@@ -206,7 +213,7 @@ def _fetch(ak, fn_name: str, *, monitor=None, retries: int = 1,
         attempts = attempt
         try:
             fetcher = CUSTOM_FETCHERS.get(fn_name)
-            df = fetcher() if fetcher else getattr(ak, fn_name)()
+            df = fetcher() if fetcher else ak_compat.resolve(fn_name, ak)()
             if df is not None and not df.empty:
                 if monitor:
                     monitor.record(

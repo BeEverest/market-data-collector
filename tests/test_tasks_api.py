@@ -1,0 +1,267 @@
+"""任务中心 Web 接口测试：提交、查询、取消、重试与调度编排。
+
+这些接口是页面上「任务中心 / 数据处理 / 任务调度」三处的数据来源，
+这里用 TestClient 走真实路由，覆盖契约与错误分支。
+"""
+from __future__ import annotations
+
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+import storage
+import web_app
+
+
+@pytest.fixture
+def client(base, config, config_file, db_path, monkeypatch):
+    storage.init_schema(db_path)
+    monkeypatch.setattr(web_app, "CONFIG_PATH", config_file)
+    monkeypatch.setattr(web_app, "BASE_DIR", base)
+    # 任务执行体统一打桩，避免真的去采集/重算
+    monkeypatch.setattr(web_app, "_recompute_derived",
+                        lambda *a, **k: 42)
+    monkeypatch.setattr(web_app, "_recompute_trade",
+                        lambda *a, **k: 7)
+    with TestClient(web_app.app) as c:
+        yield c
+
+
+def wait_task(client, task_id, timeout=6.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        data = client.get(f"/api/tasks/{task_id}").json()
+        if data["status"] in ("success", "failed", "cancelled"):
+            return data
+        time.sleep(0.03)
+    raise AssertionError(f"任务未在 {timeout}s 内结束：{client.get(f'/api/tasks/{task_id}').json()}")
+
+
+class TestTaskList:
+    def test_empty_list_shape(self, client):
+        data = client.get("/api/tasks").json()
+        assert data["tasks"] == []
+        assert data["counts"] == {}
+        assert data["running"] is False
+
+    def test_unknown_task_404(self, client):
+        assert client.get("/api/tasks/nope").status_code == 404
+
+    def test_cancel_unknown_task_404(self, client):
+        assert client.post("/api/tasks/nope/cancel").status_code == 404
+
+    def test_retry_unknown_task_404(self, client):
+        assert client.post("/api/tasks/nope/retry").status_code == 404
+
+
+class TestTaskCreate:
+    def test_missing_kind_rejected(self, client):
+        r = client.post("/api/tasks", json={})
+        assert r.status_code == 400
+        assert "kind" in r.json()["detail"]
+
+    def test_unknown_kind_rejected(self, client):
+        r = client.post("/api/tasks", json={"kind": "not_a_task"})
+        assert r.status_code == 400
+        assert "不支持" in r.json()["detail"]
+
+    def test_create_derived_task_runs_to_success(self, client):
+        r = client.post("/api/tasks", json={"kind": "derived_recompute",
+                                            "params": {"month": "2026-11"}})
+        assert r.status_code == 200
+        task_id = r.json()["task_id"]
+        assert task_id
+
+        task = wait_task(client, task_id)
+        assert task["status"] == "success"
+        assert task["category"] == "process"
+        assert "42" in (task["result"] or "")
+
+        listed = client.get("/api/tasks?category=process").json()
+        assert any(t["id"] == task_id for t in listed["tasks"])
+
+    def test_exact_collect_requires_category_and_codes(self, client):
+        r = client.post("/api/tasks", json={"kind": "collect_partial", "params": {}})
+        assert r.status_code == 200
+        task = wait_task(client, r.json()["task_id"])
+        assert task["status"] == "failed"
+        assert "category" in (task["error"] or "")
+
+
+class TestTaskRetry:
+    def test_retry_creates_new_task_with_same_kind(self, client):
+        first = client.post("/api/tasks", json={"kind": "derived_recompute"}).json()["task_id"]
+        wait_task(client, first)
+
+        r = client.post(f"/api/tasks/{first}/retry")
+        assert r.status_code == 200
+        second = r.json()["task_id"]
+        assert second and second != first
+        assert r.json()["source_task"] == first
+
+        again = wait_task(client, second)
+        assert again["kind"] == "derived_recompute"
+        assert again["status"] == "success"
+
+    def test_retry_unsupported_kind_returns_400(self, client):
+        """导入/重跑这类依赖外部输入的任务不支持原样重放。"""
+        r = client.post("/api/tasks", json={"kind": "retry_failed"})
+        # retry_failed 不在可重建表内 → 直接 400
+        assert r.status_code == 400
+
+
+class TestJobsCompat:
+    """旧前端仍在轮询 /api/jobs，改造后必须保持同样的返回结构。"""
+
+    def test_job_endpoint_exposes_status_and_logs(self, client):
+        task_id = client.post("/api/tasks", json={"kind": "derived_recompute"}).json()["task_id"]
+        wait_task(client, task_id)
+
+        job = client.get(f"/api/jobs/{task_id}").json()
+        assert job["id"] == task_id
+        assert job["status"] == "success"
+        assert isinstance(job["logs"], list)
+        assert job["start"] and job["end"]
+
+    def test_jobs_list_contains_task(self, client):
+        task_id = client.post("/api/tasks", json={"kind": "derived_recompute"}).json()["task_id"]
+        wait_task(client, task_id)
+        jobs = client.get("/api/jobs").json()["jobs"]
+        assert any(j["id"] == task_id for j in jobs)
+
+    def test_unknown_job_404(self, client):
+        assert client.get("/api/jobs/nope").status_code == 404
+
+
+class TestAsyncRecompute:
+    def test_derived_recompute_async_returns_task(self, client):
+        r = client.post("/api/derived/recompute", json={"async": True, "month": "2026-11"})
+        assert r.status_code == 200
+        body = r.json()
+        assert body["async"] is True
+        assert body["task_id"]
+
+        task = wait_task(client, body["task_id"])
+        assert task["kind"] == "derived_recompute"
+        assert task["status"] == "success"
+
+    def test_derived_recompute_sync_still_works(self, client):
+        """默认同步路径保持兼容，前端老代码不需要改。"""
+        r = client.post("/api/derived/recompute", json={})
+        assert r.status_code == 200
+        assert r.json()["rows"] == 42
+
+    def test_trade_recompute_async_returns_task(self, client):
+        r = client.post("/api/trade/recompute", json={"async": True, "full": True})
+        assert r.status_code == 200
+        task = wait_task(client, r.json()["task_id"])
+        assert task["kind"] == "trade_recompute"
+        assert task["status"] == "success"
+
+
+class TestSchedulerPipeline:
+    def test_default_pipeline_is_collect_process(self, client):
+        assert client.get("/api/scheduler").json()["pipeline"] == "collect_process"
+
+    def test_invalid_pipeline_rejected(self, client):
+        r = client.post("/api/scheduler", json={"pipeline": "whatever"})
+        assert r.status_code == 400
+        assert "pipeline" in r.json()["detail"]
+
+    def test_pipeline_can_be_switched_to_process_only(self, client):
+        r = client.post("/api/scheduler", json={"pipeline": "process_only"})
+        assert r.status_code == 200
+        assert r.json()["config"]["pipeline"] == "process_only"
+        assert client.get("/api/scheduler").json()["pipeline"] == "process_only"
+
+
+class TestTaskPagination:
+    def test_default_page_shape(self, client):
+        data = client.get("/api/tasks").json()
+        for key in ("tasks", "total", "pages", "page", "page_size", "counts", "running"):
+            assert key in data
+        assert data["page"] == 1 and data["page_size"] == 20
+
+    def test_limit_kept_for_compat(self, client):
+        data = client.get("/api/tasks?limit=5").json()
+        assert data["page_size"] == 5 and data["page"] == 1
+
+    def test_page_size_is_clamped(self, client):
+        assert client.get("/api/tasks?page_size=9999").json()["page_size"] == 100
+
+    def test_new_task_appears_on_first_page(self, client):
+        task_id = client.post("/api/tasks", json={"kind": "derived_recompute"}).json()["task_id"]
+        wait_task(client, task_id)
+        data = client.get("/api/tasks?page=1&page_size=5").json()
+        assert data["tasks"][0]["id"] == task_id   # 按入队时间倒序，最新在最前
+        assert data["total"] >= 1
+
+
+class TestSchedulerFlow:
+    """任务编排：预设模板 + 自定义步骤 + 触发窗口参数。"""
+
+    def test_view_exposes_presets_stages_and_flow(self, client):
+        data = client.get("/api/scheduler").json()
+        assert {p["key"] for p in data["presets"]} == {
+            "collect_process", "collect_only", "process_only", "custom"}
+        assert {s["stage"] for s in data["stages"]} == {"collect", "derived", "trade", "dw"}
+        assert [s["stage"] for s in data["flow"]] == ["collect", "derived", "trade", "dw"]
+        assert data["flow_summary"].startswith("数据采集 → ")
+
+    def test_custom_flow_switches_pipeline_to_custom(self, client):
+        r = client.post("/api/scheduler", json={"flow": [{"stage": "derived"}, {"stage": "dw"}]})
+        assert r.status_code == 200
+        cfg = r.json()["config"]
+        assert cfg["pipeline"] == "custom"
+        assert [s["stage"] for s in cfg["flow"]] == ["derived", "dw"]
+
+    def test_unknown_stage_rejected(self, client):
+        r = client.post("/api/scheduler", json={"flow": [{"stage": "nope"}]})
+        assert r.status_code == 400
+        assert "未知编排步骤" in r.json()["detail"]
+
+    def test_empty_flow_rejected(self, client):
+        assert client.post("/api/scheduler", json={"flow": []}).status_code == 400
+
+    def test_duplicate_stage_is_dropped(self, client):
+        r = client.post("/api/scheduler", json={"flow": ["collect", "collect"]})
+        assert [s["stage"] for s in r.json()["config"]["flow"]] == ["collect"]
+
+    def test_switch_back_to_preset_ignores_custom_flow(self, client, db_path):
+        client.post("/api/scheduler", json={"flow": ["collect", "dw"]})
+        r = client.post("/api/scheduler", json={"pipeline": "collect_only"})
+        # 生效的是预设模板，自定义步骤在库里已清空，避免下次切回 custom 时残留
+        assert [s["stage"] for s in r.json()["config"]["flow"]] == ["collect"]
+        assert storage.get_scheduler_config(db_path)["flow"] == []
+
+    def test_catch_up_minutes_bounds(self, client):
+        assert client.post("/api/scheduler", json={"catch_up_minutes": -1}).status_code == 400
+        assert client.post("/api/scheduler", json={"catch_up_minutes": 721}).status_code == 400
+        r = client.post("/api/scheduler", json={"catch_up_minutes": 45})
+        assert r.json()["config"]["catch_up_minutes"] == 45
+
+
+class TestOrchestrationTask:
+    def test_runs_steps_in_order_and_records_each_step(self, client):
+        r = client.post("/api/tasks", json={
+            "kind": "orchestration",
+            "params": {"steps": [{"stage": "derived"}, {"stage": "trade"}]},
+        })
+        assert r.status_code == 200
+        task = wait_task(client, r.json()["task_id"])
+        assert task["status"] == "success"
+        assert task["category"] == "flow"
+        assert [s["stage"] for s in task["steps"]] == ["derived", "trade"]
+        assert [s["status"] for s in task["steps"]] == ["success", "success"]
+
+    def test_retry_replays_same_steps(self, client):
+        first = client.post("/api/tasks", json={
+            "kind": "orchestration", "params": {"steps": [{"stage": "derived"}]},
+        }).json()["task_id"]
+        wait_task(client, first)
+        r = client.post(f"/api/tasks/{first}/retry")
+        assert r.status_code == 200
+        again = wait_task(client, r.json()["task_id"])
+        assert again["kind"] == "orchestration"
+        assert [s["stage"] for s in again["steps"]] == ["derived"]

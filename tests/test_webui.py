@@ -229,6 +229,9 @@ def page(browser, live_server):
 
 def _switch(page, view_id: str):
     page.evaluate("id => switchView(id)", view_id)
+    # 首屏改为「先出骨架、后台补数据」，切页后要等基础数据就绪再断言，
+    # 否则可能读到渲染时还没填上数据的空表格。
+    page.wait_for_function("() => window.__APP_DATA_READY === true", timeout=20000)
     page.wait_for_timeout(350)
 
 
@@ -996,3 +999,155 @@ class TestDashboardNewViews:
         panel.locator('[data-act="etf-rank-close"]').click()
         assert panel.is_hidden()
         assert page._js_errors == []
+
+
+class TestTaskCenterPage:
+    """任务中心页：列表渲染、详情弹窗、筛选与状态刷新。"""
+
+    def _create_quick_task(self, page) -> str:
+        """通过页面同源的 API 提交一个轻量任务（派生指标重算），避免跑真实采集。"""
+        return page.evaluate("""async () => {
+          const r = await fetch('/api/tasks', {
+            method:'POST', headers:{'Content-Type':'application/json'},
+            body: JSON.stringify({kind:'derived_recompute', params:{}})
+          });
+          const d = await r.json();
+          return d.task_id;
+        }""")
+
+    def test_task_center_lists_and_shows_detail(self, page):
+        _switch(page, "tasks")
+        page.wait_for_selector('[data-act="task-run-process"]', timeout=10000)
+
+        task_id = self._create_quick_task(page)
+        assert task_id, "任务提交后应返回 task_id"
+
+        # 刷新列表并等待任务出现在表格里
+        page.click('[data-act="task-refresh"]')
+        page.wait_for_function(
+            """(id) => document.body.innerText.includes(id)""", arg=task_id, timeout=15000
+        )
+
+        # 详情弹窗：能看到任务ID、参数与执行日志区
+        page.click(f'[data-act="task-detail"][data-id="{task_id}"]')
+        page.wait_for_selector(".modal-box", timeout=10000)
+        modal_text = page.locator(".modal-box").inner_text()
+        assert task_id in modal_text
+        assert "数据处理任务" in modal_text
+        assert "执行日志" in modal_text
+
+        page.click('[data-act="modal-cancel"]')
+        page.wait_for_selector(".modal-box", state="detached", timeout=5000)
+        assert page._js_errors == []
+
+    def test_task_center_filter_buttons(self, page):
+        _switch(page, "tasks")
+        page.wait_for_selector('[data-act="task-filter"]', timeout=10000)
+
+        # 切到「数据处理任务」筛选，按钮高亮且列表请求带上 category=process
+        page.click('[data-act="task-filter"][data-filter="process"]')
+        page.wait_for_function("""() => {
+          const b = document.querySelector('[data-act="task-filter"][data-filter="process"]');
+          return b && b.className.includes('btn-primary');
+        }""", timeout=10000)
+
+        page.click('[data-act="task-filter"][data-filter="all"]')
+        page.wait_for_function("""() => {
+          const b = document.querySelector('[data-act="task-filter"][data-filter="all"]');
+          return b && b.className.includes('btn-primary');
+        }""", timeout=10000)
+        assert page._js_errors == []
+
+    def test_leaving_task_center_stops_polling(self, page):
+        """离开任务中心应停掉 3 秒轮询，避免后台空转。"""
+        _switch(page, "tasks")
+        page.wait_for_timeout(200)
+        assert page.evaluate("() => TASK_TIMER !== null")
+
+        _switch(page, "ovCollect")
+        page.wait_for_timeout(200)
+        assert page.evaluate("() => TASK_TIMER === null")
+
+    def test_task_center_pagination_and_ordering(self, page):
+        """任务列表分页：页大小可切、按入队时间倒序、页码信息可见。"""
+        _switch(page, "tasks")
+        page.wait_for_selector("[data-act='task-pagesize']", timeout=10000)
+
+        # 先攒够任务，确保不止一页
+        for _ in range(3):
+            self._create_quick_task(page)
+        page.click('[data-act="task-refresh"]')
+        page.wait_for_timeout(600)
+
+        page.select_option("[data-act='task-pagesize']", "20")
+        page.wait_for_timeout(600)
+        assert page.evaluate("() => TASK_STATE.pageSize === 20")
+
+        # 分页条展示「按入队时间倒序」
+        hint = page.locator("#v-tasks .ctl-params").last.inner_text()
+        assert "按入队时间倒序" in hint and "共" in hint
+
+        # 后端返回的列表本身是倒序的：第一行时间不早于第二行
+        dates = page.evaluate("""() => TASK_STATE.tasks.slice(0,2).map(t=>t.queued_at)""")
+        if len(dates) == 2:
+            assert dates[0] >= dates[1]
+        assert page._js_errors == []
+
+    def test_task_detail_shows_orchestration_steps(self, page):
+        """编排任务详情要展示分步状态，而不是只有一段结果文本。"""
+        _switch(page, "tasks")
+        task_id = page.evaluate("""async () => {
+          const r = await fetch('/api/tasks', {
+            method:'POST', headers:{'Content-Type':'application/json'},
+            body: JSON.stringify({kind:'orchestration', params:{steps:[{stage:'derived'}]}})
+          });
+          return (await r.json()).task_id;
+        }""")
+        assert task_id
+        page.wait_for_function("() => { loadTasks(); return true; }")
+        page.wait_for_timeout(1200)
+        page.click(f'[data-act="task-detail"][data-id="{task_id}"]')
+        page.wait_for_selector(".modal-box", timeout=10000)
+        text = page.locator(".modal-box").inner_text()
+        assert "编排步骤" in text and "派生指标重算" in text
+        page.click('[data-act="modal-cancel"]')
+        assert page._js_errors == []
+
+
+class TestSchedulerOrchestrationPage:
+    """任务调度页：预设模板与自定义编排步骤。"""
+
+    def test_presets_and_custom_steps(self, page):
+        _switch(page, "tasksched")
+        page.wait_for_selector("#dpSchedPipeline", timeout=10000)
+
+        options = page.eval_on_selector_all(
+            "#dpSchedPipeline option", "els => els.map(e => e.value)")
+        assert options == ["collect_process", "collect_only", "process_only", "custom"]
+
+        # 默认不是自定义 → 步骤勾选行隐藏
+        assert page.locator("#dpSchedFlowRow").is_hidden()
+
+        # 选「自定义编排」→ 展开 4 个步骤勾选框
+        page.select_option("#dpSchedPipeline", "custom")
+        page.wait_for_selector("#dpSchedFlowRow", state="visible", timeout=5000)
+        assert page.locator("#dpSchedFlowRow [data-sched-stage]").count() == 4
+
+        # 只留「派生指标重算」，保存后生效编排只剩这一步
+        for stage in ("collect", "trade", "dw"):
+            page.uncheck(f"#dpSchedFlowRow [data-sched-stage='{stage}']")
+        page.click('[data-act="save-sched"]')
+        page.wait_for_timeout(800)
+        flow = page.evaluate("() => S.scheduler.flow.map(s => s.stage)")
+        assert flow == ["derived"]
+        assert page.evaluate("() => S.scheduler.pipeline") == "custom"
+        assert page._js_errors == []
+
+    def test_switch_back_to_preset_collapses_steps(self, page):
+        _switch(page, "tasksched")
+        page.wait_for_selector("#dpSchedPipeline", timeout=10000)
+        page.select_option("#dpSchedPipeline", "collect_process")
+        page.click('[data-act="save-sched"]')
+        page.wait_for_timeout(800)
+        assert page.evaluate("() => S.scheduler.pipeline") == "collect_process"
+        assert page.locator("#dpSchedFlowRow").is_hidden()

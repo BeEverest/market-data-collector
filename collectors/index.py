@@ -4,7 +4,8 @@ A 股主要指数日频采集（口径：每个交易日）。
 标的：上证指数 / 上证50 / 沪深300 / 中证A500 / 中证500 / 中证1000 / 科创50 / 创业板指
       其中 000852 官方名称为「中证1000」，与看板 ETF 标签「中证1000」一致；
       中证500 为 Web 新增指数预设项，纳入目录后可直接保存配置并按需采集。
-数据源：akshare stock_zh_index_daily（新浪财经，日线 OHLCV）
+数据源：akshare index_zh_daily_sina（新浪财经，日线 OHLCV；旧名 stock_zh_index_daily 已由
+        collectors/ak_compat 做版本兼容）
 涨跌幅：由相邻交易日收盘价计算（首日为空）。
 
 输出字段：指数代码 / 指数名称 / 交易日期 / 开盘价 / 最高价 / 最低价 /
@@ -21,6 +22,7 @@ from datetime import date, datetime, timedelta
 
 import pandas as pd
 
+from collectors.ak_compat import index_daily, index_daily_name
 from collectors.trade_calendar import last_completed_trade_day
 
 from monitor import describe_failure
@@ -67,11 +69,10 @@ def _default_range(lookback_days: int = DEFAULT_LOOKBACK_DAYS) -> tuple[str, str
 
 def _fetch_index(symbol: str, *, retries: int = 1, retry_interval: float = 0.0) -> pd.DataFrame:
     """调用 akshare 获取单指数全历史日线（不做范围过滤）。"""
-    import akshare as ak
     last_exc: Exception | None = None
     for attempt in range(1, retries + 1):
         try:
-            df = ak.stock_zh_index_daily(symbol=symbol)
+            df = index_daily(symbol)
             if df is not None and not df.empty:
                 return df.copy()
             last_exc = None
@@ -170,7 +171,7 @@ def collect_index(
             frames.append(out)
             _report(monitor, key=key, name=meta["name"], status="success",
                     params={"code": code, "symbol": symbol, "start": start_date,
-                            "end": end_date, "interface": "stock_zh_index_daily",
+                            "end": end_date, "interface": index_daily_name(),
                             "source": SOURCE, "lookback_days": lookback_days,
                             "受影响标的": f"{meta['name']}({code})"},
                     started=started, attempts=attempts, rows=len(out))
@@ -179,11 +180,11 @@ def collect_index(
         except Exception as exc:
             reason = describe_failure(
                 exc, extra=f"受影响标的={meta['name']}({code}) | "
-                           f"接口=stock_zh_index_daily | symbol={symbol} | 区间={start_date}~{end_date}"
+                           f"接口={index_daily_name()} | symbol={symbol} | 区间={start_date}~{end_date}"
             )
             _report(monitor, key=key, name=meta["name"], status="failed",
                     params={"code": code, "symbol": symbol, "start": start_date,
-                            "end": end_date, "interface": "stock_zh_index_daily",
+                            "end": end_date, "interface": index_daily_name(),
                             "source": SOURCE, "lookback_days": lookback_days,
                             "受影响标的": f"{meta['name']}({code})"},
                     started=started, attempts=max(1, attempts or 1),

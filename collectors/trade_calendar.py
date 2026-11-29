@@ -5,28 +5,44 @@
 上交所按日查询会返回空数据并记为失败。因此默认区间锚定到
 **最近一个已结束的交易日**（严格早于今天的最近交易日，T-1）。
 
-数据源与 ETF 交易日历一致：akshare.tool_trade_date_hist_sina（新浪）。
+数据源与 ETF 交易日历一致：akshare 新浪交易日历（新名 calendar_trade_date_hist_sina，
+        旧名 tool_trade_date_hist_sina，由 collectors/ak_compat 做版本兼容）。
 失败时回退到"昨天"（自然日），保证采集流程不中断。
 """
 from __future__ import annotations
 
 import logging
+import time
 from datetime import date, datetime, timedelta
 
 logger = logging.getLogger(__name__)
 
+# 交易日历一年才变一次，但每次调用都要联网拉全量（新浪接口约 300-500ms）。
+# /api/status 等接口会频繁取「最近交易日」，这里做进程内短期缓存，
+# 既避免反复打网络，又不影响跨日切换（TTL 10 分钟，且按自然日失效）。
+_CAL_CACHE: dict[str, object] = {"at": 0.0, "day": "", "dates": []}
+_CAL_TTL_SEC = 600.0
+
 
 def _calendar_dates() -> list[str]:
-    """返回升序的 YYYY-MM-DD 交易日列表；失败返回空列表。"""
+    """返回升序的 YYYY-MM-DD 交易日列表；失败返回空列表（结果缓存 10 分钟）。"""
+    today = date.today().isoformat()
+    cached = _CAL_CACHE.get("dates") or []
+    if cached and _CAL_CACHE.get("day") == today and \
+            time.time() - float(_CAL_CACHE.get("at") or 0) < _CAL_TTL_SEC:
+        return list(cached)  # type: ignore[arg-type]
     try:
-        import akshare as ak
-        cal = ak.tool_trade_date_hist_sina()
+        from collectors.ak_compat import trade_calendar
+        cal = trade_calendar()
         import pandas as pd
         dates = pd.to_datetime(cal["trade_date"], errors="coerce").dt.strftime("%Y-%m-%d")
-        return sorted(d for d in dates.tolist() if isinstance(d, str))
+        result = sorted(d for d in dates.tolist() if isinstance(d, str))
     except Exception as exc:  # noqa: BLE001 - 交易日历不可用时降级
         logger.warning("交易日历获取失败，降级为自然日回退：%s", exc)
-        return []
+        return list(cached) if cached else []  # type: ignore[arg-type]
+    if result:
+        _CAL_CACHE.update({"at": time.time(), "day": today, "dates": result})
+    return result
 
 
 def last_completed_trade_day(reference: date | None = None) -> str:

@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+import functools
 from datetime import datetime
 from pathlib import Path
 
@@ -89,6 +90,12 @@ def init_schema(path: str | Path) -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_macro_code_date
                 ON macro_observation(code, date DESC);
+            -- 日期优先：时间窗筛选/计数、月度分组、去重日期都只带日期条件
+            CREATE INDEX IF NOT EXISTS idx_macro_date_code
+                ON macro_observation(date, code);
+            -- 派生指标增量重算按 run_id 反查本次写入范围
+            CREATE INDEX IF NOT EXISTS idx_macro_run
+                ON macro_observation(run_id) WHERE run_id IS NOT NULL;
 
             CREATE TABLE IF NOT EXISTS etf_observation (
                 biz_key TEXT PRIMARY KEY,
@@ -105,6 +112,9 @@ def init_schema(path: str | Path) -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_etf_code_date
                 ON etf_observation(code, trade_date DESC);
+            -- 日期优先：列表默认按时间窗过滤，idx_etf_code_date 无法用上 trade_date 条件
+            CREATE INDEX IF NOT EXISTS idx_etf_date_code
+                ON etf_observation(trade_date, code);
 
             CREATE TABLE IF NOT EXISTS index_observation (
                 biz_key TEXT PRIMARY KEY,
@@ -123,6 +133,9 @@ def init_schema(path: str | Path) -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_index_code_date
                 ON index_observation(code, trade_date DESC);
+            -- 日期优先：看板叠加指数与列表时间窗查询按 trade_date 过滤
+            CREATE INDEX IF NOT EXISTS idx_index_date_code
+                ON index_observation(trade_date, code);
 
             CREATE TABLE IF NOT EXISTS interface_run (
                 biz_key TEXT PRIMARY KEY,
@@ -140,7 +153,9 @@ def init_schema(path: str | Path) -> None:
                 error TEXT,
                 duration_sec REAL
             );
-            CREATE INDEX IF NOT EXISTS idx_run_date ON interface_run(run_date DESC);
+            -- 按日筛选后按 run_time 倒序；已覆盖原 idx_run_date(run_date)，不再单独建单列索引
+            CREATE INDEX IF NOT EXISTS idx_run_date_time
+                ON interface_run(run_date DESC, run_time DESC);
             CREATE INDEX IF NOT EXISTS idx_run_interface ON interface_run(interface_key, run_time);
             CREATE INDEX IF NOT EXISTS idx_run_status ON interface_run(status);
 
@@ -203,6 +218,9 @@ def init_schema(path: str | Path) -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_derived_date ON derived_indicator(date DESC, code);
             CREATE INDEX IF NOT EXISTS idx_derived_code ON derived_indicator(code, date DESC);
+            -- 按月取数后按分组排序，避免临时 B 树
+            CREATE INDEX IF NOT EXISTS idx_derived_date_grp
+                ON derived_indicator(date, grp, code);
 
             CREATE TABLE IF NOT EXISTS trade_exchange_raw (
                 biz_key TEXT PRIMARY KEY,
@@ -254,8 +272,10 @@ def init_schema(path: str | Path) -> None:
                 collected_at TEXT,
                 run_id TEXT
             );
-            CREATE INDEX IF NOT EXISTS idx_tsnap_date ON trade_snapshot_raw(trade_date DESC);
             CREATE INDEX IF NOT EXISTS idx_tsnap_code_date ON trade_snapshot_raw(code, trade_date DESC);
+            -- 按日取全市场快照后按 code 排序；已覆盖原 idx_tsnap_date(trade_date)，不再单独建单列索引
+            CREATE INDEX IF NOT EXISTS idx_tsnap_date_code
+                ON trade_snapshot_raw(trade_date, code);
 
             CREATE TABLE IF NOT EXISTS trade_breadth_raw (
                 biz_key TEXT PRIMARY KEY,
@@ -372,6 +392,70 @@ def init_schema(path: str | Path) -> None:
                 INSERT INTO new_row_log(run_id, run_date, category, code, collected_at)
                 VALUES (NEW.run_id, COALESCE(NULLIF(substr(NEW.collected_at,1,10),''), date('now')), '交易', 'risk_premium', NEW.collected_at);
             END;
+
+            -- ===== DWS 汇总层 =====
+            -- ETF 日频宽表：把「较上一交易日的份额/规模变化、变化率、申赎净流入」在 ETL 阶段算好，
+            -- 看板与列表只按窗口取数，不再把 6 万行全表读进 pandas 逐代码 shift。
+            -- 口径与 processors/etf_change.py 完全一致，由 processors/dw.py 用 SQL 窗口函数生成。
+            CREATE TABLE IF NOT EXISTS dws_etf_code_daily (
+                code TEXT NOT NULL,
+                trade_date TEXT NOT NULL,
+                name TEXT,
+                market TEXT,
+                shares REAL,
+                nav REAL,
+                market_cap REAL,
+                prev_shares REAL,
+                prev_nav REAL,
+                prev_market_cap REAL,
+                shares_chg REAL,          -- 份额变化(亿份)
+                shares_chg_pct REAL,      -- 份额变化率(%)
+                market_cap_chg REAL,      -- 规模变化(亿元)
+                market_cap_chg_pct REAL,  -- 规模变化率(%)
+                net_inflow REAL,          -- 净流入(亿元)，份额折算日为空
+                source TEXT,
+                collected_at TEXT,
+                PRIMARY KEY (code, trade_date)
+            );
+            CREATE INDEX IF NOT EXISTS idx_dws_etf_date ON dws_etf_code_daily(trade_date);
+            CREATE INDEX IF NOT EXISTS idx_dws_etf_date_code ON dws_etf_code_daily(trade_date, code);
+
+            -- ===== ADS 应用层 =====
+            -- 看板结果快照：按「参数签名 + 数据版本」缓存整份图表 payload。
+            -- 数据变更后 data_version 自增，旧快照自然失效；重启进程也不丢。
+            CREATE TABLE IF NOT EXISTS ads_dashboard_snapshot (
+                cache_key TEXT PRIMARY KEY,
+                data_version INTEGER NOT NULL,
+                payload TEXT NOT NULL,
+                payload_bytes INTEGER,
+                build_ms INTEGER,
+                built_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_ads_built ON ads_dashboard_snapshot(built_at DESC);
+
+            -- ===== 任务中心 =====
+            -- 每次「采集任务 / 数据处理任务」执行留痕。原先任务只活在内存 dict 里，
+            -- 进程重启即丢失、也无法复盘；落库后可按状态/类别查询、失败可重试。
+            CREATE TABLE IF NOT EXISTS task_run (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,          -- collect_full / collect_partial / import_etf / derived_recompute ...
+                category TEXT NOT NULL,      -- collect（采集任务） / process（数据处理任务）
+                name TEXT,
+                trigger_type TEXT,           -- manual / schedule / retry / api
+                params TEXT,                 -- JSON
+                status TEXT NOT NULL,        -- queued / running / success / failed / cancelled
+                queued_at TEXT,
+                start_at TEXT,
+                end_at TEXT,
+                duration_ms INTEGER,
+                result TEXT,
+                error TEXT,
+                logs TEXT,                   -- JSON 数组（最近 N 条）
+                steps TEXT                   -- 编排任务的分步执行状态 JSON 数组
+            );
+            CREATE INDEX IF NOT EXISTS idx_task_queued ON task_run(queued_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_task_status ON task_run(status, queued_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_task_category ON task_run(category, queued_at DESC);
             """
         )
         # 旧库在线升级：只补列，不重建/不清理任何采集原数据。
@@ -379,10 +463,45 @@ def init_schema(path: str | Path) -> None:
         for _col in ("risk_premium", "ratio", "close", "ma70", "avg",
                      "upper1std", "lower1std", "upper2std", "lower2std"):
             _ensure_column(conn, "trade_risk_premium_raw", _col, "REAL")
+        # 编排任务的分步状态；老库补一列即可，历史任务为空表示「非编排任务」
+        _ensure_column(conn, "task_run", "steps", "TEXT")
         conn.execute(
             "INSERT OR IGNORE INTO meta(key, value) VALUES('schema_version', ?)",
             (SCHEMA_VERSION,),
         )
+        # 数据版本水位：老库首次升级时补一行 0，避免「键不存在」被误判成 DWS 已失效/未失效
+        for _key in (DATA_VERSION_KEY, ETF_VERSION_KEY):
+            conn.execute(
+                "INSERT OR IGNORE INTO meta(key, value) VALUES(?, '0')", (_key,)
+            )
+
+
+_CODE_DATE_TABLES = {
+    "etf": ("etf_observation", "code", "trade_date"),
+    "index": ("index_observation", "code", "trade_date"),
+}
+
+
+def code_date_stats(path: str | Path, kind: str) -> dict[str, dict]:
+    """按代码聚合「行数 / 最早 / 最晚日期」，供下拉列表展示数据覆盖范围。
+
+    用一条 SQL 扫完索引，避免为了几个统计值把 6 万行整表读进 pandas
+    （实测 0.85s → 0.02s）。
+    """
+    if kind not in _CODE_DATE_TABLES:
+        raise ValueError(f"不支持的统计类型：{kind}")
+    table, code_col, date_col = _CODE_DATE_TABLES[kind]
+    init_schema(path)
+    with connect(path) as conn:
+        rows = conn.execute(
+            f"SELECT {code_col} AS code, COUNT(*) AS n, "
+            f"MIN({date_col}) AS mn, MAX({date_col}) AS mx "
+            f"FROM {table} GROUP BY {code_col}"
+        ).fetchall()
+    return {
+        str(r["code"]).zfill(6): {"count": int(r["n"]), "min": r["mn"], "max": r["mx"]}
+        for r in rows
+    }
 
 
 def set_meta(path: str | Path, key: str, value: str) -> None:
@@ -398,6 +517,154 @@ def get_meta(path: str | Path, key: str, default: str = "") -> str:
     with connect(path) as conn:
         row = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
     return row["value"] if row else default
+
+
+# ---------- 数据版本水位（ETL / ADS 失效依据） ----------
+# 不用文件 mtime 或 WAL 大小做版本：WAL 在 checkpoint 后会被删除重建，mtime 反复变化，
+# 会把「没有新数据」误判成「有新数据」。这里用 meta 表里的单调递增计数器，
+# 任何写路径（采集 upsert / 清理 / 派生重算 / 导入）成功后 +1，作为全库唯一数据版本。
+DATA_VERSION_KEY = "data_version"
+# ETF 数据版本：只随 ETF 观测表变化而推进，供 DWS 环比宽表判断是否需要重建。
+# 用全局 data_version 会让「只改了交易/派生数据」也触发 DWS 全量重建（约 0.8s），属无谓开销。
+ETF_VERSION_KEY = "etf_data_version"
+
+
+def _bump_key(conn: sqlite3.Connection, key: str) -> int:
+    conn.execute(
+        "INSERT INTO meta(key, value) VALUES(?, '0') ON CONFLICT(key) DO NOTHING",
+        (key,),
+    )
+    conn.execute(
+        "UPDATE meta SET value = CAST(COALESCE(value,'0') AS INTEGER) + 1 WHERE key=?",
+        (key,),
+    )
+    row = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+    return int(row["value"]) if row else 0
+
+
+def bump_data_version(conn: sqlite3.Connection) -> int:
+    """在已有连接内把数据版本 +1，返回新版本；调用方负责事务提交。"""
+    return _bump_key(conn, DATA_VERSION_KEY)
+
+
+def touch_data_version(path: str | Path) -> int:
+    """独立连接里推进数据版本（写操作完成后调用）。"""
+    with connect(path) as conn:
+        version = bump_data_version(conn)
+    return version
+
+
+def _bumps_etf_version(fn):
+    """ETF 写入装饰器：推进全局数据版本 + ETF 数据版本。"""
+    @functools.wraps(fn)
+    def wrapper(path, *args, **kwargs):
+        result = fn(path, *args, **kwargs)
+        try:
+            with connect(path) as conn:
+                _bump_key(conn, ETF_VERSION_KEY)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("ETF 数据版本推进失败（不影响写入）：%s", exc)
+        return result
+    return wrapper
+
+
+def etf_data_version(path: str | Path) -> int:
+    """ETF 观测数据的版本（DWS 环比宽表的对齐依据）。"""
+    init_schema(path)
+    with connect(path) as conn:
+        row = conn.execute(
+            "SELECT value FROM meta WHERE key=?", (ETF_VERSION_KEY,)
+        ).fetchone()
+    try:
+        return int(row["value"]) if row else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def data_version(path: str | Path) -> int:
+    """当前数据版本；从未写入过数据时为 0。"""
+    init_schema(path)
+    with connect(path) as conn:
+        row = conn.execute(
+            "SELECT value FROM meta WHERE key=?", (DATA_VERSION_KEY,)
+        ).fetchone()
+    try:
+        return int(row["value"]) if row else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def _bumps_version(fn):
+    """写库函数装饰器：执行成功后推进数据版本，供 DWS/ADS 判断是否失效。
+
+    版本推进失败不影响主流程（写数据本身已经成功），只记录 debug 日志。
+    """
+    @functools.wraps(fn)
+    def wrapper(path, *args, **kwargs):
+        result = fn(path, *args, **kwargs)
+        try:
+            touch_data_version(path)
+        except Exception as exc:  # noqa: BLE001 - 版本计数失败不该阻断写入
+            logger.debug("数据版本推进失败（不影响写入）：%s", exc)
+        return result
+    return wrapper
+
+
+# ---------- ADS 结果快照 ----------
+ADS_SNAPSHOT_MAX = 12
+
+
+def read_dashboard_snapshot(path: str | Path, cache_key: str,
+                            version: int) -> dict | None:
+    """取与当前数据版本匹配的看板快照；版本不一致视为未命中。"""
+    with connect(path) as conn:
+        row = conn.execute(
+            "SELECT payload, data_version, built_at FROM ads_dashboard_snapshot "
+            "WHERE cache_key=?",
+            (cache_key,),
+        ).fetchone()
+    if not row or int(row["data_version"]) != int(version):
+        return None
+    try:
+        return json.loads(row["payload"])
+    except (TypeError, ValueError):
+        return None
+
+
+def write_dashboard_snapshot(path: str | Path, cache_key: str, version: int,
+                             payload: dict, build_ms: int | None = None) -> None:
+    """写入看板快照，并按 built_at 保留最近 N 份，避免无限膨胀。"""
+    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    with connect(path) as conn:
+        conn.execute(
+            "INSERT INTO ads_dashboard_snapshot"
+            "(cache_key, data_version, payload, payload_bytes, build_ms, built_at) "
+            "VALUES(?,?,?,?,?,?) "
+            "ON CONFLICT(cache_key) DO UPDATE SET "
+            "data_version=excluded.data_version, payload=excluded.payload, "
+            "payload_bytes=excluded.payload_bytes, build_ms=excluded.build_ms, "
+            "built_at=excluded.built_at",
+            (cache_key, int(version), body, len(body.encode("utf-8")),
+             int(build_ms or 0), datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+        )
+        # 旧数据版本的快照永远不可能再命中，直接清掉，避免占空间
+        conn.execute(
+            "DELETE FROM ads_dashboard_snapshot WHERE data_version <> ?",
+            (int(version),),
+        )
+        conn.execute(
+            "DELETE FROM ads_dashboard_snapshot WHERE cache_key NOT IN ("
+            "  SELECT cache_key FROM ads_dashboard_snapshot "
+            "  ORDER BY built_at DESC, rowid DESC LIMIT ?)",
+            (ADS_SNAPSHOT_MAX,),
+        )
+
+
+def clear_dashboard_snapshots(path: str | Path) -> int:
+    """清空看板快照（口径变更或排障时使用）。"""
+    with connect(path) as conn:
+        cur = conn.execute("DELETE FROM ads_dashboard_snapshot")
+        return int(cur.rowcount or 0)
 
 
 # ---------- 业务主键 ----------
@@ -457,6 +724,7 @@ def _clean(value):
 
 
 # ---------- 写入 ----------
+@_bumps_version
 def upsert_macro(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
     if df is None or df.empty:
         return 0
@@ -491,6 +759,7 @@ def upsert_macro(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
     return len(records)
 
 
+@_bumps_version
 def upsert_derived(path: str | Path, df: pd.DataFrame) -> int:
     """幂等写入派生指标；df 需含 code/name/date/value/unit/formula/grp/source/computed_at。"""
     if df is None or df.empty:
@@ -524,6 +793,7 @@ def upsert_derived(path: str | Path, df: pd.DataFrame) -> int:
     return len(records)
 
 
+@_bumps_version
 def replace_derived(path: str | Path, df: pd.DataFrame) -> int:
     """全量替换派生指标表（用于规则变更后重算，清理不再产出的陈旧行）。"""
     init_schema(path)
@@ -555,6 +825,8 @@ def derived_months(path: str | Path) -> list[str]:
     return [r["date"] for r in rows]
 
 
+@_bumps_version
+@_bumps_etf_version
 def upsert_etf(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
     if df is None or df.empty:
         return 0
@@ -627,6 +899,7 @@ def upsert_etf(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
     return len(records)
 
 
+@_bumps_version
 def upsert_index(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
     if df is None or df.empty:
         return 0
@@ -662,6 +935,7 @@ def upsert_index(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
 
 
 # ---------- 交易原始数据层（采集只落库，不计算） ----------
+@_bumps_version
 def upsert_trade_exchange(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
     """幂等写入交易所每日概况原始表（保留接口原单位：沪亿元/深元）。"""
     if df is None or df.empty:
@@ -697,6 +971,7 @@ def upsert_trade_exchange(path: str | Path, df: pd.DataFrame, run_id: str = "") 
     return len(records)
 
 
+@_bumps_version
 def upsert_trade_margin(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
     """幂等写入两融账户原始表（13 列原样，单位由计算层处理）。"""
     if df is None or df.empty:
@@ -745,6 +1020,7 @@ def upsert_trade_margin(path: str | Path, df: pd.DataFrame, run_id: str = "") ->
     return len(records)
 
 
+@_bumps_version
 def upsert_trade_snapshot(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
     """幂等写入全A个股快照原始表（逐股一行）。"""
     if df is None or df.empty:
@@ -779,6 +1055,7 @@ def upsert_trade_snapshot(path: str | Path, df: pd.DataFrame, run_id: str = "") 
     return len(records)
 
 
+@_bumps_version
 def upsert_trade_breadth(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
     """幂等写入东方财富 MCP 市场宽度原始表（每日涨跌家数）。"""
     if df is None or df.empty:
@@ -810,6 +1087,7 @@ def upsert_trade_breadth(path: str | Path, df: pd.DataFrame, run_id: str = "") -
     return len(records)
 
 
+@_bumps_version
 def upsert_trade_congestion(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
     """幂等写入乐咕大盘拥挤度原始表（前5%个股成交额占比）。"""
     if df is None or df.empty:
@@ -844,6 +1122,7 @@ def upsert_trade_congestion(path: str | Path, df: pd.DataFrame, run_id: str = ""
     return len(records)
 
 
+@_bumps_version
 def upsert_trade_risk_premium(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
     """幂等写入沪深300风险溢价率原始表（韭圈儿 FED 差值，数据源直采值原样落库）。"""
     if df is None or df.empty:
@@ -921,6 +1200,7 @@ def trade_raw_dates(path: str | Path, table: str) -> list[str]:
 
 
 # ---------- 交易计算宽表 ----------
+@_bumps_version
 def upsert_trade(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
     """幂等写入交易计算宽表；df 每行为一交易日的 11 指标 + 涨跌家数。"""
     if df is None or df.empty:
@@ -970,6 +1250,7 @@ def upsert_trade(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
     return len(records)
 
 
+@_bumps_version
 def replace_trade(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
     """全量替换交易计算宽表（手动全量重算时清理陈旧行）。"""
     init_schema(path)
@@ -1115,8 +1396,7 @@ def read_macro(path: str | Path, code: str | None = None,
         if limit is not None:
             sql += " LIMIT ? OFFSET ?"
             args = args + [int(limit), int(offset)]
-        rows = conn.execute(sql, args).fetchall()
-    df = pd.DataFrame([dict(r) for r in rows])
+        df = pd.read_sql_query(sql, conn, params=args)
     if df.empty:
         return int(total), pd.DataFrame(columns=MACRO_COLUMNS)
     df = df.rename(columns={
@@ -1174,8 +1454,7 @@ def read_etf(path: str | Path, code: str | None = None,
         if limit is not None:
             sql += " LIMIT ? OFFSET ?"
             args = args + [int(limit), int(offset)]
-        rows = conn.execute(sql, args).fetchall()
-    df = pd.DataFrame([dict(r) for r in rows])
+        df = pd.read_sql_query(sql, conn, params=args)
     if df.empty:
         return int(total), pd.DataFrame(columns=ETF_COLUMNS)
     df = df.rename(columns={
@@ -1186,6 +1465,29 @@ def read_etf(path: str | Path, code: str | None = None,
     return int(total), df[ETF_COLUMNS]
 
 
+def _month_back(month: str, delta: int) -> str:
+    """把 YYYY-MM 往前推 delta 个月，跨年自动进位（delta 为负表示往前）。"""
+    year, mon = int(str(month)[:4]), int(str(month)[5:7])
+    total = year * 12 + (mon - 1) + delta
+    return f"{total // 12:04d}-{total % 12 + 1:02d}"
+
+
+def _dws_etf_ready(conn: sqlite3.Connection) -> bool:
+    """DWS ETF 宽表可用且与 ETF 数据版本一致（与交易/派生写入无关）。"""
+    row = conn.execute(
+        "SELECT (SELECT value FROM meta WHERE key=?) AS dv, "
+        "       (SELECT value FROM meta WHERE key=?) AS wv",
+        (ETF_VERSION_KEY, "dws_etf_version"),
+    ).fetchone()
+    if not row or row["wv"] is None:
+        return False
+    # 水位行缺失按 0 处理（与 data_version() 的默认值一致）
+    dv = row["dv"] if row["dv"] is not None else "0"
+    if str(dv) != str(row["wv"]):
+        return False
+    return conn.execute("SELECT 1 FROM dws_etf_code_daily LIMIT 1").fetchone() is not None
+
+
 def read_etf_with_changes(
     path: str | Path,
     code: str | None = None,
@@ -1194,22 +1496,80 @@ def read_etf_with_changes(
     limit: int | None = None,
     offset: int = 0,
     date_order: str = "desc",
+    window_months: int | None = None,
 ) -> tuple[int, pd.DataFrame]:
     """读取 ETF 并追加较上一交易日的份额/规模变化指标。
 
-    先在全量数据上按代码计算环比，再按 code/start/end 过滤，避免起始日被截断后
-    把窗口内第一行误当成“无上一交易日”。
+    优先读 DWS 宽表 `dws_etf_code_daily`：环比已在 ETL 阶段算好，可直接把 code 与
+    日期窗口下推到 SQL，不必把全表读进内存再 shift。DWS 缺失或落后于源数据时，
+    回退到原来的 pandas 全量计算（结果一致，只是慢一些）。
+
+    window_months：仅看最近 N 个月（基于库中最大交易日回推），0/None 表示全部。
+    与看板 `_etf_window` 的月份口径一致，用于减少传输与聚合量。
     """
     from processors.etf_change import ETF_CHANGE_COLUMNS, compute_etf_changes
 
     init_schema(path)
+    cols = ETF_COLUMNS + ETF_CHANGE_COLUMNS
+
+    clauses, args = [], []
+    if code:
+        clauses.append("code=?")
+        args.append(str(code).strip().zfill(6))
+    if start:
+        clauses.append("trade_date>=?")
+        args.append(str(start)[:10])
+    if end:
+        clauses.append("trade_date<=?")
+        args.append(str(end)[:10])
+    months = int(window_months or 0)
+
+    with connect(path) as conn:
+        if _dws_etf_ready(conn):
+            if months > 0 and not start and not end:
+                last = conn.execute(
+                    "SELECT MAX(trade_date) FROM dws_etf_code_daily"
+                ).fetchone()[0]
+                if last:
+                    cutoff = _month_back(str(last)[:7], -(months - 1))
+                    # 与 pandas 侧 `trade_date[:7] >= cutoff` 等价
+                    clauses.append("trade_date>=?")
+                    args.append(f"{cutoff}-01")
+            where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+            total = int(conn.execute(
+                f"SELECT COUNT(*) FROM dws_etf_code_daily{where}", args
+            ).fetchone()[0])
+            order = "ASC" if str(date_order).lower() == "asc" else "DESC"
+            sql = (
+                "SELECT code AS 基金代码, name AS 基金简称, market AS 交易市场, "
+                "       trade_date AS 交易日期, shares AS \"份额(亿份)\", "
+                "       nav AS \"单位净值(元)\", market_cap AS \"规模(亿元)\", "
+                "       source AS 数据源, collected_at AS 采集时间, "
+                "       shares_chg AS \"份额变化(亿份)\", "
+                "       shares_chg_pct AS \"份额变化率(%)\", "
+                "       market_cap_chg AS \"规模变化(亿元)\", "
+                "       market_cap_chg_pct AS \"规模变化率(%)\", "
+                "       net_inflow AS \"净流入(亿元)\" "
+                f"FROM dws_etf_code_daily{where} "
+                f"ORDER BY code ASC, trade_date {order}"
+            )
+            qargs = list(args)
+            if limit is not None:
+                sql += " LIMIT ? OFFSET ?"
+                qargs += [int(limit), int(offset)]
+            df = pd.read_sql_query(sql, conn, params=qargs)
+            # 净流入落库保留全精度，这里按原口径统一保留 4 位（银行家舍入，与 pandas 一致）
+            if "净流入(亿元)" in df.columns and not df.empty:
+                df["净流入(亿元)"] = df["净流入(亿元)"].astype("float64").round(4)
+            return total, df[cols]
+
+    # 回退：DWS 不可用时按原逻辑在 pandas 里计算（口径相同）
     with connect(path) as conn:
         rows = conn.execute(
             "SELECT code, name, market, trade_date, shares, nav, market_cap, source, collected_at "
             "FROM etf_observation"
         ).fetchall()
     if not rows:
-        cols = ETF_COLUMNS + ETF_CHANGE_COLUMNS
         return 0, pd.DataFrame(columns=cols)
     df = pd.DataFrame([dict(r) for r in rows]).rename(columns={
         "code": "基金代码", "name": "基金简称", "market": "交易市场",
@@ -1223,6 +1583,9 @@ def read_etf_with_changes(
         df = df[df["交易日期"] >= str(start)[:10]]
     if end:
         df = df[df["交易日期"] <= str(end)[:10]]
+    if months > 0 and not start and not end and not df.empty:
+        cutoff = _month_back(str(df["交易日期"].max())[:7], -(months - 1))
+        df = df[df["交易日期"].astype(str).str[:7] >= cutoff]
     total = len(df)
     df = df.sort_values(
         ["基金代码", "交易日期"],
@@ -1230,13 +1593,14 @@ def read_etf_with_changes(
     ).reset_index(drop=True)
     if limit is not None:
         df = df.iloc[int(offset):int(offset) + int(limit)]
-    return int(total), df[ETF_COLUMNS + ETF_CHANGE_COLUMNS]
+    return int(total), df[cols]
 
 
 def read_index(path: str | Path, code: str | None = None,
                start: str | None = None, end: str | None = None,
                limit: int | None = None, offset: int = 0,
-               date_order: str = "desc") -> tuple[int, pd.DataFrame]:
+               date_order: str = "desc", window_months: int | None = None,
+               ) -> tuple[int, pd.DataFrame]:
     init_schema(path)
     clauses, args = [], []
     if code:
@@ -1248,6 +1612,16 @@ def read_index(path: str | Path, code: str | None = None,
     if end:
         clauses.append("trade_date<=?")
         args.append(str(end)[:10])
+    months = int(window_months or 0)
+    if months > 0 and not start and not end:
+        # 下推月份窗口：看板只需要展示区间的指数点位，不必把全部历史读进内存
+        with connect(path) as conn:
+            last = conn.execute(
+                "SELECT MAX(trade_date) FROM index_observation"
+            ).fetchone()[0]
+        if last:
+            clauses.append("trade_date>=?")
+            args.append(f"{_month_back(str(last)[:7], -(months - 1))}-01")
     where = " WHERE " + " AND ".join(clauses) if clauses else ""
     with connect(path) as conn:
         total = conn.execute(f"SELECT COUNT(*) AS n FROM index_observation{where}", args).fetchone()["n"]
@@ -1260,8 +1634,7 @@ def read_index(path: str | Path, code: str | None = None,
         if limit is not None:
             sql += " LIMIT ? OFFSET ?"
             args = args + [int(limit), int(offset)]
-        rows = conn.execute(sql, args).fetchall()
-    df = pd.DataFrame([dict(r) for r in rows])
+        df = pd.read_sql_query(sql, conn, params=args)
     if df.empty:
         return int(total), pd.DataFrame(columns=INDEX_COLUMNS)
     df = df.rename(columns={
@@ -1271,6 +1644,24 @@ def read_index(path: str | Path, code: str | None = None,
         "source": "数据源", "collected_at": "采集时间",
     })
     return int(total), df[INDEX_COLUMNS]
+
+
+def list_index_options(path: str | Path) -> list[dict]:
+    """指数下拉选项：每个代码取出现次数最多的名称，避免为下拉而读全量日线。"""
+    init_schema(path)
+    with connect(path) as conn:
+        rows = conn.execute(
+            "SELECT code, name, COUNT(*) AS n FROM index_observation "
+            "WHERE code IS NOT NULL GROUP BY code, name"
+        ).fetchall()
+    best: dict[str, tuple[int, str]] = {}
+    for row in rows:
+        code = str(row["code"]).strip().zfill(6)
+        name = str(row["name"] or code)
+        count = int(row["n"] or 0)
+        if code not in best or count > best[code][0]:
+            best[code] = (count, name)
+    return [{"code": code, "name": name} for code, (_, name) in sorted(best.items())]
 
 
 def read_interface_runs(path: str | Path) -> pd.DataFrame:
@@ -1449,6 +1840,7 @@ def get_etf_config(path: str | Path, default: dict | None = None) -> dict:
     return result
 
 
+@_bumps_version
 def save_etf_config(path: str | Path, cfg: dict) -> dict:
     init_schema(path)
     value = json.dumps(cfg, ensure_ascii=False)
@@ -1483,6 +1875,7 @@ def get_index_config(path: str | Path, default: dict | None = None) -> dict:
     return result
 
 
+@_bumps_version
 def save_index_config(path: str | Path, cfg: dict) -> dict:
     init_schema(path)
     value = json.dumps(cfg, ensure_ascii=False)
@@ -1502,6 +1895,18 @@ DEFAULT_SCHEDULER_CONFIG = {
     "enabled": False,
     "time": "08:30",
     "run_type": "full",
+    # 编排模板（preset）：
+    #   collect_process 采集 + 派生 + 交易 + 数仓（默认）
+    #   collect_only    只采集
+    #   process_only    只做数据处理三层
+    #   custom          使用下面的 flow 自定义步骤与顺序
+    "pipeline": "collect_process",
+    # 自定义编排步骤（仅 pipeline=custom 时生效），每步：
+    #   {"stage": "collect|derived|trade|dw", "on_error": "stop|continue"}
+    "flow": [],
+    # 漏触发补跑窗口：服务在触发时刻没运行（重启/停机），启动后若距目标时刻
+    # 不超过该分钟数则仍补跑一次；超过则放弃本轮，避免下午突然跑一次早盘任务。
+    "catch_up_minutes": 30,
     "macro_lookback_months": 2,
 }
 
@@ -1613,6 +2018,7 @@ def preview_clean(path: str | Path, category: str, code: str | None = None,
     }
 
 
+@_bumps_version
 def clean_data(path: str | Path, category: str, code: str | None = None,
                start: str | None = None, end: str | None = None) -> dict:
     """按类别/代码/时间范围删除观测数据，返回删除行数与剩余行数。"""
@@ -1633,6 +2039,13 @@ def clean_data(path: str | Path, category: str, code: str | None = None,
         "after": int(after),
     }
     logger.warning("按口径清理数据：%s", result)
+    if category == "etf" and result["deleted"]:
+        # ETF 行被删除后 DWS 环比宽表会多出已不存在的代码，必须标记重建
+        try:
+            with connect(path) as conn:
+                _bump_key(conn, ETF_VERSION_KEY)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("清理后推进 ETF 数据版本失败：%s", exc)
     return result
 
 

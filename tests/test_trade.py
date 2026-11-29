@@ -5,6 +5,7 @@ import pandas as pd
 import pytest
 
 import storage
+from collectors import ak_compat
 from collectors import trade as trade_collector
 from processors.dashboard import build_trade_charts
 from processors.trade import (
@@ -258,7 +259,7 @@ class TestTradeStorage:
         # 保留真实 mcp_call，只替换底层 HTTP 响应，验证业务错误识别链路
         monkeypatch.setattr(mcp_mod.requests.Session, "post", fake_post)
         # 降级路径也不允许访问真实行情，保证断言稳定
-        monkeypatch.setattr(ak, "stock_zh_a_spot", lambda: (_ for _ in ()).throw(
+        monkeypatch.setattr(ak, ak_compat.resolve_name("stock_zh_a_spot"), lambda: (_ for _ in ()).throw(
             RuntimeError("新浪快照不可用")))
 
         mon = _FakeMonitor()
@@ -327,7 +328,7 @@ class TestTradeStorage:
         import akshare as ak
 
         _force_mcp_error(monkeypatch)
-        monkeypatch.setattr(ak, "stock_zh_a_spot", lambda: pd.DataFrame({
+        monkeypatch.setattr(ak, ak_compat.resolve_name("stock_zh_a_spot"), lambda: pd.DataFrame({
             "涨跌幅": [1.0, -1.0, 0.0],
         }))
         monkeypatch.setattr(trade_collector, "_sina_snapshot_trade_date", lambda: "2026-11-26")
@@ -346,7 +347,7 @@ class TestTradeStorage:
         import akshare as ak
 
         _force_mcp_error(monkeypatch)
-        monkeypatch.setattr(ak, "stock_zh_a_spot", lambda: pd.DataFrame({
+        monkeypatch.setattr(ak, ak_compat.resolve_name("stock_zh_a_spot"), lambda: pd.DataFrame({
             "涨跌幅": [1.0, -1.0, 0.0],
         }))
         monkeypatch.setattr(trade_collector, "_sina_snapshot_trade_date", lambda: "2026-11-26")

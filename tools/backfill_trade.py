@@ -30,6 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import storage  # noqa: E402
+from collectors import ak_compat
 from collectors.trade_calendar import last_completed_trade_day  # noqa: E402
 from processors.trade import recompute_trade  # noqa: E402
 
@@ -58,8 +59,9 @@ def _num(v):
 
 
 def _trade_days(start: str, end: str) -> list[str]:
-    import akshare as ak
-    cal = ak.tool_trade_date_hist_sina()
+    from collectors.ak_compat import trade_calendar
+
+    cal = trade_calendar()
     days = pd.to_datetime(cal["trade_date"], errors="coerce").dt.strftime("%Y-%m-%d")
     return sorted(d for d in days.tolist() if isinstance(d, str) and start <= d <= end)
 
@@ -113,7 +115,7 @@ def fetch_szse(day: str, retries: int = 3) -> dict:
     last_exc = None
     for attempt in range(retries):
         try:
-            df = ak.stock_szse_summary(date=day.replace("-", ""))
+            df = ak_compat.resolve("stock_szse_summary")(date=day.replace("-", ""))
             row = df[df["证券类别"] == "股票"]
             if row.empty:
                 return {}

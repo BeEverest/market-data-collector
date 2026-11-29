@@ -152,7 +152,7 @@ class TestApiCollectDateRange:
     def test_passes_range_to_collect_job(self, monkeypatch):
         calls = {}
 
-        def fake_submit(kind, func):
+        def fake_submit(kind, func, **kwargs):
             calls["kind"] = kind
             calls["func"] = func
             return "job-123"
@@ -166,13 +166,13 @@ class TestApiCollectDateRange:
         result = web_app.api_collect({"start": "2024-01-01", "end": "2024-06-30"})
         assert result == {"job_id": "job-123"}
         calls["func"]()
-        assert calls["kind"] == "collect"
+        assert calls["kind"] == "collect_full"
         assert calls["args"] == (False, False, False, "2024-01-01", "2024-06-30")
 
     def test_blank_range_becomes_none(self, monkeypatch):
         calls = {}
         monkeypatch.setattr(
-            web_app, "_submit", lambda kind, func: calls.update(func=func) or "job-456"
+            web_app, "_submit", lambda kind, func, **kw: calls.update(func=func) or "job-456"
         )
         monkeypatch.setattr(
             web_app, "_do_collect", lambda *args: calls.update(args=args) or "done"
@@ -185,7 +185,7 @@ class TestApiCollectDateRange:
     def test_full_payload_without_range_still_works(self, monkeypatch):
         calls = {}
         monkeypatch.setattr(
-            web_app, "_submit", lambda kind, func: calls.update(func=func) or "job-789"
+            web_app, "_submit", lambda kind, func, **kw: calls.update(func=func) or "job-789"
         )
         monkeypatch.setattr(
             web_app, "_do_collect", lambda *args: calls.update(args=args) or "done"

@@ -246,8 +246,8 @@ class TestClearAll:
     def test_clear_all_on_fresh_db(self, db_path):
         removed = storage.clear_all(db_path)
         assert set(removed) == set(storage.CLEAR_TABLES)
-        # init_schema 会在 meta 写入 schema_version=1 行，其余业务表应为空
-        assert removed["meta"] == 1
+        # init_schema 会写入系统元信息：schema_version + data_version + etf_data_version
+        assert removed["meta"] == 3
         assert all(v == 0 for k, v in removed.items() if k != "meta")
 
     def test_collected_tables_never_in_clear_scope(self):

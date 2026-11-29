@@ -1693,10 +1693,11 @@ def api_dashboard(months: int = 12, etf_months: int = 12, days: int | None = Non
 @app.get("/api/dashboard/etf-daily")
 def api_dashboard_etf_daily(months: int = 12, date: str | None = None,
                             start: str | None = None, end: str | None = None,
-                            view: str = "change"):
-    """汇金维度按天明细：不带 date 返回每日汇总+合计；带 date 返回当日各 ETF 明细。
-    view=change（默认）为份额变化/净流入口径；view=total 为每日份额存量合计口径。
-    start/end 为 YYYY-MM-DD 精确日期区间，优先于 months。
+                            view: str = "change", dim: str = "huijin",
+                            page: int = 1, page_size: int = 0):
+    """汇金 / 宽基维度按天明细：不带 date 返回每日汇总+合计；带 date 返回当日各 ETF 明细。
+    dim=huijin（默认）/broad；view=change 为份额变化/净流入口径，view=total 为存量与累计口径。
+    start/end 为 YYYY-MM-DD 精确日期区间，优先于 months；指定 date 时 page/page_size 对明细分页。
     """
     cfg = _cfg()
     db = _require_db(cfg)
@@ -1706,7 +1707,8 @@ def api_dashboard_etf_daily(months: int = 12, date: str | None = None,
     _, etf_df = storage.read_etf_with_changes(db, limit=None, window_months=win)
     etf_cfg = storage.get_etf_config(db, cfg.get("etf", {}))
     return build_etf_daily_detail(etf_df, etf_cfg.get("tags", {}), months, date,
-                                  start, end, view=view)
+                                  start, end, view=view, dim=dim,
+                                  page=page, page_size=page_size)
 
 
 @app.get("/api/files")

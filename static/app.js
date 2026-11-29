@@ -693,10 +693,19 @@ async function loadDerived(month){
     }
   } catch(e){ console.warn('loadDerived', e); }
 }
+const ETF_CALC_DIMS = [['huijin','汇金'],['broad','宽基']];
+let etfCalcDim = 'huijin';
 const ETF_CALC_TABLES = {
   daily:{rows:[], page:1, size:25, pages:1, total:0, rangeParams:{}},
-  shares:{rows:[], page:1, size:25, pages:1, total:0, rangeParams:{}},
+  shares:{rows:[], page:1, size:25, pages:1, total:0, rangeParams:{}, calcMode:false},
+  broad:{rows:[], page:1, size:25, pages:1, total:0, rangeParams:{}},
 };
+const ETF_BROAD_CALC_DETAIL = new Map();  // date -> {page, size}
+function syncEtfCalcDimTabs(view){
+  const root = view || activeView() || document;
+  $$('[data-calc-dim]',root).forEach(b=>b.classList.toggle('active', b.dataset.calcDim===etfCalcDim));
+  $$('[data-calc-pane]',root).forEach(p=>{ p.hidden = p.dataset.calcPane !== etfCalcDim; });
+}
 function etfCalcParams(view){
   const months = readQuickMonths(view, 12);
   const range = chartRange(view);
@@ -704,18 +713,29 @@ function etfCalcParams(view){
 }
 function renderEtfCalcTable(kind){
   const st = ETF_CALC_TABLES[kind];
-  const box = $(kind==='daily' ? '[data-etfcalc-body]' : '[data-etfcalc-shares-body]');
+  const box = $(kind==='daily' ? '[data-etfcalc-body]'
+              : kind==='broad' ? '[data-etfcalc-broad-body]'
+              : '[data-etfcalc-shares-body]');
   const pagerBox = $(`[data-etfcalc-pager="${kind}"]`);
   if(!st || !box) return;
   st.total = st.rows.length;
   st.pages = Math.max(1, Math.ceil(st.total / st.size));
   st.page = Math.min(Math.max(1, Number(st.page)||1), st.pages);
   const slice = st.rows.slice((st.page-1)*st.size, st.page*st.size);
-  const cfg = kind==='daily'
-    ? {cols:['交易日期','汇金份额变化(亿份)','规模变化(亿元)','申赎净流入(亿元)','ETF数'],
-       row:r=>`<tr><td>${esc(r.date)}</td><td class="num">${signed(r.share??0,'')}</td><td class="num">${signed(r.cap??0,'')}</td><td class="num">${r.net==null?'<span class="muted-inline">折算日</span>':signed(r.net,'')}</td><td class="num">${r.count}</td></tr>`}
-    : {cols:['交易日期','汇金总份额(亿份)','较上日变化(亿份)','累计份额变化(亿份)','ETF数','当日明细'],
-       row:r=>`<tr class="etf-shares-row" data-date="${esc(r.date)}"><td>${esc(r.date)}</td><td class="num"><b>${fmtNum(r.shares)}</b></td><td class="num"><span class="${(r.change||0)>=0?'up':'down'}">${r.change==null?'—':((r.change>=0?'+':'')+fmtNum(r.change))}</span></td><td class="num"><span class="${r._cum>=0?'up':'down'}">${r._cum>=0?'+':''}${fmtNum(r._cum)}</span></td><td class="num">${r.count}</td><td><button type="button" class="btn btn-sm etf-shares-toggle" data-date="${esc(r.date)}">展开</button></td></tr><tr class="etf-shares-detail-row" data-detail-date="${esc(r.date)}" hidden><td colspan="6"></td></tr>`};
+  let cfg;
+  if(kind==='daily'){
+    cfg = {cols:['交易日期','汇金份额变化(亿份)','规模变化(亿元)','申赎净流入(亿元)','ETF数'],
+      row:r=>`<tr><td>${esc(r.date)}</td><td class="num">${signed(r.share??0,'')}</td><td class="num">${signed(r.cap??0,'')}</td><td class="num">${r.net==null?'<span class="muted-inline">折算日</span>':signed(r.net,'')}</td><td class="num">${r.count}</td></tr>`};
+  }else if(kind==='broad'){
+    cfg = {cols:['交易日','宽基总份额(亿份)','宽基总规模(亿元)','份额变化(亿份)','申赎净流入(亿元)','累计份额变化(亿份)','累计申赎净流入(亿元)','ETF数','当日明细'],
+      row:r=>`<tr class="etf-broad-calc-row" data-date="${esc(r.date)}"><td>${esc(r.date)}</td><td class="num"><b>${fmtNum(r.shares)}</b></td><td class="num">${fmtNum(r.cap)}</td><td class="num">${signed(r.change??0,'')}</td><td class="num">${r.net==null?'<span class="muted-inline">折算日</span>':signed(r.net,'')}</td><td class="num">${signed(r.cum_share??0,'')}</td><td class="num">${signed(r.cum_net??0,'')}</td><td class="num">${r.count}</td><td><button type="button" class="btn btn-sm etf-broad-calc-toggle" data-date="${esc(r.date)}">展开</button></td></tr><tr class="etf-broad-calc-detail-row" data-broad-detail-date="${esc(r.date)}" hidden><td colspan="9"></td></tr>`};
+  }else if(st.calcMode){
+    cfg = {cols:['交易日期','汇金总份额(亿份)','汇金总规模(亿元)','较上日变化(亿份)','累计份额变化(亿份)','累计申赎净流入(亿元)','ETF数','当日明细'],
+      row:r=>`<tr class="etf-shares-row" data-date="${esc(r.date)}"><td>${esc(r.date)}</td><td class="num"><b>${fmtNum(r.shares)}</b></td><td class="num">${fmtNum(r.cap)}</td><td class="num">${r.change==null?'—':signed(r.change,'')}</td><td class="num">${signed(r._cum??0,'')}</td><td class="num">${signed(r.cum_net??0,'')}</td><td class="num">${r.count}</td><td><button type="button" class="btn btn-sm etf-shares-toggle" data-date="${esc(r.date)}">展开</button></td></tr><tr class="etf-shares-detail-row" data-detail-date="${esc(r.date)}" hidden><td colspan="8"></td></tr>`};
+  }else{
+    cfg = {cols:['交易日期','汇金总份额(亿份)','较上日变化(亿份)','累计份额变化(亿份)','ETF数','当日明细'],
+      row:r=>`<tr class="etf-shares-row" data-date="${esc(r.date)}"><td>${esc(r.date)}</td><td class="num"><b>${fmtNum(r.shares)}</b></td><td class="num"><span class="${(r.change||0)>=0?'up':'down'}">${r.change==null?'—':((r.change>=0?'+':'')+fmtNum(r.change))}</span></td><td class="num"><span class="${r._cum>=0?'up':'down'}">${r._cum>=0?'+':''}${fmtNum(r._cum)}</span></td><td class="num">${r.count}</td><td><button type="button" class="btn btn-sm etf-shares-toggle" data-date="${esc(r.date)}">展开</button></td></tr><tr class="etf-shares-detail-row" data-detail-date="${esc(r.date)}" hidden><td colspan="6"></td></tr>`};
+  }
   box.innerHTML = slice.length
     ? `<div class="table-wrap"><table><thead><tr>${cfg.cols.map(c=>`<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${slice.map(cfg.row).join('')}</tbody></table></div>`
     : '<p class="hint">当前范围暂无数据</p>';
@@ -723,30 +743,35 @@ function renderEtfCalcTable(kind){
   if(kind==='shares'){
     box.querySelectorAll('.etf-shares-toggle').forEach(b=>b.addEventListener('click',()=>etfToggleSharesDayDetail(b.dataset.date, box, st.rangeParams)));
   }
+  if(kind==='broad'){
+    box.querySelectorAll('.etf-broad-calc-toggle').forEach(b=>b.addEventListener('click',()=>etfToggleBroadCalcDayDetail(b.dataset.date, box, st.rangeParams)));
+  }
 }
 let ETF_CALC_SEQ = 0;
 async function loadEtfCalc(){
   const seq = ++ETF_CALC_SEQ;
   const view = activeView();
   if(!view || curView!=='etfcalc') return;
-  const body = view.querySelector('[data-etfcalc-body]');
-  if(!body) return;
+  syncEtfCalcDimTabs(view);
   const p = etfCalcParams(view);
-  const rangeParams = {months:p.months};
+  const rangeParams = {months:p.months, dim:etfCalcDim};
   if(p.start) rangeParams.start = p.start;
   if(p.end) rangeParams.end = p.end;
+  if(etfCalcDim==='broad') return loadEtfCalcBroad(seq, rangeParams, view);
+
+  const body = view.querySelector('[data-etfcalc-body]');
+  if(!body) return;
   body.innerHTML = '<div class="hint">加载中…</div>';
   try{
     const qs = new URLSearchParams(rangeParams);
     const res = await apiRetry('/api/dashboard/etf-daily?'+qs.toString());
     if(seq!==ETF_CALC_SEQ || curView!=='etfcalc') return;
-    const box = activeView()?.querySelector('[data-etfcalc-body]') || body;
     const count = activeView()?.querySelector('[data-etfcalc-count]');
     const summary = activeView()?.querySelector('[data-etfcalc-summary]');
     const rows = res.rows||[], t = res.total||{};
     if(count) count.textContent = `共 ${fmtNum(rows.length)} 个交易日 · ${res.range||''}`;
     if(summary) summary.innerHTML = `汇金合计净流入 ${signed(t.net??0,'亿元')} · 份额变化 ${signed(t.share??0,'亿份')} · 规模变化 ${signed(t.cap??0,'亿元')}`;
-    Object.assign(ETF_CALC_TABLES.daily,{rows,page:1,total:rows.length,rangeParams:p});
+    Object.assign(ETF_CALC_TABLES.daily,{rows,page:1,total:rows.length,rangeParams});
     renderEtfCalcTable('daily');
   }catch(e){
     const box = activeView()?.querySelector('[data-etfcalc-body]') || body;
@@ -758,10 +783,35 @@ async function loadEtfCalc(){
     if(seq!==ETF_CALC_SEQ || curView!=='etfcalc') return;
     const sumBox = activeView()?.querySelector('[data-etfcalc-shares-summary]');
     const tableBox = activeView()?.querySelector('[data-etfcalc-shares-body]');
-    if(sumBox && tableBox) etfRenderSharesBlock(sumBox, tableBox, res2, rangeParams);
+    if(sumBox && tableBox){
+      ETF_CALC_TABLES.shares.calcMode = true;
+      etfRenderSharesBlock(sumBox, tableBox, res2, rangeParams);
+    }
   }catch(e){
     const tableBox = activeView()?.querySelector('[data-etfcalc-shares-body]');
     if(tableBox) tableBox.innerHTML = `<div class="hint">总份额明细加载失败：${esc(e.message||e)}</div>`;
+  }
+}
+async function loadEtfCalcBroad(seq, rangeParams, view){
+  const tableBox = view.querySelector('[data-etfcalc-broad-body]');
+  if(!tableBox) return;
+  tableBox.innerHTML = '<div class="hint">加载中…</div>';
+  try{
+    const qs = new URLSearchParams({...rangeParams, view:'total'});
+    const res = await apiRetry('/api/dashboard/etf-daily?'+qs.toString());
+    if(seq!==ETF_CALC_SEQ || curView!=='etfcalc') return;
+    const cur = activeView() || view;
+    const sumBox = cur.querySelector('[data-etfcalc-broad-summary]');
+    const count = cur.querySelector('[data-etfcalc-count]');
+    const rows = res.rows||[], t = res.total||{};
+    if(count) count.textContent = `共 ${fmtNum(rows.length)} 个交易日 · ${res.range||''}`;
+    if(sumBox) sumBox.innerHTML = `宽基合计最新总份额 <b>${fmtNum(t.shares)}</b> 亿份 · 总规模 <b>${fmtNum(t.cap)}</b> 亿元 · 区间累计份额变化 ${signed(t.cum_share??0,'亿份')} · 累计申赎净流入 ${signed(t.cum_net??0,'亿元')}`;
+    Object.assign(ETF_CALC_TABLES.broad,{rows,page:1,total:rows.length,rangeParams});
+    ETF_BROAD_CALC_DETAIL.clear();
+    renderEtfCalcTable('broad');
+  }catch(e){
+    const box = activeView()?.querySelector('[data-etfcalc-broad-body]') || tableBox;
+    box.innerHTML = `<div class="hint">宽基汇总加载失败：${esc(e.message||e)}</div>`;
   }
 }
 async function loadPreview(kind, opts={}){
@@ -1371,14 +1421,21 @@ const VIEWS = {
     </div><div class="card-body" data-derived-body></div></div>
     <div class="card"><div class="card-header"><h3><i class="ti ti-info-circle" style="color:var(--muted)"></i> 指标口径说明</h3><span class="sub">随当前月份指标自动更新</span></div><div class="card-body" data-derived-formulas><p class="hint">加载中…</p></div></div>`,
 
-  etfcalc:()=>head('ETF 计算','流通份额变化 / 申赎净流入 · 汇金维度')+`<div class="card"><div class="card-header"><h3><i class="ti ti-calculator" style="color:var(--blue)"></i> ETF 计算</h3><span class="sub">数据来自 etf_observation 全量历史 · 日期区间与 ETF 看板一致</span></div><div class="card-body">
-    <div class="formula-note"><div><b>流通份额变化</b> = 当日份额 − 上一交易日份额（亿份）</div><div><b>申赎净流入</b> = 份额变化 × 当日单位净值（亿元），剔除价格涨跌的市值波动；净值单日涨跌超 ±20% 视为份额折算，净流入置空</div></div>
+  etfcalc:()=>head('ETF 计算','汇金 / 宽基 · 按交易日汇总与明细')+`<div class="card"><div class="card-header"><h3><i class="ti ti-calculator" style="color:var(--blue)"></i> ETF 计算</h3><span class="sub">数据来自 etf_observation 全量历史 · 日期区间与 ETF 看板一致</span></div><div class="card-body">
+    <div class="etf-dim-tabs" style="display:flex;gap:6px;margin-bottom:10px">${ETF_CALC_DIMS.map(([k,l])=>`<button type="button" class="btn btn-sm etf-dim-tab ${k===etfCalcDim?'active':''}" data-calc-dim="${k}">${l}</button>`).join('')}</div>
+    <div class="formula-note"><div><b>流通份额变化</b> = 当日份额 − 上一交易日份额（亿份）</div><div><b>申赎净流入</b> = 份额变化 × 当日单位净值（亿元），剔除价格涨跌的市值波动；净值单日涨跌超 ±20% 视为份额折算，净流入置空</div><div><b>累计份额变化 / 累计申赎净流入</b> = 从所选区间起始交易日逐日累加，末值即区间净变化 / 净流入</div></div>
     <div class="ctl-params" style="margin-bottom:12px"><label class="prec-field">开始 <input class="prec-input" type="date" style="width:125px" data-range-start></label><span class="hint">~</span><label class="prec-field">结束 <input class="prec-input" type="date" style="width:125px" data-range-end></label>${rangeQuick('etfcalc',12)}<button class="btn btn-sm" data-act="etfcalc-refresh"><i class="ti ti-refresh"></i> 刷新</button><button class="btn btn-sm" data-act="export" data-k="etfcalc"><i class="ti ti-file-export"></i> 导出 CSV</button><span class="hint" data-range-hint></span><span class="hint" data-etfcalc-count>加载中…</span></div>
-    <div class="mini_tag" style="display:inline-block;margin-bottom:8px" data-etfcalc-summary>汇金合计净流入统计中…</div>
-    <div data-etfcalc-body><div class="hint">加载中…</div></div><div data-etfcalc-pager="daily"></div>
-    <div class="card-header" style="margin:16px -14px 10px;padding:10px 14px"><h3>汇金维度 · 每个交易日总份额</h3><span class="sub">按当前日期范围统计 · 表格分页 · 点击展开明细</span></div>
-    <div data-etfcalc-shares-summary></div>
-    <div data-etfcalc-shares-body><div class="hint">加载中…</div></div><div data-etfcalc-pager="shares"></div></div></div>`,
+    <div data-calc-pane="huijin" ${etfCalcDim==='huijin'?'':'hidden'}>
+      <div class="mini_tag" style="display:inline-block;margin-bottom:8px" data-etfcalc-summary>汇金合计净流入统计中…</div>
+      <div data-etfcalc-body><div class="hint">加载中…</div></div><div data-etfcalc-pager="daily"></div>
+      <div class="card-header" style="margin:16px -14px 10px;padding:10px 14px"><h3>汇金维度 · 每个交易日总份额</h3><span class="sub">按当前日期范围统计 · 表格分页 · 点击展开明细</span></div>
+      <div data-etfcalc-shares-summary></div>
+      <div data-etfcalc-shares-body><div class="hint">加载中…</div></div><div data-etfcalc-pager="shares"></div>
+    </div>
+    <div data-calc-pane="broad" ${etfCalcDim==='broad'?'':'hidden'}>
+      <div class="mini_tag" style="display:inline-block;margin-bottom:8px" data-etfcalc-broad-summary>宽基合计统计中…</div>
+      <div data-etfcalc-broad-body><div class="hint">加载中…</div></div><div data-etfcalc-pager="broad"></div>
+    </div></div></div>`,
 
   tradecalc:()=>head('交易计算','从 6 张原始表派生 11 项指标')+`<div class="trigger-grid">
     <div class="trigger-card"><div class="tc-head"><h3>🔁 手动重算 <small>兜底</small></h3><span class="badge bg-blue-lt">已就绪</span></div><div class="tc-body">
@@ -1579,7 +1636,7 @@ function switchView(id){
   if(id.startsWith('dash')) setTimeout(()=>{ loadDashboard(); }, 30);
   if(id==='ovCollect') setTimeout(renderOverview, 60);
   if(id==='macrocalc') setTimeout(()=>loadDerived(DERIVED_MONTH||CURRENT_MONTH), 30);
-  if(id==='etfcalc') setTimeout(()=>loadEtfCalc(), 30);
+  if(id==='etfcalc'){ syncEtfCalcDimTabs(byId('v-etfcalc')); setTimeout(()=>loadEtfCalc(), 30); }
   if(id.startsWith('prev-')) setTimeout(()=>loadPreview(id.replace('prev-','')).then(()=>rerenderView(id)), 30);
   if(id.startsWith('mon-')) setTimeout(()=>loadMonitor().then(()=>rerenderView(id)), 30);
   if(id==='tasks') setTimeout(()=>{ loadTasks(); startTaskTimer(); }, 30);
@@ -2130,12 +2187,26 @@ async function etfRenderBroadRankPage(panel, chart, meta){
 }
 function etfRenderSharesBlock(totalBox, tableBox, res, rangeParams){
   const t=res.total||{shares:0,days:0};
+  const calcMode = !!ETF_CALC_TABLES.shares.calcMode;
   const asc=[...(res.rows||[])].sort((a,b)=>String(a.date).localeCompare(String(b.date)));
-  let running=0; asc.forEach(r=>{running+=(r.change||0); r._cum=Number(running.toFixed(4));});
+  let running=0;
+  asc.forEach(r=>{
+    // 后端已在全量历史上算好累计值；无 cum_share 的旧接口回退为窗口内累加
+    if(r.cum_share==null){ running+=(r.change||0); r._cum=Number(running.toFixed(4)); }
+    else { running=Number(r.cum_share)||0; r._cum=running; }
+  });
   const cum=Number(running.toFixed(4));
-  totalBox.innerHTML=`<div class="etf-daily-total-card"><span>最新交易日总份额</span><b class="neutral">${fmtNum(t.shares)} <small>亿份</small></b></div>
-    <div class="etf-daily-total-card"><span>区间累计份额变化</span><b class="${cum>=0?'up':'down'}">${cum>=0?'+':''}${fmtNum(cum)} <small>亿份</small></b></div>
-    <div class="etf-daily-total-card"><span>统计交易日数</span><b class="neutral">${t.days} 个交易日 · ${esc(res.range||'')}</b></div>`;
+  const cards=[`<div class="etf-daily-total-card"><span>最新交易日总份额</span><b class="neutral">${fmtNum(t.shares)} <small>亿份</small></b></div>`];
+  if(calcMode){
+    cards.push(`<div class="etf-daily-total-card"><span>最新交易日总规模</span><b class="neutral">${fmtNum(t.cap)} <small>亿元</small></b></div>`);
+  }
+  cards.push(`<div class="etf-daily-total-card"><span>区间累计份额变化</span><b class="${cum>=0?'up':'down'}">${cum>=0?'+':''}${fmtNum(cum)} <small>亿份</small></b></div>`);
+  if(calcMode){
+    const cumNet=Number(t.cum_net||0);
+    cards.push(`<div class="etf-daily-total-card"><span>区间累计申赎净流入</span><b class="${cumNet>=0?'up':'down'}">${cumNet>=0?'+':''}${fmtNum(cumNet)} <small>亿元</small></b></div>`);
+  }
+  cards.push(`<div class="etf-daily-total-card"><span>统计交易日数</span><b class="neutral">${t.days} 个交易日 · ${esc(res.range||'')}</b></div>`);
+  totalBox.innerHTML=cards.join('');
   const desc=[...asc].reverse();
   Object.assign(ETF_CALC_TABLES.shares,{rows:desc,page:1,total:desc.length,rangeParams});
   renderEtfCalcTable('shares');
@@ -2155,6 +2226,7 @@ async function etfLoadSharesDetail(){
     // DOM 可能在 await 期间被重建，重新取当前文档中的节点
     totalBox = byId('etfSharesTotal') || totalBox;
     tableBox = byId('etfSharesTable') || tableBox;
+    ETF_CALC_TABLES.shares.calcMode = false;  // 看板汇金卡片保持原列，不带入数据处理页新增字段
     const {asc}=etfRenderSharesBlock(totalBox,tableBox,res,rangeParams);
     const box=byId('etfSharesCumChart');
     if(box){
@@ -2187,17 +2259,74 @@ async function etfToggleSharesDayDetail(date, tableBox, rangeParams){
   const btn=row.querySelector('.etf-shares-toggle');
   if(!detail.hidden){ detail.hidden=true; btn.textContent='展开'; return; }
   detail.hidden=false; btn.textContent='收起';
+  const calcMode = !!ETF_CALC_TABLES.shares.calcMode;
   const cell=detail.querySelector('td'); cell.innerHTML='<div class="hint">加载当日明细…</div>';
   try{
-    const qs=new URLSearchParams({...(rangeParams||{}),view:'total',date});
+    const qs=new URLSearchParams({...(rangeParams||{}),view:'total',dim:'huijin',date});
     ['start','end'].forEach(k=>{if(!qs.get(k))qs.delete(k);});
     const res=await api('/api/dashboard/etf-daily?'+qs.toString());
     const rows=res.rows||[];
-    cell.innerHTML=`<div class="etf-day-detail-title">${esc(date)} 当日各 ETF 份额明细（按份额降序，共 ${rows.length} 只 · 合计 ${fmtNum(res.total_shares||0)} 亿份）· 占比=该 ETF 份额 / 汇金总份额</div>
-      <table class="etf-day-detail-table"><thead><tr><th>ETF 名称</th><th>代码</th><th>份额(亿份)</th><th>占比</th><th>较上日变化(亿份)</th></tr></thead>
-      <tbody>${rows.map(r=>`<tr><td>${esc(r.name)}</td><td>${esc(r.code)}</td><td class="num"><b>${fmtNum(r.shares)}</b></td>
-        <td class="num">${fmtNum(r.pct)}%</td><td class="num"><span class="${(r.change||0)>=0?'up':'down'}">${r.change==null?'—':((r.change>=0?'+':'')+fmtNum(r.change))}</span></td></tr>`).join('')}</tbody></table>`;
+    const extra = calcMode
+      ? ` · 总规模 ${fmtNum(res.total_cap||0)} 亿元 · 当日净流入 ${signed(res.total_net||0,'亿元')}`
+      : '';
+    const head = calcMode
+      ? ['ETF 名称','代码','份额(亿份)','规模(亿元)','占比','较上日变化(亿份)','申赎净流入(亿元)']
+      : ['ETF 名称','代码','份额(亿份)','占比','较上日变化(亿份)'];
+    const body = rows.map(r=>`<tr><td>${esc(r.name)}</td><td>${esc(r.code)}</td><td class="num"><b>${fmtNum(r.shares)}</b></td>${
+      calcMode?`<td class="num">${fmtNum(r.cap)}</td>`:''
+    }<td class="num">${fmtNum(r.pct)}%</td><td class="num"><span class="${(r.change||0)>=0?'up':'down'}">${r.change==null?'—':((r.change>=0?'+':'')+fmtNum(r.change))}</span></td>${
+      calcMode?`<td class="num">${r.net==null?'<span class="muted-inline">折算日</span>':signed(r.net,'')}</td>`:''
+    }</tr>`).join('');
+    cell.innerHTML=`<div class="etf-day-detail-title">${esc(date)} 当日各 ETF 份额明细（按份额降序，共 ${rows.length} 只 · 合计 ${fmtNum(res.total_shares||0)} 亿份${extra}）· 占比=该 ETF 份额 / 汇金总份额</div>
+      <table class="etf-day-detail-table"><thead><tr>${head.map(h=>`<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table>`;
   }catch(e){ cell.innerHTML=`<div class="hint">加载失败：${esc(e.message||e)}</div>`; }
+}
+function etfCloseBroadCalcDayDetails(tableBox, exceptDate){
+  tableBox.querySelectorAll('.etf-broad-calc-detail-row').forEach(d=>{
+    const dDate = d.dataset.broadDetailDate;
+    if(dDate===exceptDate || d.hidden) return;
+    d.hidden = true;
+    const row = tableBox.querySelector(`.etf-broad-calc-row[data-date="${dDate}"]`);
+    const btn = row?.querySelector('.etf-broad-calc-toggle');
+    if(btn) btn.textContent = '展开';
+  });
+}
+async function etfToggleBroadCalcDayDetail(date, tableBox, rangeParams){
+  const row=tableBox.querySelector(`.etf-broad-calc-row[data-date="${date}"]`);
+  const detail=tableBox.querySelector(`.etf-broad-calc-detail-row[data-broad-detail-date="${date}"]`);
+  if(!row||!detail) return;
+  const btn=row.querySelector('.etf-broad-calc-toggle');
+  if(!detail.hidden){ detail.hidden=true; btn.textContent='展开'; return; }
+  etfCloseBroadCalcDayDetails(tableBox, date);
+  detail.hidden=false; btn.textContent='收起';
+  const st=ETF_BROAD_CALC_DETAIL.get(date)||{page:1,size:10};
+  ETF_BROAD_CALC_DETAIL.set(date,st);
+  await etfRenderBroadCalcDetailPage(date, tableBox, rangeParams, st);
+}
+async function etfRenderBroadCalcDetailPage(date, tableBox, rangeParams, st){
+  const detail=tableBox.querySelector(`.etf-broad-calc-detail-row[data-broad-detail-date="${date}"]`);
+  if(!detail) return;
+  const cell=detail.querySelector('td'); cell.innerHTML='<div class="hint">加载当日明细…</div>';
+  try{
+    const qs=new URLSearchParams({...(rangeParams||{}),view:'total',dim:'broad',date,
+                                  page:String(st.page||1),page_size:String(st.size||10)});
+    ['start','end'].forEach(k=>{if(!qs.get(k))qs.delete(k);});
+    const res=await api('/api/dashboard/etf-daily?'+qs.toString());
+    st.page=Number(res.page||st.page||1);
+    const rows=res.rows||[];
+    const head=['ETF 名称','代码','份额(亿份)','规模(亿元)','占比','份额变化(亿份)','申赎净流入(亿元)'];
+    const body=rows.map(r=>`<tr><td>${esc(r.name)}</td><td>${esc(r.code)}</td><td class="num"><b>${fmtNum(r.shares)}</b></td><td class="num">${fmtNum(r.cap)}</td><td class="num">${fmtNum(r.pct)}%</td><td class="num">${r.change==null?'—':signed(r.change,'')}</td><td class="num">${r.net==null?'<span class="muted-inline">折算日</span>':signed(r.net,'')}</td></tr>`).join('');
+    cell.innerHTML=`<div class="etf-rank-detail-head"><div class="hint">${esc(date)} 当日各 ETF 明细 · 共 ${res.total||rows.length} 只 · 合计份额 ${fmtNum(res.total_shares||0)} 亿份 · 合计规模 ${fmtNum(res.total_cap||0)} 亿元 · 净流入 ${signed(res.total_net||0,'亿元')} · 第 ${res.page||1}/${res.pages||1} 页</div>
+        <button type="button" class="btn btn-sm etf-broad-detail-close">收起</button></div>
+      <table class="etf-day-detail-table"><thead><tr>${head.map(h=>`<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table>
+      <div class="pager etf-rank-pager">${(res.page||1)>1?'<button type="button" class="btn btn-sm etf-broad-detail-prev">上一页</button>':''}<span class="hint"> 每页 ${st.size} 行 </span>${(res.page||1)<(res.pages||1)?'<button type="button" class="btn btn-sm etf-broad-detail-next">下一页</button>':''}</div>`;
+    const close=()=>{ const row=tableBox.querySelector(`.etf-broad-calc-row[data-date="${date}"]`); const b=row?.querySelector('.etf-broad-calc-toggle'); if(b)b.textContent='展开'; detail.hidden=true; };
+    cell.querySelector('.etf-broad-detail-close')?.addEventListener('click',close);
+    cell.querySelector('.etf-broad-detail-prev')?.addEventListener('click',()=>{ st.page=Math.max(1,(res.page||st.page)-1); etfRenderBroadCalcDetailPage(date,tableBox,rangeParams,st); });
+    cell.querySelector('.etf-broad-detail-next')?.addEventListener('click',()=>{ st.page=Math.min(res.pages||st.page+1,(res.page||st.page)+1); etfRenderBroadCalcDetailPage(date,tableBox,rangeParams,st); });
+  }catch(e){ cell.innerHTML=`<div class="hint">加载失败：${esc(e.message||e)} <button type="button" class="btn btn-sm etf-broad-detail-close">收起</button></div>`;
+    cell.querySelector('.etf-broad-detail-close')?.addEventListener('click',()=>{ detail.hidden=true; const row=tableBox.querySelector(`.etf-broad-calc-row[data-date="${date}"]`); const b=row?.querySelector('.etf-broad-calc-toggle'); if(b)b.textContent='展开'; });
+  }
 }
 
 function renderDash(){
@@ -2930,6 +3059,17 @@ function bindEvents(){
       const viewId = next==='macro_us' ? 'dashmacro_us' : next==='macro' ? 'dashmacro' : '';
       if(viewId && viewId!==curView) switchView(viewId);
       else syncMacroDimTabs(macroTab.closest('.view'));
+      return;
+    }
+    // ETF 计算页顶部标签：汇金 / 宽基（与看板的 ETF 维度标签互不干扰）
+    const calcDim = e.target.closest('[data-calc-dim]');
+    if(calcDim){
+      const next = calcDim.dataset.calcDim;
+      if(next && next!==etfCalcDim){
+        etfCalcDim = next;
+        syncEtfCalcDimTabs(calcDim.closest('.view') || activeView());
+        loadEtfCalc();
+      }else syncEtfCalcDimTabs(calcDim.closest('.view') || activeView());
       return;
     }
     // ETF 维度标签：全局委托，数据加载前点击也能立即切换并高亮

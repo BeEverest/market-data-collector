@@ -550,6 +550,21 @@ class TestDashboardApi:
         if day["rows"]:
             assert "code" in day["rows"][0] and "cap" in day["rows"][0]
 
+    def test_etf_daily_endpoint_broad_dim_and_pagination(self, client, db_path, config):
+        etf_cfg = dict(config["etf"])
+        etf_cfg["tags"] = {"510050": ["汇金"], "159915": ["黄金", "宽基"]}
+        storage.save_etf_config(db_path, etf_cfg)
+        summary = client.get(
+            "/api/dashboard/etf-daily?months=12&view=total&dim=broad").json()
+        assert summary["dim"] == "broad"
+        assert summary["total"]["days"] >= 1
+        target = summary["rows"][0]["date"]
+        page = client.get(
+            f"/api/dashboard/etf-daily?months=12&view=total&dim=broad"
+            f"&date={target}&page=1&page_size=1").json()
+        assert page["dim"] == "broad" and page["page_size"] == 1
+        assert len(page["rows"]) <= 1 and page["total"] >= 1
+
 
 class TestTradeDashboardLayout:
     """交易看板：市场图 + 两融上下联动双 grid 图。"""
@@ -735,6 +750,80 @@ class TestBroadEtfDashboard:
             ["2026-11-20", 15.0], ["2026-11-21", 18.0]]
         assert cum["series"][1]["data"] == [
             ["2026-11-20", 1.0], ["2026-11-21", 4.0]]
+
+    def test_huijin_total_view_has_scale_and_cumulative(self):
+        """汇金「每个交易日总份额」新增总规模与累计申赎净流入。"""
+        df = pd.DataFrame([
+            {"基金代码": "510050", "基金简称": "50ETF", "交易日期": "2026-11-18",
+             "份额(亿份)": 10.0, "规模(亿元)": 35.0,
+             "份额变化(亿份)": 1.0, "规模变化(亿元)": 2.0, "净流入(亿元)": 1.5},
+            {"基金代码": "510050", "基金简称": "50ETF", "交易日期": "2026-11-19",
+             "份额(亿份)": 12.0, "规模(亿元)": 40.0,
+             "份额变化(亿份)": 2.0, "规模变化(亿元)": 3.0, "净流入(亿元)": 2.0},
+        ])
+        res = build_etf_daily_detail(df, {"510050": ["汇金"]}, months=1, view="total")
+        assert res["dim"] == "huijin"
+        first, last = res["rows"][1], res["rows"][0]
+        assert first["cap"] == 35.0 and first["cum_share"] == 1.0
+        assert first["cum_net"] == 1.5
+        assert last["cap"] == 40.0 and last["cum_share"] == 3.0
+        assert last["cum_net"] == 3.5
+        assert res["total"]["cap"] == 40.0
+        assert res["total"]["cum_share"] == 3.0
+        assert res["total"]["cum_net"] == 3.5
+
+    def test_broad_total_view_has_cumulative_fields(self):
+        """宽基维度按交易日汇总：总份额/总规模/份额变化/申赎净流入/累计值/ETF数。"""
+        df = pd.DataFrame([
+            {"基金代码": "510300", "基金简称": "沪深300ETF", "交易日期": "2026-11-18",
+             "份额(亿份)": 10.0, "规模(亿元)": 40.0,
+             "份额变化(亿份)": 1.0, "规模变化(亿元)": 2.0, "净流入(亿元)": 1.5},
+            {"基金代码": "510310", "基金简称": "沪深300ETF2", "交易日期": "2026-11-18",
+             "份额(亿份)": 5.0, "规模(亿元)": 20.0,
+             "份额变化(亿份)": -0.5, "规模变化(亿元)": -1.0, "净流入(亿元)": -0.5},
+            {"基金代码": "510300", "基金简称": "沪深300ETF", "交易日期": "2026-11-19",
+             "份额(亿份)": 12.0, "规模(亿元)": 45.0,
+             "份额变化(亿份)": 2.0, "规模变化(亿元)": 3.0, "净流入(亿元)": 2.0},
+            {"基金代码": "510310", "基金简称": "沪深300ETF2", "交易日期": "2026-11-19",
+             "份额(亿份)": 6.0, "规模(亿元)": 22.0,
+             "份额变化(亿份)": 1.0, "规模变化(亿元)": 2.0, "净流入(亿元)": 1.0},
+        ])
+        tags = {"510300": ["宽基"], "510310": ["宽基"]}
+        res = build_etf_daily_detail(df, tags, months=1, view="total", dim="broad")
+        assert res["dim"] == "broad"
+        first, last = res["rows"][1], res["rows"][0]
+        assert (first["date"], first["shares"], first["cap"], first["count"]) == (
+            "2026-11-18", 15.0, 60.0, 2)
+        assert first["cum_share"] == 0.5 and first["cum_net"] == 1.0
+        assert (last["date"], last["shares"], last["cap"], last["count"]) == (
+            "2026-11-19", 18.0, 67.0, 2)
+        assert last["change"] == 3.0 and last["net"] == 3.0
+        assert last["cum_share"] == 3.5 and last["cum_net"] == 4.0
+        assert res["total"]["cap"] == 67.0
+
+    def test_broad_day_detail_server_pagination(self):
+        """宽基当日明细按 page/page_size 服务端分页。"""
+        df = pd.DataFrame([
+            {"基金代码": code, "基金简称": name, "交易日期": "2026-11-19",
+             "份额(亿份)": shares, "规模(亿元)": cap,
+             "份额变化(亿份)": 1.0, "规模变化(亿元)": 2.0, "净流入(亿元)": 2.0}
+            for code, name, shares, cap in [
+                ("510300", "沪深300ETF", 12.0, 45.0),
+                ("510310", "沪深300ETF2", 6.0, 22.0),
+                ("510330", "沪深300ETF3", 3.0, 11.0),
+            ]
+        ])
+        tags = {c: ["宽基"] for c in ["510300", "510310", "510330"]}
+        p1 = build_etf_daily_detail(df, tags, months=1, view="total", dim="broad",
+                                    date="2026-11-19", page=1, page_size=1)
+        assert p1["dim"] == "broad" and p1["total"] == 3 and p1["pages"] == 3
+        assert len(p1["rows"]) == 1
+        assert p1["rows"][0]["code"] == "510300"
+        assert p1["rows"][0]["cap"] == 45.0 and p1["rows"][0]["net"] == 2.0
+        assert p1["total_shares"] == 21.0 and p1["total_cap"] == 78.0
+        p2 = build_etf_daily_detail(df, tags, months=1, view="total", dim="broad",
+                                    date="2026-11-19", page=2, page_size=1)
+        assert p2["page"] == 2 and p2["rows"][0]["code"] == "510310"
 
     def test_broad_main_and_kc50_overlay_index(self):
         df = self._df()

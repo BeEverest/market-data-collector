@@ -271,6 +271,28 @@ class TestWebPage:
         assert page.locator("#views .view").count() >= 20
         assert page._js_errors == []
 
+    def test_etf_calc_dim_tabs_and_huijin_columns(self, page):
+        """ETF 计算页顶部有汇金/宽基导航；汇金总份额表新增总规模与累计申赎净流入。"""
+        reqs: list[str] = []
+        page.on("request", lambda r: reqs.append(r.url)
+                if "/api/dashboard/etf-daily?" in r.url else None)
+        _switch(page, "etfcalc")
+        view = page.locator("#v-etfcalc")
+        assert view.locator("[data-calc-dim]").count() == 2
+        assert "active" in (view.locator('[data-calc-dim="huijin"]')
+                            .get_attribute("class") or "")
+        heads = view.locator("[data-etfcalc-shares-body] thead th").all_inner_texts()
+        assert "汇金总规模(亿元)" in heads
+        assert "累计申赎净流入(亿元)" in heads
+
+        view.locator('[data-calc-dim="broad"]').click()
+        page.wait_for_timeout(600)
+        assert page.evaluate("etfCalcDim") == "broad"
+        assert view.locator('[data-calc-pane="broad"]').is_visible()
+        assert not view.locator('[data-calc-pane="huijin"]').is_visible()
+        assert any("dim=broad" in u and "view=total" in u for u in reqs)
+        assert page._js_errors == []
+
     def test_chart1_includes_latest_month_from_secondary_series(self, page):
         """回归：GDP 为季度序列，不能让进出口同比的最新月份没有 X 轴坐标。"""
         _switch(page, "dashmacro")

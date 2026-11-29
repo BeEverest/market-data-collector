@@ -704,21 +704,27 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
 
 def build_etf_daily_detail(etf_df, tag_map, months: int = 12, date: str | None = None,
                            start: str | None = None, end: str | None = None,
-                           view: str = "change") -> dict:
-    """汇金维度按天明细。
+                           view: str = "change", dim: str = "huijin",
+                           page: int = 1, page_size: int = 0) -> dict:
+    """汇金 / 宽基维度按天明细。
 
+    dim='huijin'（默认，兼容原口径）取「汇金」标签；dim='broad' 取「宽基」标签。
     view='change'（默认，兼容原口径）：份额变化/申赎净流入明细。
       - date 为空：按交易日倒序返回每日汇总与区间合计。
-      - date 给定：该交易日各汇金 ETF 的份额变化/申赎净流入，按净流入降序。
-    view='total'（总份额口径）：每日汇金 ETF 份额存量合计。
-      - date 为空：按交易日倒序返回每日份额合计、较上日变化、ETF 只数。
-      - date 给定：该交易日各汇金 ETF 的份额存量/占比/较上日变化，按份额降序。
+      - date 给定：该交易日各 ETF 的份额变化/申赎净流入，按净流入降序。
+    view='total'（总份额口径）：每日份额存量、总规模及累计资金流。
+      - date 为空：按交易日倒序返回份额/规模合计、较上日变化、累计份额变化、
+        累计申赎净流入、ETF 只数。累计值从窗口起始交易日逐日累加。
+      - date 给定：该交易日各 ETF 的份额/规模/占比/较上日变化/申赎净流入，
+        按份额降序，支持 page/page_size 服务端分页。
     口径与 build_etf_charts 一致：变化基准来自全量历史，此处仅按窗口截取。
     start/end 为 YYYY-MM-DD 精确日期区间，优先于 months（任一给出即生效）。
     """
     tag_map = tag_map or {}
     months = max(0, int(months or 0))
-    codes = {str(c).zfill(6) for c, tags in tag_map.items() if "汇金" in (tags or [])}
+    dim = "broad" if str(dim or "").lower() == "broad" else "huijin"
+    tag_name = "宽基" if dim == "broad" else "汇金"
+    codes = {str(c).zfill(6) for c, tags in tag_map.items() if tag_name in (tags or [])}
     etf_df, scope, low, high = _etf_window(etf_df, months, start, end)
 
     if etf_df is None or etf_df.empty or not codes:
@@ -739,6 +745,9 @@ def build_etf_daily_detail(etf_df, tag_map, months: int = 12, date: str | None =
             target = str(date)[:10]
             day = sub[sub["交易日期"].astype(str).str[:10] == target].copy()
             total_shares = _clean_number(day["份额(亿份)"].sum()) or 0.0
+            total_cap = (_clean_number(day["规模(亿元)"].sum())
+                         if "规模(亿元)" in day.columns else None)
+            total_net = _net_inflow_sum(day)
             rows = []
             for _, r in day.iterrows():
                 shares = _clean_number(r.get("份额(亿份)"))
@@ -748,29 +757,57 @@ def build_etf_daily_detail(etf_df, tag_map, months: int = 12, date: str | None =
                     "code": str(r["基金代码"]).zfill(6),
                     "name": str(r.get("基金简称") or r["基金代码"]),
                     "shares": shares,
+                    "cap": _clean_number(r.get("规模(亿元)")),
                     "pct": (shares / total_shares * 100) if total_shares else 0.0,
                     "change": _clean_number(r.get("份额变化(亿份)")),
+                    "net": _clean_number(r.get("净流入(亿元)")),
                 })
             rows.sort(key=lambda x: -x["shares"])
-            return {"date": target, "rows": rows, "range": scope,
-                    "total_shares": total_shares}
+            total_rows = len(rows)
+            size = max(0, int(page_size or 0))
+            cur = max(1, int(page or 1))
+            pages = max(1, math.ceil(total_rows / size)) if size else 1
+            if size:
+                cur = min(cur, pages)
+                rows = rows[(cur - 1) * size: cur * size]
+            return {"date": target, "rows": rows, "range": scope, "dim": dim,
+                    "total_shares": total_shares, "total_cap": total_cap,
+                    "total_net": total_net,
+                    "page": cur, "page_size": size, "pages": pages,
+                    "total": total_rows}
         # 每日汇总（窗口内）
         rows = []
         for d, grp in sub.groupby("交易日期", sort=False):
             ds = str(d)[:10]
             shares = _clean_number(grp["份额(亿份)"].sum()) or 0.0
+            cap = (_clean_number(grp["规模(亿元)"].sum())
+                   if "规模(亿元)" in grp.columns else None)
             rows.append({
                 "date": ds,
                 "shares": shares,
+                "cap": cap,
                 "change": _clean_number(grp["份额变化(亿份)"].sum()),
+                "net": _net_inflow_sum(grp),
                 "count": int(grp["基金代码"].nunique()),
             })
-        rows.sort(key=lambda x: x["date"], reverse=True)
+        # 累计从窗口起始交易日逐日累加；末值即区间净变化 / 净流入
+        asc = sorted(rows, key=lambda x: x["date"])
+        cum_share = cum_net = 0.0
+        for r in asc:
+            cum_share += r["change"] or 0.0
+            cum_net += r["net"] or 0.0
+            r["cum_share"] = round(cum_share, 4)
+            r["cum_net"] = round(cum_net, 4)
+        rows = list(reversed(asc))
         latest = rows[0]["shares"] if rows else 0.0
+        latest_cap = rows[0]["cap"] if rows else None
         return {
             "rows": rows,
-            "total": {"shares": latest, "days": len(rows)},
+            "total": {"shares": latest, "cap": latest_cap, "days": len(rows),
+                      "cum_share": round(cum_share, 4),
+                      "cum_net": round(cum_net, 4)},
             "range": scope,
+            "dim": dim,
         }
 
     if date:
@@ -794,7 +831,7 @@ def build_etf_daily_detail(etf_df, tag_map, months: int = 12, date: str | None =
             })
         # 有净流入列时按申赎资金降序；旧数据无该列时回退到规模变化降序
         rows.sort(key=lambda x: -(x["net"] if x["net"] is not None else x["cap"]))
-        return {"date": target, "rows": rows, "range": scope}
+        return {"date": target, "rows": rows, "range": scope, "dim": dim}
 
     rows = []
     for d, grp in sub.groupby("交易日期", sort=False):
@@ -818,6 +855,7 @@ def build_etf_daily_detail(etf_df, tag_map, months: int = 12, date: str | None =
             "days": len(rows),
         },
         "range": scope,
+        "dim": dim,
     }
 
 

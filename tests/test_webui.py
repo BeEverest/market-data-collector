@@ -956,6 +956,40 @@ class TestDashboardNewViews:
         assert page.locator('#v-dashetf [data-chart-card="etf_broad"]').count() == 1
         assert page._js_errors == []
 
+    def test_etf_period_tabs_switch_time_dimension(self, page):
+        """ETF 看板日/周/月切换：控件存在、请求带 etf_period、元信息同步、其它看板不出现。"""
+        page.locator('.mod[data-mod="dashboard"]').click()
+        reqs = []
+        page.on("request", lambda r: reqs.append(r.url) if "/api/dashboard?" in r.url else None)
+        _switch(page, "dashetf")
+        view = page.locator("#v-dashetf")
+        assert view.locator(".etf-period-tabs").count() == 1
+        assert [b.inner_text() for b in view.locator("[data-etf-period]").all()] == ["日", "周", "月"]
+        assert "active" in (view.locator('[data-etf-period="day"]').get_attribute("class") or "")
+        assert page.evaluate("etfPeriod") == "day"
+
+        with page.expect_response(lambda r: "/api/dashboard" in r.url, timeout=30000):
+            view.locator('[data-etf-period="week"]').click()
+        assert page.evaluate("etfPeriod") == "week"
+        assert "active" in (view.locator('[data-etf-period="week"]').get_attribute("class") or "")
+        assert "时间维度：周" in (view.locator("[data-dash-meta]").inner_text() or "")
+        assert any("etf_period=week" in u for u in reqs)
+
+        with page.expect_response(lambda r: "/api/dashboard" in r.url, timeout=30000):
+            view.locator('[data-etf-period="month"]').click()
+        assert page.evaluate("etfPeriod") == "month"
+        assert any("etf_period=month" in u for u in reqs)
+        # 维度标签与时间维度互不干扰：切到宽基仍保留月粒度
+        view.locator('[data-etf-dim="broad"]').click()
+        page.wait_for_timeout(300)
+        assert page.evaluate("etfPeriod") == "month"
+        assert page.evaluate("etfDim") == "broad"
+
+        # 非 ETF 看板不出现该控件
+        _switch(page, "dashmacro")
+        assert page.locator("#v-dashmacro [data-etf-period]").count() == 0
+        assert page._js_errors == []
+
     def test_etf_dim_tabs_switch_charts(self, page):
         _switch(page, "dashetf")
         view = page.locator("#v-dashetf")

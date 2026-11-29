@@ -410,7 +410,7 @@ def build_us_macro_charts(macro_df: pd.DataFrame, months: int | None = 60,
 def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
                      months: int = 12, start: str | None = None,
                      end: str | None = None, index_df: pd.DataFrame | None = None,
-                     index_code: str = "000001") -> list[dict]:
+                     index_code: str = "000001", period: str = "day") -> list[dict]:
     """按标签汇总 ETF 较上一交易日的份额变化/申赎净流入；months 控制展示最近 N 个月（0 为全部）。
 
     与宏观图保持一致的「近一年/近6个月/近3年/近5年/全部」口径。变化值已在
@@ -418,6 +418,8 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
     start/end 为 YYYY-MM-DD 精确日期区间，优先于 months（任一给出即生效）。
     index_df 为指数日频数据，index_code 指定汇金/宽基主图叠加的指数代码（默认上证指数 000001）；
     科创50 合计图固定叠加科创50指数 000688。有该指数数据时前端渲染为上下双图联动。
+    period 为时间维度（day/week/month）：传入的 etf_df 需已按该维度聚合，日期列「交易日期」
+    为周期起始日；本函数只负责标注口径，不再重复做周期换算。
 
     维度口径：
     - 汇金：主图（可叠指数）+ 各 ETF 净流入细分；不再提供每日变化累计图。
@@ -427,6 +429,10 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
     """
     tag_map = tag_map or {}
     months = max(0, int(months or 0))
+    period = str(period or "day").strip().lower()
+    if period not in ("day", "week", "month"):
+        period = "day"
+    period_label = {"day": "交易日", "week": "周", "month": "月"}[period]
     etf_df, scope, low, high = _etf_window(etf_df, months, start, end)
     charts = []
 
@@ -699,6 +705,13 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
                 # 并排顺序：合计图在左、Top5 柱状排名图在右
                 charts.append(stock_chart)
                 charts.append(top5_chart)
+    # 时间维度标注：日频为默认，不额外打扰；周/月在每张图的注释里点明口径，
+    # 前端按 chart.period 展示当前选择，避免误把周/月累计读成逐日值。
+    for chart in charts:
+        chart["period"] = period
+        if period != "day":
+            chart["note"] = (chart.get("note", "") +
+                             f"；时间维度=按{period_label}汇总（变化值为{period_label}内各交易日环比之和）")
     return charts
 
 

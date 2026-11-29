@@ -1605,7 +1605,7 @@ def api_dashboard(months: int = 12, etf_months: int = 12, days: int | None = Non
                   trade_months: int = 12, trade_start: str | None = None,
                   trade_end: str | None = None,
                   val_months: int = 12, val_start: str | None = None,
-                  val_end: str | None = None):
+                  val_end: str | None = None, etf_period: str = "day"):
     """数据看板：宏观/ETF/交易三组图，共用系统数据源。
 
     months/etf_months/trade_months 均为月份范围（0=全部），默认近一年；
@@ -1613,6 +1613,8 @@ def api_dashboard(months: int = 12, etf_months: int = 12, days: int | None = Non
     macro_start/macro_end、etf_start/etf_end、trade_start/trade_end 为 YYYY-MM-DD 精确日期区间，
     分别优先于 months、etf_months、trade_months。宏观 / ETF / 交易 Tab 日期口径完全一致。
     overlay_index 为汇金图上方叠加的指数代码，默认上证指数 000001。
+    etf_period 为 ETF 看板时间维度（day/week/month，默认 day）：周/月读 DWS 聚合表，
+    看板汇金/宽基的份额变化与申赎净流入按所选粒度展示。
     """
     cfg = _cfg()
     db = _require_db(cfg)
@@ -1622,11 +1624,15 @@ def api_dashboard(months: int = 12, etf_months: int = 12, days: int | None = Non
     etf_months = max(0, min(int(etf_months or 0), 240))
     trade_months = max(0, min(int(trade_months or 0), 240))
     val_months = max(0, min(int(val_months or 0), 240))
+    etf_period = str(etf_period or "day").strip().lower()
+    if etf_period not in ("day", "week", "month"):
+        etf_period = "day"
 
     # 缓存命中直接返回（参数一致且未过期时），省掉全量读表与逐图聚合
+    # etf_period 必须进缓存键：日/周/月三档数据粒度不同，串缓存会看到错误曲线。
     cache_key = (months, etf_months, days, macro_start, macro_end, etf_start, etf_end,
                  overlay_index, trade_days, trade_months, trade_start, trade_end,
-                 val_months, val_start, val_end)
+                 val_months, val_start, val_end, etf_period)
     cache_hit = _DASH_CACHE.get(cache_key)
     if cache_hit and time.time() - cache_hit[0] < _DASH_CACHE_TTL:
         payload = dict(cache_hit[1])
@@ -1663,7 +1669,7 @@ def api_dashboard(months: int = 12, etf_months: int = 12, days: int | None = Non
     if months > 0 and etf_months > 0:
         window_months = max(months, etf_months)
     _, index_df = storage.read_index(db, limit=None, window_months=window_months)
-    _, etf_df = storage.read_etf_with_changes(db, limit=None, window_months=etf_months)
+    _, etf_df = storage.read_etf_period(db, etf_period, limit=None, window_months=etf_months)
     etf_cfg = storage.get_etf_config(db, cfg.get("etf", {}))
     overlay_index = str(overlay_index or "000001").strip().zfill(6)
 
@@ -1686,6 +1692,7 @@ def api_dashboard(months: int = 12, etf_months: int = 12, days: int | None = Non
         "macro_start": macro_start or "",
         "macro_end": macro_end or "",
         "etf_months": etf_months,
+        "etf_period": etf_period,
         "etf_start": etf_start or "",
         "etf_end": etf_end or "",
         "trade_months": trade_months,
@@ -1698,7 +1705,8 @@ def api_dashboard(months: int = 12, etf_months: int = 12, days: int | None = Non
         "macro_us": {"charts": build_us_macro_charts(macro_df, months,
                                                      macro_start, macro_end)},
         "etf": {"charts": build_etf_charts(etf_df, etf_cfg.get("tags", {}), etf_months,
-                                           etf_start, etf_end, index_df, overlay_index)},
+                                           etf_start, etf_end, index_df, overlay_index,
+                                           period=etf_period)},
         "trade": {"charts": build_trade_charts(
             storage.read_trade(db), days=trade_days,
             months=trade_months, start=trade_start, end=trade_end)},

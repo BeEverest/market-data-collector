@@ -420,6 +420,32 @@ def init_schema(path: str | Path) -> None:
             CREATE INDEX IF NOT EXISTS idx_dws_etf_date ON dws_etf_code_daily(trade_date);
             CREATE INDEX IF NOT EXISTS idx_dws_etf_date_code ON dws_etf_code_daily(trade_date, code);
 
+            -- ETF 时间维度汇总表：日/周/月三种粒度。
+            -- 「日」直接复用 dws_etf_code_daily（已是逐交易日宽表，不再冗余复制）；
+            -- 本表只存周、月两种聚合粒度，period_type ∈ {'week','month'}。
+            -- period_start：周取所在周的周一，月取月初（YYYY-MM-DD），便于与日表用同一套日期窗口过滤。
+            -- 变化类字段为该周期内各交易日环比之和（可直接 telescoping 成期末−期初存量）；
+            -- 份额折算日净流入为空，SUM 自动跳过，不把它算成真实申赎。
+            -- 存量类字段（shares/nav/market_cap）取该周期最后一个交易日。
+            CREATE TABLE IF NOT EXISTS dws_etf_period (
+                code TEXT NOT NULL,
+                period_type TEXT NOT NULL,
+                period_start TEXT NOT NULL,
+                name TEXT,
+                market TEXT,
+                shares REAL,
+                nav REAL,
+                market_cap REAL,
+                shares_chg REAL,
+                shares_chg_pct REAL,
+                market_cap_chg REAL,
+                market_cap_chg_pct REAL,
+                net_inflow REAL,
+                trading_days INTEGER,
+                PRIMARY KEY (code, period_type, period_start)
+            );
+            CREATE INDEX IF NOT EXISTS idx_dws_etf_period ON dws_etf_period(period_type, period_start);
+
             -- ===== ADS 应用层 =====
             -- 看板结果快照：按「参数签名 + 数据版本」缓存整份图表 payload。
             -- 数据变更后 data_version 自增，旧快照自然失效；重启进程也不丢。
@@ -1594,6 +1620,166 @@ def read_etf_with_changes(
     if limit is not None:
         df = df.iloc[int(offset):int(offset) + int(limit)]
     return int(total), df[cols]
+
+
+# ETF 看板时间维度：day 复用逐交易日宽表，week/month 读 dws_etf_period 聚合表
+ETF_PERIOD_TYPES = ("day", "week", "month")
+ETF_PERIOD_LABELS = {"day": "交易日", "week": "周", "month": "月"}
+
+
+def _aggregate_etf_period_pandas(df: pd.DataFrame, period_type: str) -> pd.DataFrame:
+    """把逐交易日变化宽表聚合为周/月粒度（DWS 未就绪时的回退路径）。
+
+    口径与 processors/dw.py 的 SQL 一致：变化类求和（空值跳过）、存量类取期末。
+    """
+    from processors.etf_change import ETF_CHANGE_COLUMNS
+
+    cols = ETF_COLUMNS + ETF_CHANGE_COLUMNS
+    if df is None or df.empty:
+        return pd.DataFrame(columns=cols)
+    work = df.copy()
+    dates = pd.to_datetime(work["交易日期"].astype(str).str[:10], errors="coerce")
+    work = work[dates.notna()].copy()
+    dates = dates[dates.notna()]
+    if period_type == "month":
+        work["_period"] = dates.dt.to_period("M").dt.start_time.dt.strftime("%Y-%m-%d")
+    else:
+        work["_period"] = (dates - pd.to_timedelta(dates.dt.weekday, unit="D")).dt.strftime("%Y-%m-%d")
+
+    rows = []
+    for (code, period), grp in work.groupby(["基金代码", "_period"], sort=True):
+        grp = grp.sort_values("交易日期")
+        last = grp.iloc[-1]
+        first = grp.iloc[0]
+        share_chg = grp["份额变化(亿份)"].sum(min_count=1)
+        cap_chg = grp["规模变化(亿元)"].sum(min_count=1)
+        flow_col = "净流入(亿元)" if "净流入(亿元)" in grp.columns else "规模变化(亿元)"
+        net = grp[flow_col].sum(min_count=1)
+        first_chg = first.get("份额变化(亿份)")
+        first_cap_chg = first.get("规模变化(亿元)")
+        share_base = (first.get("份额(亿份)") - first_chg) if pd.notna(first_chg) else None
+        cap_base = (first.get("规模(亿元)") - first_cap_chg) if pd.notna(first_cap_chg) else None
+        rows.append({
+            "基金代码": code, "基金简称": last.get("基金简称"), "交易市场": last.get("交易市场"),
+            "交易日期": period, "份额(亿份)": last.get("份额(亿份)"),
+            "单位净值(元)": last.get("单位净值(元)"), "规模(亿元)": last.get("规模(亿元)"),
+            "数据源": last.get("数据源"), "采集时间": last.get("采集时间"),
+            "份额变化(亿份)": share_chg,
+            "份额变化率(%)": ((last.get("份额(亿份)") - share_base) / share_base * 100
+                              if share_base not in (None, 0) and pd.notna(share_base) else None),
+            "规模变化(亿元)": cap_chg,
+            "规模变化率(%)": ((last.get("规模(亿元)") - cap_base) / cap_base * 100
+                              if cap_base not in (None, 0) and pd.notna(cap_base) else None),
+            "净流入(亿元)": net,
+        })
+    if not rows:
+        return pd.DataFrame(columns=cols)
+    out = pd.DataFrame(rows)
+    if "净流入(亿元)" in out.columns and not out.empty:
+        out["净流入(亿元)"] = out["净流入(亿元)"].astype("float64").round(4)
+    return out[cols]
+
+
+def read_etf_period(
+    path: str | Path,
+    period_type: str = "day",
+    code: str | None = None,
+    start: str | None = None,
+    end: str | None = None,
+    limit: int | None = None,
+    offset: int = 0,
+    date_order: str = "desc",
+    window_months: int | None = None,
+) -> tuple[int, pd.DataFrame]:
+    """按时间维度读取 ETF 变化宽表，返回与 read_etf_with_changes 同构的结果。
+
+    - day：直接复用 dws_etf_code_daily（逐交易日，不冗余复制）。
+    - week/month：读 dws_etf_period 聚合表；DWS 未构建时回退到 pandas 聚合，
+      保证冷库/未重建时也能正常出图。
+
+    window_months 基于库中最大「周期起始日」回推，与日表口径一致。
+    """
+    from processors.etf_change import ETF_CHANGE_COLUMNS
+
+    period = str(period_type or "day").strip().lower()
+    if period not in ETF_PERIOD_TYPES:
+        period = "day"
+    if period == "day":
+        return read_etf_with_changes(
+            path, code=code, start=start, end=end, limit=limit, offset=offset,
+            date_order=date_order, window_months=window_months,
+        )
+    cols = ETF_COLUMNS + ETF_CHANGE_COLUMNS
+    init_schema(path)
+    with connect(path) as conn:
+        ready = (_dws_etf_ready(conn) and conn.execute(
+            "SELECT 1 FROM dws_etf_period LIMIT 1").fetchone() is not None)
+
+    if not ready:
+        _, full = read_etf_with_changes(path, code=code, limit=None)
+        df = _aggregate_etf_period_pandas(full, period)
+        if start:
+            df = df[df["交易日期"] >= str(start)[:10]]
+        if end:
+            df = df[df["交易日期"] <= str(end)[:10]]
+        months = int(window_months or 0)
+        if months > 0 and not start and not end and not df.empty:
+            cutoff = _month_back(str(df["交易日期"].max())[:7], -(months - 1))
+            df = df[df["交易日期"].astype(str).str[:7] >= cutoff]
+        total = len(df)
+        df = df.sort_values(
+            ["基金代码", "交易日期"],
+            ascending=[True, str(date_order).lower() == "asc"],
+        ).reset_index(drop=True)
+        if limit is not None:
+            df = df.iloc[int(offset):int(offset) + int(limit)]
+        return int(total), df[cols]
+
+    clauses, args = ["period_type=?"], [period]
+    if code:
+        clauses.append("code=?")
+        args.append(str(code).strip().zfill(6))
+    if start:
+        clauses.append("period_start>=?")
+        args.append(str(start)[:10])
+    if end:
+        clauses.append("period_start<=?")
+        args.append(str(end)[:10])
+    months = int(window_months or 0)
+    with connect(path) as conn:
+        if months > 0 and not start and not end:
+            last = conn.execute(
+                "SELECT MAX(period_start) FROM dws_etf_period WHERE period_type=?", (period,)
+            ).fetchone()[0]
+            if last:
+                cutoff = _month_back(str(last)[:7], -(months - 1))
+                clauses.append("period_start>=?")
+                args.append(f"{cutoff}-01")
+        where = " WHERE " + " AND ".join(clauses)
+        total = int(conn.execute(
+            f"SELECT COUNT(*) FROM dws_etf_period{where}", args).fetchone()[0])
+        order = "ASC" if str(date_order).lower() == "asc" else "DESC"
+        sql = (
+            "SELECT code AS 基金代码, name AS 基金简称, market AS 交易市场, "
+            "       period_start AS 交易日期, shares AS \"份额(亿份)\", "
+            "       nav AS \"单位净值(元)\", market_cap AS \"规模(亿元)\", "
+            "       'DWS' AS 数据源, period_start AS 采集时间, "
+            "       shares_chg AS \"份额变化(亿份)\", "
+            "       shares_chg_pct AS \"份额变化率(%)\", "
+            "       market_cap_chg AS \"规模变化(亿元)\", "
+            "       market_cap_chg_pct AS \"规模变化率(%)\", "
+            "       net_inflow AS \"净流入(亿元)\" "
+            f"FROM dws_etf_period{where} "
+            f"ORDER BY code ASC, period_start {order}"
+        )
+        qargs = list(args)
+        if limit is not None:
+            sql += " LIMIT ? OFFSET ?"
+            qargs += [int(limit), int(offset)]
+        df = pd.read_sql_query(sql, conn, params=qargs)
+    if "净流入(亿元)" in df.columns and not df.empty:
+        df["净流入(亿元)"] = df["净流入(亿元)"].astype("float64").round(4)
+    return total, df[cols]
 
 
 def read_index(path: str | Path, code: str | None = None,

@@ -195,3 +195,93 @@ class TestAdsSnapshot:
         # 旧版本快照已清掉；新版本可正常命中
         assert storage.read_dashboard_snapshot(db, "k1", v1) is None
         assert storage.read_dashboard_snapshot(db, "k2", v1 + 1) == {"a": 2}
+
+
+class TestEtfPeriodDimension:
+    """日/周/月时间维度：周/月聚合表与日频宽表口径一致，且与 pandas 回退相同。"""
+
+    @staticmethod
+    def _seed_week(db: str) -> None:
+        rows = [
+            ("510050", "2026-11-02", 100.0, 3.0, 300.0),
+            ("510050", "2026-11-03", 110.0, 3.2, 352.0),
+            ("510050", "2026-11-04", 108.0, 3.1, 334.8),
+            ("510050", "2026-11-09", 108.0, 3.1, 334.8),
+            ("510050", "2026-11-10", 120.0, 3.0, 360.0),
+        ]
+        df = pd.DataFrame([
+            {"基金代码": c, "基金简称": "ETF" + c, "交易市场": "SH", "交易日期": d,
+             "份额(亿份)": s, "单位净值(元)": n, "规模(亿元)": cap,
+             "数据源": "test", "采集时间": d}
+            for c, d, s, n, cap in rows
+        ])
+        storage.upsert_etf(db, df, run_id="test")
+
+    def test_week_month_aggregation_matches_daily_sum(self, tmp_path):
+        db = str(tmp_path / "dw.db")
+        self._seed_week(db)
+        assert dw.refresh_dws(db, force=True)["period_rows"] == 3
+        with storage.connect(db) as conn:
+            rows = { (r["period_type"], r["period_start"]): r
+                     for r in conn.execute("SELECT * FROM dws_etf_period") }
+
+        # 第一周：份额变化 10 + (-2) = 8；净流入 10*3.2 + (-2)*3.1 = 25.8
+        w1 = rows[("week", "2026-11-02")]
+        assert w1["shares_chg"] == pytest.approx(8.0)
+        assert w1["net_inflow"] == pytest.approx(25.8)
+        assert w1["trading_days"] == 3
+        assert w1["shares"] == pytest.approx(108.0)  # 存量取期末
+        w2 = rows[("week", "2026-11-09")]
+        assert w2["shares_chg"] == pytest.approx(12.0)
+        assert w2["net_inflow"] == pytest.approx(36.0)
+        assert w2["trading_days"] == 2
+
+        # 月度 = 各周之和（可 telescoping 成期末−期初存量），净流入同为各周之和
+        m = rows[("month", "2026-11-01")]
+        assert m["shares_chg"] == pytest.approx(w1["shares_chg"] + w2["shares_chg"])
+        assert m["net_inflow"] == pytest.approx(w1["net_inflow"] + w2["net_inflow"])
+        assert m["trading_days"] == 5
+        assert m["shares"] == pytest.approx(120.0)
+
+    def test_read_etf_period_and_fallback_agree(self, tmp_path):
+        db = str(tmp_path / "dw.db")
+        self._seed_week(db)
+        dw.refresh_dws(db, force=True)
+
+        total, week = storage.read_etf_period(db, "week")
+        assert total == 2
+        row = week[week["交易日期"] == "2026-11-02"].iloc[0]
+        assert row["份额变化(亿份)"] == pytest.approx(8.0)
+        assert row["净流入(亿元)"] == pytest.approx(25.8)
+
+        _, month = storage.read_etf_period(db, "month")
+        assert list(month["交易日期"]) == ["2026-11-01"]
+        assert month.iloc[0]["份额变化(亿份)"] == pytest.approx(20.0)
+
+        # DWS 水位落后时走 pandas 回退，结果与 SQL 聚合一致
+        storage.set_meta(db, dw.DWS_ETF_VERSION_KEY, "-1")
+        total_fb, week_fb = storage.read_etf_period(db, "week")
+        assert total_fb == total
+        for col in ["份额变化(亿份)", "净流入(亿元)", "份额(亿份)"]:
+            left = week.set_index("交易日期")[col].sort_index().round(4)
+            right = week_fb.set_index("交易日期")[col].sort_index().round(4)
+            assert left.fillna(-999).equals(right.fillna(-999)), col
+
+    def test_status_tracks_period_table(self, tmp_path):
+        db = str(tmp_path / "dw.db")
+        self._seed_week(db)
+        dw.refresh_dws(db, force=True)
+        status = dw.dws_status(db)
+        assert status["etf_period"]["rows"] == 3
+        assert status["etf_period"]["types"] == ["week", "month"]
+        assert status["up_to_date"] is True
+
+        # 新写入数据后水位落后，读取仍应回退到最新口径
+        storage.upsert_etf(db, pd.DataFrame([{
+            "基金代码": "510050", "基金简称": "ETF510050", "交易市场": "SH",
+            "交易日期": "2026-11-11", "份额(亿份)": 122.0, "单位净值(元)": 3.1,
+            "规模(亿元)": 378.2, "数据源": "test", "采集时间": "2026-11-11",
+        }]), run_id="test")
+        assert dw.dws_status(db)["up_to_date"] is False
+        dw.refresh_dws(db)
+        assert dw.dws_status(db)["up_to_date"] is True

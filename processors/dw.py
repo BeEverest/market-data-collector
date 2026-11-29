@@ -6,7 +6,7 @@
 |---|---|---|
 | ODS 贴源层 | 采集原貌，不加工、不换算 | `etf_observation` / `index_observation` / `macro_observation` / `trade_*_raw` |
 | DWD 明细层 | 去重、字段标准化后的明细 | 由采集层落库时按 `biz_key` 幂等写入，**不另存一份**，避免双写与口径漂移 |
-| DWS 汇总层 | 跨行加工的宽表（环比、净流入、聚合） | `dws_etf_code_daily`、`derived_indicator`、`trade_observation` |
+| DWS 汇总层 | 跨行加工的宽表（环比、净流入、聚合） | `dws_etf_code_daily`（日）、`dws_etf_period`（周/月）、`derived_indicator`、`trade_observation` |
 | ADS 应用层 | 面向看板的成品结果 | `ads_dashboard_snapshot`（整份图表 payload） |
 
 ## 为什么需要 DWS
@@ -85,6 +85,62 @@ FROM (
 )
 """
 
+# 时间维度聚合：在日频宽表之上生成「周 / 月」两档粒度。
+# 日档不再复制一份：dws_etf_code_daily 本身就是日粒度宽表。
+# 周起点取所在周的周一（SQLite strftime('%w') 周日=0，故 (w+6)%7 得距周一天数），
+# 月起点取月初。变化类字段求和（折算日空值由 SUM 自动跳过），存量类取期末。
+# 用 LAST_VALUE/FIRST_VALUE 一次窗口扫出期初、期末，不做 N+1 查询。
+_BUILD_ETF_PERIOD_SQL = """
+INSERT INTO dws_etf_period (
+    code, period_type, period_start, name, market,
+    shares, nav, market_cap,
+    shares_chg, shares_chg_pct, market_cap_chg, market_cap_chg_pct,
+    net_inflow, trading_days
+)
+WITH base AS (
+    SELECT code, trade_date, name, market, shares, nav, market_cap,
+           shares_chg, market_cap_chg, net_inflow, prev_shares, prev_market_cap,
+           'week' AS period_type,
+           date(trade_date, '-' || ((CAST(strftime('%w', trade_date) AS INTEGER) + 6) % 7) || ' days')
+               AS period_start
+    FROM dws_etf_code_daily
+    UNION ALL
+    SELECT code, trade_date, name, market, shares, nav, market_cap,
+           shares_chg, market_cap_chg, net_inflow, prev_shares, prev_market_cap,
+           'month' AS period_type,
+           substr(trade_date, 1, 7) || '-01' AS period_start
+    FROM dws_etf_code_daily
+),
+marked AS (
+    SELECT base.*,
+           LAST_VALUE(shares) OVER w AS shares_last,
+           LAST_VALUE(nav) OVER w AS nav_last,
+           LAST_VALUE(market_cap) OVER w AS market_cap_last,
+           LAST_VALUE(name) OVER w AS name_last,
+           LAST_VALUE(market) OVER w AS market_last,
+           FIRST_VALUE(prev_shares) OVER w AS shares_base,
+           FIRST_VALUE(prev_market_cap) OVER w AS market_cap_base
+    FROM base
+    WINDOW w AS (
+        PARTITION BY code, period_type, period_start
+        ORDER BY trade_date
+        ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+    )
+)
+SELECT code, period_type, period_start, name_last, market_last,
+       shares_last, nav_last, market_cap_last,
+       ROUND(SUM(shares_chg), 4),
+       CASE WHEN shares_base IS NOT NULL AND shares_base <> 0
+            THEN ROUND((shares_last - shares_base) / shares_base * 100, 4) END,
+       ROUND(SUM(market_cap_chg), 4),
+       CASE WHEN market_cap_base IS NOT NULL AND market_cap_base <> 0
+            THEN ROUND((market_cap_last - market_cap_base) / market_cap_base * 100, 4) END,
+       SUM(net_inflow),
+       COUNT(*)
+FROM marked
+GROUP BY code, period_type, period_start
+"""
+
 
 def refresh_dws(path: str | Path, force: bool = False,
                 conn: sqlite3.Connection | None = None) -> dict:
@@ -105,10 +161,14 @@ def refresh_dws(path: str | Path, force: bool = False,
         marks["rows"] = int(
             probe.execute("SELECT COUNT(*) FROM dws_etf_code_daily").fetchone()[0]
         )
+        marks["period_rows"] = int(
+            probe.execute("SELECT COUNT(*) FROM dws_etf_period").fetchone()[0]
+        )
 
-    if not force and marks["rows"] > 0 and marks["dws_version"] == src_version:
-        return {"rebuilt": False, "rows": marks["rows"], "ms": 0,
-                "data_version": src_version, "reason": "up-to-date"}
+    if (not force and marks["rows"] > 0 and marks["period_rows"] > 0
+            and marks["dws_version"] == src_version):
+        return {"rebuilt": False, "rows": marks["rows"], "period_rows": marks["period_rows"],
+                "ms": 0, "data_version": src_version, "reason": "up-to-date"}
 
     started = time.perf_counter()
     own = conn is None
@@ -116,9 +176,13 @@ def refresh_dws(path: str | Path, force: bool = False,
     try:
         # 依赖 sqlite3 的隐式事务：DELETE 与 INSERT 在同一个事务里提交，
         # 中途失败则整体回滚，DWS 不会停在「删了一半」的状态。
+        # 日频宽表与时间维度聚合表共用同一水位，避免日/周/月口径错位。
         conn.execute("DELETE FROM dws_etf_code_daily")
         conn.execute(_BUILD_ETF_DWS_SQL)
         rows = int(conn.execute("SELECT COUNT(*) FROM dws_etf_code_daily").fetchone()[0])
+        conn.execute("DELETE FROM dws_etf_period")
+        conn.execute(_BUILD_ETF_PERIOD_SQL)
+        period_rows = int(conn.execute("SELECT COUNT(*) FROM dws_etf_period").fetchone()[0])
         conn.execute(
             "INSERT INTO meta(key, value) VALUES(?, ?) "
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -133,9 +197,9 @@ def refresh_dws(path: str | Path, force: bool = False,
             conn.close()
 
     elapsed = int((time.perf_counter() - started) * 1000)
-    logger.info("DWS ETF 宽表重建完成：%d 行，%d ms（etf_data_version=%s）",
-                rows, elapsed, src_version)
-    return {"rebuilt": True, "rows": rows, "ms": elapsed,
+    logger.info("DWS ETF 重建完成：日频 %d 行 + 周/月聚合 %d 行，%d ms（etf_data_version=%s）",
+                rows, period_rows, elapsed, src_version)
+    return {"rebuilt": True, "rows": rows, "period_rows": period_rows, "ms": elapsed,
             "data_version": src_version, "reason": "rebuild"}
 
 
@@ -152,6 +216,11 @@ def dws_status(path: str | Path) -> dict:
         mark = conn.execute(
             "SELECT value FROM meta WHERE key=?", (DWS_ETF_VERSION_KEY,)
         ).fetchone()
+        period_row = conn.execute(
+            "SELECT COUNT(*) AS rows, COUNT(DISTINCT code) AS codes, "
+            "MIN(period_start) AS first_date, MAX(period_start) AS last_date "
+            "FROM dws_etf_period"
+        ).fetchone()
         snapshot_rows = int(conn.execute(
             "SELECT COUNT(*) FROM ads_dashboard_snapshot"
         ).fetchone()[0])
@@ -162,9 +231,15 @@ def dws_status(path: str | Path) -> dict:
             "first_date": row["first_date"], "last_date": row["last_date"],
             "dws_version": dws_version,
         },
+        "etf_period": {
+            "rows": int(period_row["rows"]), "codes": int(period_row["codes"]),
+            "first_date": period_row["first_date"], "last_date": period_row["last_date"],
+            "types": ["week", "month"],
+        },
         "etf_data_version": src_version,
         "data_version": storage.data_version(path),
-        "up_to_date": dws_version == src_version and int(row["rows"]) > 0,
+        "up_to_date": (dws_version == src_version and int(row["rows"]) > 0
+                       and int(period_row["rows"]) > 0),
         "ads_snapshots": snapshot_rows,
     }
 

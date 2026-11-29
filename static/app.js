@@ -952,6 +952,8 @@ async function loadDashboard(){
     if(range.end){ params.set('macro_end',range.end); params.set('etf_end',range.end); params.set('trade_end',range.end); params.set('val_end',range.end); }
     const overlay = view?.querySelector('[data-act="overlay-index"]')?.value;
     if(overlay) params.set('overlay_index',overlay);
+    // ETF 时间维度（日/周/月）随请求下发，后端按粒度取 DWS 聚合结果并隔离缓存
+    if(view?.querySelector('[data-etf-period]')) params.set('etf_period',etfPeriod);
     const res = await api('/api/dashboard?' + params.toString());
     if(seq !== dashLoadSeq) return;  // 过期请求：视图已切换，丢弃，避免重复重建 DOM
     DB = { macro:res.macro||{charts:[]}, macro_us:res.macro_us||{charts:[]},
@@ -1342,12 +1344,15 @@ const DASH_TITLE = {macro:'中国宏观',macro_us:'美国宏观',etf:'ETF 维度
 const DASH_SUB = {
   macro:'8 张图 · 统一日期联动',
   macro_us:'3 张图 · FRED 官方口径 · 统一日期联动',
-  etf:'汇金 / 黄金 / 宽基 · 顶部标签切换 · 日期联动',
+  etf:'汇金 / 黄金 / 宽基 · 顶部标签切换 · 日/周/月时间维度 · 日期联动',
   trade:'2 张图 · 图1图2各一行 · 两融双 grid 联动',
   valuation:'沪深300风险溢价率（FED 差值）· ±1σ/±2σ 通道 · 全历史百分位',
 };
 const ETF_DIMS = [['huijin','汇金'],['gold','黄金'],['broad','宽基']];
 let etfDim = 'huijin';
+// ETF 看板时间维度：日=逐交易日；周/月=该周期内各交易日环比合计（读 DWS 聚合表）
+const ETF_PERIODS = [['day','日'],['week','周'],['month','月']];
+let etfPeriod = 'day';
 const MACRO_DIMS = [['macro','中国'],['macro_us','美国']];
 // 同步标签高亮：renderDash 与切换时共用，确保任何时刻只有一个维度处于激活态
 function syncEtfDimTabs(view){
@@ -1361,6 +1366,12 @@ function syncMacroDimTabs(view){
     b.classList.toggle('active', b.dataset.macroDim===grp);
   });
 }
+// 时间维度按钮高亮：与 etfDim 标签同理，数据加载前点击也能立即生效
+function syncEtfPeriodBtns(view){
+  (view||$('.view.active'))?.querySelectorAll('[data-etf-period]').forEach(b=>{
+    b.classList.toggle('active', b.dataset.etfPeriod===etfPeriod);
+  });
+}
 function dashShell(grp){
   const overlay = grp==='etf'
     ? `<label class="prec-field">叠加指数 <select class="form-select" style="width:135px" data-act="overlay-index" title="ETF 主图上方叠加的指数日线（汇金/宽基主图）"><option value="000001">上证指数 000001</option><option value="000300">沪深300 000300</option><option value="000688">科创50 000688</option><option value="399006">创业板指 399006</option></select></label>`
@@ -1369,6 +1380,12 @@ function dashShell(grp){
   const dimTabs = grp==='etf'
     ? `<div class="etf-dim-tabs" style="display:flex;gap:6px;margin-bottom:10px">${ETF_DIMS.map(([k,l])=>
         `<button type="button" class="btn btn-sm etf-dim-tab ${k===etfDim?'active':''}" data-etf-dim="${k}">${l}</button>`).join('')}</div>`
+      + `<div class="etf-period-tabs" style="display:flex;gap:6px;align-items:center;margin-bottom:10px">
+           <label class="prec-field">时间维度</label>
+           <span class="seg">${ETF_PERIODS.map(([k,l])=>
+             `<button type="button" class="seg-btn ${k===etfPeriod?'active':''}" data-etf-period="${k}">${l}</button>`).join('')}</span>
+           <span class="hint">日=逐交易日；周/月=该周期内各交易日环比合计</span>
+         </div>`
     : (grp==='macro'||grp==='macro_us')
       ? `<div class="macro-dim-tabs" style="display:flex;gap:6px;margin-bottom:10px">${MACRO_DIMS.map(([k,l])=>
           `<button type="button" class="btn btn-sm macro-dim-tab ${k===grp?'active':''}" data-macro-dim="${k}">${l}</button>`).join('')}</div>`
@@ -2471,13 +2488,14 @@ function renderDash(){
   box.innerHTML = cardsHtml;
   const meta = view.querySelector('[data-dash-meta]');
   const dimLabel = ETF_DIMS.find(x=>x[0]===etfDim)?.[1]||'';
+  const periodLabel = ETF_PERIODS.find(x=>x[0]===etfPeriod)?.[1]||'日';
   if(meta) meta.textContent = grp==='valuation'
     ? `风险溢价率 · 均值±1σ/±2σ · 全历史百分位 · 2 图`
-    : grp==='etf' ? `当前维度：${dimLabel} · 已渲染 ${list.length} 图`
+    : grp==='etf' ? `当前维度：${dimLabel} · 时间维度：${periodLabel} · 已渲染 ${list.length} 图`
     : `已渲染 ${list.length} 图`;
   // ETF 顶部标签的点击由全局事件委托统一处理（见 bindEvents），
   // 避免数据尚未加载、renderDash 尚未执行时点击无效而停留在汇金维度。
-  if(grp==='etf') syncEtfDimTabs(view);
+  if(grp==='etf'){ syncEtfDimTabs(view); syncEtfPeriodBtns(view); }
   if(grp==='macro'||grp==='macro_us') syncMacroDimTabs(view);
   setTimeout(()=>{
     list.forEach((c,idx)=>{
@@ -3183,6 +3201,17 @@ function bindEvents(){
         // 图表容器尚未填充时 renderDash 会安全返回；数据到达后会按新维度过滤
         renderDash();
       }
+      return;
+    }
+    // ETF 时间维度（日/周/月）：全局委托，数据加载前点击也能立即生效
+    const pTab = e.target.closest('[data-etf-period]');
+    if(pTab){
+      const next = pTab.dataset.etfPeriod;
+      if(next && next!==etfPeriod){
+        etfPeriod = next;
+        syncEtfPeriodBtns(pTab.closest('.view') || activeView());
+        loadDashboard();
+      }else syncEtfPeriodBtns(pTab.closest('.view') || activeView());
       return;
     }
     const ovToggle = e.target.closest('.ov-daily-toggle');

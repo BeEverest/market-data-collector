@@ -1024,3 +1024,64 @@ class TestOverviewSummary:
         out = build_overview_summary(db_path, config, days=3, recent_tasks=tasks)
         assert out["recent_tasks"] == tasks
         assert out["days"] == 3
+
+
+class TestEtfTimeDimension:
+    """ETF 看板日/周/月时间维度：周/月由 DWS 聚合表提供，缓存互相隔离。"""
+
+    def test_build_etf_charts_aggregates_by_period_label(self):
+        # 周/月数据由 DWS 预先聚合，日期列直接是周期起始日；绘图层只负责按该标签汇总
+        df = pd.DataFrame([
+            {"基金代码": "510050", "交易日期": "2026-11-02",
+             "份额变化(亿份)": 2.0, "规模变化(亿元)": 3.0, "净流入(亿元)": 2.5},
+            {"基金代码": "510300", "交易日期": "2026-11-02",
+             "份额变化(亿份)": 4.0, "规模变化(亿元)": 5.0, "净流入(亿元)": 4.5},
+        ])
+        charts = build_etf_charts(
+            df, {"510050": ["汇金"], "510300": ["汇金"]}, months=0, period="week")
+        hj = charts[0]
+        assert hj["period"] == "week"
+        assert "按周汇总" in hj["note"]
+        # 同一周期的多只 ETF 合并成一根柱子，日期为周期起始日
+        assert hj["series"][0]["data"] == [["2026-11-02", 6.0]]
+        assert hj["series"][1]["data"] == [["2026-11-02", 7.0]]
+        # 默认日维度保持原样，不额外写时间维度注释
+        day = build_etf_charts(df, {"510050": ["汇金"]}, months=0)[0]
+        assert day["period"] == "day"
+        assert "按周汇总" not in day["note"]
+
+    def test_api_period_is_isolated_and_reaches_huijin_broad(self, client, db_path, config):
+        etf_cfg = dict(config["etf"])
+        etf_cfg["tags"] = {"510050": ["汇金", "宽基"]}
+        storage.save_etf_config(db_path, etf_cfg)
+        web_app._DASH_CACHE.clear()
+
+        def chart(payload, cid):
+            return next(c for c in payload["etf"]["charts"] if c["id"] == cid)
+
+        day = client.get("/api/dashboard?months=12&etf_months=12&etf_period=day").json()
+        week = client.get("/api/dashboard?months=12&etf_months=12&etf_period=week").json()
+        month = client.get("/api/dashboard?months=12&etf_months=12&etf_period=month").json()
+        assert (day["etf_period"], week["etf_period"], month["etf_period"]) == (
+            "day", "week", "month")
+
+        # 样本中 510050 有 10-19、10-20 两个交易日，落在同一周/同一月；
+        # 日频首日无基准，份额变化按既有口径补 0，周/月聚合后合并为一根柱子
+        assert [d for d, _ in chart(day, "etf_huijin")["series"][0]["data"]] == [
+            "2026-10-19", "2026-10-20"]
+        assert [d for d, _ in chart(week, "etf_huijin")["series"][0]["data"]] == ["2026-10-19"]
+        assert [d for d, _ in chart(month, "etf_huijin")["series"][0]["data"]] == ["2026-10-01"]
+        # 宽基主图同样跟随时间维度，份额变化与申赎净流入两条序列都在
+        assert [d for d, _ in chart(week, "etf_broad")["series"][0]["data"]] == ["2026-10-19"]
+        assert [s["name"] for s in chart(week, "etf_broad")["series"]] == [
+            "宽基·流通份额变化", "宽基·申赎净流入"]
+        assert chart(week, "etf_huijin")["period"] == "week"
+        assert "按周汇总" in chart(week, "etf_huijin")["note"]
+
+        # 重复请求命中缓存但仍返回周粒度，不会串到日粒度
+        again = client.get("/api/dashboard?months=12&etf_months=12&etf_period=week").json()
+        assert again["cached"] is True
+        assert [d for d, _ in chart(again, "etf_huijin")["series"][0]["data"]] == ["2026-10-19"]
+        # 非法维度回退到日，不让坏参数穿透到 DWS 查询
+        bad = client.get("/api/dashboard?months=12&etf_months=12&etf_period=quarter").json()
+        assert bad["etf_period"] == "day"

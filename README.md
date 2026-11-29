@@ -412,4 +412,17 @@ docker compose up -d                            # 再次启动
 docker compose exec market-data python3.11 -c "import sqlite3;c=sqlite3.connect('/app/output/market_data.db');print(c.execute('SELECT COUNT(*) FROM etf_observation').fetchone()[0])"
 ```
 
+### 常驻服务与自愈
+
+`docker-compose.override.yml` 在本地部署时会在主服务之外额外启动两个容器：
+
+| 服务 | 容器名 | 作用 |
+|---|---|---|
+| `ngrok` | `market-data-ngrok` | 公网隧道。token 从 `./data/ngrok.env` 读取（`NGROK_AUTHTOKEN=...`，权限 600，已被 `.gitignore` 排除）。**不要用会话内后台进程启动隧道**，进程会随会话结束被清理，表现为公网 404 但本机正常 |
+| `watchdog` | `market-data-watchdog` | 每 30 秒通过 Docker socket 检查两个容器的运行状态与健康检查；连续 3 次异常自动重启，重启后冷却 120 秒防抖 |
+
+三者都配置了 `restart: unless-stopped`，Docker 服务本身已开机自启，因此机器重启或容器异常退出都会自动恢复。日志启用轮转（主服务 20MB×3，其余 10MB×3），避免长期运行写满磁盘。
+
+临时关闭守护：`docker exec market-data-watchdog touch /app/.watchdog-disabled`；恢复：`docker exec market-data-watchdog rm -f /app/.watchdog-disabled`。手工停机维护前建议先暂停守护，否则会被自动拉起。
+
 > **注意**：`docker compose down -v` 会删除 volume，但本方案使用 bind mount（`./data`），即使误加 `-v` 也不会删除宿主机数据目录；真正删除数据需要手动 `rm -rf data/`，请谨慎。

@@ -1,5 +1,8 @@
-# 本地部署修正：python:3.11-slim 镜像未安装 curl，
-# 上游 docker-compose.yml 中的健康检查命令会失败，这里改用 Python 标准库。
+# 本地部署修正与常驻守护：
+# 1) python:3.11-slim 无 curl，健康检查改用 Python 标准库；
+# 2) 日志轮转，避免长期运行把磁盘写满；
+# 3) ngrok 改为 Compose 服务，随 Docker 自启，不再依赖会话内后台进程；
+# 4) watchdog 检查健康状态，异常时自动重启容器。
 services:
   market-data:
     healthcheck:
@@ -12,3 +15,58 @@ services:
       timeout: 5s
       start_period: 30s
       retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+  ngrok:
+    image: ngrok/ngrok:latest
+    container_name: market-data-ngrok
+    restart: unless-stopped
+    depends_on:
+      market-data:
+        condition: service_healthy
+    command:
+      - http
+      - market-data:8000
+      - --log=stdout
+      - --log-format=logfmt
+    environment:
+      # ngrok 容器不继承宿主代理，显式清空避免走不通的代理
+      http_proxy: ""
+      https_proxy: ""
+      HTTP_PROXY: ""
+      HTTPS_PROXY: ""
+      all_proxy: ""
+      ALL_PROXY: ""
+    # token 放在 data/ngrok.env（.gitignore 已排除 data/），不进版本库
+    env_file:
+      - ./data/ngrok.env
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  watchdog:
+    image: python:3.11-slim
+    container_name: market-data-watchdog
+    restart: unless-stopped
+    depends_on:
+      - market-data
+      - ngrok
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./tools/watchdog.py:/app/watchdog.py:ro
+    command: ["python", "-u", "/app/watchdog.py"]
+    environment:
+      WATCHDOG_TARGETS: "market-data-collector,market-data-ngrok"
+      WATCHDOG_INTERVAL: "30"
+      WATCHDOG_FAILS: "3"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

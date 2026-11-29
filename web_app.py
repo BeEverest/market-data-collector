@@ -54,6 +54,7 @@ from processors.dashboard import (
     build_etf_charts, build_etf_daily_detail, build_macro_charts, build_trade_charts,
     build_us_macro_charts, build_valuation_charts,
 )
+from processors.overview import build_overview_summary
 from processors.etf_change import compute_etf_changes
 
 # 可配置的 ETF 分组标签（前端多选枚举，按此顺序归一展示）。
@@ -1176,6 +1177,15 @@ def api_status():
         # 最近一个已结束交易日，供前端「精确采集 / 全量采集」日期默认取值
         "last_trade_date": last_completed_trade_day(),
     }
+
+
+@app.get("/api/overview/summary")
+def api_overview_summary(days: int = 14):
+    """总览一屏数据：资产细分、当日采集完成度、每日采集情况、最近任务运行。"""
+    cfg = _cfg()
+    db_path = _db_path(cfg)
+    recent = TASK_CENTER.list(limit=8) if db_path else []
+    return build_overview_summary(db_path, cfg, days=days, recent_tasks=recent)
 
 
 @app.get("/api/dw/status")

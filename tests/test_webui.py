@@ -119,6 +119,17 @@ def _seed_data(root: Path) -> tuple[Path, dict]:
         "tags": {"510050": ["汇金"], "159915": ["黄金"]},
     })
     storage.save_index_config(db_path, cfg["index"])
+    # 总览「每日采集情况」按 collection_stat 取数，种子里补两日真实采集记录
+    stats = []
+    for day in ("2026-10-26", "2026-10-23"):
+        for category, code in [("宏观", "M2"), ("ETF", "510050"),
+                               ("指数", "000001"), ("交易", "exchange")]:
+            stats.append({
+                "run_id": f"webui_{day}", "run_type": "full", "run_date": day,
+                "category": category, "code": code, "name": code, "rows": 2,
+                "collected_at": f"{day} 10:00:00",
+            })
+    storage.append_collection_stats(db_path, stats)
 
     trade_rows = []
     for date, amount in [("2026-10-23", 7000.0), ("2026-10-26", 7200.0)]:
@@ -271,12 +282,36 @@ class TestWebPage:
         assert page.locator("#views .view").count() >= 20
         assert page._js_errors == []
 
+    def test_overview_direct_metrics_and_daily_breakdown(self, page):
+        """总览无二级导航；直接展示完成度、细分分布、最近任务与每日采集明细。"""
+        assert page.evaluate("NAV.overview.groups.length") == 0
+        assert page.evaluate("NAV.overview.view") == "ovCollect"
+        page.locator('.mod[data-mod="overview"]').click()
+        page.wait_for_function('() => window.__APP_DATA_READY === true', timeout=30000)
+        view = page.locator("#v-ovCollect")
+        assert "当日采集完成度" in view.inner_text()
+        assert view.locator("[data-ov-today] .stat-card").count() == 4
+        assert view.locator("#ovAssetChart").count() == 1
+        assert view.locator("[data-recent-runs]").count() == 1
+        rows = view.locator(".ov-daily-row")
+        assert rows.count() >= 2
+        heads = view.locator("[data-ov-daily] thead th").all_inner_texts()
+        assert "指数" in heads and "细分" in heads
+        view.locator(".ov-daily-toggle").first.click()
+        page.wait_for_timeout(300)
+        detail = view.locator(".ov-daily-detail-row:not([hidden])")
+        assert detail.count() == 1
+        assert detail.locator(".ov-detail-group").count() == 4
+        assert page.evaluate("() => OV_SUMMARY?.categories?.length") == 4
+        assert page._js_errors == []
+
     def test_etf_calc_dim_tabs_and_huijin_columns(self, page):
         """ETF 计算页顶部有汇金/宽基导航；汇金改为单表，支持明细分页与按区间导出。"""
         reqs: list[str] = []
         page.on("request", lambda r: reqs.append(r.url)
                 if "/api/dashboard/etf-daily?" in r.url else None)
         _switch(page, "etfcalc")
+        page.wait_for_selector("#v-etfcalc [data-etfcalc-huijin-body] thead th", timeout=10000)
         view = page.locator("#v-etfcalc")
         assert view.locator("[data-calc-dim]").count() == 2
         assert "active" in (view.locator('[data-calc-dim="huijin"]')
@@ -713,6 +748,9 @@ class TestWebPage:
 
     def test_sidebar_collapse_and_expand(self, page):
         """左侧导航可收起为图标栏、再次展开，并将状态持久化到 localStorage。"""
+        # 总览已无二级导航，切到有导航项的模块再验证文字显隐
+        page.evaluate("() => switchMod('collect')")
+        page.wait_for_selector('#sidebar .fn span', timeout=10000)
         toggle = page.locator('#sidebar [data-act="sidebar-toggle"]')
         assert toggle.count() == 1
         expanded = page.evaluate("""() => ({

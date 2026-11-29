@@ -11,6 +11,7 @@ from processors.dashboard import (
     build_etf_charts, build_etf_daily_detail, build_macro_charts, build_trade_charts,
     build_us_macro_charts, build_valuation_charts,
 )
+from processors.overview import build_overview_summary
 
 
 @pytest.fixture
@@ -961,3 +962,50 @@ class TestGoldCumulativeDashboard:
             ["2026-11-18", 10.0], ["2026-11-19", 12.0]]
         # 汇金累计图不再生成
         assert all(c["id"] != "etf_huijin_cumulative" for c in charts)
+
+
+class TestOverviewSummary:
+    """总览一屏汇总：资产细分、当日完成度、每日采集与最近任务。"""
+
+    @staticmethod
+    def _stat(run_date: str, category: str, code: str, rows: int = 1) -> dict:
+        return {
+            "run_id": f"run_{run_date}", "run_type": "full", "run_date": run_date,
+            "category": category, "code": code, "name": code, "rows": rows,
+            "collected_at": f"{run_date} 09:00:00",
+        }
+
+    def test_summary_endpoint_breakdown_and_daily(self, client, db_path, config):
+        etf_cfg = dict(config["etf"])
+        etf_cfg["tags"] = {"510050": ["汇金"], "159915": ["黄金"]}
+        storage.save_etf_config(db_path, etf_cfg)
+        storage.save_index_config(db_path, {
+            "codes": ["000001", "000300", "000688"], "lookback_days": 1,
+            "start_date": "", "end_date": "",
+        })
+        storage.append_collection_stats(db_path, [
+            self._stat("2026-11-27", "宏观", "M2"),
+            self._stat("2026-11-27", "ETF", "510050"),
+            self._stat("2026-11-27", "指数", "000001"),
+            self._stat("2026-11-27", "交易", "exchange"),
+            self._stat("2026-11-26", "宏观", "M2"),
+        ])
+        data = client.get("/api/overview/summary?days=7").json()
+        cats = {c["key"]: c for c in data["categories"]}
+        assert set(cats) == {"macro", "etf", "index", "trade"}
+        # 预期来自配置，不硬编码：指数 8 个标的
+        assert cats["index"]["expected"] == 3  # 来自 index_config，不硬编码 8
+        assert cats["etf"]["expected"] == 2
+        assert any(s["name"] == "交易所概况" for s in cats["trade"]["subs"])
+        assert all(c["sub_total"] >= 1 for c in cats.values())
+        assert data["as_of"] == "2026-11-27"
+        assert [d["date"] for d in data["daily"]] == ["2026-11-27", "2026-11-26"]
+        assert data["daily"][0]["categories"]["index"]["actual"] == 1
+        assert data["daily"][1]["categories"]["index"]["actual"] == 0
+        assert data["daily"][0]["categories"]["macro"]["actual"] == 1
+
+    def test_summary_keeps_recent_tasks(self, db_path, config):
+        tasks = [{"id": "t1", "name": "全量采集", "status": "success"}]
+        out = build_overview_summary(db_path, config, days=3, recent_tasks=tasks)
+        assert out["recent_tasks"] == tasks
+        assert out["days"] == 3

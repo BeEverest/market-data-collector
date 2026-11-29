@@ -121,6 +121,7 @@ function macroSchedWindow(){
 }
 let MACRO_INDS = [], ETF_ITEMS = [], INDEX_ITEMS = [], TRADE_LATEST = [];
 let TRADE_CFG = {sources:[], start_date:'', end_date:'', catalog:[]};
+let OV_SUMMARY = null;  // 总览一屏汇总：资产细分 / 当日完成度 / 每日采集 / 最近任务
 let MONITOR_DATA = {overview:[],failures:[],health:[],detail:[],stats:[]};
 let MONITOR_RAW = {overview:[],failures:[],health:[],detail:[],stats:[]};
 const MONITOR_STATE = Object.fromEntries(['overview','failures','health','detail','stats'].map(k=>
@@ -651,18 +652,69 @@ async function loadMonitor(sections){
     const box = $('[data-recent-runs]'); if(box) box.innerHTML = recentRunsTable();
   } catch(e){ console.warn('loadMonitor', e); }
 }
-/* 最近运行表：读取真实监控 overview */
+async function loadOverviewSummary(days){
+  try{
+    OV_SUMMARY = await api('/api/overview/summary?days='+encodeURIComponent(days||14));
+  }catch(e){ console.warn('loadOverviewSummary', e); }
+}
+/* 最近运行表：读取任务中心的真实任务运行记录 */
 function recentRunsTable(){
-  const rows = (MONITOR_DATA.overview||[]).slice(0,5).map(r=>{
-    // 字段顺序：运行ID,运行日期,运行时间,运行类型,接口调用数,成功数,失败数,成功率,总耗时
-    const rid=r[0]||'', rt=r[2]||'', type=r[3]||'', fail=Number(r[6]||0);
-    const tmap={scheduled:'调度',interface:'接口',full:'全量'};
-    const cost=r[8]||'—';
-    const status=fail>0?'失败':'成功';
-    return [rid.length>18?'…'+rid.slice(-18):rid, rt.slice(11)||rt, tmap[type]||type, `<span class="tag ${fail>0?'failed':'success'}">${status}</span>`, String(cost).replace('秒','s')];
+  const rows=(OV_SUMMARY?.recent_tasks||[]).slice(0,6).map(t=>{
+    const statusMap={success:'成功',failed:'失败',running:'运行中',queued:'排队中',cancelled:'已取消'};
+    const st=t.status||'';
+    const cls=st==='success'?'success':st==='failed'?'failed':'';
+    const dur=t.duration_ms==null?'—':(t.duration_ms>=1000?(t.duration_ms/1000).toFixed(1)+'s':t.duration_ms+'ms');
+    const trigger=t.trigger==='schedule'?'调度':t.trigger==='api'?'接口':'手动';
+    return [esc((t.name||t.kind||'—').slice(0,24)), esc(trigger),
+      `<span class="tag ${cls}">${statusMap[st]||esc(st)}</span>`, dur,
+      esc(String(t.queued_at||'').slice(5,16))];
   });
-  return rows.length ? tbl(['运行ID','时间','类型','状态','耗时'], rows)
-    : '<p class="hint">暂无运行记录（监控库为空）</p>';
+  return rows.length ? tbl(['任务','触发','状态','耗时','时间'], rows)
+    : '<p class="hint">暂无任务运行记录（任务中心为空）</p>';
+}
+const OV_CAT_COLORS = {macro:'#4c8bf5', etf:'#2fb37a', index:'#8b6ce9', trade:'#f08a24'};
+function ovProgress(cat){
+  const a=cat.actual||0, e=cat.expected||0, pct=e?Math.min(100,Math.round(a/e*100)):0;
+  return `<div class="ov-pbar"><i class="${pct>=100?'ok':pct>=60?'warn':'bad'}" style="width:${pct}%"></i></div>`;
+}
+function ovTodayCards(){
+  const cats=OV_SUMMARY?.categories||[];
+  if(!cats.length) return '<p class="hint">汇总数据加载中…</p>';
+  const icons={macro:'chart-area',etf:'coins',index:'chart-dots',trade:'scale'};
+  return statRow(...cats.map(c=>`<div class="col-sm-6 col-lg-3"><div class="stat-card">
+    <div class="ic ic-blue"><i class="ti ti-${icons[c.key]||'database'}"></i></div>
+    <div class="val">${fmt(c.actual)}<small style="font-size:13px;color:#8fa6c4"> / ${fmt(c.expected)}</small></div>
+    <div class="lbl">${esc(c.name)}当日采集</div>${ovProgress(c)}
+    <div class="hint" style="margin-top:4px">细分 ${c.sub_done||0}/${c.sub_total||0} 口径完成 · 存量 ${fmt(c.rows)} 行</div>
+  </div></div>`));
+}
+function ovDailyTable(){
+  const rows=OV_SUMMARY?.daily||[], cats=OV_SUMMARY?.categories||[];
+  if(!rows.length) return '<p class="hint">暂无采集统计</p>';
+  const head=['日期'].concat(cats.map(c=>c.name),['合计','细分']);
+  const body=rows.map(d=>{
+    let totalA=0,totalE=0;
+    const cells=cats.map(c=>{
+      const x=(d.categories||{})[c.key]||{}, a=x.actual||0, e=x.expected||0;
+      totalA+=a; totalE+=e;
+      return `<td class="num"><span class="tag ${e&&a>=e?'success':'failed'}">${a}/${e}</span></td>`;
+    }).join('');
+    return `<tr class="ov-daily-row" data-ov-date="${esc(d.date)}"><td>${esc(d.date)}</td>${cells}`
+      + `<td class="num"><b>${totalA}/${totalE}</b></td>`
+      + `<td><button type="button" class="btn btn-sm ov-daily-toggle" data-date="${esc(d.date)}">展开</button></td></tr>`
+      + `<tr class="ov-daily-detail-row" data-ov-detail="${esc(d.date)}" hidden><td colspan="${head.length}"></td></tr>`;
+  }).join('');
+  return `<div class="table-wrap"><table><thead><tr>${head.map(h=>`<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table></div>`;
+}
+function ovDailyDetailHtml(date){
+  const d=(OV_SUMMARY?.daily||[]).find(x=>x.date===date); if(!d) return '';
+  return (OV_SUMMARY?.categories||[]).map(c=>{
+    const subs=((d.categories||{})[c.key]||{}).subs||[];
+    return `<div class="ov-detail-group"><h4>${esc(c.name)}</h4><div class="table-wrap"><table><thead><tr><th>细分口径</th><th>实际</th><th>预期</th><th>完成度</th></tr></thead><tbody>${subs.map(s=>{
+      const pct=s.expected?Math.min(100,Math.round((s.actual||0)/s.expected*100)):0;
+      return `<tr><td>${esc(s.name)}</td><td class="num">${s.actual||0}</td><td class="num">${s.expected||0}</td><td class="num"><div class="ov-pbar"><i class="${pct>=100?'ok':pct>=60?'warn':'bad'}" style="width:${pct}%"></i></div></td></tr>`;
+    }).join('')}</tbody></table></div></div>`;
+  }).join('');
 }
 async function loadDerived(month){
   try {
@@ -908,9 +960,7 @@ async function loadAllBase(){
 
 /* ---------------- 导航结构（覆盖原系统全部功能） ---------------- */
 const NAV = {
-  overview:{name:'总览',groups:[
-    {cap:'概览',items:[{id:'ovCollect',name:'采集数据概览',icon:'layout-dashboard'}]},
-  ]},
+  overview:{name:'总览',view:'ovCollect',groups:[]},
   collect:{name:'数据采集',groups:[
     {cap:'采集作业',items:[{id:'console',name:'采集控制台',icon:'player-play'}]},
     {cap:'采集配置',items:[
@@ -1328,13 +1378,15 @@ function dashShell(grp){
 
 const VIEWS = {
   /* ---------------- 总览 ---------------- */
-  ovCollect:()=>head('采集数据概览','系统数据资产一屏总览 · 最近交易日 '+LAST)+statRow(
+  ovCollect:()=>head('总览','系统数据资产一屏总览 · 最近交易日 '+LAST)+statRow(
     statCard('database','ic-blue',fmt(S.macro_rows),'宏观观测',fmt(S.macro_indicators)+' 指标','t-blue')+
     statCard('coins','ic-green',fmt(S.etf_rows),'ETF 日频',fmt(S.etf_codes)+' 标的','t-blue')+
     statCard('chart-line','ic-purple',fmt(S.index_rows),'指数日线',fmt(S.index_codes)+' 指数','t-blue')+
-    statCard('scale','ic-orange',fmt(S.trade_rows),'交易观测','5 张原始表','t-green'))
-    +`<div class="grid-2"><div class="card"><div class="card-header"><h3><i class="ti ti-chart-area" style="color:var(--blue)"></i> 数据资产分布</h3></div><div class="card-body"><div id="ovAssetChart" class="chart-box sm"></div></div></div>
-      <div class="card"><div class="card-header"><h3><i class="ti ti-clock" style="color:var(--ok)"></i> 最近运行</h3></div><div class="card-body" data-recent-runs>${recentRunsTable()}</div></div></div>`,
+    statCard('scale','ic-orange',fmt(S.trade_rows),'交易观测','6 张原始表','t-green'))
+    +`<div class="card"><div class="card-header"><h3><i class="ti ti-target" style="color:var(--blue)"></i> 当日采集完成度</h3><span class="sub">基准日 ${esc(OV_SUMMARY?.as_of||LAST||'—')} · 实际/预期按去重标的数统计</span></div><div class="card-body" data-ov-today>${ovTodayCards()}</div></div>
+    <div class="grid-2"><div class="card"><div class="card-header"><h3><i class="ti ti-chart-area" style="color:var(--blue)"></i> 数据资产分布 · 细分口径</h3><span class="sub">按观测表存量行数</span></div><div class="card-body"><div id="ovAssetChart" style="height:430px"></div></div></div>
+      <div class="card"><div class="card-header"><h3><i class="ti ti-clock" style="color:var(--ok)"></i> 最近运行</h3><span class="sub">任务中心最近 8 条</span></div><div class="card-body" data-recent-runs>${recentRunsTable()}</div></div></div>
+    <div class="card"><div class="card-header"><h3><i class="ti ti-table" style="color:var(--blue)"></i> 每日采集情况</h3><span class="sub" style="margin-left:auto"><label class="prec-field">天数 <select class="form-select" style="width:70px" data-ov-days>${[7,14,30,60].map(n=>`<option value="${n}" ${n===(OV_SUMMARY?.days||14)?'selected':''}>${n}</option>`).join('')}</select></label></span></div><div class="card-body" data-ov-daily>${ovDailyTable()}</div></div>`,
 
   /* ---------------- 数据采集：控制台 ---------------- */
   console:()=>head('采集控制台','整体 / 部分采集 · 3 种采样方式 + 实时监控')
@@ -1670,7 +1722,7 @@ function switchMod(mod){
   if(!NAV[mod]) return;
   curMod = mod;
   $$('.mod').forEach(x=>x.classList.toggle('active',x.dataset.mod===mod));
-  curView = NAV[mod].groups[0].items[0].id;
+  curView = NAV[mod].view || NAV[mod].groups[0].items[0].id;
   buildSidebar(); switchView(curView);
 }
 
@@ -2441,21 +2493,34 @@ function scheduleEtfDetailLoad(){
   }, 180);
 }
 function renderOverview(){
-  const node = byId('ovAssetChart'); if(!node) return;
-  const ins = initChart(node);
-  const data=[{name:'宏观观测',v:S.macro_rows},{name:'ETF 日频',v:S.etf_rows},{name:'指数日线',v:S.index_rows},{name:'交易观测',v:S.trade_rows}];
+  const node=byId('ovAssetChart'); if(!node) return;
+  const cats=OV_SUMMARY?.categories||[], rows=[];
+  cats.forEach(c=>(c.subs||[]).forEach(s=>rows.push({
+    cat:c.name, key:c.key, name:s.name, value:s.rows,
+  })));
+  const ins=initChart(node);
   ins.setOption({
-    animation:false, color:CLR,
-    tooltip:{trigger:'axis',axisPointer:{type:'shadow'}},
-    grid:{left:88,right:46,top:14,bottom:26},
+    animation:false,
+    tooltip:{trigger:'item',formatter:p=>`${esc(p.data.cat)} · ${esc(p.data.name)}<br/>存量 ${fmt(p.value)} 行`},
+    grid:{left:162,right:54,top:12,bottom:26},
     xAxis:{type:'value',axisLabel:{fontSize:9,color:'#8a97ac'},splitLine:{lineStyle:{color:'#edf1f7'}}},
-    yAxis:{type:'category',data:data.map(d=>d.name),axisLabel:{fontSize:10,color:'#51627e'}},
+    yAxis:{type:'category',data:rows.map(r=>`${r.cat} · ${r.name}`),
+           axisLabel:{fontSize:9,color:'#51627e',interval:0}},
     series:[{
-      type:'bar', data:data.map(d=>d.v), barWidth:18,
-      itemStyle:{color:CLR[0],borderRadius:[0,5,5,0]},
-      label:{show:true,position:'right',fontSize:10,color:'#51627e',formatter:p=>fmt(p.value)},
+      type:'bar', barWidth:12,
+      data:rows.map(r=>({value:r.value,cat:r.cat,name:r.name,key:r.key})),
+      itemStyle:{color:p=>OV_CAT_COLORS[p.data?.key]||CLR[0],borderRadius:[0,4,4,0]},
+      label:{show:true,position:'right',fontSize:9,color:'#51627e',formatter:p=>fmt(p.value)},
     }],
   },{notMerge:true});
+}
+function toggleOvDailyDetail(date, btn){
+  const view=byId('v-ovCollect'); if(!view) return;
+  const detail=view.querySelector(`.ov-daily-detail-row[data-ov-detail="${date}"]`);
+  if(!detail) return;
+  if(!detail.hidden){ detail.hidden=true; btn.textContent='展开'; return; }
+  detail.hidden=false; btn.textContent='收起';
+  detail.querySelector('td').innerHTML=ovDailyDetailHtml(date);
 }
 function fillDerived(){
   const box = $('.view.active [data-derived-body]'); if(!box || box.dataset.filled) return;
@@ -3095,6 +3160,8 @@ function bindEvents(){
       }
       return;
     }
+    const ovToggle = e.target.closest('.ov-daily-toggle');
+    if(ovToggle){ toggleOvDailyDetail(ovToggle.dataset.date, ovToggle); return; }
     const act = e.target.closest('[data-act]');
     if(act){ handleAction(act.dataset.act, act, e); return; }
   });
@@ -3105,6 +3172,9 @@ function bindEvents(){
       if(sel) sel.innerHTML = precCodeOptionsHtml(t.value);
       const n = previewCodeOptions(t.value).length;
       toast(`类别已切换为「${t.selectedOptions[0]?.text}」，可选「全部」或单个（共 ${n} 项）`,'info');
+    }
+    if(t.matches('[data-ov-days]')){
+      loadOverviewSummary(t.value).then(()=>{ rerenderView('ovCollect'); renderOverview(); });
     }
     if(t.matches('[data-stat-dim1]')){
       const bar = t.closest('[data-monitor-filter]');
@@ -3189,7 +3259,8 @@ function applyDefaultRanges(){
 /* 首屏之后的补充数据：目录、各类配置、交易快照、调度窗口、监控总览 */
 async function fillDeferredData(){
   await Promise.allSettled([loadCatalog(), loadConfigs(), loadTradeLatest(),
-                            loadScheduleWindows(), loadMonitor(['overview'])]);
+                            loadScheduleWindows(), loadMonitor(['overview']),
+                            loadOverviewSummary(14)]);
   $('#hdDate').textContent = LAST ? ('交易日 ' + LAST) : '—';
   // 所有视图都要按补齐后的数据重渲染：首屏骨架渲染时目录/配置还是空的，
   // 只重渲染当前视图会让其它页停留在空表格上（切过去也不会自愈）。

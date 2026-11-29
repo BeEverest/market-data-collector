@@ -1774,6 +1774,10 @@ def status_counts(path: str | Path) -> dict:
         today_calls = conn.execute(
             "SELECT COUNT(*) AS n FROM interface_run WHERE run_date=?", (today,)
         ).fetchone()["n"]
+        today_failed = conn.execute(
+            "SELECT COUNT(*) AS n FROM interface_run WHERE run_date=? AND status='failed'",
+            (today,),
+        ).fetchone()["n"]
         # 当日净新增：new_row_log 仅记录真正 INSERT 的业务行；幂等 upsert 的 UPDATE 分支不计入。
         today_new: dict[str, int] = {}
         for row in conn.execute(
@@ -1813,6 +1817,7 @@ def status_counts(path: str | Path) -> dict:
         "trade_rows": int(trade["rows"]), "trade_raw_rows": raw_rows,
         "today_new": today_new, "today_written": today_written,
         "failed_total": int(failed), "today_calls": int(today_calls),
+        "today_failed": int(today_failed),
         "last_run": last_run,
         "last_counts": last_counts,
     }

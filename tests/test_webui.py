@@ -683,6 +683,61 @@ class TestWebPage:
         finally:
             page.unroute(pattern)
 
+    def test_monitor_overview_shows_today_failed_and_no_run_type_filter(self, page):
+        """运行总览失败卡片显示今日失败；数据展示不再有运行类型筛选框。"""
+        _switch(page, "mon-overview")
+        bar = page.locator("#v-mon-overview [data-monitor-filter]")
+        # 运行类型筛选框已删除
+        assert bar.locator("[data-mon-run-type]").count() == 0
+        assert "全部运行类型" not in page.locator("#v-mon-overview").inner_text()
+        # 失败卡片显示今日失败 + 今日占比，不再显示"累计失败"卡片
+        view_text = page.locator("#v-mon-overview").inner_text()
+        assert "今日失败" in view_text
+        assert "累计失败" not in view_text
+        assert "占今日" in view_text
+        assert page._js_errors == []
+
+    def test_recent_runs_success_rate(self, page):
+        """总览最近运行表新增成功率列：编排按步骤算，单步任务按整体状态算。"""
+        html = page.evaluate("""() => {
+          OV_SUMMARY = { recent_tasks: [
+            {name:'全量编排', status:'success', trigger:'schedule',
+             steps:[{status:'success'},{status:'success'},{status:'success'},{status:'success'}]},
+            {name:'部分失败编排', status:'success', trigger:'api',
+             steps:[{status:'success'},{status:'failed'},{status:'success'},{status:'success'}]},
+            {name:'单步成功', status:'success', trigger:'manual', steps:[]},
+            {name:'单步失败', status:'failed', trigger:'manual', steps:[]},
+          ]};
+          return recentRunsTable();
+        }""")
+        assert "成功率" in html
+        # 编排 4/4=100%，部分失败 3/4=75%，单步成功 100%，单步失败 0%
+        assert "100%" in html
+        assert "75%" in html
+        assert "0%" in html
+        assert page._js_errors == []
+
+    def test_sched_run_type_includes_trade_and_scope_note(self, page):
+        """任务调度采集范围含「仅交易」，触发说明写清各范围与交易关系。"""
+        _switch(page, "tasksched")
+        opts = page.locator("#dpSchedRunType option")
+        labels = [o.inner_text() for o in opts.all()]
+        assert "全量 full" in labels            # 下拉框文案不含「含交易」括号
+        assert all("含交易" not in l for l in labels)
+        values = [o.get_attribute("value") for o in opts.all()]
+        assert "trade" in values
+        assert "full" in values and "macro" in values and "etf" in values and "index" in values
+        text = page.locator("#v-tasksched").inner_text()
+        # 采集范围说明：full 含交易、单项范围不采交易
+        assert "四类全采" in text
+        assert "不采交易" in text
+        # 任务编排说明：用预设枚举 key + 步骤含义写清楚
+        assert "collect_process" in text and "collect_only" in text and "process_only" in text
+        assert "数据采集" in text and "宏观指标重算" in text
+        # 交易采集已并入数据采集，说明里不再列出独立的「交易数据采集」编排步骤
+        assert "交易数据采集" not in text
+        assert page._js_errors == []
+
     def test_api_requests_disable_browser_cache(self):
         """所有 API 请求禁用浏览器缓存，避免状态卡片拿到旧值。"""
         src = (Path(__file__).parents[1] / "static" / "app.js").read_text(encoding="utf-8")
@@ -718,6 +773,13 @@ class TestWebPage:
         assert "510050" in body
         assert "159915" not in body
         assert "M1同比" not in body
+        # 维度文案：维度1=采集类型，维度2=采集指标（数据键名仍为类别口径/细分口径）
+        view_text = page.locator("#v-mon-stats").inner_text()
+        assert "采集类型" in view_text and "采集指标" in view_text
+        assert "维度1" not in view_text and "维度2" not in view_text
+        heads = page.locator('#v-mon-stats [data-monitor-table="stats"] thead th').all_inner_texts()
+        assert "采集类型" in heads and "采集指标" in heads
+        assert "类别口径" not in heads and "细分口径" not in heads
         assert page._js_errors == []
 
     def test_sidebar_footer_pinned_at_bottom(self, page):
@@ -1216,7 +1278,7 @@ class TestTaskCenterPage:
         page.click(f'[data-act="task-detail"][data-id="{task_id}"]')
         page.wait_for_selector(".modal-box", timeout=10000)
         text = page.locator(".modal-box").inner_text()
-        assert "编排步骤" in text and "派生指标重算" in text
+        assert "编排步骤" in text and "宏观指标重算" in text
         page.click('[data-act="modal-cancel"]')
         assert page._js_errors == []
 
@@ -1235,13 +1297,13 @@ class TestSchedulerOrchestrationPage:
         # 默认不是自定义 → 步骤勾选行隐藏
         assert page.locator("#dpSchedFlowRow").is_hidden()
 
-        # 选「自定义编排」→ 展开 5 个步骤勾选框
+        # 选「自定义编排」→ 展开 4 个步骤勾选框（交易采集已并入数据采集）
         page.select_option("#dpSchedPipeline", "custom")
         page.wait_for_selector("#dpSchedFlowRow", state="visible", timeout=5000)
-        assert page.locator("#dpSchedFlowRow [data-sched-stage]").count() == 5
+        assert page.locator("#dpSchedFlowRow [data-sched-stage]").count() == 4
 
-        # 只留「派生指标重算」，保存后生效编排只剩这一步
-        for stage in ("collect", "collect_trade", "trade", "dw"):
+        # 只留「宏观指标重算」，保存后生效编排只剩这一步
+        for stage in ("collect", "trade", "dw"):
             page.uncheck(f"#dpSchedFlowRow [data-sched-stage='{stage}']")
         page.click('[data-act="save-sched"]')
         page.wait_for_timeout(800)

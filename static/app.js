@@ -657,6 +657,21 @@ async function loadOverviewSummary(days){
     OV_SUMMARY = await api('/api/overview/summary?days='+encodeURIComponent(days||14));
   }catch(e){ console.warn('loadOverviewSummary', e); }
 }
+/* 任务成功率：编排任务按步骤算(成功步/已执行步)，单步任务按整体状态算 */
+function recentRunSuccessRate(t){
+  const steps=t.steps||[];
+  if(steps.length){
+    const done=steps.filter(s=>['success','failed','cancelled'].includes(s.status));
+    if(!done.length) return '<span class="muted-inline">—</span>';
+    const ok=done.filter(s=>s.status==='success').length;
+    const pct=Math.round(ok/done.length*100);
+    return `<span class="${pct>=100?'up':'down'}">${pct}%</span>`;
+  }
+  // 无 steps 的单步任务：整体成功/失败直接映射
+  if(t.status==='success') return '<span class="up">100%</span>';
+  if(t.status==='failed') return '<span class="down">0%</span>';
+  return '<span class="muted-inline">—</span>';
+}
 /* 最近运行表：读取任务中心的真实任务运行记录 */
 function recentRunsTable(){
   const rows=(OV_SUMMARY?.recent_tasks||[]).slice(0,6).map(t=>{
@@ -666,10 +681,10 @@ function recentRunsTable(){
     const dur=t.duration_ms==null?'—':(t.duration_ms>=1000?(t.duration_ms/1000).toFixed(1)+'s':t.duration_ms+'ms');
     const trigger=t.trigger==='schedule'?'调度':t.trigger==='api'?'接口':'手动';
     return [esc((t.name||t.kind||'—').slice(0,24)), esc(trigger),
-      `<span class="tag ${cls}">${statusMap[st]||esc(st)}</span>`, dur,
+      `<span class="tag ${cls}">${statusMap[st]||esc(st)}</span>`, recentRunSuccessRate(t), dur,
       esc(String(t.queued_at||'').slice(5,16))];
   });
-  return rows.length ? tbl(['任务','触发','状态','耗时','时间'], rows)
+  return rows.length ? tbl(['任务','触发','状态','成功率','耗时','时间'], rows)
     : '<p class="hint">暂无任务运行记录（任务中心为空）</p>';
 }
 const OV_CAT_COLORS = {macro:'#4c8bf5', etf:'#2fb37a', index:'#8b6ce9', trade:'#f08a24'};
@@ -1114,7 +1129,7 @@ function previewView(kind){
     <div class="card-body"><div style="margin-bottom:10px">${filterBar(kind)}</div>
     <div data-preview-table="${kind}"></div><div data-preview-pager="${kind}"></div></div></div>`;
 }
-/* 采集量统计：维度2 细分口径选项（按维度1 类别级联，来自真实 collection_stat 行） */
+/* 采集量统计：采集指标选项（按采集类型级联，来自真实 collection_stat 行） */
 function subcodeOptionsHtml(cat, current){
   const seen = new Map();
   (MONITOR_RAW.stats||[]).forEach(r=>{
@@ -1124,25 +1139,24 @@ function subcodeOptionsHtml(cat, current){
     if(!seen.has(code)) seen.set(code, r['名称']||'');
   });
   const arr = [...seen.entries()].sort((a,b)=>String(a[0]).localeCompare(String(b[0])));
-  return `<option value="">维度2 · 全部细分口径（${arr.length}）</option>`
+  return `<option value="">采集指标 · 全部（${arr.length}）</option>`
     + arr.map(([code,name])=>`<option value="${esc(code)}" ${code===String(current)?'selected':''}>${esc(code)}${name?' '+esc(name):''}</option>`).join('');
 }
 function monitorView(kind){
   const names = {overview:'运行总览',failures:'失败明细',health:'接口健康度',detail:'调用明细',stats:'采集量统计'};
   const st = MONITOR_STATE[kind];
   const opts = (arr,val) => arr.map(([v,l])=>`<option value="${esc(v)}" ${v===val?'selected':''}>${l}</option>`).join('');
-  const runTypes = [['','全部运行类型'],['full','全量 full'],['scheduled','定时 scheduled'],['interface','精确采集 interface'],['import','文件导入 import'],['retry','重跑 retry']];
-  // 采集量统计：维度1=宏观指标/指数/ETF/交易，维度2=对应细分口径（级联）
+  // 采集量统计：采集类型=宏观/指数/ETF/交易，采集指标=对应细分口径（级联）
   const cats = kind==='stats'
-    ? [['','维度1 · 全部'],['宏观','宏观指标'],['指数','指数'],['ETF','ETF'],['交易','交易']]
+    ? [['','采集类型 · 全部'],['宏观','宏观指标'],['指数','指数'],['ETF','ETF'],['交易','交易']]
     : [['','全部类别'],['宏观','宏观'],['ETF','ETF'],['指数','指数'],['交易','交易']];
   const states = [['','全部状态'],['success','成功'],['failed','失败']];
-  const subcodeHtml = kind==='stats' ? `<label class="prec-field">维度2</label><select class="form-select" data-mon-subcode style="width:190px" ${st.category?'':'disabled'}>${subcodeOptionsHtml(st.category, st.subcode)}</select>` : '';
+  const subcodeHtml = kind==='stats' ? `<label class="prec-field">采集指标</label><select class="form-select" data-mon-subcode style="width:190px" ${st.category?'':'disabled'}>${subcodeOptionsHtml(st.category, st.subcode)}</select>` : '';
   return head(`接口监控 · ${names[kind]}`,'成功率 / 失败明细 / 接口健康度 / 调用明细 / 采集量统计')
     + statRow(
       statCard('api','ic-blue',fmt(S.today_calls),'今日调用','全通道','')+
-      statCard('circle-check','ic-green',fmt(Math.max(0,S.today_calls)),'今日成功',`成功率 ${S.today_calls?Math.round((S.today_calls-Math.min(S.failed_total,S.today_calls))/S.today_calls*100):100}%`,'t-green')+
-      statCard('circle-x','ic-red',fmt(S.failed_total),'累计失败','历史留痕','t-orange')+
+      statCard('circle-check','ic-green',fmt(Math.max(0,(S.today_calls||0)-(S.today_failed||0))),'今日成功',`成功率 ${S.today_calls?Math.round(((S.today_calls)-(S.today_failed||0))/S.today_calls*100):100}%`,'t-green')+
+      statCard('circle-x','ic-red',fmt(S.today_failed||0),'今日失败',`占今日 ${S.today_calls?Math.round((S.today_failed||0)/S.today_calls*100):0}%`,'t-orange')+
       statCard('calendar','ic-purple',LAST,'最新交易日','',''))
     + `<div class="card"><div class="card-header"><h3><i class="ti ti-activity" style="color:var(--blue)"></i> ${names[kind]}</h3>
       ${kind==='failures'?`<button class="btn btn-warn btn-sm" style="margin-left:auto" data-act="retry-all"><i class="ti ti-rotate-clockwise"></i> 批量重跑</button>`:''}
@@ -1159,8 +1173,7 @@ function monitorView(kind){
         <div class="clean-result" data-mc-result>—</div></div></div>
       <div class="ctl-params" style="margin-bottom:10px" data-monitor-filter data-kind="${kind}">
         <input class="prec-input" data-mon-keyword placeholder="接口名/接口键/失败原因 关键词" style="width:200px" value="${esc(st.keyword)}">
-        <select class="form-select" data-mon-run-type style="width:135px">${opts(runTypes,st.run_type)}</select>
-        <select class="form-select" data-mon-category ${kind==='stats'?'data-stat-dim1':''} style="width:${kind==='stats'?'125':'105'}px">${opts(cats,st.category)}</select>
+        ${kind==='stats'?'<label class="prec-field">采集类型</label>':''}<select class="form-select" data-mon-category ${kind==='stats'?'data-stat-dim1':''} style="width:${kind==='stats'?'125':'105'}px">${opts(cats,st.category)}</select>
         ${subcodeHtml}
         <select class="form-select" data-mon-status style="width:100px">${opts(states,st.status)}</select>
         <input class="prec-input" type="date" data-mon-start style="width:125px" value="${esc(st.start)}">
@@ -1178,6 +1191,9 @@ const MONITOR_HEADERS = {
   detail:['运行日期','运行时间','运行ID','运行类型','类别','接口键','接口名称','调用参数','状态','尝试次数','数据行数','失败原因','耗时(秒)'],
   stats:['运行日期','运行ID','运行类型','类别口径','细分口径','名称','采集行数','统计时间'],
 };
+// 采集量统计表头显示名：数据键名保持 类别口径/细分口径 不变（导出/筛选依赖），仅改界面文案
+const MONITOR_HEADER_LABELS = {'类别口径':'采集类型', '细分口径':'采集指标'};
+const monitorHeaderLabel = c => MONITOR_HEADER_LABELS[c] || c;
 function monitorStatus(row, kind){
   if(kind==='failures') return 'failed';
   if(row['状态'] != null && row['状态'] !== '') return String(row['状态']);
@@ -1189,7 +1205,6 @@ function monitorFilteredRows(kind){
   const kw = String(st.keyword||'').trim().toLowerCase();
   return (MONITOR_RAW[kind]||[]).filter(r=>{
     if(kw && !Object.values(r).some(v=>String(v ?? '').toLowerCase().includes(kw))) return false;
-    if(st.run_type && String(r['运行类型']||'')!==st.run_type) return false;
     if(st.category && String(r['类别']||r['类别口径']||'')!==st.category) return false;
     if(kind==='stats' && st.subcode && String(r['细分口径']||'')!==st.subcode) return false;
     if(st.status && monitorStatus(r,kind)!==st.status) return false;
@@ -1235,7 +1250,7 @@ function renderMonitorTable(kind){
     }
     return `<tr class="${fail?'row-fail':''}">${cells}</tr>`;
   }).join('');
-  box.innerHTML=`<div class="table-responsive"><table class="table table-hover"><thead><tr>${headCells.map(c=>`<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table></div>`;
+  box.innerHTML=`<div class="table-responsive"><table class="table table-hover"><thead><tr>${headCells.map(c=>`<th>${esc(monitorHeaderLabel(c))}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table></div>`;
 }
 function renderMonitorPager(kind){
   const box=document.querySelector(`[data-monitor-pager="${kind}"]`); if(!box) return;
@@ -1393,7 +1408,7 @@ const VIEWS = {
     + `<div id="summaryCardsWrap">${summaryCards()}</div>`
     +`<div class="card"><div class="card-header"><h3><i class="ti ti-player-play" style="color:var(--blue)"></i> 采样方式</h3><span class="sub">整体 / 部分 · 参数行内可调 · 提交任务后查看实时日志</span></div>
       <div class="card-body"><div style="display:grid;grid-template-columns:150px 70px 1fr 70px 90px;gap:8px;font-size:10px;color:#8fa6c4;padding:0 0 6px;border-bottom:1px solid #243a59"><span>采样方式</span><span>范围</span><span>参数（行内可调）</span><span>启用</span><span>操作</span></div>
-      <div class="ctl-row" style="grid-template-columns:150px 70px 1fr 70px 90px"><div class="ctl-name"><div class="ci" style="background:#3b5bdb"><i class="ti ti-refresh"></i></div><div><b>全量采集</b><small>宏观 + ETF + 指数</small></div></div><span class="scope-pill scope-whole">整体</span>
+      <div class="ctl-row" style="grid-template-columns:150px 70px 1fr 70px 90px"><div class="ctl-name"><div class="ci" style="background:#3b5bdb"><i class="ti ti-refresh"></i></div><div><b>全量采集</b><small>宏观 + ETF + 指数（交易见精确采集）</small></div></div><span class="scope-pill scope-whole">整体</span>
         <div class="ctl-params"><input class="prec-input" type="date" value="${LAST}" style="width:120px"><span class="hint">~</span><input class="prec-input" type="date" value="${LAST}" style="width:120px"><button class="btn btn-sm" data-act="date-default">默认</button></div>
         <div style="text-align:center"><span class="s-always">手动</span></div><div><button class="btn btn-primary btn-sm" data-act="collect-full">立即采集</button></div></div>
       <div class="ctl-row" style="grid-template-columns:150px 70px 1fr 70px 90px"><div class="ctl-name"><div class="ci" style="background:#16855b"><i class="ti ti-target"></i></div><div><b>精确采集</b><small>类别 → 具体口径 + 时间区间</small></div></div><span class="scope-pill scope-part">部分</span>
@@ -1595,6 +1610,16 @@ const VIEWS = {
     (CATALOG.macro||[]).slice(0,12).forEach(x=>timeRows.push([
       `　└ ${esc(x.name)}`, esc(x.code), esc(x.granularity||'月度'), win(mw.start,mw.end),
     ]));
+    // 下拉框枚举含义：采集范围 + 任务编排预设，均用后端真实数据生成说明
+    const rangeNotes = [
+      '<b>全量 full</b>：宏观 + ETF + 指数 + 交易（四类全采）',
+      '<b>仅交易 trade</b>：只采交易，跳过宏观/ETF/指数',
+      '<b>仅宏观 / 仅 ETF / 仅指数</b>：只采对应一类，不采交易',
+    ].join('；');
+    const stageNames = Object.fromEntries((S.scheduler?.stages||[]).map(s=>[s.stage,s.name]));
+    const presetNotes = (S.scheduler?.presets||[]).filter(p=>p.key!=='custom').map(p=>
+      `<b>${esc(p.label)}</b>（${esc(p.key)}）= ${(p.stages||[]).map(s=>esc(stageNames[s]||s)).join(' → ') || '手动勾选'}`
+    ).join('；');
     const schedHistory = (S.scheduler?.history||[]).map(h=>[
       esc(h.run_time||'—'), esc(h.run_id||'—'), '全量',
       `<span class="tag ${h.status==='failed'?'failed':'success'}">${h.status==='failed'?'失败':'成功'}</span>`,
@@ -1602,7 +1627,7 @@ const VIEWS = {
     ]);
     return head('任务调度','每日定时调度 · 采集完成后自动增量重算')+`<div class="trigger-grid" style="grid-template-columns:1fr">
     <div class="trigger-card"><div class="tc-head"><h3>⏰ 定时调度 <small>主触发</small></h3><label class="switch-row"><input type="checkbox" id="dpSchedEnabled" ${S.scheduler?.enabled?'checked':''}> 启用</label></div><div class="tc-body">
-      <div class="tc-row"><label>触发时刻</label><input class="prec-input" type="time" id="dpSchedTime" value="${esc(S.scheduler?.time||'')}" style="width:100px"><label>采集范围</label><select class="form-select" id="dpSchedRunType" style="width:160px">${[['full','全量 full'],['macro','仅宏观 macro（滚动窗口）'],['etf','仅 ETF etf'],['index','仅指数 index']].map(([v,l])=>`<option value="${v}" ${S.scheduler?.run_type===v?'selected':''}>${l}</option>`).join('')}</select><label>任务编排</label><select class="form-select" id="dpSchedPipeline" style="width:190px" data-act="sched-pipeline">${(S.scheduler?.presets||[{key:'collect_process',label:'采集 + 处理（推荐）'}]).map(p=>`<option value="${p.key}" ${curPl===p.key?'selected':''}>${p.label}</option>`).join('')}</select><label>补跑窗口</label><input class="prec-input" type="number" id="dpSchedCatchUp" min="0" max="720" value="${S.scheduler?.catch_up_minutes ?? 30}" style="width:64px" title="服务在触发时刻没运行时，启动后多少分钟内仍补跑一次"><span class="hint">分钟</span><label>宏观回溯月数</label><input class="prec-input" type="number" id="dpSchedLookback" min="0" max="12" value="${lb}" style="width:64px"><label>下次运行</label><span class="hint" id="dpSchedNext">${S.scheduler.next_run}</span></div>
+      <div class="tc-row"><label>触发时刻</label><input class="prec-input" type="time" id="dpSchedTime" value="${esc(S.scheduler?.time||'')}" style="width:100px"><label>采集范围</label><select class="form-select" id="dpSchedRunType" style="width:160px">${[['full','全量 full'],['macro','仅宏观 macro'],['etf','仅 ETF etf'],['index','仅指数 index'],['trade','仅交易 trade']].map(([v,l])=>`<option value="${v}" ${S.scheduler?.run_type===v?'selected':''}>${l}</option>`).join('')}</select><label>任务编排</label><select class="form-select" id="dpSchedPipeline" style="width:190px" data-act="sched-pipeline">${(S.scheduler?.presets||[{key:'collect_process',label:'采集 + 处理（推荐）'}]).map(p=>`<option value="${p.key}" ${curPl===p.key?'selected':''}>${p.label}</option>`).join('')}</select><label>补跑窗口</label><input class="prec-input" type="number" id="dpSchedCatchUp" min="0" max="720" value="${S.scheduler?.catch_up_minutes ?? 30}" style="width:64px" title="服务在触发时刻没运行时，启动后多少分钟内仍补跑一次"><span class="hint">分钟</span><label>宏观回溯月数</label><input class="prec-input" type="number" id="dpSchedLookback" min="0" max="12" value="${lb}" style="width:64px"><label>下次运行</label><span class="hint" id="dpSchedNext">${S.scheduler.next_run}</span></div>
       <div class="tc-row" id="dpSchedFlowRow" style="display:${curPl==='custom'?'flex':'none'};flex-wrap:wrap;gap:8px">
         <label>编排步骤</label>
         ${(S.scheduler?.stages||[]).map((s,i)=>{
@@ -1610,16 +1635,17 @@ const VIEWS = {
           return `<label class="switch-row" title="${esc(s.desc||'')}" style="margin-right:12px">
             <input type="checkbox" data-sched-stage="${s.stage}" ${on?'checked':''}> ${i+1}. ${esc(s.name)}</label>`;
         }).join('')}
-        <span class="hint">按「数据采集 → 交易数据采集 → 派生 → 交易计算 → 数仓」固定顺序执行，勾选即参与；未勾选的步骤跳过</span>
+        <span class="hint">按「数据采集（含交易） → 宏观指标重算 → 交易指标重算 → 数仓分层重建」固定顺序执行，勾选即参与；未勾选的步骤跳过</span>
       </div>
       <div class="tc-row" style="margin-top:6px"><span class="hint">当前编排：<b>${esc(S.scheduler?.flow_summary||'—')}</b></span></div>
       <div class="tc-row tc-row-foot"><button class="btn btn-primary btn-sm" data-act="save-sched">保存调度配置</button><button class="btn btn-sm" data-act="sched-run-now"><i class="ti ti-player-play"></i> 立即触发一次</button></div>
       <div class="tc-note">宏观采集窗口：${mw.start} ~ ${mw.end}（当前月 + 前 ${lb} 月）· 采集完成后自动增量重算 · 每天仅触发一次 · 忙时跳过不补跑</div></div></div></div>
     <div class="card"><div class="card-header"><h3><i class="ti ti-info-circle" style="color:var(--muted)"></i> 触发逻辑说明</h3></div><div class="card-body"><ol class="steps">
       <li><b>触发条件</b>：进入触发时刻后 <b>补跑窗口</b>（默认 30 分钟）内触发一次，同一天只触发一次。判定顺序：未启用 → 未到点 → 超过补跑窗口（放弃本轮）→ 今日已触发（库里有当天调度记录，重启也不会重复）→ 已有任务运行中则<b>排队等待</b>而不是丢弃。每一步的取舍都会写进实时日志。</li>
-      <li><b>任务编排</b>：一次触发提交<b>一个编排任务</b>，按「数据采集 → 交易数据采集 → 派生指标重算 → 交易指标重算 → 数仓分层重建」顺序串行执行；预设模板可直接选，选「自定义编排」可勾选参与步骤。每个步骤的开始/结束时间、耗时、结果单独落库，任务详情里能直接看出卡在哪一步。</li>
+      <li><b>任务编排</b>：一次触发提交<b>一个编排任务</b>，按所选模板的步骤顺序串行执行，每个步骤的开始/结束时间、耗时、结果单独落库，任务详情里能直接看出卡在哪一步。下拉框各预设含义：${presetNotes || '采集 + 处理（collect_process）= 数据采集 → 宏观指标重算 → 交易指标重算 → 数仓重建；仅采集（collect_only）= 数据采集；仅数据处理（process_only）= 宏观指标重算 → 交易指标重算 → 数仓重建'}。选「自定义编排」（custom）可自行勾选参与步骤。</li>
+      <li><b>采集范围</b>：${rangeNotes}。<b>全量 full</b> 是默认的完整范围，含交易采集；仅交易以外的单项范围不采交易。交易原始采集已包含在「数据采集」步骤内：范围为 full/trade 时该步骤一并采集交易，其余范围只采对应类别；交易指标重算（trade 步骤）始终基于已落库交易数据执行。</li>
       <li><b>失败策略</b>：默认「前序失败即中止」，后续步骤标记为「已跳过」；也可让某一步失败后继续跑后面的步骤（例如采集部分接口失败，仍先把已有数据的派生指标算出来）。</li>
-      <li><b>派生增量重算</b>：读取写入 <code>macro_observation</code> 的原始 <code>(指标, 月份)</code>，经依赖映射推导受影响的派生行，<b>只重算这些目标行</b>并按 <code>biz_key</code> 幂等 upsert。</li>
+      <li><b>宏观指标增量重算</b>：读取写入 <code>macro_observation</code> 的原始 <code>(指标, 月份)</code>，经依赖映射推导受影响的派生行，<b>只重算这些目标行</b>并按 <code>biz_key</code> 幂等 upsert。</li>
       <li><b>手动重算（兜底）</b>：「全部」全量重算并整表替换；「按月」「按指标」按业务键幂等覆盖只影响目标子集，在「数据处理」模块操作。</li>
       <li><b>宏观滚动窗口</b>：定时调度宏观采集 <code>${mw.start} ~ ${mw.end}</code>（当前月 + 前 ${lb} 月，可通过上方「宏观回溯月数」调整）。宏观月度数据多在次月发布，只采当月会漏掉刚发布的上月数据；窗口内按业务键幂等 upsert，重复采集不产生冗余。</li>
       <li><b>看板联动</b>：数据看板各图直接读取派生表，重算完成后自动生效。</li>
@@ -2881,7 +2907,6 @@ function handleAction(act, btn, e){
       const kind=bar.dataset.kind||curView.replace('mon-','');
       const st=MONITOR_STATE[kind]; if(!st) break;
       st.keyword=bar.querySelector('[data-mon-keyword]')?.value?.trim()||'';
-      st.run_type=bar.querySelector('[data-mon-run-type]')?.value||'';
       st.category=bar.querySelector('[data-mon-category]')?.value||'';
       st.subcode=bar.querySelector('[data-mon-subcode]')?.value||'';
       st.status=bar.querySelector('[data-mon-status]')?.value||'';

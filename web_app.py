@@ -700,14 +700,10 @@ def _do_process_batch(handle=None) -> str:
 FLOW_STAGES: dict[str, dict] = {
     "collect": {
         "name": "数据采集", "category": CATEGORY_COLLECT,
-        "desc": "按采集范围抓取宏观 / ETF / 指数，按业务键幂等写库",
-    },
-    "collect_trade": {
-        "name": "交易数据采集", "category": CATEGORY_COLLECT,
-        "desc": "采集交易 6 类原始数据（交易所/两融/快照/宽度/集中度/风险溢价），只落库、不计算",
+        "desc": "按采集范围抓取宏观 / ETF / 指数与交易原始数据（full/trade 含交易），按业务键幂等写库",
     },
     "derived": {
-        "name": "派生指标重算", "category": CATEGORY_PROCESS,
+        "name": "宏观指标重算", "category": CATEGORY_PROCESS,
         "desc": "由原始宏观观测推导派生指标（依赖采集结果）",
     },
     "trade": {
@@ -722,8 +718,8 @@ FLOW_STAGES: dict[str, dict] = {
 
 # 编排模板：顺序即执行顺序
 PIPELINE_PRESETS: dict[str, list[str]] = {
-    "collect_process": ["collect", "collect_trade", "derived", "trade", "dw"],
-    "collect_only": ["collect", "collect_trade"],
+    "collect_process": ["collect", "derived", "trade", "dw"],
+    "collect_only": ["collect"],
     "process_only": ["derived", "trade", "dw"],
     "custom": [],
 }
@@ -734,6 +730,10 @@ PIPELINE_LABELS = {
     "custom": "自定义编排",
 }
 ON_ERROR_VALUES = ("stop", "continue")
+# 采集范围（任务调度 run_type）：只约束宏观/ETF/指数三类采集；
+# 交易采集在编排里由独立步骤 collect_trade 承担，是否执行由范围决定：
+# full/trade 采交易，macro/etf/index 不采交易。
+RUN_TYPES = ("full", "macro", "etf", "index", "trade")
 
 
 def _normalize_flow(raw) -> list[dict]:
@@ -789,21 +789,29 @@ def _flow_runners() -> dict:
     """阶段名 -> 执行函数；params 为该步的参数，handle 用于取消检查与进度。"""
 
     def _collect_stage(params: dict, handle) -> str:
+        # 数据采集一步涵盖宏观 / ETF / 指数 + 交易原始采集。
+        # 采集范围：full=四类全采；trade=仅交易；macro/etf/index=只采对应一类、不采交易。
+        # 手动编排任务（params 未带 run_type）按四类全采，保持合并前「collect + collect_trade」的等效行为。
         run_type = str(params.get("run_type") or _scheduler_cfg().get("run_type", "full"))
-        return _do_collect(
-            macro_only=(run_type == "macro"), etf_only=(run_type == "etf"),
-            index_only=(run_type == "index"), trigger="定时编排",
-        )
-
-    def _collect_trade_stage(params: dict, handle) -> str:
-        # 交易采集独立于 run_type（后者只约束宏观/ETF/指数范围）；
-        # 编排显式选中本步骤即采集，落库统计 run_type=scheduled 以区别于手动 interface。
-        sources = params.get("sources") or None
-        return _do_collect_trade(sources=sources, trigger="定时编排", run_type="scheduled")
+        scheduled = "run_type" in params
+        parts = []
+        if not (scheduled and run_type == "trade"):
+            parts.append(_do_collect(
+                macro_only=(run_type == "macro"), etf_only=(run_type == "etf"),
+                index_only=(run_type == "index"), trigger="定时编排",
+            ))
+        else:
+            parts.append("采集范围=仅交易，跳过宏观/ETF/指数")
+        if not (scheduled and run_type in ("macro", "etf", "index")):
+            parts.append(_do_collect_trade(
+                sources=params.get("sources") or None, trigger="定时编排", run_type="scheduled"))
+        else:
+            parts.append(f"采集范围={run_type}，本次不采交易")
+        return "；".join(parts)
 
     def _derived_stage(params: dict, handle) -> str:
         n = _recompute_derived(_cfg(), trigger="定时编排")
-        return f"派生指标 {n} 行"
+        return f"宏观指标 {n} 行"
 
     def _trade_stage(params: dict, handle) -> str:
         n = _recompute_trade(_cfg(), trigger="定时编排", full=True)
@@ -815,8 +823,8 @@ def _flow_runners() -> dict:
         result = dw_etl.rebuild_all(_require_db(_cfg()))
         return f"DWS {result['dws']['rows']} 行 / 清理快照 {result['ads_cleared']} 份"
 
-    return {"collect": _collect_stage, "collect_trade": _collect_trade_stage,
-            "derived": _derived_stage, "trade": _trade_stage, "dw": _dw_stage}
+    return {"collect": _collect_stage, "derived": _derived_stage,
+            "trade": _trade_stage, "dw": _dw_stage}
 
 
 def _do_orchestration(handle) -> str:
@@ -1133,6 +1141,7 @@ def api_status():
     last_counts = {}
     failed_count = 0
     today_calls = 0
+    today_failed = 0
     today_new = {}
     today_written = {}
     trade_rows = 0
@@ -1143,6 +1152,7 @@ def api_status():
         last_counts = counts.get("last_counts") or {}
         failed_count = counts["failed_total"]
         today_calls = counts["today_calls"]
+        today_failed = counts.get("today_failed", 0)
         macro_rows, macro_indicators = counts["macro_rows"], counts["macro_indicators"]
         etf_rows, etf_codes = counts["etf_rows"], counts["etf_codes"]
         index_rows, index_codes = counts["index_rows"], counts["index_codes"]
@@ -1159,7 +1169,10 @@ def api_status():
                 "type": last["run_type"],
             }
             failed_count = int((history["status"] == "failed").sum())
-            today_calls = int((history["run_date"] == datetime.now().strftime("%Y-%m-%d")).sum())
+            today_str = datetime.now().strftime("%Y-%m-%d")
+            today_calls = int((history["run_date"] == today_str).sum())
+            today_failed = int(((history["run_date"] == today_str) &
+                                (history["status"] == "failed")).sum())
         macro, etf, index = _read_csv("macro"), _read_csv("etf"), _read_csv("index")
         macro_rows = len(macro)
         macro_indicators = int(macro["指标代码"].nunique()) if not macro.empty else 0
@@ -1172,6 +1185,7 @@ def api_status():
         "last_counts": last_counts,
         "failed_total": failed_count,
         "today_calls": today_calls,
+        "today_failed": today_failed,
         "macro_rows": macro_rows,
         "macro_indicators": macro_indicators,
         "etf_rows": etf_rows,
@@ -2768,8 +2782,8 @@ def api_scheduler_set(payload: dict):
             raise HTTPException(status_code=400, detail="时间格式应为 HH:MM")
         sched["time"] = payload["time"]
     if "run_type" in payload:
-        if payload["run_type"] not in ("full", "macro", "etf", "index"):
-            raise HTTPException(status_code=400, detail="run_type 应为 full/macro/etf/index")
+        if payload["run_type"] not in RUN_TYPES:
+            raise HTTPException(status_code=400, detail=f"run_type 应为 {'/'.join(RUN_TYPES)}")
         sched["run_type"] = payload["run_type"]
     if "pipeline" in payload:
         if payload["pipeline"] not in PIPELINE_PRESETS:

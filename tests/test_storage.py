@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import datetime
 
 import numpy as np
 import pandas as pd
@@ -184,6 +185,29 @@ class TestRead:
         assert counts["macro_indicators"] == 2
         assert counts["failed_total"] == 2
         assert counts["last_run"]["run_type"] == "retry"
+
+    def test_status_counts_today_failed_scoped_to_today(self, db_path):
+        """今日失败只统计当日 run_date，历史失败计入 failed_total 但不计入今日失败。"""
+        today = datetime.now().strftime("%Y-%m-%d")
+        records = [
+            {"run_id": "r_today", "run_type": "full", "run_date": today,
+             "run_time": f"{today} 09:00:00", "category": "宏观",
+             "interface_key": "macro.a", "interface_name": "A", "status": "failed",
+             "attempts": 3, "rows": 0, "error": "超时", "duration_sec": 6.0},
+            {"run_id": "r_today", "run_type": "full", "run_date": today,
+             "run_time": f"{today} 09:00:10", "category": "ETF",
+             "interface_key": "etf.b", "interface_name": "B", "status": "success",
+             "attempts": 1, "rows": 5, "error": "", "duration_sec": 1.0},
+            {"run_id": "r_old", "run_type": "full", "run_date": "2026-11-01",
+             "run_time": "2026-11-01 09:00:00", "category": "宏观",
+             "interface_key": "macro.c", "interface_name": "C", "status": "failed",
+             "attempts": 3, "rows": 0, "error": "旧失败", "duration_sec": 2.0},
+        ]
+        storage.append_interface_runs(db_path, records)
+        counts = storage.status_counts(db_path)
+        assert counts["failed_total"] == 2          # 历史 1 + 今日 1
+        assert counts["today_calls"] == 2           # 今日 1 成功 + 1 失败
+        assert counts["today_failed"] == 1          # 只算今日失败
 
 
 class TestEtfConfigAndExportLog:

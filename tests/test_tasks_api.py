@@ -206,10 +206,13 @@ class TestSchedulerFlow:
         assert {p["key"] for p in data["presets"]} == {
             "collect_process", "collect_only", "process_only", "custom"}
         assert {s["stage"] for s in data["stages"]} == {
-            "collect", "collect_trade", "derived", "trade", "dw"}
+            "collect", "derived", "trade", "dw"}
         assert [s["stage"] for s in data["flow"]] == [
-            "collect", "collect_trade", "derived", "trade", "dw"]
+            "collect", "derived", "trade", "dw"]
         assert data["flow_summary"].startswith("数据采集 → ")
+        # 派生步骤对外显示名改为「宏观指标重算」，stage key 保持 derived 兼容历史数据
+        derived = next(s for s in data["stages"] if s["stage"] == "derived")
+        assert derived["name"] == "宏观指标重算"
 
     def test_custom_flow_switches_pipeline_to_custom(self, client):
         r = client.post("/api/scheduler", json={"flow": [{"stage": "derived"}, {"stage": "dw"}]})
@@ -234,7 +237,7 @@ class TestSchedulerFlow:
         client.post("/api/scheduler", json={"flow": ["collect", "dw"]})
         r = client.post("/api/scheduler", json={"pipeline": "collect_only"})
         # 生效的是预设模板，自定义步骤在库里已清空，避免下次切回 custom 时残留
-        assert [s["stage"] for s in r.json()["config"]["flow"]] == ["collect", "collect_trade"]
+        assert [s["stage"] for s in r.json()["config"]["flow"]] == ["collect"]
         assert storage.get_scheduler_config(db_path)["flow"] == []
 
     def test_catch_up_minutes_bounds(self, client):
@@ -268,22 +271,53 @@ class TestOrchestrationTask:
         assert again["kind"] == "orchestration"
         assert [s["stage"] for s in again["steps"]] == ["derived"]
 
-    def test_collect_trade_step_uses_scheduled_run_type(self, client, monkeypatch):
-        """编排的交易采集步骤必须真正触发交易原始采集，且以 scheduled 口径记录。
+    def test_collect_step_includes_trade_with_scheduled_run_type(self, client, monkeypatch):
+        """数据采集步骤内含交易原始采集，且以 scheduled 口径记录。
 
-        这是「交易指标当日采集未完成」的根因回归：旧逻辑把交易采集藏在
-        trigger=='定时调度' 分支里，编排模式（trigger='定时编排'）永远跳过。
+        这是「交易指标当日采集未完成」的根因回归：交易采集曾藏在
+        trigger=='定时调度' 分支里导致编排漏采；现并入 collect 步骤统一触发。
         """
         calls = []
         monkeypatch.setattr(web_app, "_do_collect_trade",
                             lambda **kw: calls.append(kw) or "交易 6 源采集完成")
+        monkeypatch.setattr(web_app, "_do_collect", lambda *a, **kw: "宏观/ETF/指数采集完成")
         r = client.post("/api/tasks", json={
             "kind": "orchestration",
-            "params": {"steps": [{"stage": "collect_trade"}]},
+            "params": {"steps": [{"stage": "collect"}]},
         })
         assert r.status_code == 200
         task = wait_task(client, r.json()["task_id"])
         assert task["status"] == "success"
-        assert [s["stage"] for s in task["steps"]] == ["collect_trade"]
+        assert [s["stage"] for s in task["steps"]] == ["collect"]
         assert len(calls) == 1
         assert calls[0]["run_type"] == "scheduled"
+
+    @pytest.mark.parametrize("run_type", ["full", "trade", "macro", "etf", "index"])
+    def test_scheduled_run_type_controls_trade_collection(self, client, monkeypatch, run_type):
+        """定时编排按采集范围决定是否采交易：full/trade 采，macro/etf/index 跳过。
+
+        定时任务 params 带 run_type（由 _scheduler_cfg 下发），范围真正生效；
+        手动任务不带 run_type 时仍按勾选步骤执行（见上一条测试）。
+        """
+        trade_calls = []
+        collect_calls = []
+        monkeypatch.setattr(web_app, "_do_collect_trade",
+                            lambda **kw: trade_calls.append(kw) or "交易采集完成")
+        monkeypatch.setattr(web_app, "_do_collect",
+                            lambda *a, **kw: collect_calls.append(kw) or "采集完成")
+        r = client.post("/api/tasks", json={
+            "kind": "orchestration",
+            "params": {
+                "trigger": "schedule",
+                "run_type": run_type,
+                "steps": [{"stage": "collect"}],
+            },
+        })
+        assert r.status_code == 200
+        task = wait_task(client, r.json()["task_id"])
+        assert task["status"] == "success"
+        should_collect_trade = run_type in ("full", "trade")
+        assert bool(trade_calls) is should_collect_trade
+        # 仅交易范围跳过宏观/ETF/指数采集；其余范围照常执行 collect 步骤
+        should_collect_macro = run_type != "trade"
+        assert bool(collect_calls) is should_collect_macro

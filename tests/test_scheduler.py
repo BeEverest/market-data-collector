@@ -19,7 +19,7 @@ def client(base, config_file, monkeypatch):
 
 
 class TestSchedulerRunType:
-    @pytest.mark.parametrize("run_type", ["full", "macro", "etf", "index"])
+    @pytest.mark.parametrize("run_type", ["full", "macro", "etf", "index", "trade"])
     def test_all_ui_run_types_are_accepted(self, client, run_type, db_path):
         r = client.post("/api/scheduler", json={"run_type": run_type})
         assert r.status_code == 200
@@ -34,7 +34,7 @@ class TestSchedulerRunType:
     def test_invalid_run_type_rejected(self, client):
         r = client.post("/api/scheduler", json={"run_type": "unknown"})
         assert r.status_code == 400
-        assert "full/macro/etf/index" in r.json()["detail"]
+        assert "full/macro/etf/index/trade" in r.json()["detail"]
 
     def test_enable_and_time_roundtrip(self, client, db_path):
         r = client.post("/api/scheduler", json={"enabled": True, "time": "09:15", "run_type": "index"})

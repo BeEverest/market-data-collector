@@ -222,12 +222,12 @@ class TestEtfDashboard:
             {"基金代码": "510050", "交易日期": "2026-11-20", "份额变化(亿份)": 7.0, "规模变化(亿元)": 8.0},
         ])
         tag_map = {"510050": ["宽基", "汇金"], "510300": ["汇金"], "518880": ["黄金"]}
-        # 汇金原图 + 汇金细分 + 黄金原图 + 黄金累计 + 宽基原图 + 六大宽基各 2 图 = 17
+        # 汇金原图 + 汇金细分 + 黄金原图 + 黄金累计 + 宽基原图 + 宽基累计 + 六大宽基各 2 图 = 18
         # 近1月只保留 2026-11；510050 规模变化 = 2+6+8 = 16，510300 = 4，合计 20
         charts = build_etf_charts(df, tag_map, months=1)
         assert [c["id"] for c in charts] == [
             "etf_huijin", "etf_huijin_detail", "etf_gold", "etf_gold_cumulative",
-            "etf_broad", "etf_hs300_stock", "etf_hs300_top5", "etf_kc50_stock",
+            "etf_broad", "etf_broad_cumulative", "etf_hs300_stock", "etf_hs300_top5", "etf_kc50_stock",
             "etf_kc50_top5", "etf_cyb_stock", "etf_cyb_top5", "etf_sz50_stock",
             "etf_sz50_top5", "etf_a500_stock", "etf_a500_top5", "etf_a1000_stock",
             "etf_a1000_top5"]
@@ -456,7 +456,7 @@ class TestEtfDashboard:
         charts = build_etf_charts(df, {}, months=12)
         assert [c["id"] for c in charts] == [
             "etf_huijin", "etf_huijin_detail", "etf_gold", "etf_gold_cumulative",
-            "etf_broad", "etf_hs300_stock", "etf_hs300_top5", "etf_kc50_stock",
+            "etf_broad", "etf_broad_cumulative", "etf_hs300_stock", "etf_hs300_top5", "etf_kc50_stock",
             "etf_kc50_top5", "etf_cyb_stock", "etf_cyb_top5", "etf_sz50_stock",
             "etf_sz50_top5", "etf_a500_stock", "etf_a500_top5", "etf_a1000_stock",
             "etf_a1000_top5"]
@@ -480,7 +480,7 @@ class TestDashboardApi:
             "us_gdp", "us_prices", "us_rates"]
         assert [c["id"] for c in data["etf"]["charts"]] == [
             "etf_huijin", "etf_huijin_detail", "etf_gold", "etf_gold_cumulative",
-            "etf_broad", "etf_hs300_stock", "etf_hs300_top5", "etf_kc50_stock",
+            "etf_broad", "etf_broad_cumulative", "etf_hs300_stock", "etf_hs300_top5", "etf_kc50_stock",
             "etf_kc50_top5", "etf_cyb_stock", "etf_cyb_top5", "etf_sz50_stock",
             "etf_sz50_top5", "etf_a500_stock", "etf_a500_top5", "etf_a1000_stock",
             "etf_a1000_top5"]
@@ -706,6 +706,36 @@ class TestBroadEtfDashboard:
         assert stock["series"][0]["data"] == [["2026-11-20", 15.0]]
         assert stock["series"][1]["data"] == [["2026-11-20", 1.0]]  # 2 + (-1)
 
+    def test_broad_cumulative_after_main_chart(self):
+        """宽基主图后新增整行图：每日总份额 + 累计申赎净流入。"""
+        df = pd.DataFrame([
+            {"基金代码": "588000", "基金简称": "科创50ETF华夏", "交易日期": "2026-11-20",
+             "份额(亿份)": 10.0, "规模(亿元)": 20.0,
+             "份额变化(亿份)": 1.0, "规模变化(亿元)": 2.0, "净流入(亿元)": 1.5},
+            {"基金代码": "588080", "基金简称": "科创50ETF易方达", "交易日期": "2026-11-20",
+             "份额(亿份)": 5.0, "规模(亿元)": 12.0,
+             "份额变化(亿份)": -0.5, "规模变化(亿元)": -1.0, "净流入(亿元)": -0.5},
+            {"基金代码": "588000", "基金简称": "科创50ETF华夏", "交易日期": "2026-11-21",
+             "份额(亿份)": 12.0, "规模(亿元)": 23.0,
+             "份额变化(亿份)": 2.0, "规模变化(亿元)": 3.0, "净流入(亿元)": 2.0},
+            {"基金代码": "588080", "基金简称": "科创50ETF易方达", "交易日期": "2026-11-21",
+             "份额(亿份)": 6.0, "规模(亿元)": 13.0,
+             "份额变化(亿份)": 1.0, "规模变化(亿元)": 1.0, "净流入(亿元)": 1.0},
+        ])
+        tags = {"588000": ["科创50", "宽基"], "588080": ["科创50", "宽基"]}
+        charts = build_etf_charts(df, tags, months=1)
+        ids = [c["id"] for c in charts]
+        assert ids.index("etf_broad_cumulative") == ids.index("etf_broad") + 1
+        cum = next(c for c in charts if c["id"] == "etf_broad_cumulative")
+        assert cum["dim"] == "broad" and cum["wide"] is True
+        assert cum["title"] == "宽基维度 · 每日总份额/累计申赎净流入"
+        assert [a["name"] for a in cum["y_axes"]] == [
+            "每日总份额 (亿份)", "累计申赎净流入 (亿元)"]
+        assert cum["series"][0]["data"] == [
+            ["2026-11-20", 15.0], ["2026-11-21", 18.0]]
+        assert cum["series"][1]["data"] == [
+            ["2026-11-20", 1.0], ["2026-11-21", 4.0]]
+
     def test_broad_main_and_kc50_overlay_index(self):
         df = self._df()
         tags = {"588000": ["科创50", "宽基"], "588080": ["科创50", "宽基"]}
@@ -739,7 +769,7 @@ class TestBroadEtfDashboard:
         ])
         charts = build_etf_charts(df, tags, months=1, index_df=idx, index_code="000001")
         ids = [c["id"] for c in charts]
-        assert len(ids) == 17  # 汇金2 + 黄金2 + 宽基主图1 + 六大宽基×2
+        assert len(ids) == 18  # 汇金2 + 黄金2 + 宽基主图1 + 宽基累计1 + 六大宽基×2
         pairs = []
         for tag, slug, code in specs:
             top5 = next(c for c in charts if c["id"] == f"etf_{slug}_top5")

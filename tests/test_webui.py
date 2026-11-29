@@ -827,11 +827,17 @@ class TestDashboardNewViews:
         # 默认汇金：应显示汇金图，不显示宽基专属图；每日变化累计图已移除
         assert view.locator('[data-chart-card="etf_huijin"]').count() == 1
         assert view.locator('[data-chart-card="etf_huijin_cumulative"]').count() == 0
+        assert view.locator('[data-chart-card="etf_broad_cumulative"]').count() == 0
         assert view.locator('[data-chart-card="etf_kc50_top5"]').count() == 0
-        # 切到宽基：主图 + 六大宽基各 2 图，六组图各自并作一排
+        # 切到宽基：主图 + 每日总份额/累计申赎净流入整行图 + 六大宽基各 2 图，六组图各自并作一排
         view.locator('[data-etf-dim="broad"]').click()
         page.wait_for_timeout(300)
         assert view.locator('[data-chart-card="etf_broad"]').count() == 1
+        assert view.locator('[data-chart-card="etf_broad_cumulative"]').count() == 1
+        assert view.locator('[data-chart-card="etf_broad_cumulative"].wide-card').count() == 1
+        first_two = view.locator('[data-dash-charts] > [data-chart-card]').evaluate_all(
+            "els=>els.slice(0,2).map(e=>e.dataset.chartCard)")
+        assert first_two == ["etf_broad", "etf_broad_cumulative"]
         assert view.locator('[data-chart-card="etf_kc50_top5"]').count() == 1
         assert view.locator('[data-chart-card="etf_kc50_stock"]').count() == 1
         assert view.locator('[data-chart-card="etf_huijin"]').count() == 0
@@ -848,6 +854,7 @@ class TestDashboardNewViews:
         assert view.locator('[data-chart-card="etf_gold_cumulative"]').count() == 1
         assert view.locator('[data-chart-card="etf_gold_cumulative"].wide-card').count() == 1
         assert view.locator('[data-chart-card="etf_broad"]').count() == 0
+        assert view.locator('[data-chart-card="etf_broad_cumulative"]').count() == 0
         assert page._js_errors == []
 
     def test_macro_nav_country_split_and_us_charts(self, page):

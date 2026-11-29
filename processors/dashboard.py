@@ -422,8 +422,8 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
     维度口径：
     - 汇金：主图（可叠指数）+ 各 ETF 净流入细分；不再提供每日变化累计图。
     - 黄金：主图 + 累计份额变化 / 累计申赎净流入 / 总份额整行图。
-    - 宽基：主图（可叠指数）+ 六大宽基指数各一组同构图（Top5 排名 + 合计流通份额 /
-      申赎净流入，叠自身指数），每组两图由前端并作一排。
+    - 宽基：主图（可叠指数）+ 每日总份额 / 累计申赎净流入整行图 + 六大宽基指数各一组
+      同构图（Top5 排名 + 合计流通份额 / 申赎净流入，叠自身指数），每组两图由前端并作一排。
     """
     tag_map = tag_map or {}
     months = max(0, int(months or 0))
@@ -581,6 +581,39 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
         if tag == "宽基":
             # 宽基主图叠加所选指数日线（与汇金同口径，默认上证指数），上下双图联动。
             attach_overlay(charts[-1], index_code)
+            # 宽基汇总维度新增整行图：每日总份额（逐交易日存量）+ 累计申赎净流入。
+            # 累计从所选区间起始日逐日累加 flow_data，末值为区间净流入；口径与黄金累计图一致。
+            broad_total_share: dict[str, float] = {}
+            if not sub.empty and {"交易日期", "份额(亿份)"}.issubset(sub.columns):
+                for d, grp in sub.groupby("交易日期", sort=True):
+                    s = _clean_number(pd.to_numeric(grp["份额(亿份)"], errors="coerce").sum())
+                    if s is not None:
+                        broad_total_share[str(d)[:10]] = s
+            broad_cum_flow, broad_acc = [], 0.0
+            for d, v in flow_data:
+                broad_acc += v
+                broad_cum_flow.append([d, round(broad_acc, 4)])
+            charts.append({
+                "id": "etf_broad_cumulative",
+                "dim": "broad",
+                "wide": True,
+                "title": "宽基维度 · 每日总份额/累计申赎净流入",
+                "note": f"每日总份额为宽基标签全部 ETF 逐交易日存量；累计申赎净流入从所选区间起始日"
+                        f"逐日累加（末值为区间净流入）；{scope}",
+                "etf_count": len(codes),
+                "codes": sorted(codes),
+                "y_axes": [
+                    {"name": "每日总份额 (亿份)", "position": "left"},
+                    {"name": "累计申赎净流入 (亿元)", "position": "right"},
+                ],
+                "series": [
+                    {"name": "每日总份额",
+                     "data": [[d, v] for d, v in sorted(broad_total_share.items())],
+                     "y_axis_index": 0, "type": "line"},
+                    {"name": "累计申赎净流入", "data": broad_cum_flow,
+                     "y_axis_index": 1, "type": "line"},
+                ],
+            })
             # 六大宽基指数各生成一组同构图（与科创50口径一致）：
             #   Top5 ETF 份额变化/申赎净流入排名 + 合计流通份额/申赎净流入（叠自身指数）。
             # 同组两图使用同一 pair 键，由前端并作一排；科创50 图表 ID 保持不变。

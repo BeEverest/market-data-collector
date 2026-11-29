@@ -714,7 +714,7 @@ def build_etf_daily_detail(etf_df, tag_map, months: int = 12, date: str | None =
       - date 给定：该交易日各 ETF 的份额变化/申赎净流入，按净流入降序。
     view='total'（总份额口径）：每日份额存量、总规模及累计资金流。
       - date 为空：按交易日倒序返回份额/规模合计、较上日变化、累计份额变化、
-        累计申赎净流入、ETF 只数。累计值从窗口起始交易日逐日累加。
+        累计申赎净流入、累计规模变化、ETF 只数。累计值从窗口起始交易日逐日累加。
       - date 给定：该交易日各 ETF 的份额/规模/占比/较上日变化/申赎净流入，
         按份额降序，支持 page/page_size 服务端分页。
     口径与 build_etf_charts 一致：变化基准来自全量历史，此处仅按窗口截取。
@@ -731,7 +731,9 @@ def build_etf_daily_detail(etf_df, tag_map, months: int = 12, date: str | None =
         if date:
             return {"date": str(date)[:10], "rows": [], "range": scope}
         if view == "total":
-            return {"rows": [], "total": {"shares": 0.0, "days": 0}, "range": scope}
+            return {"rows": [], "total": {"shares": 0.0, "cap": None, "days": 0,
+                                          "cum_share": 0.0, "cum_net": 0.0,
+                                          "cum_cap": 0.0}, "range": scope, "dim": dim}
         return {"rows": [], "total": {"share": 0.0, "cap": 0.0,
                                        "net": 0.0, "days": 0}, "range": scope}
 
@@ -788,16 +790,20 @@ def build_etf_daily_detail(etf_df, tag_map, months: int = 12, date: str | None =
                 "cap": cap,
                 "change": _clean_number(grp["份额变化(亿份)"].sum()),
                 "net": _net_inflow_sum(grp),
+                "cap_change": (_clean_number(grp["规模变化(亿元)"].sum())
+                               if "规模变化(亿元)" in grp.columns else None),
                 "count": int(grp["基金代码"].nunique()),
             })
-        # 累计从窗口起始交易日逐日累加；末值即区间净变化 / 净流入
+        # 累计从窗口起始交易日逐日累加；末值即区间净变化 / 净流入 / 规模变化
         asc = sorted(rows, key=lambda x: x["date"])
-        cum_share = cum_net = 0.0
+        cum_share = cum_net = cum_cap = 0.0
         for r in asc:
             cum_share += r["change"] or 0.0
             cum_net += r["net"] or 0.0
+            cum_cap += r["cap_change"] or 0.0
             r["cum_share"] = round(cum_share, 4)
             r["cum_net"] = round(cum_net, 4)
+            r["cum_cap"] = round(cum_cap, 4)
         rows = list(reversed(asc))
         latest = rows[0]["shares"] if rows else 0.0
         latest_cap = rows[0]["cap"] if rows else None
@@ -805,7 +811,8 @@ def build_etf_daily_detail(etf_df, tag_map, months: int = 12, date: str | None =
             "rows": rows,
             "total": {"shares": latest, "cap": latest_cap, "days": len(rows),
                       "cum_share": round(cum_share, 4),
-                      "cum_net": round(cum_net, 4)},
+                      "cum_net": round(cum_net, 4),
+                      "cum_cap": round(cum_cap, 4)},
             "range": scope,
             "dim": dim,
         }

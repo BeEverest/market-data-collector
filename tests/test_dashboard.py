@@ -565,6 +565,45 @@ class TestDashboardApi:
         assert page["dim"] == "broad" and page["page_size"] == 1
         assert len(page["rows"]) <= 1 and page["total"] >= 1
 
+    def test_etf_daily_huijin_summary_has_cum_cap(self, client, db_path, config):
+        """汇金汇总表补齐累计规模变化：从窗口起始日逐日累加，首日等于当日变化。"""
+        etf_cfg = dict(config["etf"])
+        etf_cfg["tags"] = {"510050": ["汇金"], "159915": ["黄金"]}
+        storage.save_etf_config(db_path, etf_cfg)
+        data = client.get(
+            "/api/dashboard/etf-daily?months=12&view=total&dim=huijin").json()
+        assert data["dim"] == "huijin" and data["rows"]
+        assert all({"cum_share", "cum_net", "cum_cap"} <= set(r)
+                   for r in data["rows"])
+        assert "cum_cap" in data["total"]
+        first_date = min(r["date"] for r in data["rows"])
+        first = next(r for r in data["rows"] if r["date"] == first_date)
+        assert first["cum_cap"] == first["cap_change"]
+
+    def test_export_etfcalc_csv_by_dim_and_range(self, client, db_path, config):
+        """ETF 计算导出按当前维度 + 所选日期区间下载，列与页面表格一致。"""
+        etf_cfg = dict(config["etf"])
+        etf_cfg["tags"] = {"510050": ["汇金"], "159915": ["宽基"]}
+        storage.save_etf_config(db_path, etf_cfg)
+        url = ("/api/export/etfcalc?dim=huijin&months=12"
+               "&start=2026-10-19&end=2026-10-20")
+        r = client.get(url)
+        assert r.status_code == 200
+        assert "attachment;" in r.headers["content-disposition"]
+        assert "etfcalc_huijin" in r.headers["content-disposition"]
+        lines = r.content.decode("utf-8-sig").strip().splitlines()
+        assert lines[0] == ("交易日,汇金总份额(亿份),汇金总规模(亿元),份额变化(亿份),"
+                            "申赎净流入(亿元),累计份额变化(亿份),累计申赎净流入(亿元),"
+                            "累计规模变化(亿元),ETF数")
+        assert lines[1:] and all(
+            ("2026-10-19" in ln or "2026-10-20" in ln) for ln in lines[1:])
+        broad = client.get(
+            "/api/export/etfcalc?dim=broad&months=12"
+            "&start=2026-10-19&end=2026-10-20")
+        assert broad.status_code == 200
+        assert "累计规模变化(亿元)" not in broad.content.decode("utf-8-sig").splitlines()[0]
+        assert "宽基总份额(亿份)" in broad.content.decode("utf-8-sig").splitlines()[0]
+
 
 class TestTradeDashboardLayout:
     """交易看板：市场图 + 两融上下联动双 grid 图。"""

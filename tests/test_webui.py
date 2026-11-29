@@ -272,7 +272,7 @@ class TestWebPage:
         assert page._js_errors == []
 
     def test_etf_calc_dim_tabs_and_huijin_columns(self, page):
-        """ETF 计算页顶部有汇金/宽基导航；汇金总份额表新增总规模与累计申赎净流入。"""
+        """ETF 计算页顶部有汇金/宽基导航；汇金改为单表，支持明细分页与按区间导出。"""
         reqs: list[str] = []
         page.on("request", lambda r: reqs.append(r.url)
                 if "/api/dashboard/etf-daily?" in r.url else None)
@@ -281,9 +281,18 @@ class TestWebPage:
         assert view.locator("[data-calc-dim]").count() == 2
         assert "active" in (view.locator('[data-calc-dim="huijin"]')
                             .get_attribute("class") or "")
-        heads = view.locator("[data-etfcalc-shares-body] thead th").all_inner_texts()
-        assert "汇金总规模(亿元)" in heads
-        assert "累计申赎净流入(亿元)" in heads
+        heads = view.locator("[data-etfcalc-huijin-body] thead th").all_inner_texts()
+        assert heads == ["交易日", "汇金总份额(亿份)", "汇金总规模(亿元)", "份额变化(亿份)",
+                         "申赎净流入(亿元)", "累计份额变化(亿份)", "累计申赎净流入(亿元)",
+                         "累计规模变化(亿元)", "ETF数", "当日明细"]
+        assert view.locator("[data-etfcalc-body]").count() == 0
+        assert view.locator("[data-etfcalc-shares-body]").count() == 0
+        assert view.locator(".etf-huijin-calc-toggle").count() > 0
+        view.locator(".etf-huijin-calc-toggle").first.click()
+        page.wait_for_timeout(600)
+        detail = view.locator(".etf-huijin-calc-detail-row:not([hidden])")
+        assert detail.count() == 1
+        assert detail.locator(".etf-day-detail-table").count() == 1
 
         view.locator('[data-calc-dim="broad"]').click()
         page.wait_for_timeout(600)
@@ -291,6 +300,11 @@ class TestWebPage:
         assert view.locator('[data-calc-pane="broad"]').is_visible()
         assert not view.locator('[data-calc-pane="huijin"]').is_visible()
         assert any("dim=broad" in u and "view=total" in u for u in reqs)
+        with page.expect_request(
+                lambda r: "/api/export/etfcalc" in r.url, timeout=10000) as info:
+            view.locator('[data-act="etfcalc-export"]').click()
+        export_url = info.value.url
+        assert "dim=broad" in export_url and "months=" in export_url
         assert page._js_errors == []
 
     def test_chart1_includes_latest_month_from_secondary_series(self, page):

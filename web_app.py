@@ -1772,6 +1772,47 @@ def api_export_etf():
     return {"files": _export_names(files, config)}
 
 
+@app.get("/api/export/etfcalc")
+def api_export_etfcalc(dim: str = "huijin", months: int = 12,
+                       start: str | None = None, end: str | None = None):
+    """数据处理·ETF 计算：按当前维度与所选时间区间导出汇总 CSV（浏览器直接下载）。"""
+    config = _cfg()
+    db_path = _require_db(config)
+    months = max(0, min(int(months or 0), 240))
+    # 显式日期区间优先：此时取下全量历史，由 build_etf_daily_detail 精确截取
+    win = months if (not start and not end) else None
+    _, etf_df = storage.read_etf_with_changes(db_path, limit=None, window_months=win)
+    etf_cfg = storage.get_etf_config(db_path, config.get("etf", {}))
+    res = build_etf_daily_detail(etf_df, etf_cfg.get("tags", {}), months,
+                                 start=start, end=end, view="total", dim=dim)
+    dim = res.get("dim") or ("broad" if str(dim).lower() == "broad" else "huijin")
+    label = "宽基" if dim == "broad" else "汇金"
+    cols = [
+        ("交易日", "date"),
+        (f"{label}总份额(亿份)", "shares"),
+        (f"{label}总规模(亿元)", "cap"),
+        ("份额变化(亿份)", "change"),
+        ("申赎净流入(亿元)", "net"),
+        ("累计份额变化(亿份)", "cum_share"),
+        ("累计申赎净流入(亿元)", "cum_net"),
+    ]
+    if dim == "huijin":
+        cols.append(("累计规模变化(亿元)", "cum_cap"))
+    cols.append(("ETF数", "count"))
+    rows = [{title: r.get(key) for title, key in cols} for r in res.get("rows", [])]
+    df = pd.DataFrame(rows, columns=[title for title, _ in cols])
+    scope = f"{start or 'all'}_{end or 'all'}" if (start or end) else f"months{months}"
+    filename = f"etfcalc_{dim}_{scope}.csv"
+    storage.log_export(db_path, "etfcalc", filename,
+                       {"dim": dim, "start": start, "end": end,
+                        "months": months, "rows": len(df)})
+    return Response(
+        content=df.to_csv(index=False).encode("utf-8-sig"),
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
 @app.post("/api/export/index")
 def api_export_index():
     config = _cfg()

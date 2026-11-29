@@ -111,6 +111,54 @@ class TestTaskRetry:
         assert r.status_code == 400
 
 
+class TestTaskDelete:
+    @staticmethod
+    def _seed(db_path, task_id, days_ago):
+        from datetime import datetime, timedelta
+
+        ts = (datetime.now() - timedelta(days=days_ago)).strftime("%Y-%m-%d %H:%M:%S")
+        with storage.connect(db_path) as conn:
+            conn.execute(
+                "INSERT INTO task_run(id, kind, category, name, trigger_type, params, "
+                "status, queued_at, start_at, end_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (task_id, "derived_recompute", "process", "派生指标重算", "manual",
+                 "{}", "success", ts, ts, ts),
+            )
+
+    def test_delete_finished_task_older_than_week(self, client, db_path):
+        self._seed(db_path, "old0000000001", 9)
+        r = client.post("/api/tasks/old0000000001/delete")
+        assert r.status_code == 200
+        assert r.json()["deleted"] == 1
+        assert client.get("/api/tasks/old0000000001").status_code == 404
+        assert all(t["id"] != "old0000000001" for t in client.get("/api/tasks").json()["tasks"])
+
+    def test_delete_within_last_week_409(self, client, db_path):
+        """最近一周的任务前端置灰，接口也要兜底拒绝。"""
+        self._seed(db_path, "recent000001", 6)
+        r = client.post("/api/tasks/recent000001/delete")
+        assert r.status_code == 409
+        assert "最近一周" in r.json()["detail"]
+        assert client.get("/api/tasks/recent000001").status_code == 200
+
+    def test_delete_unknown_task_404(self, client):
+        assert client.post("/api/tasks/nope/delete").status_code == 404
+
+    def test_delete_running_task_409(self, client, db_path):
+        """运行中的任务先取消再删，避免留痕消失但任务还在跑。"""
+        with storage.connect(db_path) as conn:
+            conn.execute(
+                "INSERT INTO task_run(id, kind, category, name, trigger_type, params, "
+                "status, queued_at) VALUES(?,?,?,?,?,?,?,?)",
+                ("running000001", "collect_full", "collect", "全量采集", "manual",
+                 "{}", "running", "2026-11-29 16:00:00"),
+            )
+        r = client.post("/api/tasks/running000001/delete")
+        assert r.status_code == 409
+        assert "取消" in r.json()["detail"]
+        assert client.get("/api/tasks/running000001").status_code == 200
+
+
 class TestJobsCompat:
     """旧前端仍在轮询 /api/jobs，改造后必须保持同样的返回结构。"""
 

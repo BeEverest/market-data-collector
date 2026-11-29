@@ -364,12 +364,25 @@ function openTradeAddModal(){
 }
 
 /* ---------------- 实时监控日志（真实 /api/live-logs + /api/jobs） ---------------- */
+/* 日志时间戳统一「日期 + 时间」：新日志后端已带完整日期；旧日志只有 HH:MM:SS，按当天补齐显示。 */
+function logNow(){
+  const d = new Date();
+  return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+function logTimeText(ts){
+  const raw = String(ts||'').trim();
+  if(/^\d{2}:\d{2}:\d{2}$/.test(raw)){
+    const d = new Date();
+    return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${raw}`;
+  }
+  return raw || logNow();
+}
 function logLineHtml(text, level, ts){
-  return `<div class="log-line"><span class="t">${esc(ts)}</span> <span class="${level}">${esc(text)}</span></div>`;
+  return `<div class="log-line"><span class="t">${esc(logTimeText(ts))}</span> <span class="${level}">${esc(text)}</span></div>`;
 }
 function appendLog(text, level='INFO', logTime){
   // 优先用日志记录时间（后端落库时刻），仅本地事件无记录时间时才回退到浏览器当前时间
-  const ts = logTime || now();
+  const ts = logTimeText(logTime || logNow());
   // 先入内存缓冲（含未落盘的本地事件），视图重建后可原样回放
   LIVE_LOG_BUFFER.push({text, level, ts});
   if(LIVE_LOG_BUFFER.length > LIVE_DOM_LIMIT) LIVE_LOG_BUFFER.splice(0, LIVE_LOG_BUFFER.length - LIVE_DOM_LIMIT);
@@ -443,6 +456,20 @@ async function submitJob(url, payload, label){
 /* ---------------- 任务中心（采集任务 / 数据处理任务 / 编排任务） ---------------- */
 const TASK_STATE = {tasks:[], counts:{}, running:false, filter:'all',
                     page:1, pages:1, total:0, pageSize:20};
+/* 删除保护：按入队时间保留最近 7 天，与后端 TaskCenter 一致；时间解析失败按不可删处理 */
+const TASK_DELETE_KEEP_DAYS = 7;
+function taskDeletable(t){
+  if(!t || ['queued','running'].includes(t.status)) return false;
+  const raw = String(t.queued_at||'').trim();
+  const ms = raw ? new Date(raw.replace(' ','T')).getTime() : NaN;
+  if(!Number.isFinite(ms)) return false;
+  return ms <= Date.now() - TASK_DELETE_KEEP_DAYS * 86400000;
+}
+function taskDeleteBtn(t){
+  if(!t || ['queued','running'].includes(t.status)) return '';
+  const attrs = taskDeletable(t) ? '' : ` disabled title="最近 ${TASK_DELETE_KEEP_DAYS} 天内任务不可删除"`;
+  return `<button class="btn btn-sm" data-act="task-delete" data-id="${esc(t.id)}"${attrs}>删除</button>`;
+}
 let TASK_TIMER = null;
 function stopTaskTimer(){ if(TASK_TIMER){ clearInterval(TASK_TIMER); TASK_TIMER=null; } }
 function startTaskTimer(){
@@ -531,7 +558,7 @@ async function openTaskDetail(id){
   byId('modalRoot').innerHTML = `<div class="modal-mask"><div class="modal-box" style="max-width:860px">
     <div class="modal-head"><i class="ti ti-list-check" style="color:var(--blue)"></i>任务详情</div>
     <div class="modal-body">${body}</div>
-    <div class="modal-foot"><button class="btn btn-sm" data-act="modal-cancel">关闭</button></div>
+    <div class="modal-foot">${taskDeleteBtn(t)}<button class="btn btn-sm" data-act="modal-cancel">关闭</button></div>
   </div></div>`;
   byId('modalRoot')._onOk = null;
   // 运行中的任务每 2 秒自动刷新详情，能看着步骤一步步往前走
@@ -1596,7 +1623,8 @@ const VIEWS = {
       `<button class="btn btn-sm" data-act="task-detail" data-id="${esc(t.id)}">详情</button> `
       + (['queued','running'].includes(t.status)
           ? `<button class="btn btn-sm" data-act="task-cancel" data-id="${esc(t.id)}">取消</button>`
-          : `<button class="btn btn-sm" data-act="task-retry" data-id="${esc(t.id)}">重试</button>`),
+          : `<button class="btn btn-sm" data-act="task-retry" data-id="${esc(t.id)}">重试</button> `
+            + taskDeleteBtn(t)),
     ]);
     const f = T.filter||'all';
     const fbtn = (v,label)=>`<button class="btn btn-sm ${f===v?'btn-primary':''}" data-act="task-filter" data-filter="${v}">${label}</button>`;
@@ -1611,18 +1639,17 @@ const VIEWS = {
         <button class="btn btn-sm" data-act="task-page" data-page="${page-1}" ${page<=1?'disabled':''}>上一页</button>
         <button class="btn btn-sm" data-act="task-page" data-page="${page+1}" ${page>=pages?'disabled':''}>下一页</button>
       </div>`;
-    return head('任务中心','采集 / 数据处理 / 编排任务 · 排队执行 · 执行留痕')
+    return head('任务中心','采集 / 数据处理 / 编排任务 · 排队执行 · 执行留痕（最近一周保留不删）')
       + `<div class="card"><div class="card-header"><h3><i class="ti ti-list-check" style="color:var(--blue)"></i> 任务队列</h3>
           <span class="sub">单 worker 串行执行 · ${T.running?'有任务运行中':'空闲'}</span></div><div class="card-body">
         <div class="ctl-params" style="margin-bottom:12px">
           ${fbtn('all','全部')}${fbtn('collect','采集任务')}${fbtn('process','数据处理')}${fbtn('flow','编排任务')}${fbtn('running','进行中')}${fbtn('failed','失败')}
           <span style="flex:1"></span>
           <button class="btn btn-sm" data-act="task-refresh"><i class="ti ti-refresh"></i> 刷新</button>
-          <button class="btn btn-primary btn-sm" data-act="task-run-process"><i class="ti ti-calculator"></i> 执行数据处理批任务</button>
         </div>
         <div class="table-responsive">${rows.length
           ? tbl(['任务ID','类别','任务','触发','状态','开始时间','耗时','编排进度','操作'], rows)
-          : '<div class="hint">暂无任务记录。可在「采集控制台」提交采集，或执行数据处理任务。</div>'}</div>
+          : '<div class="hint">暂无任务记录。可在「采集控制台」提交采集，或在「数据处理」模块发起重算。</div>'}</div>
         ${pages>1 || total>0 ? pager : ''}
       </div></div>`;
   },
@@ -1674,6 +1701,7 @@ const VIEWS = {
       <div class="tc-row" style="margin-top:6px"><span class="hint">当前编排：<b>${esc(S.scheduler?.flow_summary||'—')}</b></span></div>
       <div class="tc-row tc-row-foot"><button class="btn btn-primary btn-sm" data-act="save-sched">保存调度配置</button><button class="btn btn-sm" data-act="sched-run-now"><i class="ti ti-player-play"></i> 立即触发一次</button></div>
       <div class="tc-note">宏观采集窗口：${mw.start} ~ ${mw.end}（当前月 + 前 ${lb} 月）· 采集完成后自动增量重算 · 每天仅触发一次 · 忙时跳过不补跑</div></div></div></div>
+    <div class="card"><div class="card-header"><h3><i class="ti ti-history" style="color:var(--blue)"></i> 最近调度记录</h3><span class="sub">来自实时监控记录</span></div><div class="card-body">${schedHistory.length ? tbl(['触发时间','运行ID','范围','状态','调用数','耗时'], schedHistory) : '<div class="hint">暂无定时调度记录，到点触发后将在此显示。</div>'}</div></div>
     <div class="card"><div class="card-header"><h3><i class="ti ti-info-circle" style="color:var(--muted)"></i> 触发逻辑说明</h3></div><div class="card-body"><ol class="steps">
       <li><b>触发条件</b>：进入触发时刻后 <b>补跑窗口</b>（默认 30 分钟）内触发一次，同一天只触发一次。判定顺序：未启用 → 未到点 → 超过补跑窗口（放弃本轮）→ 今日已触发（库里有当天调度记录，重启也不会重复）→ 已有任务运行中则<b>排队等待</b>而不是丢弃。每一步的取舍都会写进实时日志。</li>
       <li><b>任务编排</b>：一次触发提交<b>一个编排任务</b>，按所选模板的步骤顺序串行执行，每个步骤的开始/结束时间、耗时、结果单独落库，任务详情里能直接看出卡在哪一步。下拉框各预设含义：${presetNotes || '采集 + 处理（collect_process）= 数据采集 → 宏观指标重算 → 交易指标重算 → 数仓重建；仅采集（collect_only）= 数据采集；仅数据处理（process_only）= 宏观指标重算 → 交易指标重算 → 数仓重建'}。选「自定义编排」（custom）可自行勾选参与步骤。</li>
@@ -1684,8 +1712,7 @@ const VIEWS = {
       <li><b>宏观滚动窗口</b>：定时调度宏观采集 <code>${mw.start} ~ ${mw.end}</code>（当前月 + 前 ${lb} 月，可通过上方「宏观回溯月数」调整）。宏观月度数据多在次月发布，只采当月会漏掉刚发布的上月数据；窗口内按业务键幂等 upsert，重复采集不产生冗余。</li>
       <li><b>看板联动</b>：数据看板各图直接读取派生表，重算完成后自动生效。</li>
     </ol></div></div>
-    <div class="card"><div class="card-header"><h3><i class="ti ti-clock" style="color:var(--blue)"></i> 各指标默认采集时间</h3><span class="sub">定时调度下每类数据的采集口径与窗口</span></div><div class="card-body">${tbl(['数据类别 / 指标','代码 / 频率','默认采集窗口','说明'], timeRows)}</div></div>
-    <div class="card"><div class="card-header"><h3><i class="ti ti-history" style="color:var(--blue)"></i> 最近调度记录</h3><span class="sub">来自实时监控记录</span></div><div class="card-body">${schedHistory.length ? tbl(['触发时间','运行ID','范围','状态','调用数','耗时'], schedHistory) : '<div class="hint">暂无定时调度记录，到点触发后将在此显示。</div>'}</div></div>`;
+    <div class="card"><div class="card-header"><h3><i class="ti ti-clock" style="color:var(--blue)"></i> 各指标默认采集时间</h3><span class="sub">定时调度下每类数据的采集口径与窗口</span></div><div class="card-body">${tbl(['数据类别 / 指标','代码 / 频率','默认采集窗口','说明'], timeRows)}</div></div>`;
   },
 };
 
@@ -3095,10 +3122,14 @@ function handleAction(act, btn, e){
         .catch(e=>toast('重试失败：'+e.message,'err'));
       break;
     }
-    case 'task-run-process': {
-      postJSON('/api/tasks', {kind:'process_batch', params:{}})
-        .then(r=>{ toast('数据处理批任务已提交：'+(r.task_id||''),'ok'); loadTasks(); })
-        .catch(e=>toast('提交失败：'+e.message,'err'));
+    case 'task-delete': {
+      if(btn.disabled) return;   // 最近一周任务置灰，后端也会兜底拒绝
+      const id = btn.dataset.id;
+      modal('删除任务记录', `确认删除任务 <code>${esc(id)}</code>？仅删除执行留痕，不改动任何采集原数据，删除后不可恢复。当天定时调度记录被删后，重启时可能重复触发一次。`, ()=>{
+        postJSON('/api/tasks/'+encodeURIComponent(id)+'/delete', {})
+          .then(()=>{ toast('任务记录已删除','ok'); loadTasks(); })
+          .catch(e=>toast('删除失败：'+e.message,'err'));
+      }, '删除');
       break;
     }
     case 'recalc-month': case 'recalc-code': {

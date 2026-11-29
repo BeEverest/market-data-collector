@@ -163,6 +163,68 @@ class TestCancel:
             center.cancel("nope")
 
 
+class TestDelete:
+    @staticmethod
+    def _seed_finished(db_path, task_id, days_ago):
+        from datetime import datetime, timedelta
+
+        ts = (datetime.now() - timedelta(days=days_ago)).strftime("%Y-%m-%d %H:%M:%S")
+        with storage.connect(db_path) as conn:
+            conn.execute(
+                "INSERT INTO task_run(id, kind, category, name, trigger_type, params, "
+                "status, queued_at, start_at, end_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (task_id, "derived_recompute", CATEGORY_PROCESS, "派生指标重算",
+                 "manual", "{}", STATUS_SUCCESS, ts, ts, ts),
+            )
+
+    def test_delete_within_last_week_is_rejected(self, center, db_path):
+        """最近一周的任务留痕要保留，便于复盘调度/采集问题。"""
+        self._seed_finished(db_path, "recent000001", 6)
+        result = center.delete("recent000001")
+        assert result["ok"] is False
+        assert "最近一周" in result["reason"]
+        assert center.get("recent000001") is not None
+
+    def test_delete_finished_task_removes_record(self, center, db_path):
+        self._seed_finished(db_path, "finish000001", 9)
+        result = center.delete("finish000001")
+        assert result["ok"] is True and result["deleted"] == 1
+        assert center.get("finish000001") is None
+        assert center.count() == 0
+
+    def test_delete_running_task_is_rejected(self, center):
+        gate = threading.Event()
+
+        def runner(handle):
+            gate.wait(3)
+            return "ok"
+
+        task_id = center.submit(TaskSpec(kind="collect_full", runner=runner))
+        assert wait_for(lambda: center.get(task_id)["status"] == STATUS_RUNNING)
+        try:
+            result = center.delete(task_id)
+            assert result["ok"] is False
+            assert "取消" in result["reason"]
+            assert center.get(task_id) is not None
+        finally:
+            gate.set()
+
+    def test_delete_queued_task_is_rejected(self, center):
+        gate = threading.Event()
+        blocker = center.submit(TaskSpec(kind="collect_full",
+                                         runner=lambda h: gate.wait(3) and "ok"))
+        assert wait_for(lambda: center.get(blocker)["status"] == STATUS_RUNNING)
+        waiting = center.submit(TaskSpec(kind="collect_full", runner=lambda h: "never"))
+        try:
+            assert center.delete(waiting)["ok"] is False
+        finally:
+            gate.set()
+
+    def test_delete_unknown_task_raises(self, center):
+        with pytest.raises(KeyError):
+            center.delete("nope")
+
+
 class TestRecoveryAndQuery:
     def test_recover_stale_marks_interrupted_tasks_failed(self, center, db_path):
         """进程重启后，上次遗留的 running/queued 必须收尾，否则永远卡在运行中。"""

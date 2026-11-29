@@ -613,15 +613,19 @@ class TestWebPage:
         assert "运行时间" in headers
         assert page._js_errors == []
 
-    def test_log_line_uses_record_time(self, page):
-        """实时日志时间用日志记录时间，不用浏览器当前时间。"""
+    def test_log_line_shows_date_and_record_time(self, page):
+        """实时日志显示日期 + 记录时间；旧日志只有时分秒时按当天补齐。"""
         _switch(page, "console")
         page.evaluate("""() => {
           document.getElementById('logBody').innerHTML = '';
-          appendLog('带记录时间的日志', 'INFO', '03:17:42');
+          LIVE_LOG_BUFFER.length = 0;
+          appendLog('带记录时间的日志', 'INFO', '2026-11-29 03:17:42');
+          appendLog('旧格式时间日志', 'INFO', '04:05:06');
         }""")
-        first = page.locator("#logBody .log-line").last
-        assert "03:17:42" in first.locator(".t").inner_text()
+        first = page.locator("#logBody .log-line", has_text="带记录时间的日志").locator(".t").inner_text()
+        second = page.locator("#logBody .log-line", has_text="旧格式时间日志").locator(".t").inner_text()
+        assert first == "2026-11-29 03:17:42"
+        assert len(second) == 19 and second.endswith(" 04:05:06") and second[4] == '-'
         assert page._js_errors == []
 
     def test_live_logs_survive_view_rebuild(self, page):
@@ -1247,7 +1251,9 @@ class TestTaskCenterPage:
 
     def test_task_center_lists_and_shows_detail(self, page):
         _switch(page, "tasks")
-        page.wait_for_selector('[data-act="task-run-process"]', timeout=10000)
+        page.wait_for_selector('[data-act="task-refresh"]', timeout=10000)
+        # 任务中心不再保留「执行数据处理批任务」入口，重算统一在数据处理模块发起
+        assert page.locator('[data-act="task-run-process"]').count() == 0
 
         task_id = self._create_quick_task(page)
         assert task_id, "任务提交后应返回 task_id"
@@ -1268,6 +1274,52 @@ class TestTaskCenterPage:
 
         page.click('[data-act="modal-cancel"]')
         page.wait_for_selector(".modal-box", state="detached", timeout=5000)
+        assert page._js_errors == []
+
+    def test_task_center_delete_protects_recent_tasks(self, page):
+        """最近一周任务的删除按钮置灰；超过一周的任务仍可在二次确认后删除。"""
+        _switch(page, "tasks")
+        task_id = self._create_quick_task(page)
+        assert task_id
+        page.wait_for_function("""(id) => {
+          const t = TASK_STATE.tasks.find(x => x.id === id);
+          return t && ['success', 'failed', 'cancelled'].includes(t.status);
+        }""", arg=task_id, timeout=15000)
+
+        # 刚跑完的任务：列表和详情的删除按钮都不可点
+        page.wait_for_function("""(id) => {
+          const b = document.querySelector(`[data-act="task-delete"][data-id="${id}"]`);
+          return b && b.disabled;
+        }""", arg=task_id, timeout=15000)
+        page.click(f'[data-act="task-detail"][data-id="{task_id}"]')
+        page.wait_for_selector(".modal-box", timeout=5000)
+        assert page.is_disabled(f'.modal-box [data-act="task-delete"][data-id="{task_id}"]')
+        page.click('[data-act="modal-cancel"]')
+
+        # 插一条 9 天前的完成记录，验证超过一周仍可删除
+        from datetime import datetime, timedelta
+
+        cfg = json.loads(Path(web_app.CONFIG_PATH).read_text(encoding="utf-8"))
+        ts = (datetime.now() - timedelta(days=9)).strftime("%Y-%m-%d %H:%M:%S")
+        old_id = "webui_old_task1"
+        with storage.connect(cfg["storage"]["db_path"]) as conn:
+            conn.execute(
+                "INSERT INTO task_run(id, kind, category, name, trigger_type, params, "
+                "status, queued_at, start_at, end_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (old_id, "derived_recompute", "process", "派生指标重算", "manual",
+                 "{}", "success", ts, ts, ts),
+            )
+        page.evaluate("() => { TASK_STATE.pageSize = 100; return loadTasks(); }")
+        page.wait_for_function("""(id) => TASK_STATE.tasks.some(t => t.id === id)""",
+                               arg=old_id, timeout=15000)
+        btn = page.locator(f'[data-act="task-delete"][data-id="{old_id}"]')
+        assert btn.is_enabled()
+        btn.click()
+        page.wait_for_selector(".modal-box", timeout=5000)
+        assert "删除任务记录" in page.locator(".modal-box").inner_text()
+        page.click('[data-act="modal-ok"]')
+        page.wait_for_function("""(id) => !TASK_STATE.tasks.some(t => t.id === id)""",
+                               arg=old_id, timeout=15000)
         assert page._js_errors == []
 
     def test_task_center_filter_buttons(self, page):
@@ -1381,3 +1433,15 @@ class TestSchedulerOrchestrationPage:
         page.wait_for_timeout(800)
         assert page.evaluate("() => S.scheduler.pipeline") == "collect_process"
         assert page.locator("#dpSchedFlowRow").is_hidden()
+
+    def test_recent_schedule_history_follows_config_card(self, page):
+        """最近调度记录紧跟定时调度卡之后，说明与时间窗口卡留在后面。"""
+        _switch(page, "tasksched")
+        page.wait_for_selector("#dpSchedPipeline", timeout=10000)
+        heads = page.eval_on_selector_all(
+            "#v-tasksched h3", "els => els.map(e => e.innerText.trim())")
+        assert any("定时调度" in h for h in heads)
+        idx = {h: i for i, h in enumerate(heads)}
+        sched = next(i for i, h in enumerate(heads) if "定时调度" in h)
+        assert sched < idx["最近调度记录"] < idx["触发逻辑说明"] < idx["各指标默认采集时间"]
+        assert page._js_errors == []

@@ -34,7 +34,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
@@ -69,6 +69,8 @@ STATUS_FAILED = "failed"
 STATUS_CANCELLED = "cancelled"
 
 LOG_KEEP = 500
+# 最近一周的任务留痕要保留，便于复盘调度/采集问题；前端按钮同步置灰
+DELETE_KEEP_DAYS = 7
 
 
 class TaskCancelled(Exception):
@@ -307,6 +309,30 @@ class TaskCenter:
                 "reason": "已请求取消；数据处理任务会在下一步骤前终止，采集任务会跑完当前批次",
                 "task": self.get(task_id)}
 
+    def delete(self, task_id: str) -> dict:
+        """删除任务留痕：只删已结束任务，运行/排队中的任务必须先取消。
+
+        删除的只是 task_run 记录，不会触碰任何采集原数据、配置或监控记录。
+        最近一周（按入队时间）的任务要保留便于复盘，前端按钮同步置灰。
+        调度触发的任务被删掉后，当天的「已触发」去重依据会消失（进程重启时
+        可能重复触发一次），所以前端确认文案里对此做了提示。
+        """
+        task = self.get(task_id)
+        if not task:
+            raise KeyError(task_id)
+        if task["status"] in (STATUS_QUEUED, STATUS_RUNNING):
+            return {"ok": False, "reason": "任务尚未结束，请先取消再删除", "task": task}
+        if _within_delete_window(task.get("queued_at")):
+            return {"ok": False, "reason": f"最近一周内的任务不可删除（保留 {DELETE_KEEP_DAYS} 天便于复盘）",
+                    "task": task}
+        db = self._db_provider()
+        if not db:
+            return {"ok": False, "reason": "未配置数据库", "task": task}
+        with storage.connect(db) as conn:
+            cur = conn.execute("DELETE FROM task_run WHERE id=?", (task_id,))
+        self._clear_cancelled(task_id)
+        return {"ok": bool(cur.rowcount), "deleted": int(cur.rowcount), "task": task}
+
     def counts(self) -> dict:
         db = self._db_provider()
         if not db:
@@ -442,6 +468,15 @@ class TaskCenter:
 
 def _now() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _within_delete_window(queued_at) -> bool:
+    """入队时间是否落在删除保护窗口内；时间格式异常按保护处理，避免绕过。"""
+    try:
+        dt = datetime.strptime(str(queued_at)[:19], "%Y-%m-%d %H:%M:%S")
+    except (TypeError, ValueError):
+        return True
+    return dt >= datetime.now() - timedelta(days=DELETE_KEEP_DAYS)
 
 
 def _filter_sql(category: str | None, status: str | None) -> tuple[str, list]:

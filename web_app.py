@@ -226,7 +226,7 @@ class LiveLogHandler(logging.Handler):
             _load_live_logs()
             entry = {
                 "seq": next(_live_seq),
-                "time": datetime.now().strftime("%H:%M:%S"),
+                "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 "level": record.levelname,
                 "message": msg,
             }
@@ -2043,6 +2043,18 @@ def api_task_retry(task_id: str):
         raise HTTPException(status_code=400, detail=str(exc))
     new_id = _submit_runner(task["kind"], runner, name=name, params=params, trigger="retry")
     return {"task_id": new_id, "id": new_id, "source_task": task_id}
+
+
+@app.post("/api/tasks/{task_id}/delete")
+def api_task_delete(task_id: str):
+    """删除任务执行留痕；运行/排队中的任务要先取消，避免删记录但任务仍在跑。"""
+    try:
+        result = TASK_CENTER.delete(task_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    if not result.get("ok"):
+        raise HTTPException(status_code=409, detail=result.get("reason") or "任务无法删除")
+    return result
 
 
 @app.get("/api/live-logs")

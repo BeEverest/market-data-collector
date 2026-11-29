@@ -4,6 +4,7 @@ from __future__ import annotations
 import itertools
 import logging
 from collections import deque
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -80,6 +81,8 @@ class TestLiveLogBuffer:
         assert set(entry) == {"seq", "time", "level", "message"}
         assert entry["message"] == "字段校验日志"
         assert entry["level"] == "INFO"
+        # 实时监控面板的日期 + 时间，不能只有 HH:MM:SS
+        datetime.strptime(entry["time"], "%Y-%m-%d %H:%M:%S")
 
     def test_buffer_caps_at_limit(self, clean_buffer):
         limit = web_app.LIVE_LOG_LIMIT

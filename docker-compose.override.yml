@@ -1,0 +1,14 @@
+# 本地部署修正：python:3.11-slim 镜像未安装 curl，
+# 上游 docker-compose.yml 中的健康检查命令会失败，这里改用 Python 标准库。
+services:
+  market-data:
+    healthcheck:
+      test:
+        - CMD
+        - python3.11
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3

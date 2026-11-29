@@ -141,6 +141,9 @@ let MACRO_CFG = {start:'',end:''};
 let DERIVED_ROWS = [], DERIVED_MONTH = CURRENT_MONTH;
 let liveLogSeq = 0;
 const LIVE_DOM_LIMIT = 10000;
+/* 已渲染日志的内存副本：renderViews() 会重建全部视图 DOM（含 #logBody），
+   若不回放，首屏 poll 消费掉的日志会永久丢失（seq 已推进，增量再拉不到）。 */
+const LIVE_LOG_BUFFER = [];
 const num = v => (v==null || v==='' ? '—' : (typeof v === 'number' ? (Number.isInteger(v)?fmt(v):v.toLocaleString('zh-CN',{maximumFractionDigits:2})) : v));
 
 /* ---------------- 反馈组件 ---------------- */
@@ -361,12 +364,26 @@ function openTradeAddModal(){
 }
 
 /* ---------------- 实时监控日志（真实 /api/live-logs + /api/jobs） ---------------- */
+function logLineHtml(text, level, ts){
+  return `<div class="log-line"><span class="t">${esc(ts)}</span> <span class="${level}">${esc(text)}</span></div>`;
+}
 function appendLog(text, level='INFO', logTime){
-  const body = byId('logBody'); if(!body) return;
   // 优先用日志记录时间（后端落库时刻），仅本地事件无记录时间时才回退到浏览器当前时间
   const ts = logTime || now();
-  body.insertAdjacentHTML('beforeend', `<div class="log-line"><span class="t">${esc(ts)}</span> <span class="${level}">${esc(text)}</span></div>`);
+  // 先入内存缓冲（含未落盘的本地事件），视图重建后可原样回放
+  LIVE_LOG_BUFFER.push({text, level, ts});
+  if(LIVE_LOG_BUFFER.length > LIVE_DOM_LIMIT) LIVE_LOG_BUFFER.splice(0, LIVE_LOG_BUFFER.length - LIVE_DOM_LIMIT);
+  const body = byId('logBody'); if(!body) return;
+  body.insertAdjacentHTML('beforeend', logLineHtml(text, level, ts));
   const strip = byId('logMarquee'); if(strip){ strip.className = level; strip.textContent = text; }
+  const wrap = byId('logBodyWrap'); if(wrap && byId('logAutoScroll')?.checked) wrap.scrollTop = wrap.scrollHeight;
+}
+/* renderViews() 重建 DOM 后把缓冲中的日志一次性回放，避免面板空白。 */
+function replayLiveLogs(){
+  const body = byId('logBody'); if(!body) return;
+  body.innerHTML = LIVE_LOG_BUFFER.map(e=>logLineHtml(e.text, e.level, e.ts)).join('');
+  const last = LIVE_LOG_BUFFER[LIVE_LOG_BUFFER.length - 1];
+  const strip = byId('logMarquee'); if(strip && last){ strip.className = last.level; strip.textContent = last.text; }
   const wrap = byId('logBodyWrap'); if(wrap && byId('logAutoScroll')?.checked) wrap.scrollTop = wrap.scrollHeight;
 }
 /* 前端面板最多保留 10000 行，与后端文件/缓冲上限一致 */
@@ -1725,6 +1742,10 @@ function renderViews(){
   });
   applyDefaultRanges();
   hydrateTables();
+  // 视图 DOM 重建会清空 #logBody / 汇总卡片：从内存缓冲回放日志，并立即补一次最新状态。
+  // 否则首屏 poll 已推进 seq 后日志永久空白，卡片要等下一个 15s 周期才刷新。
+  replayLiveLogs();
+  applyStatusToSummaryCards(S);
 }
 function switchView(id){
   if(!VIEWS[id]) return;
@@ -1737,6 +1758,8 @@ function switchView(id){
   if(id==='dashmacro'||id==='dashmacro_us') syncMacroDimTabs(byId('v-'+id));
   if(id.startsWith('dash')) setTimeout(()=>{ loadDashboard(); }, 30);
   if(id==='ovCollect') setTimeout(renderOverview, 60);
+  // 进入采集控制台立即补最新状态并回放日志，不等 15s 定时周期
+  if(id==='console'){ refreshSummaryCards(); replayLiveLogs(); }
   if(id==='macrocalc') setTimeout(()=>loadDerived(DERIVED_MONTH||CURRENT_MONTH), 30);
   if(id==='etfcalc'){ syncEtfCalcDimTabs(byId('v-etfcalc')); setTimeout(()=>loadEtfCalc(), 30); }
   if(id.startsWith('prev-')) setTimeout(()=>loadPreview(id.replace('prev-','')).then(()=>rerenderView(id)), 30);
@@ -3296,7 +3319,7 @@ bindEvents();
   pollLiveOnce();
   setInterval(pollLiveOnce, 4000);
   // 采集数量卡片定时刷新（后台定时调度完成后自动更新，无需手动刷新页面）
-  setInterval(()=>{ if(curView==='console') refreshSummaryCards(); }, 15000);
+  setInterval(()=>{ if(curView==='console') refreshSummaryCards(); }, 5000);
   // 其余基础数据后台加载，不阻塞首屏
   fillDeferredData();
 })();

@@ -624,6 +624,33 @@ class TestWebPage:
         assert "03:17:42" in first.locator(".t").inner_text()
         assert page._js_errors == []
 
+    def test_live_logs_survive_view_rebuild(self, page):
+        """回归：首屏 poll 推进 seq 后，fillDeferredData 的 renderViews 重建 DOM。
+
+        旧实现把日志只写进 DOM，重建后 #logBody 清空且 seq 已推进，增量再拉不到，
+        面板永久空白。修复后用内存缓冲回放，卡片也随重建补最新状态。
+        """
+        _switch(page, "console")
+        page.wait_for_function("window.__APP_DATA_READY===true", timeout=30000)
+        # 缓冲里有日志，且 DOM 已渲染（模拟首屏场景：日志先写入，随后 DOM 重建）
+        page.evaluate("""() => {
+          LIVE_LOG_BUFFER.length = 0;
+          appendLog('重建前日志', 'INFO', '09:00:00');
+        }""")
+        assert page.evaluate("LIVE_LOG_BUFFER.length") >= 1
+        assert page.locator("#logBody .log-line").count() >= 1
+        # 重建视图 DOM：应从缓冲回放而不是清空
+        page.evaluate("renderViews()")
+        page.wait_for_timeout(150)
+        body = page.locator("#logBody")
+        assert body.locator(".log-line").count() >= 1
+        assert "重建前日志" in body.inner_text()
+        # 两张汇总卡片仍在，且重建后立即按当前 S 回填
+        cards = page.locator("#v-console .summary-card")
+        assert cards.count() == 2
+        assert cards.first.locator("[data-summary-cell]").count() == 4
+        assert page._js_errors == []
+
     def test_live_log_panel_scope_and_dom_limit(self, page):
         """实时日志面板：标注 10000 行/15M 落盘滚动，前端最多保留 10000 行。"""
         _switch(page, "console")

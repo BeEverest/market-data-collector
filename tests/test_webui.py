@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import threading
 import time
@@ -272,6 +273,20 @@ def _chart(page, chart_id: str):
 
 
 class TestWebPage:
+    def test_header_clock_shows_date_and_time(self, page):
+        """顶部时钟显示「日期 + 时间」，与实时监控日志同一口径。"""
+        page.wait_for_function(
+            "() => /^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$/.test("
+            "document.getElementById('hdTime').textContent.trim())",
+            timeout=10000,
+        )
+        text = page.locator("#hdTime").inner_text().strip()
+        assert re.match(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$", text)
+        # 顶部时钟与日志时间戳共用同一格式化函数
+        assert re.match(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$",
+                        page.evaluate("() => nowStamp()"))
+        assert page._js_errors == []
+
     def test_all_views_render_without_js_errors(self, page):
         """23 个视图均可渲染，切换过程中不产生未捕获 JS 异常。"""
         view_ids = page.evaluate("Object.keys(VIEWS)")

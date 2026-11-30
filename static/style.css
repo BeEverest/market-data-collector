@@ -35,7 +35,7 @@ body{background:var(--bg);font-family:-apple-system,"Segoe UI",Roboto,"Microsoft
 .topnav .status{display:flex;align-items:center;gap:7px;font-size:12px;color:#c3d3ea}
 .topnav .status .dot{width:7px;height:7px;border-radius:50%;background:#34d399;box-shadow:0 0 0 3px rgba(52,211,153,.18)}
 .topnav .status.busy .dot{background:#f5c26b;box-shadow:0 0 0 3px rgba(245,194,107,.18)}
-.hd-chip{background:rgba(255,255,255,.1);padding:5px 11px;border-radius:16px;font-size:11.5px}
+.hd-chip{background:rgba(255,255,255,.1);padding:5px 11px;border-radius:16px;font-size:11.5px;white-space:nowrap;flex-shrink:0}
 .layout{display:flex}
 .sidebar{width:216px;flex-shrink:0;background:#fff;border-right:1px solid var(--line);min-height:calc(100vh - 60px);position:sticky;top:60px;height:calc(100vh - 60px);overflow-y:auto;display:flex;flex-direction:column;transition:width .18s ease}
 .sidebar-toggle{width:100%;height:38px;display:flex;align-items:center;justify-content:flex-end;gap:6px;padding:0 16px;background:transparent;border:0;border-bottom:1px solid var(--line);color:var(--muted);font-size:16px;cursor:pointer;flex-shrink:0}

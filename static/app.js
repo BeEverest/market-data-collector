@@ -49,6 +49,11 @@ const fmt = n => (n == null ? 0 : n).toLocaleString('zh-CN');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
 const now = () => new Date().toLocaleTimeString('zh-CN', {hour12:false});
 const pad = n => String(n).padStart(2, '0');
+/* 统一的「日期 + 时间」时间戳：顶部时钟与实时监控日志共用，避免两套格式。 */
+const nowStamp = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+};
 const runId = () => `20261126_${now().replace(/:/g,'')}_manual`;
 
 /* ---------------- API 层 ---------------- */
@@ -365,24 +370,20 @@ function openTradeAddModal(){
 
 /* ---------------- 实时监控日志（真实 /api/live-logs + /api/jobs） ---------------- */
 /* 日志时间戳统一「日期 + 时间」：新日志后端已带完整日期；旧日志只有 HH:MM:SS，按当天补齐显示。 */
-function logNow(){
-  const d = new Date();
-  return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-}
 function logTimeText(ts){
   const raw = String(ts||'').trim();
   if(/^\d{2}:\d{2}:\d{2}$/.test(raw)){
     const d = new Date();
     return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${raw}`;
   }
-  return raw || logNow();
+  return raw || nowStamp();
 }
 function logLineHtml(text, level, ts){
   return `<div class="log-line"><span class="t">${esc(logTimeText(ts))}</span> <span class="${level}">${esc(text)}</span></div>`;
 }
 function appendLog(text, level='INFO', logTime){
   // 优先用日志记录时间（后端落库时刻），仅本地事件无记录时间时才回退到浏览器当前时间
-  const ts = logTimeText(logTime || logNow());
+  const ts = logTimeText(logTime || nowStamp());
   // 先入内存缓冲（含未落盘的本地事件），视图重建后可原样回放
   LIVE_LOG_BUFFER.push({text, level, ts});
   if(LIVE_LOG_BUFFER.length > LIVE_DOM_LIMIT) LIVE_LOG_BUFFER.splice(0, LIVE_LOG_BUFFER.length - LIVE_DOM_LIMIT);
@@ -3332,8 +3333,8 @@ function bindEvents(){
  * 初始化
  * ========================================================================== */
 $('#hdDate').textContent = LAST ? ('交易日 ' + LAST) : '—';
-$('#hdTime').textContent = now();
-setInterval(()=>{ $('#hdTime').textContent = now(); },1000);
+$('#hdTime').textContent = nowStamp();
+setInterval(()=>{ $('#hdTime').textContent = nowStamp(); },1000);
 bindEvents();
 (async function init(){
   // 首屏只等 /api/status（约 0.3 秒）就先渲染骨架，其余数据后台补齐后原地重渲染。

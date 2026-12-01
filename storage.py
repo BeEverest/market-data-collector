@@ -336,6 +336,7 @@ def init_schema(path: str | Path) -> None:
                 financing_to_float_mv REAL,
                 financing_buy_pct REAL,
                 debt_investors REAL,
+                active_investors REAL,
                 up_count INTEGER,
                 down_count INTEGER,
                 flat_count INTEGER,
@@ -507,6 +508,7 @@ def init_schema(path: str | Path) -> None:
         )
         # 旧库在线升级：只补列，不重建/不清理任何采集原数据。
         _ensure_column(conn, "trade_observation", "risk_premium", "REAL")
+        _ensure_column(conn, "trade_observation", "active_investors", "REAL")
         for _col in ("risk_premium", "ratio", "close", "ma70", "avg",
                      "upper1std", "lower1std", "upper2std", "lower2std"):
             _ensure_column(conn, "trade_risk_premium_raw", _col, "REAL")
@@ -1266,6 +1268,7 @@ def upsert_trade(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
             _clean(r.get("margin_balance")), _clean(r.get("financing_balance")),
             _clean(r.get("securities_balance")), _clean(r.get("financing_to_float_mv")),
             _clean(r.get("financing_buy_pct")), _clean(r.get("debt_investors")),
+            _clean(r.get("active_investors")),
             _clean(r.get("up_count")), _clean(r.get("down_count")), _clean(r.get("flat_count")),
             str(r.get("source_set", "") or ""), str(r.get("computed_at", "") or ""), run_id,
         ))
@@ -1275,9 +1278,9 @@ def upsert_trade(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
                 biz_key, trade_date, total_amount, concentration5, risk_premium, margin_ratio,
                 margin_financing_ratio, margin_balance, financing_balance,
                 securities_balance, financing_to_float_mv, financing_buy_pct,
-                debt_investors, up_count, down_count, flat_count,
+                debt_investors, active_investors, up_count, down_count, flat_count,
                 source_set, computed_at, run_id
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(biz_key) DO UPDATE SET
                 total_amount=excluded.total_amount, concentration5=excluded.concentration5,
                 risk_premium=excluded.risk_premium,
@@ -1289,6 +1292,7 @@ def upsert_trade(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
                 financing_to_float_mv=excluded.financing_to_float_mv,
                 financing_buy_pct=excluded.financing_buy_pct,
                 debt_investors=excluded.debt_investors,
+                active_investors=excluded.active_investors,
                 up_count=excluded.up_count, down_count=excluded.down_count,
                 flat_count=excluded.flat_count, source_set=excluded.source_set,
                 computed_at=excluded.computed_at, run_id=excluded.run_id""",

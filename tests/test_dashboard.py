@@ -687,6 +687,7 @@ class TestTradeDashboardLayout:
             "financing_to_float_mv": [2.3] * len(dates),
             "financing_buy_pct": [8.5] * len(dates),
             "debt_investors": [500000 + i for i in range(len(dates))],
+            "active_investors": [540000 + i for i in range(len(dates))],
         })
 
     def test_two_charts_with_margin_split_layout(self):
@@ -699,13 +700,17 @@ class TestTradeDashboardLayout:
         assert amount["data"][0] == ["2026-11-10", 0.1]
         assert charts[0]["y_axes"][0]["name"] == "成交额 (万亿元)"
         names = {s["name"] for s in charts[1]["series"]}
-        assert {"两融余额", "有负债投资者数", "平均维持担保比例", "融资买入额占比"} <= names
+        assert {"两融余额", "参与交易投资者数", "平均维持担保比例", "融资买入额占比"} <= names
+        assert "有负债投资者数" not in names
+        assert charts[1]["y_axes"][0]["name"] == "亿元 / 万名"
+        investors = next(s for s in charts[1]["series"] if s["name"] == "参与交易投资者数")
+        assert investors["data"][0] == ["2026-11-10", 54.0]
 
     def test_margin_series_keep_axis_index_for_split(self):
         charts = build_trade_charts(self.df, days=60)
         margin = {s["name"]: s for s in charts[1]["series"]}
         assert margin["两融余额"]["y_axis_index"] == 0
-        assert margin["有负债投资者数"]["y_axis_index"] == 2
+        assert margin["参与交易投资者数"]["y_axis_index"] == 2
         assert margin["平均维持担保比例"]["y_axis_index"] == 1
         assert margin["融资保证金比例"]["y_axis_index"] == 1
 

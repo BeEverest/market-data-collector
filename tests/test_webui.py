@@ -287,6 +287,26 @@ class TestWebPage:
                         page.evaluate("() => nowStamp()"))
         assert page._js_errors == []
 
+    def test_header_status_uses_task_running_and_clears_on_terminal(self, page):
+        """顶部状态统一显示「任务正在运行」；取消任务也视为终态，不再卡住。"""
+        page.evaluate("() => setBusy(true, '数据采集')")
+        assert page.locator("#hdStatus").inner_text().strip() == "任务正在运行"
+        parent_class = page.locator("#hdStatus").locator("..").get_attribute("class") or ""
+        assert "busy" in parent_class
+
+        page.evaluate("() => setBusy(false)")
+        assert page.locator("#hdStatus").inner_text().strip() == "系统正常"
+        assert "busy" not in (page.locator("#hdStatus").locator("..").get_attribute("class") or "")
+
+        terminal = page.evaluate("""() => ['queued','running','success','failed',
+          'cancelled','done','error','completed','finished'].map(s => [s, isJobTerminal(s)])""")
+        assert dict(terminal) == {
+            'queued': False, 'running': False, 'success': True, 'failed': True,
+            'cancelled': True, 'done': True, 'error': True, 'completed': True,
+            'finished': True,
+        }
+        assert page._js_errors == []
+
     def test_all_views_render_without_js_errors(self, page):
         """23 个视图均可渲染，切换过程中不产生未捕获 JS 异常。"""
         view_ids = page.evaluate("Object.keys(VIEWS)")

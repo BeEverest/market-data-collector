@@ -387,7 +387,8 @@ class TestTradeRawApi:
         storage.upsert_trade_exchange(db_path, pd.DataFrame([
             {"trade_date": d, "sse_amount": 5000.0, "szse_amount": 6e11}]), "t")
         storage.upsert_trade_margin(db_path, pd.DataFrame([
-            {"trade_date": d, "financing_balance": 1.8e12}]), "t")
+            {"trade_date": d, "financing_balance": 1.8e12,
+             "debt_investors": 1966531, "active_investors": 540230}]), "t")
         storage.upsert_trade_snapshot(db_path, pd.DataFrame([
             {"trade_date": d, "code": "000001", "name": "平安银行", "pct_change": 1.2}]), "t")
         storage.upsert_trade_breadth(db_path, pd.DataFrame([
@@ -401,6 +402,16 @@ class TestTradeRawApi:
             assert r.status_code == 200, table
             assert r.json()["total"] >= 1, table
             assert r.json()["rows"], table
+        # /api/trade/raw 是接口监控原始视图，保留英文键；
+        # 中文列名 + 「人→万名」换算只作用于数据采集页用的 /api/data/trade。
+        raw_margin = client.get("/api/trade/raw?table=margin").json()["rows"][0]
+        assert raw_margin["debt_investors"] == 1966531
+        assert raw_margin["active_investors"] == 540230
+        view_margin = client.get("/api/data/trade?code=margin").json()["rows"][0]
+        assert view_margin["有负债投资者数(万名)"] == 196.65
+        assert view_margin["参与交易投资者数(万名)"] == 54.02
+        assert "有负债投资者数(人)" not in view_margin
+        assert "参与交易投资者数(人)" not in view_margin
         breadth = client.get("/api/trade/raw?table=breadth").json()["rows"][0]
         assert breadth["up_count"] == 3000
         cong = client.get("/api/trade/raw?table=congestion").json()["rows"][0]

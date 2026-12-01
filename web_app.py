@@ -79,9 +79,9 @@ TRADE_RAW_COLUMNS_CN = {
     "financing_buy": "融资买入额(万亿)",
     "securities_sell": "融券卖出额(万亿)",
     "margin_ratio": "平均维持担保比例(%)",
-    "debt_investors": "有负债投资者数(人)",
+    "debt_investors": "有负债投资者数(万名)",
     "collateral_value": "担保物总价值(万亿)",
-    "active_investors": "参与交易投资者数(人)",
+    "active_investors": "参与交易投资者数(万名)",
     "individual_investors": "个人投资者数(人)",
     "institutional_investors": "机构投资者数(人)",
     "broker_count": "证券公司数(家)",
@@ -126,6 +126,10 @@ TRADE_RAW_AMOUNT_DIVISOR = {
     "szse_amount": 1e12, "szse_float_mv": 1e12, "szse_total_mv": 1e12,
     "amount": 1e6,  # 全A个股快照成交额：元 → 百万（单只个股量级用百万更直观）
 }
+
+# 日交易预览投资者数量字段换算除数（原值单位 人 → 目标单位 万名）。
+# 仅影响展示，原始表与计算宽表仍按「人」存储，不回写。
+TRADE_RAW_COUNT_DIVISOR = {"debt_investors": 1e4, "active_investors": 1e4}
 
 app = FastAPI(title="投研大盘数据采集系统", version="1.0")
 
@@ -1657,6 +1661,9 @@ def api_data_trade(code: str | None = None, start: str | None = None,
             if k in TRADE_RAW_AMOUNT_DIVISOR and isinstance(v, (int, float)):
                 # 金额统一换算为万亿并保留两位小数；非金额字段原样
                 v = round(v / TRADE_RAW_AMOUNT_DIVISOR[k], 2)
+            if k in TRADE_RAW_COUNT_DIVISOR and isinstance(v, (int, float)):
+                # 投资者数量按「人 → 万名」换算，仅影响预览展示
+                v = round(v / TRADE_RAW_COUNT_DIVISOR[k], 2)
             item[TRADE_RAW_COLUMNS_CN.get(k, k)] = v
         rows.append(item)
     return {

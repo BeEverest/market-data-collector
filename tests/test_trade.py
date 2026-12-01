@@ -82,7 +82,7 @@ class TestComputeTrade:
               "sse_float_mv": 500000.0, "szse_float_mv": 2.9e13}
         mg = {"margin_ratio": 247.0, "financing_balance": 21000.0,
               "securities_balance": 290.0, "financing_buy": 1200.0,
-              "debt_investors": 1968001.0}
+              "debt_investors": 1968001.0, "active_investors": 540230.0}
         policy = [{"effective": "2023-08-28", "value": 80.0}]
         r = compute_trade(ex, mg, _snapshot(), policy, "2026-11-24")
         assert r["total_amount"] == pytest.approx(7000 + 7000)  # 深 7e11/1e8=7000
@@ -90,6 +90,7 @@ class TestComputeTrade:
         assert r["margin_ratio"] == 247.0
         assert r["margin_financing_ratio"] == 80.0
         assert r["debt_investors"] == 1968001.0
+        assert r["active_investors"] == 540230.0
         # 集中度：前5%成交额 / 总成交额
         amt = _snapshot()["amount"].sort_values(ascending=False)
         assert r["concentration5"] == pytest.approx(
@@ -458,6 +459,7 @@ class TestTradeCharts:
             "trade_date": "2026-11-24", "total_amount": 14000.0, "concentration5": 47.5,
             "margin_balance": 21290.0, "margin_ratio": 247.0, "up_count": 1951,
             "down_count": 3498, "debt_investors": 1968001.0,
+            "active_investors": 540230.0,
         }])
         charts = build_trade_charts(df)
         # 风险溢价率图3已迁至「估值」维度，日交易仅保留图1/图2。
@@ -465,9 +467,11 @@ class TestTradeCharts:
         # _chart 会过滤无数据的序列：图1 四序列中成交额/集中度/涨跌家数均有值
         assert {s["name"] for s in charts[0]["series"]} == {
             "全A成交额", "成交集中度(前5%)", "上涨家数", "下跌家数"}
-        # 图2 仅有值的三序列保留（维持担保比例/两融余额/有负债投资者数）
+        # 图2 仅有值的三序列保留（维持担保比例/两融余额/参与交易投资者数）
         assert {s["name"] for s in charts[1]["series"]} == {
-            "平均维持担保比例", "两融余额", "有负债投资者数"}
+            "平均维持担保比例", "两融余额", "参与交易投资者数"}
+        investors = next(s for s in charts[1]["series"] if s["name"] == "参与交易投资者数")
+        assert investors["data"] == [["2026-11-24", 54.02]]
         # 成交额从亿元换算为万亿元并保留两位小数：14000 亿元 -> 1.4 万亿元。
         assert charts[0]["series"][0]["data"] == [["2026-11-24", 1.4]]
         assert charts[0]["layout"] == "trade_market_split"
@@ -481,7 +485,7 @@ def test_indicator_codes():
     assert set(INDICATORS) == {
         "TOTAL_AMOUNT", "CONCENTRATION5", "MARGIN_RATIO", "MARGIN_FINANCING_RATIO",
         "MARGIN_BALANCE", "FINANCING_BALANCE", "SECURITIES_BALANCE",
-        "FINANCING_TO_FLOAT_MV", "FINANCING_BUY_PCT", "DEBT_INVESTORS",
+        "FINANCING_TO_FLOAT_MV", "FINANCING_BUY_PCT", "ACTIVE_INVESTORS",
         "RISK_PREMIUM",
     }
 

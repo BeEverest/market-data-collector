@@ -422,7 +422,7 @@ function trimLogBody(){
 }
 function setBusy(busy, label){
   const badge = $('#hdStatus'); if(!badge) return;
-  badge.textContent = busy ? '采集中…' : '系统正常';
+  badge.textContent = busy ? '任务正在运行' : '系统正常';
   badge.parentElement.classList.toggle('busy', !!busy);
 }
 /* 轮询 live-logs 增量写入日志面板 */
@@ -440,6 +440,9 @@ async function pollLiveOnce(){
     trimLogBody();
   } catch {}
 }
+/* 任务终态：取消也必须结束轮询，否则顶部状态会一直停在「任务正在运行」。 */
+const JOB_TERMINAL_STATUSES = new Set(['done','success','finished','failed','error','completed','cancelled']);
+function isJobTerminal(st){ return JOB_TERMINAL_STATUSES.has(String(st||'').toLowerCase()); }
 /* 提交任务并轮询 job 直到完成 */
 async function submitJob(url, payload, label){
   setBusy(true, label);
@@ -456,11 +459,13 @@ async function submitJob(url, payload, label){
         const job = await api('/api/jobs/' + encodeURIComponent(jobId));
         await pollLiveOnce();
         const st = String(job.status||'');
-        if(['done','success','finished','failed','error','completed'].includes(st)){
+        if(isJobTerminal(st)){
           clearInterval(timer); setBusy(false);
-          const ok = !/fail|error/i.test(st);
-          appendLog(`[${label}] 任务${ok?'完成':'失败'}（status=${st}）`, ok?'OK':'ERROR');
-          toast(`${label}${ok?'完成':'失败'}`, ok?'ok':'err');
+          const cancelled = /cancel/i.test(st);
+          const ok = !cancelled && !/fail|error/i.test(st);
+          const word = cancelled ? '已取消' : (ok ? '完成' : '失败');
+          appendLog(`[${label}] 任务${word}（status=${st}）`, ok?'OK':'ERROR');
+          toast(`${label}${word}`, ok?'ok':'err');
           await Promise.allSettled([loadStatus(), loadMonitor(), loadDashboard()]);
         }
       } catch(e){ clearInterval(timer); setBusy(false); toast(`${label}查询失败：${e.message}`,'err'); }
@@ -617,7 +622,7 @@ async function loadStatus(){
     if($('#dpSchedLookback') && scheduler.macro_lookback_months != null) $('#dpSchedLookback').value = scheduler.macro_lookback_months;
     if($('#dpSchedNext')) $('#dpSchedNext').textContent = scheduler.next_run || '-';
     const hdStatus = $('#hdStatus');
-    if(hdStatus) hdStatus.textContent = S.running ? '采集中…' : '系统正常';
+    if(hdStatus) hdStatus.textContent = S.running ? '任务正在运行' : '系统正常';
   } catch(e){ console.warn('loadStatus', e); }
 }
 /* 把最新 /api/status 原地上到两张汇总卡片；初次加载、任务完成、定时刷新共用，避免只改全局状态不改 DOM。 */
@@ -676,10 +681,11 @@ async function loadTradeLatest(){
   try {
     const res = await api('/api/trade/latest');
     const L = res.latest || {};
-    const val = code => {
+    const val = (code, divisor=1) => {
       const it = (res.indicators||[]).find(x=>x.code===code);
       const v = L[code.toLowerCase()];
-      return v==null ? '—' : (typeof v==='number' ? v.toLocaleString('zh-CN',{maximumFractionDigits:2}) : v);
+      return v==null ? '—' : (typeof v==='number'
+        ? (v/divisor).toLocaleString('zh-CN',{maximumFractionDigits:2}) : v);
     };
     TRADE_LATEST = [
       ['TOTAL_AMOUNT','全A成交额', val('TOTAL_AMOUNT'),'亿元','交易所'],
@@ -689,7 +695,7 @@ async function loadTradeLatest(){
       ['FINANCING_TO_FLOAT_MV','融资余额占流通市值比', val('FINANCING_TO_FLOAT_MV'),'%','计算'],
       ['FINANCING_BUY_PCT','融资买入额占比', val('FINANCING_BUY_PCT'),'%','计算'],
       ['AVG_MAINTENANCE_RATIO','平均维持担保比例', val('margin_ratio'),'%','交易所'],
-      ['DEBT_INVESTORS','有负债投资者数', val('debt_investors'),'人','交易所'],
+      ['ACTIVE_INVESTORS','参与交易投资者数', val('active_investors', 1e4),'万名','交易所'],
       ['UP_COUNT','上涨家数', val('up_count'),'家','快照'],
       ['DOWN_COUNT','下跌家数', val('down_count'),'家','快照'],
     ];
@@ -977,7 +983,7 @@ async function loadPreview(kind, opts={}){
     // 业务键是内部主键，不进入预览；首列保持交易日期以兼容日期排序入口。
     const tradeColsFallback = {
       exchange:['交易日期','沪市成交额(万亿)','沪市成交量(手)','沪市流通市值(万亿)','沪市总市值(万亿)','深市成交额(万亿)','深市流通市值(万亿)','深市总市值(万亿)','数据来源','采集时间'],
-      margin:['交易日期','融资余额(万亿)','融券余额(万亿)','融资买入额(万亿)','融券卖出额(万亿)','平均维持担保比例(%)','有负债投资者数(人)','担保物总价值(万亿)','参与交易投资者数(人)','个人投资者数(人)','机构投资者数(人)','证券公司数(家)','营业部数(家)','数据来源','采集时间'],
+      margin:['交易日期','融资余额(万亿)','融券余额(万亿)','融资买入额(万亿)','融券卖出额(万亿)','平均维持担保比例(%)','有负债投资者数(万名)','担保物总价值(万亿)','参与交易投资者数(万名)','个人投资者数(人)','机构投资者数(人)','证券公司数(家)','营业部数(家)','数据来源','采集时间'],
       snapshot:['交易日期','代码','名称','涨跌幅(%)','成交量(手)','成交额(百万)','最新价','数据来源','采集时间'],
       breadth:['交易日期','上涨家数','下跌家数','平盘家数','数据来源','采集时间'],
       congestion:['交易日期','收盘价','前5%成交额(万亿)','全A成交额(万亿)','成交集中度前5%(%)','数据来源','采集时间'],
@@ -2082,7 +2088,7 @@ function renderMarginSplitNode(node, chart, months){
     ],
     yAxis:[
       {type:'value',name:'两融余额 (亿元)',position:'left',gridIndex:0,nameTextStyle:{fontSize:9},axisLabel:{fontSize:9},splitLine:{show:true,lineStyle:{color:'#e6eaf0'}}},
-      {type:'value',name:'投资者数 (人)',position:'right',gridIndex:0,nameTextStyle:{fontSize:9},axisLabel:{fontSize:9},splitLine:{show:false}},
+      {type:'value',name:'参与交易投资者数 (万名)',position:'right',gridIndex:0,nameTextStyle:{fontSize:9},axisLabel:{fontSize:9},splitLine:{show:false}},
       {type:'value',name:'比例 (%)',position:'left',gridIndex:1,nameTextStyle:{fontSize:9},axisLabel:{fontSize:9},splitLine:{show:true,lineStyle:{color:'#e6eaf0'}}},
       {type:'value',name:'占比 (%)',position:'right',gridIndex:1,nameTextStyle:{fontSize:9},axisLabel:{fontSize:9},splitLine:{show:false}},
     ],
@@ -2805,7 +2811,7 @@ function fillDerived(){
   const box = $('.view.active [data-derived-body]'); if(!box || box.dataset.filled) return;
   const groups=[
     ['A. 市场成交',[['TOTAL_AMOUNT','全A成交额','亿元','沪+深成交额'],['CONCENTRATION5','成交集中度(前5%)','%','个股成交额前5%占比'],['MARGIN_RATIO','平均维持担保比例','%','两融账户直取'],['MARGIN_FINANCING_RATIO','融资保证金比例','%','政策阶梯常量']]],
-    ['B. 两融核心',[['MARGIN_BALANCE','两融余额','亿元','融资+融券'],['FINANCING_TO_FLOAT_MV','融资余额占流通市值比','%','融资÷流通市值'],['FINANCING_BUY_PCT','融资买入额占比','%','融资买入÷全A成交'],['DEBT_INVESTORS','有负债投资者数','人','直取']]],
+    ['B. 两融核心',[['MARGIN_BALANCE','两融余额','亿元','融资+融券'],['FINANCING_TO_FLOAT_MV','融资余额占流通市值比','%','融资÷流通市值'],['FINANCING_BUY_PCT','融资买入额占比','%','融资买入÷全A成交'],['ACTIVE_INVESTORS','参与交易投资者数','万名','直取（人→万名）']]],
     ['C. 市场宽度',[['UP_COUNT','上涨家数','家','快照涨跌幅>0'],['DOWN_COUNT','下跌家数','家','快照涨跌幅<0']]],
   ];
   box.innerHTML = groups.map(([title,items])=>`<div class="ind-group"><h4>${title}</h4>${items.map(x=>`<div class="ind-item"><span class="code">${x[0]}</span><span class="nm">${x[1]}</span><span class="mini_tag">${x[2]}</span><span class="formula">${x[3]}</span></div>`).join('')}</div>`).join('');

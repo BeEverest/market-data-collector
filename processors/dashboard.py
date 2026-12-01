@@ -913,10 +913,10 @@ TRADE_CHART_SPECS = [
     },
     {
         "id": "trade_margin", "title": "图2：两融核心指标",
-        "note": "上下两图联动（共享交易日轴）：上图 两融余额(亿元)/有负债投资者数(人)；下图 维持担保比例/融资保证金比例/占流通市值比/融资买入额占比(%)",
+        "note": "上下两图联动（共享交易日轴）：上图 两融余额(亿元)/参与交易投资者数(万名)；下图 维持担保比例/融资保证金比例/占流通市值比/融资买入额占比(%)",
         "layout": "trade_margin_split",
         "y_axes": [
-            {"name": "亿元 / 人", "position": "left"},
+            {"name": "亿元 / 万名", "position": "left"},
             {"name": "比例 (%)", "position": "right", "offset": 0},
             {"name": "两融余额 (亿元)", "position": "right", "offset": 52},
         ],
@@ -1058,14 +1058,14 @@ def build_trade_charts(trade_df: pd.DataFrame, days: int | None = None,
             series("下跌家数", "down_count", 2),
         ],
         "trade_margin": [
-            # y_axis_index: 0=上图左轴(两融余额亿元), 2=上图右轴(投资者数人),
+            # y_axis_index: 0=上图左轴(两融余额亿元), 2=上图右轴(参与交易投资者数万名),
             #              1=下图左轴(比例%), 3=下图右轴次坐标(占流通市值比/融资买入额占比%)
             series("平均维持担保比例", "margin_ratio", 1),
             series("融资保证金比例", "margin_financing_ratio", 1),
             series("融资余额占流通市值比", "financing_to_float_mv", 3),
             series("融资买入额占比", "financing_buy_pct", 3),
             series("两融余额", "margin_balance", 0),
-            series("有负债投资者数", "debt_investors", 2),
+            series("参与交易投资者数", "active_investors", 2, transform=lambda v: v / 1e4),
         ],
     }
     return [_chart(spec, grouped[spec["id"]]) for spec in TRADE_CHART_SPECS]

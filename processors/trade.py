@@ -50,8 +50,8 @@ INDICATORS: dict[str, dict] = {
                               "formula": "融资余额 ÷（沪流通市值 + 深流通市值÷1e8）×100%"},
     "FINANCING_BUY_PCT": {"name": "融资买入额占比", "group": "B", "unit": "%",
                           "formula": "融资买入额 ÷ 全A成交额 ×100%"},
-    "DEBT_INVESTORS": {"name": "有负债投资者数", "group": "B", "unit": "人",
-                       "formula": "两融账户有融资融券负债的投资者数量，直取"},
+    "ACTIVE_INVESTORS": {"name": "参与交易投资者数", "group": "B", "unit": "人",
+                         "formula": "两融账户参与交易的投资者数量，直取"},
 }
 
 # 融资保证金比例政策阶梯常量（生效日 -> 比例%）。可被 config.trade_policy.margin_ratio 覆盖。
@@ -74,7 +74,7 @@ OUTPUT_COLUMNS = [
     "trade_date", "total_amount", "concentration5", "risk_premium", "margin_ratio",
     "margin_financing_ratio", "margin_balance", "financing_balance",
     "securities_balance", "financing_to_float_mv", "financing_buy_pct",
-    "debt_investors", "up_count", "down_count", "flat_count", "source_set",
+    "debt_investors", "active_investors", "up_count", "down_count", "flat_count", "source_set",
 ]
 
 
@@ -143,6 +143,7 @@ def compute_trade(exchange_row: dict | None, margin_row: dict | None,
     financing_balance = num(mg.get("financing_balance"))
     securities_balance = num(mg.get("securities_balance"))
     debt_investors = num(mg.get("debt_investors"))
+    active_investors = num(mg.get("active_investors"))
 
     # 指标4 政策常量
     margin_financing_ratio = margin_policy_for(policy, trade_date)
@@ -205,6 +206,7 @@ def compute_trade(exchange_row: dict | None, margin_row: dict | None,
         "financing_to_float_mv": financing_to_float_mv,
         "financing_buy_pct": financing_buy_pct,
         "debt_investors": debt_investors,
+        "active_investors": active_investors,
         "up_count": up, "down_count": down, "flat_count": flat,
         "source_set": "+".join(sources),
     }

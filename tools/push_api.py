@@ -99,9 +99,16 @@ def _rebuild_commit(commit_sha: str, post) -> tuple[str, str]:
     name, email, ts, tz = re.match(
         r"author (.+) <(.+)> (\d+) ([+-]\d{4})", lines[2]
     ).groups()
+    # author 与 committer 可能是不同时间（例如 rebase/第三方提交），必须分别解析，
+    # 否则重建出的 commit SHA 与本地不一致，推送后远端会分叉。
+    cname, cemail, cts, ctz = re.match(
+        r"committer (.+) <(.+)> (\d+) ([+-]\d{4})", lines[3]
+    ).groups()
     msg = raw.split("\n\n", 1)[1]  # 保留原始换行
     tzinfo = timezone(timedelta(hours=int(tz[:3]), minutes=int(tz[3:])))
     date_iso = datetime.fromtimestamp(int(ts), tzinfo).isoformat()
+    ctzinfo = timezone(timedelta(hours=int(ctz[:3]), minutes=int(ctz[3:])))
+    cdate_iso = datetime.fromtimestamp(int(cts), ctzinfo).isoformat()
     base_tree = _sh(["git", "rev-parse", f"{parent}^{{tree}}"])
 
     diff = _sh([
@@ -131,7 +138,7 @@ def _rebuild_commit(commit_sha: str, post) -> tuple[str, str]:
     new_commit = post("/git/commits", {
         "message": msg, "tree": new_tree, "parents": [parent],
         "author": {"name": name, "email": email, "date": date_iso},
-        "committer": {"name": name, "email": email, "date": date_iso},
+        "committer": {"name": cname, "email": cemail, "date": cdate_iso},
     })
     return new_commit["sha"], commit_sha
 

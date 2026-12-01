@@ -1088,6 +1088,41 @@ class TestDashboardNewViews:
         assert "141.77 亿元" not in html
         assert page._js_errors == []
 
+    def test_us_macro_price_tooltip_uses_percent(self, page):
+        """美国宏观图2：CPI/PPI 显示同比百分数，非农显示千人，左轴标签带 %。"""
+        out = page.evaluate("""() => {
+          const node = document.createElement('div');
+          node.style.cssText = 'width:600px;height:320px;position:absolute;left:-9999px;top:0';
+          document.body.appendChild(node);
+          const chart = {
+            id:'us_prices',
+            y_axes:[{name:'同比 (%)',position:'left'},
+                    {name:'非农就业人数 (千人)',position:'right'}],
+            series:[
+              {name:'美国CPI同比',type:'line',y_axis_index:0,data:[['2026-10',3.35]]},
+              {name:'美国PPI同比',type:'line',y_axis_index:0,data:[['2026-10',12.79]]},
+              {name:'美国非农就业人数',type:'line',y_axis_index:1,data:[['2026-10',250]]},
+            ],
+          };
+          const ins = renderChartNode(node, chart, 6);
+          const tip = ins.getOption().tooltip;
+          const f = Array.isArray(tip) ? tip[0].formatter : tip.formatter;
+          const html = f([
+            {axisValueLabel:'2026-10', seriesName:'美国CPI同比', value:3.35, marker:'<span>●</span>'},
+            {axisValueLabel:'2026-10', seriesName:'美国PPI同比', value:12.79, marker:'<span>●</span>'},
+            {axisValueLabel:'2026-10', seriesName:'美国非农就业人数', value:250, marker:'<span>●</span>'},
+          ]);
+          const axisFmt = ins.getOption().yAxis[0].axisLabel.formatter;
+          return {html, axis: axisFmt(3.35)};
+        }""")
+        assert "3.35 %" in out["html"]
+        assert "12.79 %" in out["html"]
+        assert "250 千人" in out["html"]
+        assert "3.35 千人" not in out["html"]
+        assert "250 %" not in out["html"]
+        assert out["axis"] == "3.35%"
+        assert page._js_errors == []
+
     def test_etf_period_tabs_switch_time_dimension(self, page):
         """ETF 看板日/周/月切换：控件存在、请求带 etf_period、元信息同步、其它看板不出现。"""
         page.locator('.mod[data-mod="dashboard"]').click()

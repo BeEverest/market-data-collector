@@ -190,23 +190,29 @@ class TestUsMacroDashboard:
     def test_us_charts_order_and_series(self):
         codes = ["US_GDP", "US_CPI", "US_CORE_CPI", "US_PPI", "US_NONFARM",
                  "US_RATE_UPPER", "US_RATE_LOWER"]
+        yoy_map = {"US_CPI": 3.2, "US_CORE_CPI": 2.8, "US_PPI": 9.1}
         rows = []
         for date in ("2026-08", "2026-09", "2026-10"):
             for code in codes:
                 rows.append({
                     "指标代码": code, "指标名称": code, "日期": date,
-                    "数值": 100.0 if code.endswith(("CPI", "PPI")) else 2.5,
-                    "单位": "", "同比(%)": None, "环比(%)": None,
+                    "数值": 300.0 if code.endswith(("CPI", "PPI")) else 2.5,
+                    "单位": "", "同比(%)": yoy_map.get(code), "环比(%)": None,
                     "数据源": "FRED", "采集时间": "test", "run_id": "test",
                 })
         charts = build_us_macro_charts(pd.DataFrame(rows), months=3)
         assert [c["id"] for c in charts] == ["us_gdp", "us_prices", "us_rates"]
         assert charts[0]["title"] == "图1：美国GDP环比折年率"
-        assert charts[1]["title"] == "图2：CPI、核心CPI、PPI、非农就业人数"
+        assert charts[1]["title"] == "图2：CPI、核心CPI、PPI同比与非农就业人数"
         assert charts[2]["title"] == "图3：联邦基金目标利率上下限"
+        assert charts[1]["y_axes"][0]["name"] == "同比 (%)"
         assert [s["name"] for s in charts[1]["series"]] == [
-            "美国CPI", "美国核心CPI", "美国PPI", "美国非农就业人数"]
+            "美国CPI同比", "美国核心CPI同比", "美国PPI同比", "美国非农就业人数"]
         assert [d for d, _ in charts[1]["series"][0]["data"]] == ["2026-08", "2026-09", "2026-10"]
+        # CPI/核心CPI/PPI 展示同比百分数，而不是 FRED 指数量级。
+        assert [v for _, v in charts[1]["series"][0]["data"]] == [3.2, 3.2, 3.2]
+        assert [v for _, v in charts[1]["series"][1]["data"]] == [2.8, 2.8, 2.8]
+        assert [v for _, v in charts[1]["series"][2]["data"]] == [9.1, 9.1, 9.1]
         assert [s["name"] for s in charts[2]["series"]] == [
             "联邦基金目标利率上限", "联邦基金目标利率下限"]
         assert charts[1]["series"][3]["y_axis_index"] == 1

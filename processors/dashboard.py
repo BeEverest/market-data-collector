@@ -65,10 +65,10 @@ US_MACRO_CHART_SPECS = [
         "y_axes": [{"name": "环比折年率 (%)", "position": "left"}],
     },
     {
-        "id": "us_prices", "title": "图2：CPI、核心CPI、PPI、非农就业人数",
-        "note": "CPI/核心CPI/PPI为指数（左轴），非农就业人数为千人（右轴），均为 FRED 官方序列",
+        "id": "us_prices", "title": "图2：CPI、核心CPI、PPI同比与非农就业人数",
+        "note": "CPI/核心CPI/PPI取采集时计算的同比（%），左轴；非农就业人数为千人（右轴），均为 FRED 官方序列",
         "y_axes": [
-            {"name": "指数", "position": "left"},
+            {"name": "同比 (%)", "position": "left"},
             {"name": "非农就业人数 (千人)", "position": "right"},
         ],
     },
@@ -381,9 +381,9 @@ def build_us_macro_charts(macro_df: pd.DataFrame, months: int | None = 60,
     """
     raw = {
         "us_gdp": _macro_value(macro_df, "US_GDP"),
-        "us_cpi": _macro_value(macro_df, "US_CPI"),
-        "us_core_cpi": _macro_value(macro_df, "US_CORE_CPI"),
-        "us_ppi": _macro_value(macro_df, "US_PPI"),
+        "us_cpi": _macro_yoy(macro_df, "US_CPI"),
+        "us_core_cpi": _macro_yoy(macro_df, "US_CORE_CPI"),
+        "us_ppi": _macro_yoy(macro_df, "US_PPI"),
         "us_nonfarm": _macro_value(macro_df, "US_NONFARM"),
         "us_rate_upper": _macro_value(macro_df, "US_RATE_UPPER"),
         "us_rate_lower": _macro_value(macro_df, "US_RATE_LOWER"),
@@ -397,8 +397,8 @@ def build_us_macro_charts(macro_df: pd.DataFrame, months: int | None = 60,
 
     grouped = {
         "us_gdp": [s("美国GDP环比折年率", "us_gdp", 0, "bar")],
-        "us_prices": [s("美国CPI", "us_cpi"), s("美国核心CPI", "us_core_cpi"),
-                      s("美国PPI", "us_ppi"), s("美国非农就业人数", "us_nonfarm", 1)],
+        "us_prices": [s("美国CPI同比", "us_cpi"), s("美国核心CPI同比", "us_core_cpi"),
+                      s("美国PPI同比", "us_ppi"), s("美国非农就业人数", "us_nonfarm", 1)],
         "us_rates": [s("联邦基金目标利率上限", "us_rate_upper"),
                      s("联邦基金目标利率下限", "us_rate_lower")],
     }

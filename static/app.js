@@ -2005,6 +2005,25 @@ function axisOpt(ax,i){
     nameTextStyle:{fontSize:9,color:'#8a97ac'},axisLabel:{fontSize:9,color:'#8a97ac'},
     splitLine:{show:i===0,lineStyle:{color:'#edf1f7'}},axisLine:{show:i===0}};
 }
+// 美国宏观图2：CPI/核心CPI/PPI 是同比（%），非农是千人，tooltip 不能统一写死单位。
+function macroUsTooltipFormatter(params){
+  const rows = Array.isArray(params) ? params : (params ? [params] : []);
+  if(!rows.length) return '';
+  const title = esc(rows[0]?.axisValueLabel ?? rows[0]?.name ?? '');
+  const body = rows.map(p=>{
+    const name = esc(p.seriesName ?? '');
+    const unit = name.includes('非农') ? '千人' : '%';
+    const raw = p.value;
+    const val = (raw==null||raw==='') ? '—'
+      : (Number.isFinite(Number(raw))
+          ? Number(raw).toLocaleString('zh-CN',{maximumFractionDigits:2})
+          : esc(raw)) + ' ' + unit;
+    return `<div style="display:flex;justify-content:space-between;gap:18px;align-items:center;margin-top:3px">`
+      + `<span style="display:inline-flex;align-items:center;gap:5px">${p.marker||''}${name}</span>`
+      + `<b style="color:#fff;margin-left:auto">${val}</b></div>`;
+  }).join('');
+  return `<div style="min-width:180px"><div style="font-weight:600;margin-bottom:4px">${title}</div>${body}</div>`;
+}
 function renderChartNode(node, chart, months){
   if(!node) return;
   const ins = initChart(node);
@@ -2025,12 +2044,18 @@ function renderChartNode(node, chart, months){
   const maxIdx = Math.max(0,...series.map(s=>s.yAxisIndex));
   const ax = (chart.y_axes||[]).slice();
   while(ax.length<=maxIdx) ax.push({name:'占比 (%)',position:ax.length%2?'right':'left'});
+  const tooltip = {trigger:'axis',axisPointer:{type:'cross'},confine:true};
+  if(chart.id==='us_prices') tooltip.formatter = macroUsTooltipFormatter;
   ins.setOption({animation:false,color:CLR,
-    tooltip:{trigger:'axis',axisPointer:{type:'cross'},confine:true},
+    tooltip,
     legend:{top:2,type:'scroll',textStyle:{fontSize:10}},
     grid:{left:58,right:ax.length>1?40+(ax.length-1)*52:40,top:42,bottom:52},
     xAxis:{type:'category',data:categories,axisLabel:{fontSize:9,hideOverlap:true,rotate:categories.length>18?30:0},axisLine:{lineStyle:{color:'#e3e9f2'}}},
-    yAxis:ax.map(axisOpt), series,
+    yAxis:ax.map((a,i)=>{
+      const opt = axisOpt(a,i);
+      if(chart.id==='us_prices' && i===0) opt.axisLabel.formatter = v => (v==null?'':`${v}%`);
+      return opt;
+    }), series,
   },{notMerge:true});
   return ins;
 }

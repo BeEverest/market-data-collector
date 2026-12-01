@@ -482,6 +482,27 @@ def init_schema(path: str | Path) -> None:
             CREATE INDEX IF NOT EXISTS idx_task_queued ON task_run(queued_at DESC);
             CREATE INDEX IF NOT EXISTS idx_task_status ON task_run(status, queued_at DESC);
             CREATE INDEX IF NOT EXISTS idx_task_category ON task_run(category, queued_at DESC);
+
+            -- ===== 权限管理 =====
+            -- 用户账号与登录会话都落在同一 SQLite（配置的真相源），不另起文件。
+            -- 密码只存 PBKDF2-SHA256 派生值，绝不存明文；会话令牌 24 小时过期。
+            CREATE TABLE IF NOT EXISTS app_user (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT NOT NULL UNIQUE,
+                display_name TEXT NOT NULL,
+                password_hash TEXT NOT NULL,
+                role TEXT NOT NULL,      -- admin / normal / ops（preview 免登录，不建账号）
+                disabled INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS app_session (
+                token TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_app_session_user ON app_session(user_id);
             """
         )
         # 旧库在线升级：只补列，不重建/不清理任何采集原数据。

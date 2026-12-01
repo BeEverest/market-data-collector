@@ -56,6 +56,19 @@ const nowStamp = () => {
 };
 const runId = () => `20261126_${now().replace(/:/g,'')}_manual`;
 
+/* ---------------- 权限状态 ---------------- */
+/* 未登录自动降级为 preview：只见数据看板，且只能读白名单接口。
+   AUTH_ON=false 是历史兼容性开关（测试场景），此时所有模块照常可见。 */
+const AUTH_ON = window.__AUTH_ENABLED__ === true;
+const ALL_MODULES = ['overview','collect','derived','dashboard','ops','users'];
+let AUTH = {id:null, username:null, display_name:'预览用户',
+            role:'preview', role_name:'预览用户', modules:['dashboard']};
+let AUTH_USERS = [];
+const authModules = () => AUTH_ON ? (AUTH.modules||[]) : ALL_MODULES;
+const canMod = mod => authModules().includes(mod);
+const isPreview = () => AUTH_ON && AUTH.role==='preview';
+const isAdmin = () => !AUTH_ON || AUTH.role==='admin';
+
 /* ---------------- API 层 ---------------- */
 async function api(url, opts={}) {
   const r = await fetch(url, {...opts, cache:'no-store'});
@@ -1740,6 +1753,103 @@ function toggleSidebarCollapsed(){
   // 侧栏宽度变化后同步重排已渲染的 ECharts，避免图表仍按旧宽度绘制
   setTimeout(()=>{ $$('.chart-box').forEach(dom=>window.echarts?.getInstanceByDom(dom)?.resize()); }, 200);
 }
+/* ---------------- 权限管理（管理员） ---------------- */
+function userTableHtml(){
+  const rows = (AUTH_USERS||[]).map(u=>[
+    esc(u.username), esc(u.display_name), esc(u.role_name||u.role),
+    u.disabled ? '<span class="badge bg-red">已禁用</span>' : '<span class="badge bg-green">正常</span>',
+    esc(u.created_at||''),
+    `<button class="btn btn-sm" data-act="user-edit" data-id="${u.id}">编辑</button> `
+    + `<button class="btn btn-sm" data-act="user-reset" data-id="${u.id}">重置密码</button> `
+    + `<button class="btn btn-sm" data-act="user-delete" data-id="${u.id}">删除</button>`
+  ]);
+  return rows.length
+    ? tbl(['用户名','显示名','角色','状态','创建时间','操作'], rows)
+    : '<div class="hint">暂无用户记录。</div>';
+}
+VIEWS.users = () => `<div class="card"><div class="card-header"><h3><i class="ti ti-users" style="color:var(--blue)"></i> 用户管理</h3>
+  <button class="btn btn-primary btn-sm" data-act="user-add"><i class="ti ti-plus"></i> 新增用户</button></div>
+  <div class="card-body" data-users-body>${userTableHtml()}</div></div>
+  <div class="card"><div class="card-header"><h3><i class="ti ti-info-circle" style="color:var(--muted)"></i> 角色说明</h3></div><div class="card-body">
+  <table class="table"><thead><tr><th>角色</th><th>可用模块</th></tr></thead><tbody>
+  <tr><td>管理员</td><td>总览、数据采集、数据处理、数据看板、运维监控、用户管理</td></tr>
+  <tr><td>普通用户</td><td>总览、数据采集、数据处理、数据看板</td></tr>
+  <tr><td>运维用户</td><td>总览、数据看板、运维监控</td></tr>
+  <tr><td>预览用户</td><td>仅数据看板（免登录，未登录访问自动进入）</td></tr>
+  </tbody></table></div></div>`;
+async function loadUsers(){
+  try { const r = await api('/api/users'); AUTH_USERS = r.users||[]; }
+  catch(e){ toast('加载用户失败：'+e.message,'err'); }
+  const body = document.querySelector('[data-users-body]');
+  if(body) body.innerHTML = userTableHtml();
+}
+function showLoginModal(){
+  byId('modalRoot').innerHTML = `<div class="modal-mask"><div class="modal-box">
+    <div class="modal-head"><i class="ti ti-login" style="color:var(--blue)"></i> 系统登录</div>
+    <div class="modal-body">
+      <div style="margin-bottom:10px"><label>用户名</label><input id="authUser" class="form-control" value="admin" autocomplete="username"></div>
+      <div><label>密码</label><input id="authPass" type="password" class="form-control" autocomplete="current-password"></div>
+      <div class="hint" style="margin-top:8px">未登录时自动进入预览模式，仅可查看数据看板。</div>
+    </div>
+    <div class="modal-foot"><button class="btn btn-sm" data-act="modal-cancel">取消</button><button class="btn btn-primary btn-sm" data-act="auth-login-submit">登录</button></div>
+  </div></div>`;
+  setTimeout(()=>byId('authPass')?.focus(), 50);
+}
+async function submitLogin(){
+  try{
+    await api('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({username:byId('authUser')?.value||'', password:byId('authPass')?.value||''})});
+    toast('登录成功，正在加载…','ok');
+    closeModal();
+    setTimeout(()=>location.reload(), 300);
+  }catch(e){ toast('登录失败：'+e.message,'err'); }
+}
+function showUserModal(user){
+  const u = user||{}, isNew = !u.id;
+  const roles = [['admin','管理员'],['normal','普通用户'],['ops','运维用户']];
+  byId('modalRoot').innerHTML = `<div class="modal-mask"><div class="modal-box">
+    <div class="modal-head">${isNew?'新增用户':'编辑用户'}</div>
+    <div class="modal-body">
+      ${isNew?`<div style="margin-bottom:8px"><label>用户名</label><input id="uName" class="form-control"></div>
+      <div style="margin-bottom:8px"><label>初始密码（至少 6 位）</label><input id="uPass" type="password" class="form-control"></div>`:''}
+      <div style="margin-bottom:8px"><label>显示名</label><input id="uDisp" class="form-control" value="${esc(u.display_name||'')}"></div>
+      <div style="margin-bottom:8px"><label>角色</label><select id="uRole" class="form-select">
+        ${roles.map(([v,l])=>`<option value="${v}" ${u.role===v?'selected':''}>${l}</option>`).join('')}
+      </select></div>
+      ${isNew?'':`<label><input id="uDisabled" type="checkbox" ${u.disabled?'checked':''}> 禁用该账号</label>`}
+    </div>
+    <div class="modal-foot"><button class="btn btn-sm" data-act="modal-cancel">取消</button><button class="btn btn-primary btn-sm" data-act="user-save" data-id="${u.id||''}">保存</button></div>
+  </div></div>`;
+}
+async function saveUser(btn){
+  const uid = btn.dataset.id;
+  try{
+    if(uid){
+      await api('/api/users/'+uid,{method:'PUT',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({role:byId('uRole')?.value, display_name:byId('uDisp')?.value||'', disabled:!!byId('uDisabled')?.checked})});
+    }else{
+      await api('/api/users',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({username:byId('uName')?.value,password:byId('uPass')?.value,role:byId('uRole')?.value,display_name:byId('uDisp')?.value||''})});
+    }
+    closeModal(); toast('已保存','ok'); loadUsers();
+  }catch(e){ toast('保存失败：'+e.message,'err'); }
+}
+function showResetModal(id){
+  byId('modalRoot').innerHTML = `<div class="modal-mask"><div class="modal-box">
+    <div class="modal-head">重置密码</div>
+    <div class="modal-body"><div style="margin-bottom:8px"><label>新密码（至少 6 位）</label><input id="uNewPass" type="password" class="form-control"></div>
+    <div class="hint">重置后该用户所有登录会话立即失效。</div></div>
+    <div class="modal-foot"><button class="btn btn-sm" data-act="modal-cancel">取消</button><button class="btn btn-primary btn-sm" data-act="user-reset-save" data-id="${esc(id)}">重置</button></div>
+  </div></div>`;
+}
+async function resetUserPassword(btn){
+  try{
+    await api('/api/users/'+btn.dataset.id+'/reset-password',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({password:byId('uNewPass')?.value||''})});
+    closeModal(); toast('密码已重置','ok');
+  }catch(e){ toast('重置失败：'+e.message,'err'); }
+}
+
 function buildSidebar(){
   let h = `<button type="button" class="sidebar-toggle" data-act="sidebar-toggle" title="${sidebarCollapsed?'展开导航':'收起导航'}"><i class="ti ti-${sidebarCollapsed?'chevron-right':'chevron-left'}"></i></button>`;
   NAV[curMod].groups.forEach(g=>{
@@ -1777,6 +1887,8 @@ function renderViews(){
 }
 function switchView(id){
   if(!VIEWS[id]) return;
+  // 预览身份只允许看板视图；导航隐藏之外的兜底，后端接口仍会独立鉴权。
+  if(isPreview() && !id.startsWith('dash')) return;
   curView = id;
   $$('.view').forEach(x=>x.classList.remove('active'));
   const el = byId('v-'+id); if(el) el.classList.add('active');
@@ -1796,6 +1908,7 @@ function switchView(id){
   if(id!=='tasks') stopTaskTimer();
   if(id==='tasksched') setTimeout(()=>loadScheduleWindows().then(()=>rerenderView('tasksched')), 30);
   if(id==='etfcfg'||id==='tradecfg') setTimeout(()=>loadScheduleWindows().then(()=>rerenderView(id)), 30);
+  if(id==='users') setTimeout(()=>loadUsers(), 30);
   window.scrollTo({top:0,behavior:'smooth'});
 }
 /* 数据到达后重渲染当前视图内容（保留激活态） */
@@ -1813,7 +1926,7 @@ async function refreshViewData(id){
   switchView(id);
 }
 function switchMod(mod){
-  if(!NAV[mod]) return;
+  if(!NAV[mod] || !canMod(mod)) return;
   curMod = mod;
   $$('.mod').forEach(x=>x.classList.toggle('active',x.dataset.mod===mod));
   curView = NAV[mod].view || NAV[mod].groups[0].items[0].id;
@@ -3148,6 +3261,30 @@ function handleAction(act, btn, e){
     }
     /* 表格内操作 */
     case 'row-expand': case 'monitor-expand': case 'retry-one': case 'etf-share-detail': case 'download': handleTableAction(act,btn); break;
+    /* 权限管理 */
+    case 'auth-login': showLoginModal(); break;
+    case 'auth-login-submit': submitLogin(); break;
+    case 'auth-logout':
+      api('/api/auth/logout',{method:'POST'}).catch(()=>{}).finally(()=>location.reload());
+      break;
+    case 'user-add': showUserModal(); break;
+    case 'user-edit': {
+      const uid = Number(btn.dataset.id||0);
+      showUserModal(AUTH_USERS.find(u=>u.id===uid));
+      break;
+    }
+    case 'user-save': saveUser(btn); break;
+    case 'user-reset': showResetModal(btn.dataset.id); break;
+    case 'user-reset-save': resetUserPassword(btn); break;
+    case 'user-delete': {
+      const uid = Number(btn.dataset.id||0);
+      const u = AUTH_USERS.find(x=>x.id===uid);
+      modal('删除用户', `确定删除用户「${esc(u?.username||'')}」吗？此操作不可恢复。`, async ()=>{
+        try{ await api('/api/users/'+uid,{method:'DELETE'}); toast('用户已删除','ok'); loadUsers(); }
+        catch(e){ toast('删除失败：'+e.message,'err'); }
+      }, '删除');
+      break;
+    }
     /* 弹窗 */
     case 'modal-cancel': closeModal(); break;
     case 'modal-ok': { const cb=byId('modalRoot')._onOk; closeModal(); if(cb) cb(); break; }
@@ -3329,6 +3466,36 @@ function bindEvents(){
   });
 }
 
+/* ---------------- 身份与角色导航 ---------------- */
+async function loadIdentity(){
+  if(!AUTH_ON) return;
+  try { AUTH = await api('/api/auth/me'); }
+  catch(e){ console.warn('loadIdentity', e); }
+}
+function applyIdentity(){
+  if(!AUTH_ON) return;
+  // 管理员才把「用户管理」挂到运维监控导航下
+  if(isAdmin() && !NAV.ops.groups.some(g=>g.cap==='权限管理')){
+    NAV.ops.groups.push({cap:'权限管理',items:[{id:'users',name:'用户管理',icon:'users'}]});
+  }
+  const bar = byId('hdAuth');
+  if(bar){
+    bar.innerHTML = isPreview()
+      ? `<div class="hd-chip"><i class="ti ti-eye" style="font-size:13px"></i> 预览模式</div><button class="btn btn-sm" data-act="auth-login">登录</button>`
+      : `<div class="hd-chip"><i class="ti ti-user" style="font-size:13px"></i> ${esc(AUTH.display_name||AUTH.username)} · ${esc(AUTH.role_name||AUTH.role)}</div><button class="btn btn-sm" data-act="auth-logout">退出</button>`;
+  }
+  $$('#topMods .mod').forEach(el=>{ el.style.display = canMod(el.dataset.mod) ? '' : 'none'; });
+  if(isPreview() && !canMod(curMod)){ curMod = 'dashboard'; curView = 'dashmacro'; }
+}
+/* 预览模式只加载看板必需的只读接口，不走采集/监控/调度那一整串 */
+async function fillPreviewData(){
+  await Promise.allSettled([loadCatalog(), loadDashboard()]);
+  $('#hdDate').textContent = LAST ? ('交易日 ' + LAST) : '—';
+  renderViews();
+  if(curView && curView.startsWith('dash')) renderDash();
+  window.__APP_DATA_READY = true;
+}
+
 /* ==========================================================================
  * 初始化
  * ========================================================================== */
@@ -3341,12 +3508,19 @@ bindEvents();
   // 之前要等 6 个接口全部返回才 render，其中 /api/catalog 会现拉东方财富全量
   // ETF 列表（16 页、十几秒），页面就一直是白屏。
   window.__APP_DATA_READY = false;
+  await loadIdentity();
+  applyIdentity();
   await loadStatus();
   $('#hdDate').textContent = LAST ? ('交易日 ' + LAST) : '—';
   buildSidebar();
   renderViews();
   applyDefaultRanges();
-  switchView('ovCollect');
+  switchView(isPreview() ? 'dashmacro' : 'ovCollect');
+  // 预览用户不轮询采集日志/卡片，也不拉配置与监控接口
+  if(isPreview()){
+    await fillPreviewData();
+    return;
+  }
   // 预热日志面板
   pollLiveOnce();
   setInterval(pollLiveOnce, 4000);

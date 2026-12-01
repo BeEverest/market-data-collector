@@ -26,7 +26,7 @@ from pathlib import Path
 
 import pandas as pd
 import uvicorn
-from fastapi import FastAPI, HTTPException, UploadFile, File
+from fastapi import FastAPI, HTTPException, Request, UploadFile, File
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
@@ -39,6 +39,7 @@ from main import (
     collect_interface, load_config, collect_trade_raw, _finish_trade,
 )
 import storage
+import auth
 from task_center import (
     CATEGORY_COLLECT, CATEGORY_PROCESS, TaskCancelled, TaskCenter, TaskSpec,
 )
@@ -127,6 +128,48 @@ TRADE_RAW_AMOUNT_DIVISOR = {
 }
 
 app = FastAPI(title="投研大盘数据采集系统", version="1.0")
+
+
+def _auth_enabled() -> bool:
+    """权限开关：默认开启；测试夹具可整体关闭以兼容历史用例。"""
+    return bool(_cfg().get("auth", {}).get("enabled", True))
+
+
+def _identity_bypass() -> dict:
+    """权限关闭时前端按管理员展示，保持历史行为不变。"""
+    return auth.identity({
+        "id": 0, "username": "bypass", "display_name": "测试管理员",
+        "role": "admin", "disabled": False,
+    })
+
+
+@app.middleware("http")
+async def _auth_guard(request: Request, call_next):
+    """统一鉴权：未登录自动降级为 preview，仅放行看板只读接口。"""
+    path = request.url.path
+    if path == "/" or path.startswith("/static/"):
+        return await call_next(request)
+    if not _auth_enabled():
+        request.state.identity = _identity_bypass()
+        return await call_next(request)
+    if path in ("/api/auth/login", "/api/auth/me", "/api/auth/logout", "/api/health"):
+        return await call_next(request)
+
+    token = request.cookies.get("mdp_session", "")
+    if not token:
+        header = request.headers.get("authorization", "")
+        if header.lower().startswith("bearer "):
+            token = header[7:].strip()
+    db = _db_path(_cfg())
+    user = auth.resolve_session(db, token) if db else None
+    identity = auth.identity(user)
+    request.state.identity = identity
+    if not auth.can_access(identity["role"], path, request.method):
+        detail = "需要登录才能访问" if identity["role"] == "preview" else "权限不足"
+        status = 401 if identity["role"] == "preview" else 403
+        return JSONResponse({"detail": detail}, status_code=status)
+    return await call_next(request)
+
 
 # ---------------- 全局状态 ----------------
 logger = logging.getLogger("market_data.web")
@@ -1117,6 +1160,112 @@ class Scheduler:
 scheduler = Scheduler()
 
 
+# ---------------- 权限管理 API ----------------
+def _auth_db():
+    return _db_path(_cfg())
+
+
+@app.post("/api/auth/login")
+def api_auth_login(body: dict):
+    db = _auth_db()
+    if not db:
+        raise HTTPException(status_code=503, detail="数据库不可用")
+    auth.ensure_default_admin(db)
+    auth.purge_expired(db)
+    user = auth.authenticate(db, str(body.get("username") or ""), str(body.get("password") or ""))
+    if not user:
+        raise HTTPException(status_code=401, detail="用户名或密码错误")
+    token = auth.create_session(db, user["id"])
+    resp = JSONResponse({"user": auth.identity(user), "token": token})
+    resp.set_cookie("mdp_session", token, max_age=auth.SESSION_HOURS * 3600,
+                    httponly=True, samesite="lax")
+    return resp
+
+
+@app.post("/api/auth/logout")
+def api_auth_logout(request: Request):
+    token = request.cookies.get("mdp_session", "")
+    db = _auth_db()
+    if db:
+        auth.delete_session(db, token)
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie("mdp_session")
+    return resp
+
+
+@app.get("/api/auth/me")
+def api_auth_me(request: Request):
+    if not _auth_enabled():
+        return _identity_bypass()
+    token = request.cookies.get("mdp_session", "")
+    if not token:
+        header = request.headers.get("authorization", "")
+        if header.lower().startswith("bearer "):
+            token = header[7:].strip()
+    db = _auth_db()
+    user = auth.resolve_session(db, token) if db else None
+    return auth.identity(user)
+
+
+@app.get("/api/users")
+def api_users_list():
+    db = _auth_db()
+    auth.ensure_default_admin(db)
+    return {"users": auth.list_users(db)}
+
+
+@app.post("/api/users")
+def api_users_create(body: dict):
+    db = _auth_db()
+    try:
+        user = auth.create_user(
+            db, body.get("username"), body.get("password"), body.get("role"),
+            body.get("display_name", ""),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return user
+
+
+@app.put("/api/users/{user_id}")
+def api_users_update(user_id: int, body: dict):
+    db = _auth_db()
+    try:
+        user = auth.update_user(
+            db, user_id, role=body.get("role"), display_name=body.get("display_name"),
+            disabled=body.get("disabled"),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not user:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    return user
+
+
+@app.post("/api/users/{user_id}/reset-password")
+def api_users_reset_password(user_id: int, body: dict):
+    db = _auth_db()
+    try:
+        user = auth.reset_password(db, user_id, body.get("password"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not user:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    return user
+
+
+@app.delete("/api/users/{user_id}")
+def api_users_delete(user_id: int):
+    db = _auth_db()
+    try:
+        ok = auth.delete_user(db, user_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not ok:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    return {"ok": True, "id": user_id}
+
+
 # ---------------- API ----------------
 @app.get("/", response_class=HTMLResponse)
 def index():
@@ -1130,6 +1279,9 @@ def index():
         except OSError:
             version = 0
         html = html.replace(f"/static/{asset}\"", f"/static/{asset}?v={version}\"")
+    # 前端据此决定是否启用角色过滤；测试关闭权限时保持历史全模块可见。
+    flag = "true" if _auth_enabled() else "false"
+    html = html.replace("</head>", f"<script>window.__AUTH_ENABLED__={flag};</script></head>")
     return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
 
@@ -2927,6 +3079,16 @@ def main():
         TASK_CENTER.recover_stale()
     except Exception as exc:  # noqa: BLE001
         logger.warning("任务收尾失败：%s", exc)
+
+    # 权限初始化：库里无用户时建默认管理员 admin/admin123；顺带清理过期会话。
+    # 只在确实缺失时写入，绝不覆盖已有账号与密码。
+    try:
+        auth_db = _db_path(_cfg())
+        if auth_db and _auth_enabled():
+            auth.ensure_default_admin(auth_db)
+            auth.purge_expired(auth_db)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("权限初始化失败：%s", exc)
 
     # 服务启动 / 重启为纯只读动作：不清空数据，也不触发任何采集。
     # 数据仅在看板手动采集或定时调度到点时更新。

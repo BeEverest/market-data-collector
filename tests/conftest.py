@@ -41,6 +41,18 @@ def _isolate_live_log_file_for_all_tests(tmp_path_factory):
         patch.undo()
 
 
+@pytest.fixture(autouse=True)
+def _disable_auth_for_legacy_tests(monkeypatch):
+    """历史用例用 TestClient 直接调接口、不带会话，统一关闭鉴权。
+
+    新增的鉴权测试在自己的用例里把 web_app._auth_enabled 重新 patch 回 True，
+    后执行的 patch 会覆盖这里的默认值，因此两套用例互不干扰。
+    """
+    import web_app
+
+    monkeypatch.setattr(web_app, "_auth_enabled", lambda: False)
+
+
 @pytest.fixture
 def base(tmp_path: Path) -> Path:
     """隔离的项目根目录。"""

@@ -1460,3 +1460,92 @@ class TestSchedulerOrchestrationPage:
         sched = next(i for i, h in enumerate(heads) if "定时调度" in h)
         assert sched < idx["最近调度记录"] < idx["触发逻辑说明"] < idx["各指标默认采集时间"]
         assert page._js_errors == []
+
+
+class TestAuthWebUI:
+    """权限角色在真实浏览器中的导航与登录行为（鉴权逐例打开）。"""
+
+    @pytest.fixture
+    def auth_page(self, browser, live_server, monkeypatch):
+        # conftest 默认关闭鉴权以兼容历史用例；本类重新打开并重载页面
+        monkeypatch.setattr(web_app, "_auth_enabled", lambda: True)
+        tab = browser.new_page(viewport={"width": 1440, "height": 1000})
+        errors: list[str] = []
+        tab.on("pageerror", lambda err: errors.append(str(err)))
+        tab.goto(live_server, wait_until="domcontentloaded", timeout=30000)
+        tab.wait_for_function("() => window.__AUTH_ENABLED__ === true", timeout=10000)
+        tab.wait_for_selector("#views .view.active", timeout=15000)
+        tab._js_errors = errors
+        try:
+            yield tab
+        finally:
+            tab.close()
+
+    @staticmethod
+    def _visible_mods(page):
+        return page.evaluate(
+            "() => [...document.querySelectorAll('#topMods .mod')]"
+            ".filter(x => x.style.display !== 'none').map(x => x.dataset.mod)")
+
+    def _login(self, page, username, password):
+        page.click('[data-act="auth-login"]')
+        page.wait_for_selector("#authPass", timeout=5000)
+        page.fill("#authUser", username)
+        page.fill("#authPass", password)
+        page.click('[data-act="auth-login-submit"]')
+
+    def test_preview_only_dashboard(self, auth_page):
+        page = auth_page
+        assert page.evaluate("() => AUTH.role") == "preview"
+        assert self._visible_mods(page) == ["dashboard"]
+        assert page.evaluate("() => curMod") == "dashboard"
+        assert "预览模式" in page.locator("#hdAuth").inner_text()
+        page.evaluate("() => switchMod('collect')")
+        assert page.evaluate("() => curMod") == "dashboard"
+        assert page._js_errors == []
+
+    def test_admin_sees_user_management(self, auth_page):
+        page = auth_page
+        self._login(page, "admin", "admin123")
+        page.wait_for_function("() => AUTH.role === 'admin'", timeout=15000)
+        assert set(self._visible_mods(page)) == {
+            "overview", "collect", "derived", "dashboard", "ops",
+        }
+        page.evaluate("() => switchMod('ops')")
+        nav = page.locator('.fn[data-view="users"]')
+        assert nav.count() == 1
+        nav.click()
+        page.wait_for_selector("#v-users.active", timeout=10000)
+        page.wait_for_function("() => AUTH_USERS.length > 0", timeout=10000)
+        assert "管理员" in page.locator("#v-users.active [data-users-body]").inner_text()
+        assert page._js_errors == []
+
+    def test_normal_and_ops_navigation(self, auth_page):
+        page = auth_page
+        self._login(page, "admin", "admin123")
+        page.wait_for_function("() => AUTH.role === 'admin'", timeout=15000)
+        for username, role in (("webnormal", "normal"), ("webops", "ops")):
+            resp = page.request.post(
+                page.url.rstrip("/") + "/api/users",
+                data={"username": username, "password": "pass123",
+                      "role": role, "display_name": username},
+            )
+            assert resp.ok, resp.text
+        page.click('[data-act="auth-logout"]')
+        page.wait_for_function("() => AUTH.role === 'preview'", timeout=15000)
+
+        self._login(page, "webnormal", "pass123")
+        page.wait_for_function("() => AUTH.role === 'normal'", timeout=15000)
+        assert set(self._visible_mods(page)) == {
+            "overview", "collect", "derived", "dashboard",
+        }
+        assert page.evaluate("() => canMod('ops')") is False
+        assert page.evaluate("() => AUTH.modules.includes('users')") is False
+
+        page.click('[data-act="auth-logout"]')
+        page.wait_for_function("() => AUTH.role === 'preview'", timeout=15000)
+        self._login(page, "webops", "pass123")
+        page.wait_for_function("() => AUTH.role === 'ops'", timeout=15000)
+        assert set(self._visible_mods(page)) == {"overview", "dashboard", "ops"}
+        assert page.evaluate("() => canMod('collect')") is False
+        assert page._js_errors == []

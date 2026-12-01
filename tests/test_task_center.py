@@ -345,3 +345,17 @@ class TestOrchestrationSteps:
         # 只认调度触发的编排任务，手动/重试的不算
         assert center.scheduled_today(day) is True
         assert center.scheduled_today("2000-01-01") is False
+
+    def test_last_scheduled_at_returns_queued_time(self, center):
+        """冷却式重复触发依赖最近一次调度时刻，跨重启也要能从库里恢复。"""
+        from datetime import datetime
+
+        day = datetime.now().strftime("%Y-%m-%d")
+        assert center.last_scheduled_at(day) is None
+        task_id = center.submit(TaskSpec(kind="orchestration", trigger="schedule",
+                                        runner=lambda h: "ok"))
+        assert wait_for(lambda: (center.get(task_id) or {}).get("status") == STATUS_SUCCESS)
+        stored = center.last_scheduled_at(day)
+        assert stored and stored.startswith(day)
+        assert stored == center.get(task_id)["queued_at"]
+        assert center.last_scheduled_at("2000-01-01") is None

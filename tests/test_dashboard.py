@@ -286,6 +286,31 @@ class TestEtfDashboard:
         assert [m["code"] for m in detail["rank_meta"]] == ["510300", "159915", "510050"]
         assert [m["name"] for m in detail["rank_meta"]] == [d[0] for d in data]
 
+    def test_rank_names_use_full_name_map(self):
+        """看板排名图 X 轴与 rank_meta 用完整中文名，原始简称不被直接展示。"""
+        df = pd.DataFrame([
+            {"基金代码": "510050", "基金简称": "50ETF", "交易日期": "2026-11-19",
+             "份额变化(亿份)": 1.0, "规模变化(亿元)": 2.0},
+            {"基金代码": "510300", "基金简称": "HS300ETF", "交易日期": "2026-11-19",
+             "份额变化(亿份)": 2.0, "规模变化(亿元)": 4.0},
+            {"基金代码": "588000", "基金简称": "科创50", "交易日期": "2026-11-19",
+             "份额变化(亿份)": 3.0, "规模变化(亿元)": 6.0},
+        ])
+        name_map = {
+            "510050": "上证50ETF华夏",
+            "510300": "沪深300ETF易方达",
+            "588000": "科创50ETF华夏",
+        }
+        tag_map = {"510050": ["汇金"], "510300": ["汇金"], "588000": ["科创50", "宽基"]}
+        charts = build_etf_charts(df, tag_map, months=1, name_map=name_map)
+        detail = next(c for c in charts if c["id"] == "etf_huijin_detail")
+        assert detail["series"][0]["data"] == [
+            ["沪深300ETF易方达", 4.0], ["上证50ETF华夏", 2.0]]
+        assert [m["name"] for m in detail["rank_meta"]] == [d[0] for d in detail["series"][0]["data"]]
+        top5 = next(c for c in charts if c["id"] == "etf_kc50_top5")
+        assert top5["series"][1]["data"] == [["科创50ETF华夏", 6.0]]
+        assert top5["rank_meta"][0]["name"] == "科创50ETF华夏"
+
     def test_huijin_detail_prefers_net_inflow_column(self):
         """有「净流入(亿元)」列时细分图用申赎口径，不用规模变化。"""
         df = pd.DataFrame([
@@ -506,6 +531,22 @@ class TestDashboardApi:
         assert data2["overlay_index"] == "000001"
         assert data2["etf"]["charts"][0]["index_code"] == "000001"
 
+    def test_dashboard_endpoint_uses_full_etf_names(self, client, db_path, config, monkeypatch):
+        """看板接口把完整中文名映射透传到 ETF 排名图，不再直接暴露场内简称。"""
+        web_app._DASH_CACHE.clear()
+        etf_cfg = dict(config["etf"])
+        etf_cfg["tags"] = {"510050": ["汇金"]}
+        storage.save_etf_config(db_path, etf_cfg)
+        monkeypatch.setattr(web_app, "_fund_name_map",
+                            lambda: {"510050": "上证50ETF华夏"})
+        data = client.get("/api/dashboard?months=12&etf_months=12").json()
+        detail = data["etf"]["charts"][1]
+        names = [name for name, _ in detail["series"][0]["data"]]
+        assert "上证50ETF华夏" in names
+        assert "50ETF" not in names
+        assert any(m["name"] == "上证50ETF华夏" for m in detail["rank_meta"])
+        web_app._DASH_CACHE.clear()
+
     def test_dashboard_endpoint_macro_date_range(self, client, db_path):
         storage.upsert_derived(db_path, _derived_rows(["GOLD_NEW_TON"], ["2026-08", "2026-10"]))
         data = client.get(
@@ -550,6 +591,23 @@ class TestDashboardApi:
         assert isinstance(day["rows"], list)
         if day["rows"]:
             assert "code" in day["rows"][0] and "cap" in day["rows"][0]
+
+    def test_etf_daily_endpoint_uses_full_names(self, client, db_path, config, monkeypatch):
+        """接口层把完整中文名映射透传给当日明细，展开行展示全称而非场内简称。"""
+        etf_cfg = dict(config["etf"])
+        etf_cfg["tags"] = {"510050": ["汇金"], "159915": ["黄金"]}
+        storage.save_etf_config(db_path, etf_cfg)
+        monkeypatch.setattr(web_app, "_fund_name_map",
+                            lambda: {"510050": "上证50ETF华夏", "159915": "创业板ETF易方达"})
+        summary = client.get("/api/dashboard/etf-daily?months=12&view=total&dim=huijin").json()
+        assert summary["rows"]
+        target = summary["rows"][0]["date"]
+        day = client.get(
+            f"/api/dashboard/etf-daily?months=12&view=total&dim=huijin&date={target}").json()
+        assert day["rows"]
+        codes = {r["code"] for r in day["rows"]}
+        if "510050" in codes:
+            assert next(r["name"] for r in day["rows"] if r["code"] == "510050") == "上证50ETF华夏"
 
     def test_etf_daily_endpoint_broad_dim_and_pagination(self, client, db_path, config):
         etf_cfg = dict(config["etf"])
@@ -811,6 +869,38 @@ class TestBroadEtfDashboard:
         assert res["total"]["cap"] == 40.0
         assert res["total"]["cum_share"] == 3.0
         assert res["total"]["cum_net"] == 3.5
+
+    def test_daily_detail_uses_full_name_map(self):
+        """当日明细展示优先用完整中文名映射，缺失时回退场内简称。"""
+        df = pd.DataFrame([
+            {"基金代码": "512100", "基金简称": "1000ETF", "交易日期": "2026-11-19",
+             "份额(亿份)": 10.0, "规模(亿元)": 35.0,
+             "份额变化(亿份)": 1.0, "规模变化(亿元)": 2.0, "净流入(亿元)": 1.5},
+            {"基金代码": "510310", "基金简称": "HS300ETF", "交易日期": "2026-11-19",
+             "份额(亿份)": 8.0, "规模(亿元)": 30.0,
+             "份额变化(亿份)": 0.5, "规模变化(亿元)": 1.0, "净流入(亿元)": 0.5},
+        ])
+        tags = {"512100": ["汇金"], "510310": ["汇金"]}
+        name_map = {"512100": "中证1000ETF南方", "510310": "沪深300ETF易方达"}
+        # view=total 当日明细
+        res = build_etf_daily_detail(df, tags, months=1, view="total",
+                                     date="2026-11-19", name_map=name_map)
+        names = {r["code"]: r["name"] for r in res["rows"]}
+        assert names["512100"] == "中证1000ETF南方"
+        assert names["510310"] == "沪深300ETF易方达"
+        # 不传映射时回退场内简称
+        res2 = build_etf_daily_detail(df, tags, months=1, view="total", date="2026-11-19")
+        names2 = {r["code"]: r["name"] for r in res2["rows"]}
+        assert names2["512100"] == "1000ETF"
+        # 映射缺项时该项回退简称
+        res3 = build_etf_daily_detail(df, tags, months=1, view="total",
+                                      date="2026-11-19", name_map={"512100": "中证1000ETF南方"})
+        names3 = {r["code"]: r["name"] for r in res3["rows"]}
+        assert names3["512100"] == "中证1000ETF南方" and names3["510310"] == "HS300ETF"
+        # view=change 当日明细同样用完整名
+        chg = build_etf_daily_detail(df, tags, months=1, view="change",
+                                     date="2026-11-19", name_map=name_map)
+        assert {r["code"]: r["name"] for r in chg["rows"]}["512100"] == "中证1000ETF南方"
 
     def test_broad_total_view_has_cumulative_fields(self):
         """宽基维度按交易日汇总：总份额/总规模/份额变化/申赎净流入/累计值/ETF数。"""

@@ -314,7 +314,7 @@ class TaskCenter:
 
         删除的只是 task_run 记录，不会触碰任何采集原数据、配置或监控记录。
         最近一周（按入队时间）的任务要保留便于复盘，前端按钮同步置灰。
-        调度触发的任务被删掉后，当天的「已触发」去重依据会消失（进程重启时
+        调度触发的任务被删掉后，当天的冷却/去重依据会消失（进程重启时
         可能重复触发一次），所以前端确认文案里对此做了提示。
         """
         task = self.get(task_id)
@@ -371,6 +371,26 @@ class TaskCenter:
     def is_busy(self) -> bool:
         """有任务正在执行或队列里还有待跑任务。"""
         return self.running.is_set() or not self._queue.empty()
+
+    def last_scheduled_at(self, day: str, kind: str = "orchestration") -> str | None:
+        """当天最近一次调度触发的 queued_at（YYYY-MM-DD HH:MM:SS），无则 None。
+
+        用于调度器的「触发后冷却 N 分钟」判定：跨进程重启后内存标记丢失，
+        仍能从库里的任务留痕推算出上次触发时刻，避免重启即重复触发。
+        """
+        db = self._db_provider()
+        if not db:
+            return None
+        try:
+            with storage.connect(db) as conn:
+                row = conn.execute(
+                    "SELECT queued_at FROM task_run WHERE kind=? AND trigger_type='schedule' "
+                    "AND substr(queued_at, 1, 10)=? ORDER BY queued_at DESC LIMIT 1",
+                    (kind, day),
+                ).fetchone()
+        except Exception:  # noqa: BLE001 - 查询失败按「无记录」处理，宁可多跑一次
+            return None
+        return str(row["queued_at"]) if row else None
 
     def scheduled_today(self, day: str, kind: str = "orchestration") -> bool:
         """当天是否已有调度触发的任务记录。

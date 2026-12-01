@@ -317,6 +317,7 @@ def _scheduler_cfg_view() -> dict:
         "flow_summary": " → ".join(
             FLOW_STAGES.get(s["stage"], {}).get("name", s["stage"]) for s in flow),
         "catch_up_minutes": int(cfg.get("catch_up_minutes", 30) or 0),
+        "repeat_minutes": int(cfg.get("repeat_minutes", 30) or 0),
         "stages": [{"stage": k, "name": v["name"], "desc": v["desc"],
                     "category": v["category"]} for k, v in FLOW_STAGES.items()],
         "presets": [{"key": k, "label": PIPELINE_LABELS[k], "stages": v}
@@ -405,6 +406,40 @@ def _refresh_fund_name_map(db) -> None:
     threading.Thread(target=_work, daemon=True, name="etf-name-map").start()
 
 
+def _display_etf_name_full(code, name, full_map: dict | None = None) -> str:
+    """展示用 ETF 名称：优先完整中文名，修复历史简称/截断名。
+
+    数据源 etf_observation / config.names 历史上存过场内简称（50ETF、HS300ETF）
+    与 7 字截断名（中证1000ETF华），看板/配置页直接展示会看不懂是哪个基金。
+    etf_name_map 存有完整中文名且覆盖全部配置标的，展示层统一用它补全；
+    仅在映射缺失或映射值更短时保留调用方传入的名称（兼容用户自定义长名）。
+    """
+    c = str(code).zfill(6)
+    current = str(name or "").strip()
+    full = str((full_map or {}).get(c, "") or "").strip()
+    if full and len(full) >= len(current):
+        return full
+    return current or c
+
+
+def _fill_etf_display_names(df):
+    """给采集数据明细的 DataFrame 补上完整中文名（只改展示副本，不动原数据）。"""
+    if df is None or df.empty or "基金简称" not in df.columns:
+        return df
+    full_map = _fund_name_map()
+    if not full_map:
+        return df
+    out = df.copy()
+    if "基金代码" in out.columns:
+        codes = out["基金代码"].astype(str).str.zfill(6)
+        names = out["基金简称"]
+        out["基金简称"] = [
+            _display_etf_name_full(code, name, full_map)
+            for code, name in zip(codes, names)
+        ]
+    return out
+
+
 def _etf_config_view() -> dict:
     cfg = _cfg()
     db_path = _db_path(cfg)
@@ -421,7 +456,7 @@ def _etf_config_view() -> dict:
     }
     items = [{
         "code": c,
-        "name": name_map.get(c, ""),
+        "name": _display_etf_name_full(c, name_map.get(c, ""), dynamic_names),
         "listing_date": listing.get(c, ""),
         "tags": tag_map.get(c, []),
     } for c in codes]
@@ -1055,6 +1090,50 @@ class Scheduler:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._last_triggered: str | None = None
+        self._last_triggered_at: datetime | None = None
+
+    @staticmethod
+    def _cooldown_minutes(cfg: dict) -> int:
+        """触发后冷却分钟数；0 表示保留旧的「每天仅一次」语义。"""
+        try:
+            return max(0, int(cfg.get("repeat_minutes", 30) or 0))
+        except (ValueError, TypeError):
+            return 30
+
+    def _should_skip_by_cooldown(self, now: datetime, cfg: dict):
+        """返回本轮是否因调度去重/冷却而跳过。
+
+        repeat_minutes=0：保持每天仅一次，内存标记 + task_run 留痕双重判断。
+        repeat_minutes>0：在补跑窗口内可重复触发，但两次至少间隔冷却分钟数；
+        内存没有精确时刻时回退到 task_run 最近一次调度留痕，跨重启也不会立刻重复。
+        """
+        day = now.strftime("%Y-%m-%d")
+        repeat_min = self._cooldown_minutes(cfg)
+
+        last_at = self._last_triggered_at
+        if last_at is not None and last_at.strftime("%Y-%m-%d") != day:
+            last_at = None
+        if last_at is None:
+            stored = TASK_CENTER.last_scheduled_at(day)
+            if stored:
+                try:
+                    last_at = datetime.strptime(stored, "%Y-%m-%d %H:%M:%S")
+                except (ValueError, TypeError):
+                    last_at = None
+
+        if repeat_min == 0:
+            blocked = self._last_triggered == day or TASK_CENTER.scheduled_today(day)
+            return blocked, ("今日已触发过，跳过（每天仅一次）" if blocked else ""), ("already-once" if blocked else ""), last_at
+
+        if last_at is None:
+            return False, "", "", None
+        elapsed = (now - last_at).total_seconds() / 60
+        blocked = elapsed < repeat_min
+        if not blocked:
+            return False, "", "", last_at
+        reason = f"距上次触发仅 {elapsed:.0f} 分钟 < 冷却 {repeat_min} 分钟，跳过"
+        key = f"already:{repeat_min}:{last_at:%H:%M}"
+        return True, reason, key, last_at
 
     def start(self):
         if self._thread and self._thread.is_alive():
@@ -1106,13 +1185,15 @@ class Scheduler:
                         self._last_decision = f"late:{today}"
                     continue
 
-                # 已进入触发窗口，逐步给出判定明细
-                if self._last_triggered == today or TASK_CENTER.scheduled_today(today):
-                    # 后者覆盖「服务重启导致内存标记丢失」的情况，避免同日重复触发
-                    if getattr(self, "_last_decision", None) != "already":
-                        logger.info("【定时调度】%s %s 在触发窗口内：今日已触发过，跳过（每天仅一次）",
-                                    today, hhmm)
-                        self._last_decision = "already"
+                # 已进入触发窗口：按「触发后冷却 N 分钟」判定是否可再次触发。
+                # repeat_minutes=0 保持旧的「每天仅一次」语义；>0 时冷却结束即可再触发，
+                # 但两次之间至少间隔 repeat_minutes，避免 15 秒轮询在窗口内堆积任务。
+                repeat_min = self._cooldown_minutes(cfg)
+                blocked, reason, key, _ = self._should_skip_by_cooldown(now, cfg)
+                if blocked:
+                    if getattr(self, "_last_decision", None) != key:
+                        logger.info("【定时调度】%s %s 在触发窗口内：%s", today, hhmm, reason)
+                        self._last_decision = key
                     continue
 
                 pipeline = cfg.get("pipeline", "collect_process")
@@ -1122,8 +1203,11 @@ class Scheduler:
                     logger.info("【定时调度】%s %s 到达触发窗口：已有任务运行中，"
                                 "编排任务转入队列等待（不丢弃本轮）", today, hhmm)
                 self._last_triggered = today
+                self._last_triggered_at = now
                 self._last_decision = "triggered"
                 note = f"（补跑：迟到 {late_min:.0f} 分钟）" if late_min >= 1 else "（准点）"
+                if repeat_min > 0:
+                    note += f"，冷却 {repeat_min} 分钟后可再次触发"
                 logger.info("【定时调度】触发：日期=%s 时刻=%s 范围=%s 编排=%s 共 %d 步%s",
                             today, hhmm, run_type, pipeline, len(steps), note)
                 try:
@@ -1485,6 +1569,7 @@ def api_data_etf(code: str | None = None, start: str | None = None,
             db_path, code, start, end, limit=page_size,
             offset=(page - 1) * page_size, date_order=date_order)
         df = _attach_etf_tags(df)
+        df = _fill_etf_display_names(df)
         return {
             "total": total, "pages": pages, "page": page, "page_size": page_size,
             "rows": _frame_to_records(df, page_size),
@@ -1498,7 +1583,7 @@ def api_data_etf(code: str | None = None, start: str | None = None,
         df = df[df["交易日期"] <= end]
     if not df.empty and "交易日期" in df.columns:
         df = df.sort_values("交易日期", ascending=(date_order == "asc"))
-    return _paged(_attach_etf_tags(df), page, page_size)
+    return _paged(_fill_etf_display_names(_attach_etf_tags(df)), page, page_size)
 
 
 @app.get("/api/data/index")
@@ -1858,7 +1943,7 @@ def api_dashboard(months: int = 12, etf_months: int = 12, days: int | None = Non
                                                      macro_start, macro_end)},
         "etf": {"charts": build_etf_charts(etf_df, etf_cfg.get("tags", {}), etf_months,
                                            etf_start, etf_end, index_df, overlay_index,
-                                           period=etf_period)},
+                                           period=etf_period, name_map=_fund_name_map())},
         "trade": {"charts": build_trade_charts(
             storage.read_trade(db), days=trade_days,
             months=trade_months, start=trade_start, end=trade_end)},
@@ -1948,7 +2033,8 @@ def api_dashboard_etf_daily(months: int = 12, date: str | None = None,
     etf_cfg = storage.get_etf_config(db, cfg.get("etf", {}))
     return build_etf_daily_detail(etf_df, etf_cfg.get("tags", {}), months, date,
                                   start, end, view=view, dim=dim,
-                                  page=page, page_size=page_size)
+                                  page=page, page_size=page_size,
+                                  name_map=_fund_name_map())
 
 
 @app.get("/api/files")
@@ -2985,7 +3071,7 @@ def api_scheduler_get():
 @app.post("/api/scheduler")
 def api_scheduler_set(payload: dict):
     allowed = {"enabled", "time", "run_type", "pipeline", "flow",
-               "catch_up_minutes", "macro_lookback_months"}
+               "catch_up_minutes", "repeat_minutes", "macro_lookback_months"}
     if not any(k in payload for k in allowed):
         raise HTTPException(status_code=400, detail="无有效配置项")
     # 唯一真相源：SQLite scheduler_config。config.json 保留镜像用于回滚基线。
@@ -3028,6 +3114,14 @@ def api_scheduler_set(payload: dict):
         if not 0 <= minutes <= 720:
             raise HTTPException(status_code=400, detail="catch_up_minutes 应为 0~720 的整数")
         sched["catch_up_minutes"] = minutes
+    if "repeat_minutes" in payload:
+        try:
+            repeat = int(payload["repeat_minutes"])
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=400, detail="repeat_minutes 应为 0~720 的整数")
+        if not 0 <= repeat <= 720:
+            raise HTTPException(status_code=400, detail="repeat_minutes 应为 0~720 的整数（0=每天仅一次）")
+        sched["repeat_minutes"] = repeat
     if "macro_lookback_months" in payload:
         try:
             lookback = int(payload["macro_lookback_months"])

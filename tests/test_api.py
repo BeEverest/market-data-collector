@@ -116,6 +116,36 @@ class TestReadOnlyApis:
         assert row["规模变化(亿元)"] == pytest.approx(8.96)
         assert row["规模变化率(%)"] == pytest.approx(8.96 / 341.04 * 100, abs=1e-3)
 
+    def test_etf_names_show_full_chinese(self, client, db_path, config, monkeypatch):
+        """配置页与采集数据页展示完整中文名，修复历史简称/截断名（不动原数据）。"""
+        monkeypatch.setattr(web_app, "_fund_name_map", lambda: {
+            "510050": "上证50ETF华夏",
+            "510310": "沪深300ETF易方达",
+            "159845": "中证1000ETF华夏",
+        })
+        # 配置里存截断名/简称，展示层应替换为完整名
+        etf_cfg = dict(config["etf"])
+        etf_cfg["codes"] = ["510050", "510310", "159845", "159300"]
+        etf_cfg["names"] = {
+            "510050": "50ETF", "510310": "沪深300ETF易方", "159845": "中证1000ETF华",
+            "159300": "沪深300ETF测试",  # 自定义长名，不在映射中，应保留
+        }
+        storage.save_etf_config(db_path, etf_cfg)
+        items = {x["code"]: x["name"] for x in client.get("/api/etf/config").json()["items"]}
+        assert items["510050"] == "上证50ETF华夏"
+        assert items["510310"] == "沪深300ETF易方达"
+        assert items["159845"] == "中证1000ETF华夏"
+        assert items["159300"] == "沪深300ETF测试"
+        # 原始配置未被改写
+        assert storage.get_etf_config(db_path)["names"]["510050"] == "50ETF"
+
+        # 采集数据明细的「基金简称」也补成完整名
+        data = client.get("/api/data/etf", params={"page_size": 100}).json()
+        for r in data["rows"]:
+            c = str(r["基金代码"]).zfill(6)
+            if c == "510050":
+                assert r["基金简称"] == "上证50ETF华夏"
+
     def test_etf_add_full_info_persisted(self, client):
         """新增 ETF：代码/名称/标签/上市日期一次写入并可从 SQLite 读回。"""
         cfg = client.get("/api/etf/config").json()

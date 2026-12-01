@@ -1674,6 +1674,7 @@ const VIEWS = {
     const curStages = schedUiStages();
     const mw = (W.macro&&W.macro.start) ? W.macro : macroSchedWindow();
     const lb = Number(W.macro?.months ? W.macro.months-1 : (S.scheduler?.macro_lookback_months ?? 2));
+    const rp = Number(S.scheduler?.repeat_minutes ?? 30);
     const win = (a,b)=> (a||'—') + ' ~ ' + (b||'—');
     // 各指标/类别采集时间窗口：来自后端 /api/schedule-windows（按真实配置计算，前端不硬编码）
     const timeRows = [
@@ -1702,7 +1703,7 @@ const VIEWS = {
     ]);
     return head('任务调度','每日定时调度 · 采集完成后自动增量重算')+`<div class="trigger-grid" style="grid-template-columns:1fr">
     <div class="trigger-card"><div class="tc-head"><h3>⏰ 定时调度 <small>主触发</small></h3><label class="switch-row"><input type="checkbox" id="dpSchedEnabled" ${S.scheduler?.enabled?'checked':''}> 启用</label></div><div class="tc-body">
-      <div class="tc-row"><label>触发时刻</label><input class="prec-input" type="time" id="dpSchedTime" value="${esc(S.scheduler?.time||'')}" style="width:100px"><label>采集范围</label><select class="form-select" id="dpSchedRunType" style="width:160px">${[['full','全量 full'],['macro','仅宏观 macro'],['etf','仅 ETF etf'],['index','仅指数 index'],['trade','仅交易 trade']].map(([v,l])=>`<option value="${v}" ${S.scheduler?.run_type===v?'selected':''}>${l}</option>`).join('')}</select><label>任务编排</label><select class="form-select" id="dpSchedPipeline" style="width:190px" data-act="sched-pipeline">${(S.scheduler?.presets||[{key:'collect_process',label:'采集 + 处理（推荐）'}]).map(p=>`<option value="${p.key}" ${curPl===p.key?'selected':''}>${p.label}</option>`).join('')}</select><label>补跑窗口</label><input class="prec-input" type="number" id="dpSchedCatchUp" min="0" max="720" value="${S.scheduler?.catch_up_minutes ?? 30}" style="width:64px" title="服务在触发时刻没运行时，启动后多少分钟内仍补跑一次"><span class="hint">分钟</span><label>宏观回溯月数</label><input class="prec-input" type="number" id="dpSchedLookback" min="0" max="12" value="${lb}" style="width:64px"><label>下次运行</label><span class="hint" id="dpSchedNext">${S.scheduler.next_run}</span></div>
+      <div class="tc-row"><label>触发时刻</label><input class="prec-input" type="time" id="dpSchedTime" value="${esc(S.scheduler?.time||'')}" style="width:100px"><label>采集范围</label><select class="form-select" id="dpSchedRunType" style="width:160px">${[['full','全量 full'],['macro','仅宏观 macro'],['etf','仅 ETF etf'],['index','仅指数 index'],['trade','仅交易 trade']].map(([v,l])=>`<option value="${v}" ${S.scheduler?.run_type===v?'selected':''}>${l}</option>`).join('')}</select><label>任务编排</label><select class="form-select" id="dpSchedPipeline" style="width:190px" data-act="sched-pipeline">${(S.scheduler?.presets||[{key:'collect_process',label:'采集 + 处理（推荐）'}]).map(p=>`<option value="${p.key}" ${curPl===p.key?'selected':''}>${p.label}</option>`).join('')}</select><label>补跑窗口</label><input class="prec-input" type="number" id="dpSchedCatchUp" min="0" max="720" value="${S.scheduler?.catch_up_minutes ?? 30}" style="width:64px" title="服务在触发时刻没运行时，启动后多少分钟内仍补跑一次"><span class="hint">分钟</span><label>重复间隔</label><input class="prec-input" type="number" id="dpSchedRepeat" min="0" max="720" value="${rp}" style="width:64px" title="触发后冷却分钟数：0=每天仅一次；大于0=补跑窗口内冷却结束可再次触发"><span class="hint">分钟（0=每日一次）</span><label>宏观回溯月数</label><input class="prec-input" type="number" id="dpSchedLookback" min="0" max="12" value="${lb}" style="width:64px"><label>下次运行</label><span class="hint" id="dpSchedNext">${S.scheduler.next_run}</span></div>
       <div class="tc-row" id="dpSchedFlowRow" style="display:${curPl==='custom'?'flex':'none'};flex-wrap:wrap;gap:8px">
         <label>编排步骤</label>
         ${(S.scheduler?.stages||[]).map((s,i)=>{
@@ -1714,10 +1715,10 @@ const VIEWS = {
       </div>
       <div class="tc-row" style="margin-top:6px"><span class="hint">当前编排：<b>${esc(S.scheduler?.flow_summary||'—')}</b></span></div>
       <div class="tc-row tc-row-foot"><button class="btn btn-primary btn-sm" data-act="save-sched">保存调度配置</button><button class="btn btn-sm" data-act="sched-run-now"><i class="ti ti-player-play"></i> 立即触发一次</button></div>
-      <div class="tc-note">宏观采集窗口：${mw.start} ~ ${mw.end}（当前月 + 前 ${lb} 月）· 采集完成后自动增量重算 · 每天仅触发一次 · 忙时跳过不补跑</div></div></div></div>
+      <div class="tc-note">宏观采集窗口：${mw.start} ~ ${mw.end}（当前月 + 前 ${lb} 月）· 采集完成后自动增量重算 · 重复间隔 ${rp} 分钟（0=每日一次） · 忙时排队等待</div></div></div></div>
     <div class="card"><div class="card-header"><h3><i class="ti ti-history" style="color:var(--blue)"></i> 最近调度记录</h3><span class="sub">来自实时监控记录</span></div><div class="card-body">${schedHistory.length ? tbl(['触发时间','运行ID','范围','状态','调用数','耗时'], schedHistory) : '<div class="hint">暂无定时调度记录，到点触发后将在此显示。</div>'}</div></div>
     <div class="card"><div class="card-header"><h3><i class="ti ti-info-circle" style="color:var(--muted)"></i> 触发逻辑说明</h3></div><div class="card-body"><ol class="steps">
-      <li><b>触发条件</b>：进入触发时刻后 <b>补跑窗口</b>（默认 30 分钟）内触发一次，同一天只触发一次。判定顺序：未启用 → 未到点 → 超过补跑窗口（放弃本轮）→ 今日已触发（库里有当天调度记录，重启也不会重复）→ 已有任务运行中则<b>排队等待</b>而不是丢弃。每一步的取舍都会写进实时日志。</li>
+      <li><b>触发条件</b>：进入触发时刻后 <b>补跑窗口</b>（默认 30 分钟）内，按<b>重复间隔</b>（冷却分钟数）触发；间隔为 0 时保持每天仅一次，大于 0 时冷却结束即可再次触发（本次配置 ${rp} 分钟）。判定顺序：未启用 → 未到点 → 超过补跑窗口（放弃本轮）→ 冷却未结束（内存时刻 + 当天调度留痕，重启也不会立刻重复）→ 已有任务运行中则<b>排队等待</b>而不是丢弃。每一步的取舍都会写进实时日志。</li>
       <li><b>任务编排</b>：一次触发提交<b>一个编排任务</b>，按所选模板的步骤顺序串行执行，每个步骤的开始/结束时间、耗时、结果单独落库，任务详情里能直接看出卡在哪一步。下拉框各预设含义：${presetNotes || '采集 + 处理（collect_process）= 数据采集 → 宏观指标重算 → 交易指标重算 → 数仓重建；仅采集（collect_only）= 数据采集；仅数据处理（process_only）= 宏观指标重算 → 交易指标重算 → 数仓重建'}。选「自定义编排」（custom）可自行勾选参与步骤。</li>
       <li><b>采集范围</b>：${rangeNotes}。<b>全量 full</b> 是默认的完整范围，含交易采集；仅交易以外的单项范围不采交易。交易原始采集已包含在「数据采集」步骤内：范围为 full/trade 时该步骤一并采集交易，其余范围只采对应类别；交易指标重算（trade 步骤）始终基于已落库交易数据执行。</li>
       <li><b>失败策略</b>：默认「前序失败即中止」，后续步骤标记为「已跳过」；也可让某一步失败后继续跑后面的步骤（例如采集部分接口失败，仍先把已有数据的派生指标算出来）。</li>
@@ -2227,6 +2228,35 @@ const ETF_RANGE = () => {
 };
 const fmtNum = (v, d=2) => (v==null||v==='') ? '—' : Number(v).toLocaleString('zh-CN',{maximumFractionDigits:d});
 const signed = (v, unit) => { const n=Number(v||0); return `<span class="${n>=0?'up':'down'}">${n>=0?'+':''}${fmtNum(n)} <small>${unit}</small></span>`; };
+// ETF 排名图 X 轴名称：完整中文名不截断，过长时按 7 字换行，避免省略号导致「名称显示不全」。
+function wrapEtfAxisLabel(v){
+  // ECharts 会用 (value, index) 调用 formatter，这里不能把第二参数当换行宽度。
+  const size = 7;
+  const s = String(v ?? '').trim();
+  if(s.length <= size) return s;
+  const lines = [];
+  for(let i=0; i<s.length; i+=size) lines.push(s.slice(i, i+size));
+  return lines.join('\n');
+}
+// ETF 排名图为双轴：份额变化用「亿份」，净流入用「亿元」，不能统一写死亿元。
+function etfRankTooltipFormatter(params){
+  const rows = Array.isArray(params) ? params : (params ? [params] : []);
+  if(!rows.length) return '';
+  const title = esc(rows[0]?.axisValueLabel ?? rows[0]?.name ?? '');
+  const body = rows.map(p=>{
+    const name = esc(p.seriesName ?? '');
+    const unit = name.includes('份额变化') ? '亿份' : '亿元';
+    const raw = p.value;
+    const val = (raw==null||raw==='') ? '—'
+      : (Number.isFinite(Number(raw))
+          ? Number(raw).toLocaleString('zh-CN',{maximumFractionDigits:2})
+          : esc(raw)) + ' ' + unit;
+    return `<div style="display:flex;justify-content:space-between;gap:18px;align-items:center;margin-top:3px">`
+      + `<span style="display:inline-flex;align-items:center;gap:5px">${p.marker||''}${name}</span>`
+      + `<b style="color:#fff;margin-left:auto">${val}</b></div>`;
+  }).join('');
+  return `<div style="min-width:180px"><div style="font-weight:600;margin-bottom:4px">${title}</div>${body}</div>`;
+}
 
 function renderEtfChartNode(node, chart, months){
   if(!node) return null;
@@ -2238,21 +2268,37 @@ function renderEtfChartNode(node, chart, months){
   const categories = isRank ? allCats : allCats.sort();
   const dataOf = s => { const m=new Map(s.data||[]); return categories.map(c=>m.has(c)?m.get(c):null); };
   const hasBar = (chart.series||[]).some(s=>s.type==='bar');
-  // 宽基 Top5 双轴柱状图：按当前数据动态留出顶部/底部空间，避免最高柱贴顶、标签遮挡
-  const broadRankRange = axisIndex => {
-    if(!isBroadRank) return {};
-    const vals = (chart.series||[])
-      .filter(s=>(s.y_axis_index||0)===axisIndex)
-      .flatMap(s=>(s.data||[]).map(p=>p[1]))
-      .filter(v=>v!==null&&v!==undefined&&v!=='')
-      .map(Number)
-      .filter(Number.isFinite);
-    if(!vals.length) return {};
-    const lo = Math.min(...vals), hi = Math.max(...vals);
-    const spread = hi - lo || Math.max(Math.abs(hi), 1);
-    const pad = spread * 0.08;
-    return {min:lo<0?lo-pad:0, max:hi>0?hi+pad:0};
-  };
+  // 宽基 Top5 双轴柱状图：左右轴必须共享同一「0 点高度」，否则一条图出现两条 0 线。
+  // 做法：先按各轴自身正负幅度求最佳 0 点比例，再取平均值作为两轴共同比例，
+  // 最后按该比例反推每轴 min/max，保证所有数据都在轴内且 0 值像素位置一致。
+  const broadRankRanges = (() => {
+    if(!isBroadRank) return [];
+    const axisStats = (chart.y_axes||[]).map((_,axisIndex)=>{
+      const vals = (chart.series||[])
+        .filter(s=>(s.y_axis_index||0)===axisIndex)
+        .flatMap(s=>(s.data||[]).map(p=>p[1]))
+        .filter(v=>v!==null&&v!==undefined&&v!=='')
+        .map(Number)
+        .filter(Number.isFinite);
+      if(!vals.length) return null;
+      const hi = Math.max(...vals, 0), lo = Math.min(...vals, 0);
+      return {pos:hi>0?hi*1.08:0, neg:lo<0?-lo*1.08:0};
+    });
+    const valid = axisStats.filter(Boolean);
+    if(!valid.length) return axisStats.map(()=>({}));
+    const ratios = valid.map(s => (s.pos+s.neg)>0 ? s.neg/(s.pos+s.neg) : 0.5);
+    const zeroRatio = Math.min(0.9, Math.max(0.1,
+      ratios.reduce((a,b)=>a+b,0)/ratios.length));
+    return axisStats.map(s=>{
+      if(!s) return {};
+      const span = Math.max(
+        s.pos/Math.max(1-zeroRatio,0.05),
+        s.neg/Math.max(zeroRatio,0.05),
+        1,
+      );
+      return {min:-zeroRatio*span, max:(1-zeroRatio)*span};
+    });
+  })();
 
   if(chart.layout==='etf_overlay'){
     const idxName = chart.index_name || '上证指数 (点)';
@@ -2285,19 +2331,19 @@ function renderEtfChartNode(node, chart, months){
 
   const axisCount=(chart.y_axes||[]).length||1;
   ins.setOption({animation:false,color:CLR,
-    grid: isRank ? (isBroadRank ? {left:58,right:48,top:44,bottom:66} : {left:62,right:24,top:30,bottom:82})
+    grid: isRank ? (isBroadRank ? {left:58,right:48,top:44,bottom:78} : {left:62,right:24,top:30,bottom:82})
                  : {left:62,right:34+(axisCount-1)*62,top:54,bottom:92},
     legend: isRank?{show:false}:{top:6,type:'scroll',textStyle:{fontSize:10}},
     tooltip:{trigger:'axis',axisPointer:{type:isRank?'shadow':'cross'},confine:true,
-      valueFormatter:isRank?(v)=>(v==null?'—':Number(v).toLocaleString('zh-CN',{maximumFractionDigits:2})+' 亿元'):undefined},
+      formatter:isRank?etfRankTooltipFormatter:undefined},
     xAxis:{type:'category',data:categories,boundaryGap:hasBar,
       splitLine:{show:!isRank,lineStyle:{color:'#eef1f6',type:'dashed'}},
-      axisLabel:{fontSize:9,hideOverlap:!isRank,rotate:isRank?(isBroadRank?30:42):30,
+      axisLabel:{fontSize:9,hideOverlap:!isRank,rotate:isRank?(isBroadRank?0:42):30,
         interval:isRank?0:'auto',margin:isRank?(isBroadRank?10:8):14,
-        formatter:isBroadRank?(v)=>{const s=String(v);const short=s.replace(/^.*?ETF/,'')||s;return short.length>6?short.slice(0,6)+'…':short}:undefined}},
+        formatter:isBroadRank?wrapEtfAxisLabel:undefined}},
     yAxis:(chart.y_axes||[{name:''}]).map((a,i)=>({
       type:'value',name:a.name||'',position:a.position||'left',
-      ...broadRankRange(i),
+      ...(broadRankRanges[i]||{}),
       axisLabel:{fontSize:9,margin:isBroadRank?8:undefined,
         formatter:isBroadRank?(v)=>Number(v).toLocaleString('zh-CN',{maximumFractionDigits:0}):undefined},
       nameGap:isBroadRank?10:undefined,
@@ -2954,7 +3000,8 @@ function handleAction(act, btn, e){
       const lb = Number($('#dpSchedLookback')?.value ?? 2);
       const pl = $('#dpSchedPipeline')?.value || 'collect_process';
       const cu = Number($('#dpSchedCatchUp')?.value ?? 30);
-      const payload = {enabled:en, time:tm, run_type:rt, catch_up_minutes:cu, macro_lookback_months:lb};
+      const rep = Number($('#dpSchedRepeat')?.value ?? 30);
+      const payload = {enabled:en, time:tm, run_type:rt, catch_up_minutes:cu, repeat_minutes:rep, macro_lookback_months:lb};
       if(pl==='custom'){
         const flow = currentSchedFlow();
         if(!flow.length){ toast('自定义编排至少勾选 1 个步骤','err'); break; }
@@ -3239,7 +3286,7 @@ function handleAction(act, btn, e){
     case 'task-delete': {
       if(btn.disabled) return;   // 最近一周任务置灰，后端也会兜底拒绝
       const id = btn.dataset.id;
-      modal('删除任务记录', `确认删除任务 <code>${esc(id)}</code>？仅删除执行留痕，不改动任何采集原数据，删除后不可恢复。当天定时调度记录被删后，重启时可能重复触发一次。`, ()=>{
+      modal('删除任务记录', `确认删除任务 <code>${esc(id)}</code>？仅删除执行留痕，不改动任何采集原数据，删除后不可恢复。当天定时调度记录被删后，重启时冷却依据消失，可能重复触发一次。`, ()=>{
         postJSON('/api/tasks/'+encodeURIComponent(id)+'/delete', {})
           .then(()=>{ toast('任务记录已删除','ok'); loadTasks(); })
           .catch(e=>toast('删除失败：'+e.message,'err'));
@@ -3480,9 +3527,9 @@ function applyIdentity(){
   }
   const bar = byId('hdAuth');
   if(bar){
-    bar.innerHTML = isPreview()
+    bar.innerHTML = `<div class="hd-auth">` + (isPreview()
       ? `<div class="hd-chip"><i class="ti ti-eye" style="font-size:13px"></i> 预览模式</div><button class="btn btn-sm" data-act="auth-login">登录</button>`
-      : `<div class="hd-chip"><i class="ti ti-user" style="font-size:13px"></i> ${esc(AUTH.display_name||AUTH.username)} · ${esc(AUTH.role_name||AUTH.role)}</div><button class="btn btn-sm" data-act="auth-logout">退出</button>`;
+      : `<div class="hd-chip"><i class="ti ti-user" style="font-size:13px"></i> ${esc(AUTH.display_name||AUTH.username)} · ${esc(AUTH.role_name||AUTH.role)}</div><button class="btn btn-sm" data-act="auth-logout">退出</button>`) + `</div>`;
   }
   $$('#topMods .mod').forEach(el=>{ el.style.display = canMod(el.dataset.mod) ? '' : 'none'; });
   if(isPreview() && !canMod(curMod)){ curMod = 'dashboard'; curView = 'dashmacro'; }

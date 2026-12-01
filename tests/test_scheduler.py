@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta
 
 import pandas as pd
 import pytest
@@ -36,6 +37,24 @@ class TestSchedulerRunType:
         assert r.status_code == 400
         assert "full/macro/etf/index/trade" in r.json()["detail"]
 
+    def test_repeat_minutes_roundtrip_and_validation(self, client, db_path):
+        """重复触发冷却间隔走 SQLite 真相源，镜像回写 config.json。"""
+        import storage
+
+        r = client.post("/api/scheduler", json={"repeat_minutes": 15})
+        assert r.status_code == 200
+        data = r.json()["config"]
+        assert data["repeat_minutes"] == 15
+        assert storage.get_scheduler_config(db_path)["repeat_minutes"] == 15
+        mirror = json.loads(web_app.CONFIG_PATH.read_text(encoding="utf-8"))
+        assert mirror["scheduler"]["repeat_minutes"] == 15
+
+        for bad in (-1, 721, "abc"):
+            r = client.post("/api/scheduler", json={"repeat_minutes": bad})
+            assert r.status_code == 400
+            assert "repeat_minutes" in r.json()["detail"]
+        assert client.get("/api/scheduler").json()["repeat_minutes"] == 15
+
     def test_enable_and_time_roundtrip(self, client, db_path):
         r = client.post("/api/scheduler", json={"enabled": True, "time": "09:15", "run_type": "index"})
         assert r.status_code == 200
@@ -64,6 +83,69 @@ class TestSchedulerRunType:
         js = (web_app.BASE_DIR / "static" / "app.js").read_text(encoding="utf-8")
         assert "03:17" not in js
         assert "031700" not in js
+
+
+class TestSchedulerCooldownDecision:
+    """窗口内重复触发：冷却未到跳过，冷却结束再次触发；0 保持每日一次。"""
+
+    @staticmethod
+    def _stub_task_center(monkeypatch, stored=None, scheduled=False):
+        monkeypatch.setattr(
+            web_app.TASK_CENTER, "last_scheduled_at",
+            lambda day, kind="orchestration": stored,
+        )
+        monkeypatch.setattr(
+            web_app.TASK_CENTER, "scheduled_today",
+            lambda day, kind="orchestration": scheduled,
+        )
+
+    def test_first_trigger_in_window_is_allowed(self, monkeypatch):
+        self._stub_task_center(monkeypatch)
+        now = datetime(2026, 12, 1, 10, 58)
+        blocked, reason, key, last_at = web_app.Scheduler()._should_skip_by_cooldown(
+            now, {"repeat_minutes": 30})
+        assert (blocked, reason, key, last_at) == (False, "", "", None)
+
+    def test_memory_trigger_inside_cooldown_is_skipped(self, monkeypatch):
+        self._stub_task_center(monkeypatch)
+        now = datetime(2026, 12, 1, 10, 58)
+        sched = web_app.Scheduler()
+        sched._last_triggered = now.strftime("%Y-%m-%d")
+        sched._last_triggered_at = now - timedelta(minutes=10)
+        blocked, reason, key, _ = sched._should_skip_by_cooldown(
+            now, {"repeat_minutes": 30})
+        assert blocked is True
+        assert "10 分钟 < 冷却 30 分钟" in reason
+        assert key.startswith("already:30:")
+
+    def test_memory_trigger_after_cooldown_is_allowed(self, monkeypatch):
+        self._stub_task_center(monkeypatch)
+        now = datetime(2026, 12, 1, 10, 58)
+        sched = web_app.Scheduler()
+        sched._last_triggered = now.strftime("%Y-%m-%d")
+        sched._last_triggered_at = now - timedelta(minutes=31)
+        blocked, reason, key, _ = sched._should_skip_by_cooldown(
+            now, {"repeat_minutes": 30})
+        assert (blocked, reason, key) == (False, "", "")
+
+    def test_db_fallback_after_restart_keeps_cooldown(self, monkeypatch):
+        last_at = datetime(2026, 12, 1, 10, 48)
+        self._stub_task_center(monkeypatch, stored=last_at.strftime("%Y-%m-%d %H:%M:%S"))
+        now = datetime(2026, 12, 1, 10, 58)
+        blocked, reason, key, restored = web_app.Scheduler()._should_skip_by_cooldown(
+            now, {"repeat_minutes": 30})
+        assert blocked is True
+        assert restored == last_at
+        assert "10 分钟 < 冷却 30 分钟" in reason
+
+    def test_repeat_zero_keeps_daily_once(self, monkeypatch):
+        now = datetime(2026, 12, 1, 10, 58)
+        self._stub_task_center(monkeypatch, scheduled=True)
+        blocked, reason, key, _ = web_app.Scheduler()._should_skip_by_cooldown(
+            now, {"repeat_minutes": 0})
+        assert blocked is True
+        assert reason == "今日已触发过，跳过（每天仅一次）"
+        assert key == "already-once"
 
 
 class TestScheduleWindows:

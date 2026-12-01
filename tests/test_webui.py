@@ -1002,6 +1002,92 @@ class TestDashboardNewViews:
         assert page.locator('#v-dashetf [data-chart-card="etf_broad"]').count() == 1
         assert page._js_errors == []
 
+    def test_broad_rank_axis_label_shows_full_name(self, page):
+        """宽基 Top5 X 轴显示完整中文名，不再截断为 6 字省略号。"""
+        _switch(page, "dashetf")
+        result = page.evaluate("""() => {
+          const node = document.createElement('div');
+          node.style.cssText = 'width:600px;height:320px;position:absolute;left:-9999px;top:0';
+          document.body.appendChild(node);
+          const chart = {
+            id:'etf_test_top5', dim:'broad', layout:'etf_rank',
+            y_axes:[{name:'净流入 (亿元)', position:'left'}],
+            series:[{name:'净流入', type:'bar', y_axis_index:0,
+                     data:[['中证1000ETF华夏', 1]]}],
+          };
+          const ins = renderEtfChartNode(node, chart, 12);
+          const opt = ins.getOption();
+          const f = opt.xAxis[0].axisLabel.formatter;
+          return {
+            category: String(opt.xAxis[0].data[0]),
+            label: f('中证1000ETF华夏'),
+            rotate: opt.xAxis[0].axisLabel.rotate,
+          };
+        }""")
+        assert result["category"] == "中证1000ETF华夏"
+        assert result["label"].replace("\n", "") == "中证1000ETF华夏"
+        assert "…" not in result["label"]
+        assert result["rotate"] == 0
+        assert page._js_errors == []
+
+    def test_broad_rank_y_axes_share_zero_line(self, page):
+        """宽基 Top5 双轴图的左右 0 点必须落在同一水平线。"""
+        _switch(page, "dashetf")
+        axes = page.evaluate("""() => {
+          const node = document.createElement('div');
+          node.style.cssText = 'width:600px;height:320px;position:absolute;left:-9999px;top:0';
+          document.body.appendChild(node);
+          const chart = {
+            id:'etf_test_zero_axis', dim:'broad', layout:'etf_rank',
+            y_axes:[{name:'份额变化 (亿份)',position:'left'},
+                    {name:'申赎净流入 (亿元)',position:'right'}],
+            series:[
+              {name:'份额变化',type:'bar',y_axis_index:0,
+               data:[['A',10],['B',-30]]},
+              {name:'申赎净流入',type:'bar',y_axis_index:1,
+               data:[['A',5],['B',-100]]},
+            ],
+          };
+          const ins = renderEtfChartNode(node, chart, 12);
+          return ins.getOption().yAxis.map(a => ({min:Number(a.min), max:Number(a.max)}));
+        }""")
+        fractions = [-a["min"] / (a["max"] - a["min"]) for a in axes]
+        assert len(fractions) == 2
+        assert abs(fractions[0] - fractions[1]) < 1e-6
+        assert all(0 < f < 1 for f in fractions)
+        assert page._js_errors == []
+
+    def test_broad_rank_tooltip_uses_series_units(self, page):
+        """ETF 排名图 tooltip：份额变化=亿份，申赎净流入=亿元，不能统一写亿元。"""
+        _switch(page, "dashetf")
+        html = page.evaluate("""() => {
+          const node = document.createElement('div');
+          node.style.cssText = 'width:600px;height:320px;position:absolute;left:-9999px;top:0';
+          document.body.appendChild(node);
+          const chart = {
+            id:'etf_test_tooltip', dim:'broad', layout:'etf_rank',
+            y_axes:[{name:'份额变化 (亿份)',position:'left'},
+                    {name:'申赎净流入 (亿元)',position:'right'}],
+            series:[
+              {name:'份额变化(亿份)',type:'bar',y_axis_index:0,data:[['A',141.77]]},
+              {name:'申赎净流入(亿元)',type:'bar',y_axis_index:1,data:[['A',26.51]]},
+            ],
+          };
+          const ins = renderEtfChartNode(node, chart, 12);
+          const tip = ins.getOption().tooltip;
+          const f = Array.isArray(tip) ? tip[0].formatter : tip.formatter;
+          return f([
+            {axisValueLabel:'沪深300ETF华夏', seriesName:'份额变化(亿份)',
+             value:141.77, marker:'<span>●</span>'},
+            {axisValueLabel:'沪深300ETF华夏', seriesName:'申赎净流入(亿元)',
+             value:26.51, marker:'<span>●</span>'},
+          ]);
+        }""")
+        assert "141.77 亿份" in html
+        assert "26.51 亿元" in html
+        assert "141.77 亿元" not in html
+        assert page._js_errors == []
+
     def test_etf_period_tabs_switch_time_dimension(self, page):
         """ETF 看板日/周/月切换：控件存在、请求带 etf_period、元信息同步、其它看板不出现。"""
         page.locator('.mod[data-mod="dashboard"]').click()
@@ -1449,6 +1535,19 @@ class TestSchedulerOrchestrationPage:
         assert page.evaluate("() => S.scheduler.pipeline") == "collect_process"
         assert page.locator("#dpSchedFlowRow").is_hidden()
 
+    def test_repeat_interval_input_and_save(self, page):
+        """定时调度页暴露重复间隔，保存后写入 scheduler.repeat_minutes。"""
+        _switch(page, "tasksched")
+        page.wait_for_selector("#dpSchedRepeat", timeout=10000)
+        assert int(page.input_value("#dpSchedRepeat") or 0) >= 0
+        text = page.locator("#v-tasksched").inner_text()
+        assert "重复间隔" in text and "冷却" in text
+        assert "每天仅触发一次" not in text
+        page.fill("#dpSchedRepeat", "15")
+        page.click('[data-act="save-sched"]')
+        page.wait_for_function("() => S.scheduler && S.scheduler.repeat_minutes === 15", timeout=5000)
+        assert page._js_errors == []
+
     def test_recent_schedule_history_follows_config_card(self, page):
         """最近调度记录紧跟定时调度卡之后，说明与时间窗口卡留在后面。"""
         _switch(page, "tasksched")
@@ -1518,6 +1617,20 @@ class TestAuthWebUI:
         page.wait_for_selector("#v-users.active", timeout=10000)
         page.wait_for_function("() => AUTH_USERS.length > 0", timeout=10000)
         assert "管理员" in page.locator("#v-users.active [data-users-body]").inner_text()
+        assert page._js_errors == []
+
+    def test_auth_bar_is_single_row(self, auth_page):
+        """顶部身份区改为横向排布，身份 chip 与退出按钮不再上下堆叠。"""
+        page = auth_page
+        self._login(page, "admin", "admin123")
+        page.wait_for_function("() => AUTH.role === 'admin'", timeout=15000)
+        assert page.locator("#hdAuth .hd-auth").count() == 1
+        chip = page.locator("#hdAuth .hd-chip").bounding_box()
+        button = page.locator('#hdAuth [data-act="auth-logout"]').bounding_box()
+        assert chip and button
+        assert abs(chip["y"] - button["y"]) < 6
+        assert button["x"] >= chip["x"] + chip["width"] - 2
+        assert page.evaluate("() => getComputedStyle(document.querySelector('#hdAuth .hd-auth')).display") == "flex"
         assert page._js_errors == []
 
     def test_normal_and_ops_navigation(self, auth_page):

@@ -410,7 +410,8 @@ def build_us_macro_charts(macro_df: pd.DataFrame, months: int | None = 60,
 def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
                      months: int = 12, start: str | None = None,
                      end: str | None = None, index_df: pd.DataFrame | None = None,
-                     index_code: str = "000001", period: str = "day") -> list[dict]:
+                     index_code: str = "000001", period: str = "day",
+                     name_map: dict | None = None) -> list[dict]:
     """按标签汇总 ETF 较上一交易日的份额变化/申赎净流入；months 控制展示最近 N 个月（0 为全部）。
 
     与宏观图保持一致的「近一年/近6个月/近3年/近5年/全部」口径。变化值已在
@@ -420,6 +421,8 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
     科创50 合计图固定叠加科创50指数 000688。有该指数数据时前端渲染为上下双图联动。
     period 为时间维度（day/week/month）：传入的 etf_df 需已按该维度聚合，日期列「交易日期」
     为周期起始日；本函数只负责标注口径，不再重复做周期换算。
+    name_map 为可选的「代码 → 完整中文名」映射，用于排名图 X 轴与 rank_meta 展示，
+    避免原始表里的场内简称（如 50ETF / HS300ETF）显示不全；不回写原数据。
 
     维度口径：
     - 汇金：主图（可叠指数）+ 各 ETF 净流入细分；不再提供每日变化累计图。
@@ -435,6 +438,11 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
     period_label = {"day": "交易日", "week": "周", "month": "月"}[period]
     etf_df, scope, low, high = _etf_window(etf_df, months, start, end)
     charts = []
+
+    def rank_name(code, grp) -> str:
+        """排名图展示名：优先完整中文名映射，缺项回退原始场内简称/代码。"""
+        raw = str(grp["基金简称"].iloc[0]) if "基金简称" in grp.columns else str(code)
+        return _etf_display_name(code, {"基金简称": raw}, name_map)
 
     def attach_overlay(chart: dict, code: str) -> str | None:
         """给图表叠加指数日线（上格），前端渲染为上下双图联动；无数据时保持原样。"""
@@ -508,7 +516,7 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
             rank: dict[str, dict] = {}
             if not sub.empty:
                 for code, grp in sub.groupby("基金代码", sort=False):
-                    name = str(grp["基金简称"].iloc[0]) if "基金简称" in grp.columns else str(code)
+                    name = rank_name(code, grp)
                     net = _net_inflow_sum(grp)
                     cap = _clean_number(grp["规模变化(亿元)"].sum())
                     share = _clean_number(grp["份额变化(亿份)"].sum())
@@ -635,7 +643,7 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
                 kc_rank: dict[str, dict] = {}
                 if not kc_sub.empty:
                     for code, grp in kc_sub.groupby("基金代码", sort=False):
-                        name = str(grp["基金简称"].iloc[0]) if "基金简称" in grp.columns else str(code)
+                        name = rank_name(code, grp)
                         net = _net_inflow_sum(grp)
                         share = _clean_number(grp["份额变化(亿份)"].sum())
                         kc_rank[str(code).zfill(6)] = {"name": name, "net": net, "share": share}
@@ -715,10 +723,21 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
     return charts
 
 
+def _etf_display_name(code, row, name_map) -> str:
+    """明细展示名称：优先用完整中文名映射，缺失时回退到场内简称、代码。"""
+    c = str(code).zfill(6)
+    if name_map:
+        full = str(name_map.get(c, "") or "").strip()
+        if full:
+            return full
+    return str(row.get("基金简称") or c)
+
+
 def build_etf_daily_detail(etf_df, tag_map, months: int = 12, date: str | None = None,
                            start: str | None = None, end: str | None = None,
                            view: str = "change", dim: str = "huijin",
-                           page: int = 1, page_size: int = 0) -> dict:
+                           page: int = 1, page_size: int = 0,
+                           name_map: dict | None = None) -> dict:
     """汇金 / 宽基维度按天明细。
 
     dim='huijin'（默认，兼容原口径）取「汇金」标签；dim='broad' 取「宽基」标签。
@@ -732,6 +751,7 @@ def build_etf_daily_detail(etf_df, tag_map, months: int = 12, date: str | None =
         按份额降序，支持 page/page_size 服务端分页。
     口径与 build_etf_charts 一致：变化基准来自全量历史，此处仅按窗口截取。
     start/end 为 YYYY-MM-DD 精确日期区间，优先于 months（任一给出即生效）。
+    name_map 为可选的「代码 → 完整中文名」映射，用于明细行展示，缺失时回退到场内简称。
     """
     tag_map = tag_map or {}
     months = max(0, int(months or 0))
@@ -770,7 +790,7 @@ def build_etf_daily_detail(etf_df, tag_map, months: int = 12, date: str | None =
                     continue
                 rows.append({
                     "code": str(r["基金代码"]).zfill(6),
-                    "name": str(r.get("基金简称") or r["基金代码"]),
+                    "name": _etf_display_name(r["基金代码"], r, name_map),
                     "shares": shares,
                     "cap": _clean_number(r.get("规模(亿元)")),
                     "pct": (shares / total_shares * 100) if total_shares else 0.0,
@@ -842,7 +862,7 @@ def build_etf_daily_detail(etf_df, tag_map, months: int = 12, date: str | None =
                 continue
             rows.append({
                 "code": str(r["基金代码"]).zfill(6),
-                "name": str(r.get("基金简称") or r["基金代码"]),
+                "name": _etf_display_name(r["基金代码"], r, name_map),
                 "share": share or 0.0,
                 "cap": cap or 0.0,
                 "net": net,

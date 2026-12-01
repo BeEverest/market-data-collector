@@ -114,7 +114,6 @@ class TestRoleMatrix:
     @pytest.mark.parametrize("role,path,allowed", [
         ("preview", "/api/dashboard", True),
         ("preview", "/api/dashboard/etf-daily", True),
-        ("preview", "/api/mini/summary", True),
         ("preview", "/api/status", True),
         ("preview", "/api/tasks", False),
         ("preview", "/api/users", False),

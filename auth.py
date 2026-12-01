@@ -47,7 +47,6 @@ PATH_ROLES = {
     "/api/health": None,
     "/api/status": None,
     "/api/dashboard": None,
-    "/api/mini/": None,
     "/api/catalog": None,
     "/api/overview/summary": ("admin", "normal", "ops"),
     "/api/dw/status": ("admin", "normal", "ops"),

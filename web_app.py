@@ -1977,51 +1977,6 @@ def api_dashboard(months: int = 12, etf_months: int = 12, days: int | None = Non
     return payload
 
 
-# ---------------------------------------------------------------------------
-# 小程序专用轻量接口：复用看板与状态接口的取数结果，只做输出裁剪。
-# 小程序首屏不能一次接收 305 KB，因此按「摘要 / 元数据 / 单图 / 估值」拆开。
-# 所有口径与 Web 看板完全一致（同一个 api_dashboard 返回值）。
-# ---------------------------------------------------------------------------
-@app.get("/api/mini/summary")
-def api_mini_summary():
-    """首页：资产行数、最近交易日、数据生成时间（< 2 KB）。"""
-    import mini_api
-
-    status = api_status()
-    dash = api_dashboard(months=12, etf_months=12)
-    return Response(mini_api.compact_json(mini_api.summary(status, dash)), media_type="application/json")
-
-
-@app.get("/api/mini/meta")
-def api_mini_meta(etf_period: str = "day"):
-    """列表页：5 组 × 33 图元数据 + 缩略走势（< 12 KB）。"""
-    import mini_api
-
-    dash = api_dashboard(months=12, etf_months=12, etf_period=etf_period)
-    return Response(mini_api.compact_json(mini_api.meta(dash)), media_type="application/json")
-
-
-@app.get("/api/mini/chart/{chart_id}")
-def api_mini_chart(chart_id: str, etf_period: str = "day"):
-    """详情页：单图完整序列。"""
-    import mini_api
-
-    dash = api_dashboard(months=12, etf_months=12, etf_period=etf_period)
-    result = mini_api.chart(dash, chart_id)
-    if result is None:
-        raise HTTPException(status_code=404, detail="图表不存在")
-    return Response(mini_api.compact_json(result), media_type="application/json")
-
-
-@app.get("/api/mini/valuation")
-def api_mini_valuation():
-    """估值快照：风险溢价摘要 + 降采样通道图。"""
-    import mini_api
-
-    dash = api_dashboard(months=12, val_months=0)
-    return Response(mini_api.compact_json(mini_api.valuation(dash)), media_type="application/json")
-
-
 @app.get("/api/dashboard/etf-daily")
 def api_dashboard_etf_daily(months: int = 12, date: str | None = None,
                             start: str | None = None, end: str | None = None,

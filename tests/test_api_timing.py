@@ -1,0 +1,116 @@
+"""看板接口耗时监控：存储统计 + 中间件落库 + 查询/导出接口 + 前端视图。"""
+from __future__ import annotations
+
+import pandas as pd
+import pytest
+from fastapi.testclient import TestClient
+
+import storage
+import web_app
+
+
+@pytest.fixture
+def client(base, config, config_file, db_path, monkeypatch):
+    storage.init_schema(db_path)
+    monkeypatch.setattr(web_app, "CONFIG_PATH", config_file)
+    monkeypatch.setattr(web_app, "BASE_DIR", base)
+    with TestClient(web_app.app) as c:
+        yield c
+
+
+def _seed(db_path, n=6):
+    rows = []
+    caches = ["memory", "ads", "miss", "memory", "ads", "error"]
+    for i in range(n):
+        rows.append({
+            "biz_key": f"timing-{i}",
+            "req_time": f"2026-12-02 10:00:{i:02d}",
+            "path": "/api/dashboard" if i % 2 == 0 else "/api/dashboard/etf-daily",
+            "status_code": 500 if caches[i % len(caches)] == "error" else 200,
+            "duration_ms": 100 + i * 50,
+            "cache_status": caches[i % len(caches)],
+            "build_ms": None,
+            "resp_bytes": 1024,
+            "params": '{"months":12}',
+        })
+    storage.append_api_timing(db_path, rows)
+    return rows
+
+
+class TestApiTimingStorage:
+    def test_append_and_read(self, db_path):
+        storage.init_schema(db_path)
+        _seed(db_path, 3)
+        df = storage.read_api_timing(db_path)
+        assert len(df) == 3
+        assert list(df["req_time"]) == sorted(df["req_time"].tolist(), reverse=True)
+        assert {"biz_key", "req_time", "path", "duration_ms", "cache_status"} <= set(df.columns)
+
+    def test_stats_summary(self, db_path):
+        storage.init_schema(db_path)
+        _seed(db_path, 6)
+        s = storage.api_timing_stats(db_path)
+        assert s["total"] == 6
+        assert s["success"] == 5 and s["failed"] == 1
+        assert s["success_rate"] == pytest.approx(83.3, abs=0.1)
+        assert s["avg_ms"] == pytest.approx(225.0)
+        assert s["p95_ms"] >= s["p50_ms"]
+        assert s["memory_hits"] == 2 and s["ads_hits"] == 2 and s["misses"] == 1
+        assert s["cache_hit_rate"] == pytest.approx(66.7, abs=0.1)
+        assert len(s["by_path"]) == 2
+        assert s["daily"][0]["date"] == "2026-12-02"
+
+    def test_filters(self, db_path):
+        storage.init_schema(db_path)
+        _seed(db_path, 6)
+        assert len(storage.read_api_timing(db_path, cache_status="memory")) == 2
+        assert len(storage.read_api_timing(db_path, start="2026-12-03")) == 0
+        assert len(storage.read_api_timing(db_path, keyword="etf-daily")) == 3
+        s = storage.api_timing_stats(db_path, start="2026-12-03")
+        assert s["total"] == 0
+
+    def test_keep_cap(self, db_path):
+        storage.init_schema(db_path)
+        rows = [{
+            "biz_key": f"k{i}", "req_time": f"2026-12-02 10:{i // 60:02d}:{i % 60:02d}",
+            "path": "/api/dashboard", "status_code": 200, "duration_ms": 10,
+            "cache_status": "memory", "params": "{}",
+        } for i in range(storage.API_TIMING_KEEP + 5)]
+        storage.append_api_timing(db_path, rows)
+        assert len(storage.read_api_timing(db_path, limit=30000)) == storage.API_TIMING_KEEP
+
+
+class TestApiTimingApi:
+    def test_timing_recorded_on_dashboard_call(self, client, db_path):
+        client.get("/api/dashboard")
+        df = storage.read_api_timing(db_path)
+        assert len(df) >= 1
+        row = df.iloc[0]
+        assert row["path"] in web_app.DASH_TIMING_PATHS
+        assert row["cache_status"] in ("memory", "ads", "miss", "direct", "error")
+        assert row["duration_ms"] >= 0
+
+    def test_report_endpoint(self, client, db_path):
+        storage.init_schema(db_path)
+        _seed(db_path, 6)
+        rep = client.get("/api/monitor/api-timing").json()
+        assert rep["summary"]["total"] == 6
+        assert rep["total"] == 6 and rep["pages"] == 1
+        assert len(rep["rows"]) == 6
+        assert rep["rows"][0]["cache_status"] in ("memory", "ads", "miss", "error", "direct")
+
+    def test_report_filters(self, client, db_path):
+        storage.init_schema(db_path)
+        _seed(db_path, 6)
+        rep = client.get("/api/monitor/api-timing?cache_status=memory").json()
+        assert rep["total"] == 2
+        rep2 = client.get("/api/monitor/api-timing?start=2026-12-03").json()
+        assert rep2["total"] == 0
+
+    def test_export(self, client, db_path):
+        storage.init_schema(db_path)
+        _seed(db_path, 3)
+        resp = client.post("/api/export/api-timing")
+        assert resp.status_code == 200
+        files = resp.json()["files"]
+        assert files and "看板接口耗时" in files[0]

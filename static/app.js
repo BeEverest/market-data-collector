@@ -144,6 +144,12 @@ let MONITOR_DATA = {overview:[],failures:[],health:[],detail:[],stats:[]};
 let MONITOR_RAW = {overview:[],failures:[],health:[],detail:[],stats:[]};
 const MONITOR_STATE = Object.fromEntries(['overview','failures','health','detail','stats'].map(k=>
   [k,{page:1,size:25,keyword:'',run_type:'',category:'',subcode:'',status:'',start:'',end:''}]));
+/* 看板接口耗时监控：与采集监控独立的数据与筛选状态 */
+let TIMING_SUMMARY = null;
+let TIMING_DATA = {rows:[],total:0,pages:1,page:1,page_size:25};
+const TIMING_STATE = {page:1,size:25,keyword:'',cache_status:'',start:'',end:''};
+const TIMING_DEFAULT_START = (()=>{const d=new Date(TODAY);d.setDate(d.getDate()-6);
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;})();
 const PREVIEW_STATE = Object.fromEntries(['macro','etf','index','trade','files'].map(k=>
   [k,{page:1,size:25,pages:1,total:0,code:'',start:'',end:'',order:'desc'}]));
 let DATA_TABS = {macro:[['日期','指标代码','指标名称','数值','单位','数据源','采集时间'],[]],
@@ -716,6 +722,94 @@ async function loadMonitor(sections){
     const box = $('[data-recent-runs]'); if(box) box.innerHTML = recentRunsTable();
   } catch(e){ console.warn('loadMonitor', e); }
 }
+/* 看板接口耗时：加载汇总 + 明细分页，不混入采集监控报表 */
+async function loadApiTiming(){
+  const st=TIMING_STATE;
+  const qs=new URLSearchParams({page:st.page,page_size:st.size});
+  if(st.start) qs.set('start',st.start);
+  if(st.end) qs.set('end',st.end);
+  if(st.cache_status) qs.set('cache_status',st.cache_status);
+  if(st.keyword) qs.set('keyword',st.keyword);
+  try{
+    const rep=await api('/api/monitor/api-timing?'+qs.toString());
+    TIMING_SUMMARY=rep.summary||{};
+    TIMING_DATA={rows:rep.rows||[],total:rep.total||0,pages:rep.pages||1,
+                 page:rep.page||1,page_size:rep.page_size||st.size};
+  }catch(e){ console.warn('loadApiTiming', e); }
+}
+const TIMING_CACHE_LABEL={memory:'内存缓存',ads:'ADS 快照',miss:'实算',direct:'子接口直读',error:'错误'};
+/* 耗时格式化：<1s 用 ms，≥1s 用 s。timingView 与 renderTimingTable 共用，必须放在模块级 */
+function fmtMs(v){
+  if(v==null||v==='') return '—';
+  const n=Number(v);
+  if(!Number.isFinite(n)) return '—';
+  return n>=1000 ? (n/1000).toFixed(2)+' s' : Math.round(n)+' ms';
+}
+function timingView(){
+  const sm=TIMING_SUMMARY||{};
+  const ms=fmtMs;
+  const cacheOpts=[['','全部缓存状态'],['memory','内存缓存'],['ads','ADS 快照'],['miss','实算'],['direct','子接口直读'],['error','错误']];
+  const opt=(arr,val)=>arr.map(([v,l])=>`<option value="${esc(v)}" ${v===val?'selected':''}>${l}</option>`).join('');
+  const quantileRows=[['平均',sm.avg_ms],['P50',sm.p50_ms],['P90',sm.p90_ms],['P95',sm.p95_ms],['P99',sm.p99_ms],['最大',sm.max_ms],['最小',sm.min_ms]]
+    .map(([k,v])=>`<tr><td>${k}</td><td>${ms(v)}</td></tr>`).join('');
+  const hitRate=sm.cache_hit_rate==null?'—':Number(sm.cache_hit_rate).toFixed(1)+'%';
+  const byPath=(sm.by_path||[]).map(r=>`<tr><td>${esc(r.path)}</td><td>${fmt(r.calls)}</td><td>${ms(r.avg_ms)}</td><td>${ms(r.p95_ms)}</td><td>${ms(r.max_ms)}</td></tr>`).join('');
+  return head('接口监控 · 看板接口耗时','数据看板接口端到端耗时 / 缓存命中 / 分位数')
+    +statRow(
+      statCard('api','ic-blue',fmt(sm.total||0),'总调用',`成功 ${fmt(sm.success||0)} · 失败 ${fmt(sm.failed||0)}`,'')+
+      statCard('clock','ic-green',ms(sm.avg_ms),'平均耗时',`P95 ${ms(sm.p95_ms)}`,'')+
+      statCard('bolt','ic-purple',hitRate,'缓存命中率',`内存 ${fmt(sm.memory_hits||0)} · 快照 ${fmt(sm.ads_hits||0)}`,'t-green')+
+      statCard('gauge','ic-orange',ms(sm.max_ms),'最慢请求',`P99 ${ms(sm.p99_ms)}`,'t-orange'))
+    +`<div class="grid-2">
+      <div class="card"><div class="card-header"><h3><i class="ti ti-chart-bar" style="color:var(--blue)"></i> 耗时分位数</h3><span class="sub">端到端耗时（毫秒）</span></div>
+        <div class="card-body">${quantileRows?`<div class="table-responsive"><table class="table table-hover"><tbody>${quantileRows}</tbody></table></div>`:'<p class="hint">暂无数据</p>'}</div></div>
+      <div class="card"><div class="card-header"><h3><i class="ti ti-list" style="color:var(--purple)"></i> 按接口汇总</h3></div>
+        <div class="card-body">${byPath?`<div class="table-responsive"><table class="table table-hover"><thead><tr><th>接口</th><th>调用</th><th>平均</th><th>P95</th><th>最大</th></tr></thead><tbody>${byPath}</tbody></table></div>`:'<p class="hint">暂无数据</p>'}</div></div>
+    </div>
+    <div class="card"><div class="card-header"><h3><i class="ti ti-activity" style="color:var(--green)"></i> 调用明细</h3>
+      <button class="btn btn-sm" style="margin-left:auto" data-act="export" data-k="apitiming"><i class="ti ti-file-export"></i> 导出耗时</button></div>
+      <div class="card-body">
+        <div class="ctl-params" style="margin-bottom:10px" data-timing-filter>
+          <input class="prec-input" data-tm-keyword placeholder="接口 / 参数关键词" style="width:200px" value="${esc(TIMING_STATE.keyword)}">
+          <select class="form-select" data-tm-cache style="width:140px">${opt(cacheOpts,TIMING_STATE.cache_status)}</select>
+          <label class="prec-field">时间</label><input class="prec-input" type="date" data-tm-start style="width:125px" value="${esc(TIMING_STATE.start||TIMING_DEFAULT_START)}">
+          <span class="hint">~</span><input class="prec-input" type="date" data-tm-end style="width:125px" value="${esc(TIMING_STATE.end)}">
+          <select class="form-select" data-tm-size style="width:88px">${[25,50,100].map(n=>`<option value="${n}" ${n===TIMING_STATE.size?'selected':''}>${n} 行/页</option>`).join('')}</select>
+          <button class="btn btn-primary btn-sm" data-act="timing-filter"><i class="ti ti-filter"></i> 筛选</button>
+          <button class="btn btn-sm" data-act="timing-reset">重置</button>
+          <span class="hint">共 ${fmt(TIMING_DATA.total)} 行</span></div>
+        <div data-timing-table></div><div data-timing-pager></div></div></div>`;
+}
+function renderTimingTable(){
+  const box=document.querySelector('[data-timing-table]'); if(!box) return;
+  const rows=TIMING_DATA.rows||[];
+  if(!rows.length){ box.innerHTML='<p class="hint">暂无耗时记录，刷新一次数据看板后即可看到</p>'; return; }
+  const body=rows.map(r=>{
+    const cs=r.cache_status||'';
+    const cls=cs==='error'?'failed':(cs==='miss'?'':'success');
+    const label=TIMING_CACHE_LABEL[cs]||esc(cs);
+    const dur=Number(r.duration_ms||0);
+    const slow=dur>=1000;
+    const build=r.build_ms==null?'—':fmtMs(r.build_ms);
+    return `<tr class="${slow?'row-fail':''}">
+      <td><div class="cell-clip" title="${esc(r.req_time)}">${esc(r.req_time)}</div></td>
+      <td>${esc(r.path)}</td>
+      <td><span class="tag ${cls}">${label}</span></td>
+      <td class="${slow?'down':''}">${fmtMs(dur)}</td>
+      <td>${build}</td>
+      <td>${r.resp_bytes==null?'—':fmt(r.resp_bytes)}</td>
+      <td>${r.status_code}</td>
+      <td><div class="cell-clip" title="${esc(r.params||'')}">${esc(r.params||'—')}</div></td></tr>`;
+  }).join('');
+  box.innerHTML=`<div class="table-responsive"><table class="table table-hover"><thead><tr><th>时间</th><th>接口</th><th>缓存</th><th>耗时</th><th>构建耗时</th><th>响应字节</th><th>状态</th><th>参数</th></tr></thead><tbody>${body}</tbody></table></div>`;
+  const pager=document.querySelector('[data-timing-pager]');
+  if(pager) pager.innerHTML=pagerBar(TIMING_DATA.total,TIMING_DATA.page,TIMING_DATA.pages,'timing',TIMING_DATA.page_size);
+}
+function timingGo(page,size){
+  TIMING_STATE.page=Math.max(1,Number(page)||1);
+  if(size) TIMING_STATE.size=Math.min(Number(size)||25,100);
+  loadApiTiming().then(()=>{ renderTimingTable(); });
+}
 async function loadOverviewSummary(days){
   try{
     OV_SUMMARY = await api('/api/overview/summary?days='+encodeURIComponent(days||14));
@@ -1094,6 +1188,7 @@ const NAV = {
       {id:'mon-health',name:'接口健康度',icon:'heartbeat'},
       {id:'mon-detail',name:'调用明细',icon:'list'},
       {id:'mon-stats',name:'采集量统计',icon:'chart-bar'},
+      {id:'mon-timing',name:'看板接口耗时',icon:'timer'},
     ]},
     {cap:'任务管理',items:[{id:'tasks',name:'任务中心',icon:'list-check'}]},
     {cap:'调度管理',items:[{id:'tasksched',name:'任务调度',icon:'calendar-clock'}]},
@@ -1722,7 +1817,7 @@ const VIEWS = {
   /* ---------------- 运维监控 ---------------- */
   'mon-overview':()=>monitorView('overview'), 'mon-failures':()=>monitorView('failures'),
   'mon-health':()=>monitorView('health'), 'mon-detail':()=>monitorView('detail'),
-  'mon-stats':()=>monitorView('stats'),
+  'mon-stats':()=>monitorView('stats'), 'mon-timing':()=>timingView(),
 
   /* ---------------- 运维监控：任务中心 ---------------- */
   tasks:()=>{
@@ -2022,7 +2117,8 @@ function switchView(id){
   if(id==='macrocalc') setTimeout(()=>loadDerived(DERIVED_MONTH||CURRENT_MONTH), 30);
   if(id==='etfcalc'){ syncEtfCalcDimTabs(byId('v-etfcalc')); setTimeout(()=>loadEtfCalc(), 30); }
   if(id.startsWith('prev-')) setTimeout(()=>loadPreview(id.replace('prev-','')).then(()=>rerenderView(id)), 30);
-  if(id.startsWith('mon-')) setTimeout(()=>loadMonitor().then(()=>rerenderView(id)), 30);
+  if(id==='mon-timing') setTimeout(()=>loadApiTiming().then(()=>{ rerenderView(id); renderTimingTable(); }), 30);
+  else if(id.startsWith('mon-')) setTimeout(()=>loadMonitor().then(()=>rerenderView(id)), 30);
   if(id==='tasks') setTimeout(()=>{ loadTasks(); startTaskTimer(); }, 30);
   if(id!=='tasks') stopTaskTimer();
   if(id==='tasksched') setTimeout(()=>loadScheduleWindows().then(()=>rerenderView('tasksched')), 30);
@@ -2142,8 +2238,9 @@ function macroUsTooltipFormatter(params){
   }).join('');
   return `<div style="min-width:180px"><div style="font-weight:600;margin-bottom:4px">${title}</div>${body}</div>`;
 }
-function renderChartNode(node, chart, months){
+function renderChartNode(node, chart, months, opts){
   if(!node) return;
+  const fullRange = !!(opts && opts.fullRange);
   const ins = initChart(node);
   const categories = filteredData(chart, months);
   const dataOf = s=>{ const m=new Map(s.data||[]); return categories.map(c=>m.has(c)?m.get(c):null); };
@@ -2186,7 +2283,8 @@ function renderChartNode(node, chart, months){
       return `<div style="min-width:190px"><div style="font-weight:600;margin-bottom:4px">${title}</div>${body}</div>`;
     };
   }
-  // 国债收益率曲线横轴支持滚动/滑动：inside 滚轮缩放 + slider 底部滑块，默认展示近 1 年（约 250 交易日）
+  // 国债收益率曲线横轴支持滚动/滑动：inside 滚轮缩放 + slider 底部滑块。
+  // 用户显式选定时间区间时（快捷范围/日期框），横轴默认铺满整个区间；未选区间时保留近 1 年（约 250 交易日）窗口，避免全历史过密。
   const isBond = chart.id==='trade_bond';
   // 基金行业两图：横轴可滑动 + 更大留白 + 两位小数，避免轴名/图例遮挡文字
   const isFund = chart.id==='amac_fund_scale' || chart.id==='amac_fund_class';
@@ -2207,17 +2305,31 @@ function renderChartNode(node, chart, months){
     };
   }
   const zoomStart = categories.length>250 ? Math.round((1-250/categories.length)*100) : 0;
+  // fullRange=true：显式区间场景，横轴覆盖区间全量（isFund 一直以来就是全量展示）
+  const bondStart = fullRange ? 0 : zoomStart;
   const zoomOpt = (isBond||isFund) ? {dataZoom:[
-    {type:'inside',start:isFund?0:zoomStart,end:100},
-    {type:'slider',height:16,bottom:8,brushSelect:false,showDetail:true,start:isFund?0:zoomStart,end:100},
+    {type:'inside',start:isFund?0:bondStart,end:100},
+    {type:'slider',height:16,bottom:8,brushSelect:false,showDetail:true,start:isFund?0:bondStart,end:100},
   ]} : {};
   const gridBottom = isBond ? 76 : isFund ? 66 : 52;
+  const xLabel = {fontSize:9, hideOverlap:true, rotate:categories.length>18?30:0, margin:8};
+  if(isBond){
+    // 债券横轴铺满整个区间后点位可达数千：改水平短日期（近半年 MM-DD / 更长 YYYY-MM）并自动抽稀，
+    // 避免斜排标签挤成一团；放大（dataZoom）后 ECharts 会自动加密标签。
+    const shortSpan = categories.length<=180;
+    Object.assign(xLabel, {rotate:0, interval:'auto', margin:10,
+      formatter: v=>{
+        const s = String(v==null?'':v);
+        if(!/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+        return shortSpan ? s.slice(5) : s.slice(0,7);
+      }});
+  }
   ins.setOption({animation:false,color:CLR,
     tooltip,
     legend:{top:2,type:'scroll',textStyle:{fontSize:10}},
     grid:{left:isFund?58:58,right:ax.length>1?40+(ax.length-1)*52:40,
           top:isBond||isFund?38:42,bottom:gridBottom},
-    xAxis:{type:'category',data:categories,axisLabel:{fontSize:9,hideOverlap:true,rotate:categories.length>18?30:0,margin:isFund?8:8},axisLine:{lineStyle:{color:'#e3e9f2'}}},
+    xAxis:{type:'category',data:categories,axisLabel:xLabel,axisLine:{lineStyle:{color:'#e3e9f2'}}},
     yAxis:ax.map((a,i)=>{
       const opt = axisOpt(a,i);
       if(isFund) opt.nameTextStyle = {fontSize:9,color:'#8a97ac',padding:[0,0,3,0]};
@@ -2925,6 +3037,9 @@ function renderDash(){
   const list = allCharts.map(c=>hasRange ? rangeChart(c, range, months) : c);
   // 有绝对区间时不再让渲染函数按 months 二次裁剪
   const renderMonths = hasRange ? null : months;
+  // 用户显式选定时间区间（快捷范围写入/手填日期框）时，债券图横轴默认铺满整个区间，
+  // 不再被「近 250 交易日」窗口截断；区间为空时才回落到近一年窗口。
+  const explicitRange = !!(range.start || (range.end && range.end !== LAST));
   if(grp==='valuation') renderValuationSummary();
   // ETF 图1（叠指数的汇金图）与图2 各自的明细卡片：按卡片类型占满一行
   const cardHtml = (c)=>{
@@ -2983,7 +3098,7 @@ function renderDash(){
       else if(c.layout==='valuation_percentile') ins = renderValuationPercentileNode(target,c,renderMonths);
       else if(c.layout==='trade_margin_split') ins = renderMarginSplitNode(target,c,renderMonths);
       else if(c.layout==='trade_market_split') ins = renderTradeMarketSplitNode(target,c,renderMonths);
-      else ins = renderChartNode(target,c,renderMonths);
+      else ins = renderChartNode(target,c,renderMonths,{fullRange:explicitRange});
       if(c.layout==='etf_rank' && ins){
         target.style.cursor='pointer';
         target.title = c.dim==='broad'
@@ -3103,9 +3218,9 @@ function setPagerActive(btn){
   const bar = btn.closest('[data-pager]'); if(!bar) return;
   const [scope,kind] = String(bar.dataset.scope||'').split(':');
   const st = scope==='mon' ? MONITOR_STATE[kind] : scope==='prev' ? PREVIEW_STATE[kind] : scope==='calc' ? ETF_CALC_TABLES[kind] : scope==='cfg' ? ETF_CFG_STATE : null;
-  if(!st) return;
+  if(!st && scope!=='timing') return;
   const act = btn.dataset.act;
-  const pages = scope==='mon'
+  const pages = scope==='timing' ? (Number(TIMING_DATA.pages)||1) : scope==='mon'
     ? Math.max(1,Math.ceil(monitorFilteredRows(kind).length/(Number(st.size)||25)))
     : (Number(st.pages)||1);
   let page = Number(st.page)||1;
@@ -3114,7 +3229,8 @@ function setPagerActive(btn){
   else if(act==='page-last') page = pages;
   else if(act==='page-prev') page = Math.max(1,page-1);
   else if(act==='page-next') page = Math.min(pages,page+1);
-  if(scope==='mon') monitorGo(kind,page);
+  if(scope==='timing') timingGo(page);
+  else if(scope==='mon') monitorGo(kind,page);
   else if(scope==='calc'){ st.page=page; renderEtfCalcTable(kind); }
   else if(scope==='cfg') etfCfgGo(page);
   else previewGo(kind,page);
@@ -3454,12 +3570,38 @@ function handleAction(act, btn, e){
       rerenderView(curView); toast('已重置筛选（最近一周）','info');
       break;
     }
+    case 'timing-filter': {
+      const bar=view?.querySelector('[data-timing-filter]'); if(!bar) break;
+      TIMING_STATE.keyword=bar.querySelector('[data-tm-keyword]')?.value?.trim()||'';
+      TIMING_STATE.cache_status=bar.querySelector('[data-tm-cache]')?.value||'';
+      TIMING_STATE.start=bar.querySelector('[data-tm-start]')?.value||'';
+      TIMING_STATE.end=bar.querySelector('[data-tm-end]')?.value||'';
+      TIMING_STATE.size=Number(bar.querySelector('[data-tm-size]')?.value)||25;
+      TIMING_STATE.page=1;
+      loadApiTiming().then(()=>{ renderTimingTable(); });
+      toast('筛选条件已应用','ok');
+      break;
+    }
+    case 'timing-reset': {
+      Object.assign(TIMING_STATE,{page:1,size:25,keyword:'',cache_status:'',start:'',end:''});
+      rerenderView(curView);
+      loadApiTiming().then(()=>{ renderTimingTable(); });
+      toast('已重置筛选','info');
+      break;
+    }
     case 'export': {
-      const urls={macro:'/api/export/macro',etf:'/api/export/etf',index:'/api/export/index',full:'/api/export/full',monitor:'/api/export/monitor',derived:'/api/derived/export',etfcalc:'/api/export/etf'};
+      const urls={macro:'/api/export/macro',etf:'/api/export/etf',index:'/api/export/index',full:'/api/export/full',monitor:'/api/export/monitor',apitiming:'/api/export/api-timing',derived:'/api/derived/export',etfcalc:'/api/export/etf'};
       const url=urls[btn.dataset.k];
       if(!url){ toast('未知导出类型','warn'); break; }
       toast('导出任务已提交，请稍后在输出文件查看','ok');
-      const req = url.includes('derived/export') ? api(url) : postJSON(url, {});
+      let req;
+      if(url.includes('derived/export')) req = api(url);
+      else if(btn.dataset.k==='apitiming'){
+        const qs=new URLSearchParams();
+        if(TIMING_STATE.start) qs.set('start',TIMING_STATE.start);
+        if(TIMING_STATE.end) qs.set('end',TIMING_STATE.end);
+        req = postJSON(url+(qs.toString()?'?'+qs.toString():''), {});
+      } else req = postJSON(url, {});
       req.then(()=>{ pollLiveOnce(); }).catch(err=>toast('导出失败：'+err.message,'err'));
       break;
     }
@@ -3830,6 +3972,8 @@ function bindEvents(){
         renderEtfCalcTable(kind);
       } else if(scope==='cfg'){
         etfCfgGo(1,size);
+      } else if(scope==='timing'){
+        timingGo(1,size);
       }
     }
     if(t.matches('[data-clean-cat] [data-act="clean-cat"]')) handleAction('clean-cat',t,e);

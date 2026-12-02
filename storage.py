@@ -16,6 +16,7 @@ import functools
 import threading
 from datetime import datetime
 from pathlib import Path
+from uuid import uuid4
 
 import pandas as pd
 
@@ -514,6 +515,26 @@ def _init_schema_impl(path: str | Path) -> None:
                 built_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_ads_built ON ads_dashboard_snapshot(built_at DESC);
+
+            -- 看板接口耗时统计：每次 /api/dashboard* 读请求一条，与采集监控(interface_run)分开。
+            -- 采集监控按 run_id 批次组织，看板是高频只读请求，混入会污染运行总览/失败明细。
+            -- cache_status: memory(进程内存命中) / ads(快照命中) / miss(实算) / error。
+            CREATE TABLE IF NOT EXISTS api_timing (
+                biz_key TEXT PRIMARY KEY,
+                req_time TEXT NOT NULL,        -- YYYY-MM-DD HH:MM:SS
+                req_date TEXT NOT NULL,        -- YYYY-MM-DD，便于按日筛选
+                path TEXT NOT NULL,            -- /api/dashboard 或 /api/dashboard/etf-daily
+                method TEXT NOT NULL DEFAULT 'GET',
+                status_code INTEGER NOT NULL,
+                duration_ms INTEGER NOT NULL,  -- 端到端耗时（含缓存判定）
+                cache_status TEXT NOT NULL,    -- memory / ads / miss / error
+                build_ms INTEGER,              -- 实算时的 payload 构建耗时
+                resp_bytes INTEGER,            -- 响应体字节数
+                params TEXT                    -- 查询参数 JSON（截断）
+            );
+            CREATE INDEX IF NOT EXISTS idx_api_timing_time ON api_timing(req_time DESC);
+            CREATE INDEX IF NOT EXISTS idx_api_timing_date ON api_timing(req_date);
+            CREATE INDEX IF NOT EXISTS idx_api_timing_cache ON api_timing(cache_status);
 
             -- ===== 任务中心 =====
             -- 每次「采集任务 / 数据处理任务」执行留痕。原先任务只活在内存 dict 里，
@@ -1477,6 +1498,157 @@ def append_interface_runs(path: str | Path, records: list[dict]) -> int:
             rows,
         )
     return len(rows)
+
+
+def append_api_timing(path: str | Path, records: list[dict]) -> int:
+    """写入看板接口耗时记录（一条请求一条）。失败不影响主请求，由调用方兜底。
+
+    保留最近 N 条，避免高频只读请求无限膨胀；清理只删本表，绝不触碰采集原数据。
+    """
+    if not records:
+        return 0
+    init_schema(path)
+    rows = []
+    for rec in records:
+        req_time = str(rec.get("req_time", ""))
+        biz_key = str(rec.get("biz_key") or uuid4().hex)
+        rows.append((
+            biz_key, req_time,
+            str(rec.get("req_date") or req_time[:10]),
+            str(rec.get("path", "")), str(rec.get("method", "GET")),
+            int(rec.get("status_code", 200)), int(rec.get("duration_ms", 0)),
+            str(rec.get("cache_status", "miss")),
+            None if rec.get("build_ms") is None else int(rec.get("build_ms")),
+            None if rec.get("resp_bytes") is None else int(rec.get("resp_bytes")),
+            str(rec.get("params", "") or "{}"),
+        ))
+    with connect(path) as conn:
+        conn.executemany(
+            """
+            INSERT INTO api_timing(
+                biz_key, req_time, req_date, path, method, status_code,
+                duration_ms, cache_status, build_ms, resp_bytes, params
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(biz_key) DO NOTHING
+            """,
+            rows,
+        )
+        conn.execute(
+            """
+            DELETE FROM api_timing WHERE biz_key IN (
+                SELECT biz_key FROM api_timing ORDER BY req_time DESC, rowid DESC
+                LIMIT -1 OFFSET ?
+            )
+            """,
+            (API_TIMING_KEEP,),
+        )
+    return len(rows)
+
+
+def read_api_timing(
+    path: str | Path,
+    *,
+    start: str | None = None,
+    end: str | None = None,
+    cache_status: str | None = None,
+    keyword: str | None = None,
+    limit: int = 5000,
+) -> "pd.DataFrame":
+    """读取看板接口耗时明细，按时间倒序。start/end 为 YYYY-MM-DD 闭区间。"""
+    init_schema(path)
+    clauses: list[str] = []
+    args: list[object] = []
+    if start:
+        clauses.append("req_date >= ?")
+        args.append(str(start))
+    if end:
+        clauses.append("req_date <= ?")
+        args.append(str(end))
+    if cache_status:
+        clauses.append("cache_status = ?")
+        args.append(str(cache_status))
+    if keyword:
+        clauses.append("(path LIKE ? OR params LIKE ?)")
+        kw = f"%{keyword}%"
+        args.extend([kw, kw])
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    sql = (
+        "SELECT biz_key, req_time, req_date, path, method, status_code, "
+        "duration_ms, cache_status, build_ms, resp_bytes, params "
+        f"FROM api_timing{where} ORDER BY req_time DESC, rowid DESC LIMIT ?"
+    )
+    args.append(max(1, min(int(limit), 20000)))
+    with connect(path) as conn:
+        return pd.read_sql_query(sql, conn, params=args)
+
+
+API_TIMING_KEEP = 20000
+
+
+def api_timing_stats(
+    path: str | Path,
+    *,
+    start: str | None = None,
+    end: str | None = None,
+) -> dict:
+    """看板接口耗时汇总：调用数/成功率/缓存分布/分位数，按路径分组。
+
+    分位数用 pandas quantile 在明细上计算，避免 SQLite 版本差异。
+    """
+    df = read_api_timing(path, start=start, end=end, limit=20000)
+    empty = {
+        "total": 0, "success": 0, "failed": 0, "success_rate": 0.0,
+        "avg_ms": 0.0, "p50_ms": 0.0, "p90_ms": 0.0, "p95_ms": 0.0,
+        "p99_ms": 0.0, "max_ms": 0.0, "min_ms": 0.0,
+        "memory_hits": 0, "ads_hits": 0, "misses": 0, "cache_hit_rate": 0.0,
+        "by_path": [], "daily": [],
+    }
+    if df.empty:
+        return empty
+
+    dur = df["duration_ms"].astype(float)
+    ok = int((df["status_code"] < 400).sum())
+    total = int(len(df))
+    cache_counts = df["cache_status"].value_counts().to_dict()
+    mem = int(cache_counts.get("memory", 0))
+    ads = int(cache_counts.get("ads", 0))
+    miss = int(cache_counts.get("miss", 0))
+
+    def q(p: float) -> float:
+        return round(float(dur.quantile(p)), 1)
+
+    by_path = []
+    for p, g in df.groupby("path", sort=False):
+        gd = g["duration_ms"].astype(float)
+        by_path.append({
+            "path": str(p), "calls": int(len(g)),
+            "avg_ms": round(float(gd.mean()), 1),
+            "p95_ms": round(float(gd.quantile(0.95)), 1),
+            "max_ms": round(float(gd.max()), 1),
+        })
+    by_path.sort(key=lambda x: x["calls"], reverse=True)
+
+    daily = []
+    for date, g in df.groupby("req_date", sort=True):
+        gd = g["duration_ms"].astype(float)
+        daily.append({
+            "date": str(date), "calls": int(len(g)),
+            "avg_ms": round(float(gd.mean()), 1),
+            "p95_ms": round(float(gd.quantile(0.95)), 1),
+        })
+
+    return {
+        "total": total, "success": ok, "failed": total - ok,
+        "success_rate": round(ok / total * 100, 1),
+        "avg_ms": round(float(dur.mean()), 1),
+        "p50_ms": q(0.50), "p90_ms": q(0.90), "p95_ms": q(0.95),
+        "p99_ms": q(0.99),
+        "max_ms": round(float(dur.max()), 1),
+        "min_ms": round(float(dur.min()), 1),
+        "memory_hits": mem, "ads_hits": ads, "misses": miss,
+        "cache_hit_rate": round((mem + ads) / total * 100, 1),
+        "by_path": by_path, "daily": daily[-30:],
+    }
 
 
 def append_collection_stats(

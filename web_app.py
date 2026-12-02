@@ -162,17 +162,53 @@ def _identity_bypass() -> dict:
     })
 
 
-@app.middleware("http")
-async def _auth_guard(request: Request, call_next):
-    """统一鉴权：未登录自动降级为 preview，仅放行看板只读接口。"""
+# 看板接口耗时统计：只计这两个高频只读接口，不混入采集监控（interface_run 按 run_id 批次组织）。
+DASH_TIMING_PATHS = ("/api/dashboard", "/api/dashboard/etf-daily")
+
+
+def _record_dash_timing(request: Request, response, started: float) -> None:
+    """落一条看板接口耗时。任何失败静默忽略，绝不影响主请求。"""
+    try:
+        db = _db_path(_cfg())
+        if not db:
+            return
+        now = datetime.now()
+        status = response.status_code
+        cache = response.headers.get("x-dash-cache") or "direct"
+        if status >= 400:
+            cache = "error"
+        body = getattr(response, "body", None)
+        params: dict[str, str] = {}
+        for key, value in request.query_params.items():
+            params[key] = value
+            if len(str(params)) > 480:  # 参数截断，避免长日期串撑大表
+                break
+        storage.append_api_timing(db, [{
+            "req_time": now.strftime("%Y-%m-%d %H:%M:%S"),
+            "req_date": now.strftime("%Y-%m-%d"),
+            "path": request.url.path,
+            "method": request.method,
+            "status_code": status,
+            "duration_ms": int((time.perf_counter() - started) * 1000),
+            "cache_status": cache,
+            "build_ms": response.headers.get("x-dash-build-ms"),
+            "resp_bytes": len(body) if body is not None else None,
+            "params": json.dumps(params, ensure_ascii=False),
+        }])
+    except Exception as exc:  # noqa: BLE001 - 监控失败不能影响看板返回
+        logger.debug("看板耗时记录失败：%s", exc)
+
+
+def _auth_check(request: Request):
+    """统一鉴权：返回拒绝响应或 None（放行）。"""
     path = request.url.path
     if path == "/" or path.startswith("/static/"):
-        return await call_next(request)
+        return None
     if not _auth_enabled():
         request.state.identity = _identity_bypass()
-        return await call_next(request)
+        return None
     if path in ("/api/auth/login", "/api/auth/me", "/api/auth/logout", "/api/health"):
-        return await call_next(request)
+        return None
 
     token = request.cookies.get("mdp_session", "")
     if not token:
@@ -187,7 +223,19 @@ async def _auth_guard(request: Request, call_next):
         detail = "需要登录才能访问" if identity["role"] == "preview" else "权限不足"
         status = 401 if identity["role"] == "preview" else 403
         return JSONResponse({"detail": detail}, status_code=status)
-    return await call_next(request)
+    return None
+
+
+@app.middleware("http")
+async def _auth_guard(request: Request, call_next):
+    """统一鉴权 + 看板接口耗时统计。"""
+    timed = request.url.path in DASH_TIMING_PATHS
+    started = time.perf_counter() if timed else 0.0
+    denied = _auth_check(request)
+    response = denied if denied is not None else await call_next(request)
+    if timed:
+        _record_dash_timing(request, response, started)
+    return response
 
 
 # ---------------- 全局状态 ----------------
@@ -1513,6 +1561,25 @@ def api_monitor_report(section: str | None = None):
     return {sheet: _frame_to_records(df) for sheet, df in report.items()}
 
 
+@app.get("/api/monitor/api-timing")
+def api_monitor_api_timing(start: str | None = None, end: str | None = None,
+                           cache_status: str | None = None, keyword: str | None = None,
+                           page: int = 1, page_size: int = 25):
+    """看板接口耗时监控：汇总统计 + 明细分页，与采集监控分开。
+
+    start/end 为 YYYY-MM-DD 闭区间；cache_status 取 memory/ads/miss/error/direct。
+    """
+    db = _db_path(_cfg())
+    if not db:
+        return {"summary": {}, "rows": [], "total": 0, "pages": 1,
+                "page": 1, "page_size": page_size, "hint": "未启用 SQLite 存储"}
+    summary = storage.api_timing_stats(db, start=start, end=end)
+    df = storage.read_api_timing(db, start=start, end=end,
+                                 cache_status=cache_status, keyword=keyword, limit=20000)
+    paged = _paged(df, page, page_size)
+    return {"summary": summary, **paged}
+
+
 @app.get("/api/monitor/failed")
 def api_monitor_failed():
     cfg = _cfg()
@@ -1865,7 +1932,8 @@ def api_dashboard(months: int = 12, etf_months: int = 12, days: int | None = Non
                   trade_months: int = 12, trade_start: str | None = None,
                   trade_end: str | None = None,
                   val_months: int = 12, val_start: str | None = None,
-                  val_end: str | None = None, etf_period: str = "day"):
+                  val_end: str | None = None, etf_period: str = "day",
+                  response: Response = None):
     """数据看板：宏观/ETF/交易三组图，共用系统数据源。
 
     months/etf_months/trade_months 均为月份范围（0=全部），默认近一年；
@@ -1898,6 +1966,8 @@ def api_dashboard(months: int = 12, etf_months: int = 12, days: int | None = Non
         payload = dict(cache_hit[1])
         payload["generated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         payload["cached"] = True
+        if response is not None:
+            response.headers["x-dash-cache"] = "memory"
         return payload
 
     # ---- ADS 应用层：按「参数签名 + 数据版本」取成品结果 ----
@@ -1910,6 +1980,8 @@ def api_dashboard(months: int = 12, etf_months: int = 12, days: int | None = Non
         payload["generated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         payload["cached"] = True
         _DASH_CACHE[cache_key] = (time.time(), payload)
+        if response is not None:
+            response.headers["x-dash-cache"] = "ads"
         return payload
 
     # ---- DWS 汇总层：确保 ETF 环比宽表与源数据同水位（未变更时直接跳过）----
@@ -2002,6 +2074,9 @@ def api_dashboard(months: int = 12, etf_months: int = 12, days: int | None = Non
 
     payload = dict(payload)
     payload["cached"] = False
+    if response is not None:
+        response.headers["x-dash-cache"] = "miss"
+        response.headers["x-dash-build-ms"] = str(int((time.perf_counter() - started) * 1000))
     return payload
 
 
@@ -2147,6 +2222,21 @@ def api_export_monitor():
     files = export_monitor(history, BASE_DIR, config)
     storage.log_export(db_path, "monitor", files[-1], {"rows": len(history)})
     return {"files": _export_names(files, config)}
+
+
+@app.post("/api/export/api-timing")
+def api_export_api_timing(start: str | None = None, end: str | None = None):
+    """导出看板接口耗时明细（CSV），与采集监控导出分开。"""
+    config = _cfg()
+    db_path = _require_db(config)
+    df = storage.read_api_timing(db_path, start=start, end=end, limit=20000)
+    out_dir = (BASE_DIR / config.get("output", {}).get("dir", "output")).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    path = out_dir / f"看板接口耗时_{stamp}.csv"
+    df.to_csv(path, index=False, encoding="utf-8-sig")
+    storage.log_export(db_path, "api_timing", str(path), {"rows": len(df)})
+    return {"files": [_export_names([str(path)], config)[0]]}
 
 
 @app.post("/api/export/full")

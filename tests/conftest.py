@@ -53,6 +53,24 @@ def _disable_auth_for_legacy_tests(monkeypatch):
     monkeypatch.setattr(web_app, "_auth_enabled", lambda: False)
 
 
+@pytest.fixture(autouse=True)
+def _reset_catalog_cache():
+    """目录接口带 120s 全局缓存，各用例使用不同临时 config。
+
+    缓存不失效会让后面的用例读到前面用例的目录（曾导致 test_index 的
+    `/api/catalog` 断言找不到 000001），因此逐例清空。看板接口同理：
+    `/api/dashboard` 的 `_DASH_CACHE` 以查询参数为 key，换库后若不清理会
+    直接返回上一个用例的快照（并发跑时表现为 etf_count/图表数对不上）。
+    """
+    import web_app
+
+    web_app._CATALOG_CACHE.update({"at": 0.0, "data": None})
+    web_app._DASH_CACHE.clear()
+    yield
+    web_app._CATALOG_CACHE.update({"at": 0.0, "data": None})
+    web_app._DASH_CACHE.clear()
+
+
 @pytest.fixture
 def base(tmp_path: Path) -> Path:
     """隔离的项目根目录。"""

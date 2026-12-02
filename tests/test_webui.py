@@ -252,6 +252,19 @@ def _switch(page, view_id: str):
     page.wait_for_timeout(350)
 
 
+def _click_tab_and_wait(page, selector: str, view_id: str):
+    """点击顶部维度标签并等待目标视图激活。
+
+    看板数据是一次请求返回全部维度并缓存在内存（`dashLastKey`），切换到已加载的
+    维度时不会再次发起 /api/dashboard 请求，因此不能用 expect_response 等待。
+    """
+    page.locator(selector).click()
+    page.wait_for_function(
+        "id => document.querySelector('.view.active')?.id === 'v-' + id",
+        arg=view_id, timeout=20000)
+    page.wait_for_timeout(400)
+
+
 def _chart(page, chart_id: str):
     page.wait_for_function(
         """id => {
@@ -1013,6 +1026,26 @@ class TestWebPage:
         assert page.locator("#v-tradecfg [data-trade-src-table] tbody tr").count() == initial_rows
         assert page._js_errors == []
 
+    def test_ops_api_timing_view(self, page):
+        """运维监控新增「看板接口耗时」入口：筛选/表格/导出可用，无 JS 异常。"""
+        page.locator('.mod[data-mod="ops"]').click()
+        nav = page.locator('.fn[data-view="mon-timing"]')
+        assert nav.count() == 1
+        assert "看板接口耗时" in nav.inner_text()
+        nav.click()
+        page.wait_for_timeout(500)
+        view = page.locator("#v-mon-timing")
+        assert view.is_visible()
+        assert view.locator('[data-timing-filter]').count() == 1
+        assert view.locator('[data-timing-table]').count() == 1
+        assert view.locator('[data-tm-cache]').count() == 1
+        assert view.locator('[data-act="export"][data-k="apitiming"]').count() == 1
+        # 缓存状态筛选可触发加载
+        view.locator('[data-tm-cache]').select_option("memory")
+        view.locator('[data-act="timing-filter"]').click()
+        page.wait_for_timeout(300)
+        assert page._js_errors == []
+
 
 class TestDashboardNewViews:
     """估值导航页与 ETF 维度标签切换（空数据也应能渲染，无 JS 异常）。"""
@@ -1232,6 +1265,70 @@ class TestDashboardNewViews:
         page.wait_for_timeout(600)
         assert "us_30y" in page.evaluate("() => bondTerms")
         assert page.locator('#v-dashbond [data-bond-term="us_30y"]').is_checked()
+        assert page._js_errors == []
+
+    def test_bond_axis_fills_selected_range(self, page):
+        """切换时间区间后，国债收益率曲线横轴要铺满整个区间（不再固定近250交易日）。"""
+        # 1) 纯渲染函数：600 点长区间下，fullRange=true 横轴全量，未传时保留近250交易日窗口
+        out = page.evaluate("""() => {
+          const mk = (opts) => {
+            const node = document.createElement('div');
+            node.style.cssText = 'width:600px;height:320px;position:absolute;left:-9999px;top:0';
+            document.body.appendChild(node);
+            const cats = [];
+            for (let i = 0; i < 600; i++) {
+              const d = new Date(Date.UTC(2021, 0, 1) + i * 86400000);
+              cats.push(d.toISOString().slice(0, 10));
+            }
+            const chart = {
+              id: 'trade_bond',
+              y_axes: [{name:'中国国债 (%)',position:'left'}, {name:'美国国债 (%)',position:'right'}],
+              series: [{name:'中国国债1年', type:'line', y_axis_index:0,
+                        data: cats.map((c, i) => [c, 1.5 + i * 0.001])}],
+            };
+            const ins = renderChartNode(node, chart, null, opts);
+            const o = ins.getOption();
+            const lab = (o.xAxis[0] || {}).axisLabel || {};
+            const res = {
+              zoom: (o.dataZoom || []).map(z => [z.type, z.start, z.end]),
+              rotate: lab.rotate,
+              interval: lab.interval,
+              fmt: typeof lab.formatter === 'function' ? lab.formatter('2026-12-01') : String(lab.formatter),
+            };
+            ins.dispose(); node.remove();
+            return res;
+          };
+          return {full: mk({fullRange: true}), partial: mk({fullRange: false})};
+        }""")
+        assert [z[1:] for z in out["full"]["zoom"]] == [[0, 100], [0, 100]], out["full"]
+        assert out["partial"]["zoom"][0][1] > 0, "未传 fullRange 时应保留近 250 交易日窗口"
+        assert out["full"]["rotate"] == 0
+        assert out["full"]["interval"] == "auto"
+        assert out["full"]["fmt"] == "2026-12", out["full"]["fmt"]
+
+        # 2) 真实页面：切到近3年，横轴铺满整个所选区间
+        _switch(page, "dashbond")
+        view = page.locator("#v-dashbond")
+        with page.expect_response(lambda r: "/api/dashboard" in r.url, timeout=30000) as resp_info:
+            view.locator('[data-act="range"][data-months="36"]').click()
+        assert resp_info.value.status == 200
+        page.wait_for_timeout(900)
+        state = page.evaluate("""() => {
+          const dom = document.querySelector('#v-dashbond [data-chart-card="trade_bond"] .chart-box');
+          const ins = dom ? echarts.getInstanceByDom(dom) : null;
+          if (!ins) return null;
+          const o = ins.getOption();
+          const cats = (o.xAxis[0] || {}).data || [];
+          return {
+            points: cats.length, first: cats[0], last: cats[cats.length - 1],
+            zooms: (o.dataZoom || []).map(z => [z.type, z.start, z.end]),
+            start: (document.querySelector('#v-dashbond [data-range-start]') || {}).value,
+          };
+        }""")
+        assert state and state["points"] > 0
+        assert state["start"], "快捷范围应写入开始日期"
+        for z in state["zooms"]:
+            assert z[1] == 0 and z[2] == 100, f"横轴未铺满所选区间：{state['zooms']}"
         assert page._js_errors == []
 
     def test_deferred_rerender_keeps_view_and_reloads_data(self, page):
@@ -1472,16 +1569,14 @@ class TestDashboardNewViews:
             {"id": "dashval", "name": "估值"},
         ]
         page.locator('.mod[data-mod="dashboard"]').click()
-        with page.expect_response(lambda r: "/api/dashboard" in r.url, timeout=30000) as resp_info:
-            page.locator('.fn[data-view="dashmacro"]').click()
-        assert resp_info.value.status == 200
-        assert [c["id"] for c in resp_info.value.json().get("macro_us", {}).get("charts", [])] == [
+        page.locator('.fn[data-view="dashmacro"]').click()
+        page.wait_for_function(
+            "() => document.querySelector('.view.active')?.id === 'v-dashmacro'"
+            " && (DB.macro_us?.charts || []).length === 3", timeout=30000)
+        assert page.evaluate("() => DB.macro_us.charts.map(c => c.id)") == [
             "us_gdp", "us_prices", "us_rates"
         ]
-        with page.expect_response(lambda r: "/api/dashboard" in r.url, timeout=30000) as us_resp:
-            page.locator('#v-dashmacro .macro-dim-tab[data-macro-dim="macro_us"]').click()
-        assert us_resp.value.status == 200
-        page.wait_for_timeout(500)
+        _click_tab_and_wait(page, '#v-dashmacro .macro-dim-tab[data-macro-dim="macro_us"]', "dashmacro_us")
         assert page.evaluate("document.querySelector('.view.active')?.id") == "v-dashmacro_us"
         # 切到美国后左侧导航仍统一高亮「宏观指标」
         assert page.evaluate("document.querySelector('.fn.active')?.dataset.view") == "dashmacro"
@@ -1505,19 +1600,13 @@ class TestDashboardNewViews:
         assert "active" in (cn.locator('[data-macro-dim="macro"]').get_attribute("class") or "")
         assert "active" in (us.locator('[data-macro-dim="macro_us"]').get_attribute("class") or "")
 
-        with page.expect_response(lambda r: "/api/dashboard" in r.url, timeout=30000) as resp_info:
-            cn.locator('[data-macro-dim="macro_us"]').click()
-        assert resp_info.value.status == 200
-        page.wait_for_timeout(500)
+        _click_tab_and_wait(page, '#v-dashmacro .macro-dim-tab[data-macro-dim="macro_us"]', "dashmacro_us")
         assert page.evaluate("document.querySelector('.view.active')?.id") == "v-dashmacro_us"
         assert page.evaluate("document.querySelector('.fn.active')?.dataset.view") == "dashmacro"
         assert us.locator("[data-chart-card]").count() == 3
         assert "active" in (us.locator('[data-macro-dim="macro_us"]').get_attribute("class") or "")
 
-        with page.expect_response(lambda r: "/api/dashboard" in r.url, timeout=30000) as resp_info:
-            us.locator('[data-macro-dim="macro"]').click()
-        assert resp_info.value.status == 200
-        page.wait_for_timeout(500)
+        _click_tab_and_wait(page, '#v-dashmacro_us .macro-dim-tab[data-macro-dim="macro"]', "dashmacro")
         assert page.evaluate("document.querySelector('.view.active')?.id") == "v-dashmacro"
         assert cn.locator("[data-chart-card]").count() > 0
         assert "active" in (cn.locator('[data-macro-dim="macro"]').get_attribute("class") or "")
@@ -1532,12 +1621,9 @@ class TestDashboardNewViews:
         # 顶部第三个标签为「基金行业」
         assert [b.inner_text() for b in cn.locator(".macro-dim-tab").all()] == [
             "中国", "美国", "基金行业"]
-        with page.expect_response(lambda r: "/api/dashboard" in r.url, timeout=30000) as resp_info:
-            cn.locator('[data-macro-dim="fund"]').click()
-        assert resp_info.value.status == 200
-        assert [c["id"] for c in resp_info.value.json().get("fund", {}).get("charts", [])] == [
+        _click_tab_and_wait(page, '#v-dashmacro .macro-dim-tab[data-macro-dim="fund"]', "dashfund")
+        assert page.evaluate("() => (DB.fund?.charts || []).map(c => c.id)") == [
             "amac_fund_scale", "amac_fund_class"]
-        page.wait_for_timeout(500)
         assert page.evaluate("document.querySelector('.view.active')?.id") == "v-dashfund"
         assert page.evaluate("document.querySelector('.fn.active')?.dataset.view") == "dashmacro"
         fund = page.locator("#v-dashfund")
@@ -1853,12 +1939,12 @@ class TestTaskCenterPage:
     def test_task_center_pagination_and_ordering(self, page):
         """任务列表分页：页大小可切、按入队时间倒序、页码信息可见。"""
         _switch(page, "tasks")
-        page.wait_for_selector("[data-act='task-pagesize']", timeout=10000)
-
-        # 先攒够任务，确保不止一页
+        # 空库时列表不渲染分页条（只显示「暂无任务记录」），因此先攒够任务再等分页控件，
+        # 避免依赖同 module 其它用例残留的数据（并发/乱序执行时不成立）。
         for _ in range(3):
             self._create_quick_task(page)
         page.click('[data-act="task-refresh"]')
+        page.wait_for_selector("[data-act='task-pagesize']", timeout=15000)
         page.wait_for_timeout(600)
 
         page.select_option("[data-act='task-pagesize']", "20")

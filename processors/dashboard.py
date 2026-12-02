@@ -185,6 +185,28 @@ def _net_inflow_sum(group) -> float | None:
     return None
 
 
+def _net_col(df: pd.DataFrame) -> str | None:
+    """净流入口径列：优先真实净流入，缺失时回退规模变化（兼容旧数据）。"""
+    if "净流入(亿元)" in df.columns:
+        return "净流入(亿元)"
+    if "规模变化(亿元)" in df.columns:
+        return "规模变化(亿元)"
+    return None
+
+
+def _net_sum_by(df: pd.DataFrame, key_col: str) -> pd.Series | None:
+    """按 key_col 一次性汇总净流入，返回 Series（全空组为 NaN）。
+
+    等价于对每个分组调用 _net_inflow_sum，但把 N 次 pandas 子集/求和压缩成一次
+    groupby。build_etf_charts 原先按「交易日 × 标签」逐个分组求和，单次看板
+    要执行两千多次 _net_inflow_sum，是大范围看板 5~8 秒的主因。
+    """
+    col = _net_col(df)
+    if col is None or key_col not in df.columns:
+        return None
+    return df.groupby(key_col)[col].sum(min_count=1)
+
+
 def _pairs(df: pd.DataFrame, date_col: str, value_col: str,
            code: str | None = None, code_col: str | None = None,
            transform=None) -> list[list]:
@@ -520,11 +542,6 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
     etf_df, scope, low, high = _etf_window(etf_df, months, start, end)
     charts = []
 
-    def rank_name(code, grp) -> str:
-        """排名图展示名：优先完整中文名映射，缺项回退原始场内简称/代码。"""
-        raw = str(grp["基金简称"].iloc[0]) if "基金简称" in grp.columns else str(code)
-        return _etf_display_name(code, {"基金简称": raw}, name_map)
-
     def attach_overlay(chart: dict, code: str) -> str | None:
         """给图表叠加指数日线（上格），前端渲染为上下双图联动；无数据时保持原样。"""
         idx_data = _index_daily_window(index_df, low, high, code=code)
@@ -556,17 +573,18 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
                    .sum().sort_index())
         else:
             agg = pd.DataFrame(columns=["份额变化(亿份)", "规模变化(亿元)"])
-        share_data = [[str(d), _clean_number(row["份额变化(亿份)"])]
-                      for d, row in agg.iterrows()]
+        share_data = [[str(d), _clean_number(v)] for d, v in agg["份额变化(亿份)"].items()]
         share_data = [[d, v] for d, v in share_data if v is not None]
         # 资金流统一用申赎净流入（份额变化×当日净值，剔除市值波动）。
-        # 按交易日汇总；复用 _net_inflow_sum 以兼容旧数据（无净流入列时回退规模变化）。
+        # 按交易日一次性向量化汇总，等价于逐日调用 _net_inflow_sum，但只做一次 groupby。
         flow_data: list[list] = []
         if "交易日期" in sub.columns:
-            for d, grp in sub.groupby("交易日期", sort=True):
-                v = _net_inflow_sum(grp)
-                if v is not None:
-                    flow_data.append([str(d)[:10], v])
+            net_series = _net_sum_by(sub, "交易日期")
+            if net_series is not None:
+                for d, v in net_series.items():
+                    num = _clean_number(v)
+                    if num is not None:
+                        flow_data.append([str(d)[:10], num])
         charts.append({
             "id": f"etf_{'huijin' if tag == '汇金' else 'gold' if tag == '黄金' else 'broad'}",
             "dim": "huijin" if tag == "汇金" else "gold" if tag == "黄金" else "broad",
@@ -596,12 +614,20 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
             # 兼容旧数据：无「净流入(亿元)」列时回退到规模变化。
             rank: dict[str, dict] = {}
             if not sub.empty:
-                for code, grp in sub.groupby("基金代码", sort=False):
-                    name = rank_name(code, grp)
-                    net = _net_inflow_sum(grp)
-                    cap = _clean_number(grp["规模变化(亿元)"].sum())
-                    share = _clean_number(grp["份额变化(亿份)"].sum())
-                    rank[str(code).zfill(6)] = {"name": name, "net": net, "cap": cap, "share": share}
+                # 一次 groupby 算出每只 ETF 的净流入/规模变化/份额变化，替代逐代码 pandas 子集。
+                net_s = _net_sum_by(sub, "基金代码")
+                cap_s = sub.groupby("基金代码")["规模变化(亿元)"].sum(min_count=1)
+                share_s = sub.groupby("基金代码")["份额变化(亿份)"].sum(min_count=1)
+                name_s = (sub.groupby("基金代码")["基金简称"].first()
+                          if "基金简称" in sub.columns else None)
+                for code in net_s.index if net_s is not None else cap_s.index:
+                    raw_name = str(name_s.get(code)) if name_s is not None else str(code)
+                    rank[str(code).zfill(6)] = {
+                        "name": _etf_display_name(str(code).zfill(6), {"基金简称": raw_name}, name_map),
+                        "net": _clean_number(net_s.get(code)) if net_s is not None else None,
+                        "cap": _clean_number(cap_s.get(code)),
+                        "share": _clean_number(share_s.get(code)),
+                    }
             ordered = sorted(rank.items(), key=lambda kv: (kv[1]["net"] is None, -(kv[1]["net"] or 0)))
             rank_data = [[v["name"], v["net"]] for _, v in ordered if v["net"] is not None]
             # 与 rank_data 顺序一致的代码/简称，供前端点击柱子定位到具体 ETF 拉每日明细
@@ -646,10 +672,13 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
                 cum_flow.append([d, round(acc, 4)])
             total_share: dict[str, float] = {}
             if not sub.empty and {"交易日期", "份额(亿份)"}.issubset(sub.columns):
-                for d, grp in sub.groupby("交易日期", sort=True):
-                    s = _clean_number(pd.to_numeric(grp["份额(亿份)"], errors="coerce").sum())
-                    if s is not None:
-                        total_share[str(d)[:10]] = s
+                # 一次 groupby 替代逐日 pd.to_numeric(...).sum()（逐日子集是主要 CPU 开销）
+                share_sums = (pd.to_numeric(sub["份额(亿份)"], errors="coerce")
+                              .groupby(sub["交易日期"]).sum(min_count=1))
+                for d, v in share_sums.items():
+                    num = _clean_number(v)
+                    if num is not None:
+                        total_share[str(d)[:10]] = num
             charts.append({
                 "id": "etf_gold_cumulative",
                 "dim": "gold",
@@ -680,10 +709,12 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
             # 累计从所选区间起始日逐日累加 flow_data，末值为区间净流入；口径与黄金累计图一致。
             broad_total_share: dict[str, float] = {}
             if not sub.empty and {"交易日期", "份额(亿份)"}.issubset(sub.columns):
-                for d, grp in sub.groupby("交易日期", sort=True):
-                    s = _clean_number(pd.to_numeric(grp["份额(亿份)"], errors="coerce").sum())
-                    if s is not None:
-                        broad_total_share[str(d)[:10]] = s
+                share_sums = (pd.to_numeric(sub["份额(亿份)"], errors="coerce")
+                              .groupby(sub["交易日期"]).sum(min_count=1))
+                for d, v in share_sums.items():
+                    num = _clean_number(v)
+                    if num is not None:
+                        broad_total_share[str(d)[:10]] = num
             broad_cum_flow, broad_acc = [], 0.0
             for d, v in flow_data:
                 broad_acc += v
@@ -723,11 +754,17 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
                 # 图：各宽基 ETF 区间净流入排名（Top5），含份额变化与申赎净流入
                 kc_rank: dict[str, dict] = {}
                 if not kc_sub.empty:
-                    for code, grp in kc_sub.groupby("基金代码", sort=False):
-                        name = rank_name(code, grp)
-                        net = _net_inflow_sum(grp)
-                        share = _clean_number(grp["份额变化(亿份)"].sum())
-                        kc_rank[str(code).zfill(6)] = {"name": name, "net": net, "share": share}
+                    kc_net = _net_sum_by(kc_sub, "基金代码")
+                    kc_share = kc_sub.groupby("基金代码")["份额变化(亿份)"].sum(min_count=1)
+                    kc_name = (kc_sub.groupby("基金代码")["基金简称"].first()
+                               if "基金简称" in kc_sub.columns else None)
+                    for code in kc_net.index if kc_net is not None else kc_share.index:
+                        raw_name = str(kc_name.get(code)) if kc_name is not None else str(code)
+                        kc_rank[str(code).zfill(6)] = {
+                            "name": _etf_display_name(str(code).zfill(6), {"基金简称": raw_name}, name_map),
+                            "net": _clean_number(kc_net.get(code)) if kc_net is not None else None,
+                            "share": _clean_number(kc_share.get(code)),
+                        }
                 ordered = sorted(kc_rank.items(),
                                  key=lambda kv: (kv[1]["net"] is None, -(kv[1]["net"] or 0)))
                 top5 = ordered[:5]
@@ -763,13 +800,20 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
                 stock_share: dict[str, float] = {}
                 stock_flow: dict[str, float] = {}
                 if not kc_sub.empty and {"交易日期", "份额(亿份)"}.issubset(kc_sub.columns):
-                    for d, grp in kc_sub.groupby("交易日期", sort=True):
-                        s = _clean_number(pd.to_numeric(grp["份额(亿份)"], errors="coerce").sum())
-                        f = _net_inflow_sum(grp)
-                        if s is not None:
-                            stock_share[str(d)[:10]] = s
-                        if f is not None:
-                            stock_flow[str(d)[:10]] = f
+                    # 原先每个交易日都做一次 to_numeric 子集求和 + _net_inflow_sum，
+                    # 六大宽基 × 数千交易日会累积成看板最热的一段，这里各做一次 groupby。
+                    share_sums = (pd.to_numeric(kc_sub["份额(亿份)"], errors="coerce")
+                                  .groupby(kc_sub["交易日期"]).sum(min_count=1))
+                    for d, v in share_sums.items():
+                        num = _clean_number(v)
+                        if num is not None:
+                            stock_share[str(d)[:10]] = num
+                    net_series = _net_sum_by(kc_sub, "交易日期")
+                    if net_series is not None:
+                        for d, v in net_series.items():
+                            num = _clean_number(v)
+                            if num is not None:
+                                stock_flow[str(d)[:10]] = num
                 stock_chart = {
                     "id": f"etf_{slug}_stock",
                     "dim": "broad",
@@ -1159,13 +1203,17 @@ def build_trade_charts(trade_df: pd.DataFrame, days: int | None = None,
         df, _, _, _ = _date_window(df, months, None, None, "trade_date")
 
     def pairs(col: str, transform=None) -> list[list]:
+        # 向量化取数：原先逐行 iterrows 在 5 年窗口下要跑十几万次，是交易图的耗时主因。
+        if col not in df.columns:
+            return []
+        values = pd.to_numeric(df[col], errors="coerce").to_numpy(dtype="float64", na_value=float("nan"))
+        dates = df["trade_date"].astype(str).to_numpy()
         out = []
-        for _, r in df.iterrows():
-            v = r.get(col)
-            if v is None or pd.isna(v):
+        for i, v in enumerate(values):
+            if v != v:  # NaN
                 continue
-            num = float(v)
-            out.append([str(r["trade_date"]), round(transform(num), 2) if transform else num])
+            num = float(v)  # 转回 Python float，保证 round 与原逐行实现逐位一致
+            out.append([dates[i], round(transform(num), 2) if transform else num])
         return out
 
     def series(name: str, col: str, axis: int, chart_type: str = "line", transform=None):
@@ -1218,12 +1266,16 @@ def build_bond_charts(trade_df: pd.DataFrame, months: int = 12,
         df, _, _, _ = _date_window(df, months, None, None, "trade_date")
 
     def series(name: str, col: str, axis: int) -> dict:
+        # 向量化取数：债券图 8 条序列逐行 iterrows 在长窗口下开销明显。
+        if col not in df.columns:
+            return {"name": name, "data": [], "y_axis_index": axis, "type": "line"}
+        values = pd.to_numeric(df[col], errors="coerce").to_numpy(dtype="float64", na_value=float("nan"))
+        dates = df["trade_date"].astype(str).to_numpy()
         data = []
-        for _, r in df.iterrows():
-            v = r.get(col)
-            if v is None or pd.isna(v):
-                continue  # 源缺该期限即留空，不用其它期限/相邻交易日填充
-            data.append([str(r["trade_date"]), float(v)])
+        for i, v in enumerate(values):
+            if v != v:  # NaN，源缺该期限即留空，不用其它期限/相邻交易日填充
+                continue
+            data.append([dates[i], float(v)])
         return {"name": name, "data": data, "y_axis_index": axis, "type": "line"}
 
     rows = [series(name, col, axis) for _, name, col, axis in BOND_TERMS]

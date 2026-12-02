@@ -466,7 +466,7 @@ async function submitJob(url, payload, label){
           const word = cancelled ? '已取消' : (ok ? '完成' : '失败');
           appendLog(`[${label}] 任务${word}（status=${st}）`, ok?'OK':'ERROR');
           toast(`${label}${word}`, ok?'ok':'err');
-          await Promise.allSettled([loadStatus(), loadMonitor(), loadDashboard()]);
+          await Promise.allSettled([loadStatus(), loadMonitor(), loadDashboard(true)]);
         }
       } catch(e){ clearInterval(timer); setBusy(false); toast(`${label}查询失败：${e.message}`,'err'); }
     }, 1200);
@@ -1005,21 +1005,29 @@ async function loadPreview(kind, opts={}){
   } catch(e){ console.warn('loadPreview '+kind, e); }
 }
 let dashLoadSeq = 0;
-async function loadDashboard(){
+let dashLastKey = '';   // 上次成功加载的参数签名，用于切页签时复用已取到的全量数据
+async function loadDashboard(force){
+  const view = activeView();
+  const months = readQuickMonths(view, 12);
+  const range = chartRange(view);
+  const params = new URLSearchParams({months:String(months), etf_months:String(months), trade_months:String(months)});
+  // 三组看板统一按当前日期区间取数：避免后端始终只返回默认近一年
+  if(range.start){ params.set('macro_start',range.start); params.set('etf_start',range.start); params.set('trade_start',range.start); params.set('val_start',range.start); }
+  if(range.end){ params.set('macro_end',range.end); params.set('etf_end',range.end); params.set('trade_end',range.end); params.set('val_end',range.end); }
+  const overlay = view?.querySelector('[data-act="overlay-index"]')?.value;
+  if(overlay) params.set('overlay_index',overlay);
+  // ETF 时间维度（日/周/月）随请求下发，后端按粒度取 DWS 聚合结果并隔离缓存
+  if(view?.querySelector('[data-etf-period]')) params.set('etf_period',etfPeriod);
+  const key = params.toString();
+  // 参数没变（典型场景：在宏观/ETF/交易/债券/估值之间切页签）：后端一次就返回了全部维度，
+  // 直接复用内存数据重绘即可，不必再拉一次几百 KB~数 MB 的全量看板。
+  if(!force && key === dashLastKey && DB.macro){
+    renderDash();
+    return;
+  }
   const seq = ++dashLoadSeq;
   try {
-    const view = activeView();
-    const months = readQuickMonths(view, 12);
-    const range = chartRange(view);
-    const params = new URLSearchParams({months:String(months), etf_months:String(months), trade_months:String(months)});
-    // 三组看板统一按当前日期区间取数：避免后端始终只返回默认近一年
-    if(range.start){ params.set('macro_start',range.start); params.set('etf_start',range.start); params.set('trade_start',range.start); params.set('val_start',range.start); }
-    if(range.end){ params.set('macro_end',range.end); params.set('etf_end',range.end); params.set('trade_end',range.end); params.set('val_end',range.end); }
-    const overlay = view?.querySelector('[data-act="overlay-index"]')?.value;
-    if(overlay) params.set('overlay_index',overlay);
-    // ETF 时间维度（日/周/月）随请求下发，后端按粒度取 DWS 聚合结果并隔离缓存
-    if(view?.querySelector('[data-etf-period]')) params.set('etf_period',etfPeriod);
-    const res = await api('/api/dashboard?' + params.toString());
+    const res = await api('/api/dashboard?' + key);
     if(seq !== dashLoadSeq) return;  // 过期请求：视图已切换，丢弃，避免重复重建 DOM
     DB = { macro:res.macro||{charts:[]}, macro_us:res.macro_us||{charts:[]},
            fund:res.fund||{charts:[]},
@@ -1033,6 +1041,7 @@ async function loadDashboard(){
         if(cur) sel.value = cur;
       });
     }
+    dashLastKey = key;
     renderDash();
   } catch(e){ console.warn('loadDashboard', e); }
 }
@@ -2031,7 +2040,7 @@ function rerenderView(id){
 }
 async function refreshViewData(id){
   await loadAllBase();
-  await loadDashboard();
+  await loadDashboard(true);
   renderViews();
   switchView(id);
 }
@@ -3525,7 +3534,7 @@ function handleAction(act, btn, e){
       break;
     }
     case 'range': applyQuickRange(btn); break;
-    case 'dash-refresh': loadDashboard().then(()=>toast('图表已刷新','ok')); break;
+    case 'dash-refresh': loadDashboard(true).then(()=>toast('图表已刷新','ok')); break;
     /* 宏观指标 / 交易计算 */
     case 'derived-month-step': case 'derived-month-now': {
       const inp = view?.querySelector('[data-derived-view-month]');

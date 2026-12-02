@@ -8,41 +8,128 @@
 数据源与 ETF 交易日历一致：akshare 新浪交易日历（新名 calendar_trade_date_hist_sina，
         旧名 tool_trade_date_hist_sina，由 collectors/ak_compat 做版本兼容）。
 失败时回退到"昨天"（自然日），保证采集流程不中断。
+
+性能约定：`/api/status` 每 5 秒轮询一次并取「最近交易日」，而新浪日历接口需
+0.3~1.5s。因此日历结果落盘到 output/trade_calendar.json，进程内缓存 10 分钟；
+缓存过期后先用磁盘值立即返回，网络刷新交给后台线程，保证接口不阻塞。
 """
 from __future__ import annotations
 
+import json
 import logging
+import threading
 import time
 from datetime import date, datetime, timedelta
+from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-# 交易日历一年才变一次，但每次调用都要联网拉全量（新浪接口约 300-500ms）。
-# /api/status 等接口会频繁取「最近交易日」，这里做进程内短期缓存，
-# 既避免反复打网络，又不影响跨日切换（TTL 10 分钟，且按自然日失效）。
+# 交易日历一年才变一次，但每次调用都要联网拉全量。
+# 三级缓存：进程内存(10min) -> 磁盘文件(跨重启) -> 网络(仅首次/跨年)。
 _CAL_CACHE: dict[str, object] = {"at": 0.0, "day": "", "dates": []}
 _CAL_TTL_SEC = 600.0
+_CAL_FILE = Path(__file__).resolve().parent.parent / "output" / "trade_calendar.json"
+
+_refresh_lock = threading.Lock()
+_fetch_lock = threading.Lock()
+_refreshing = {"on": False}
+
+
+def _load_file() -> list[str]:
+    """读取磁盘缓存的交易日列表；缺失或损坏返回空列表。"""
+    try:
+        raw = json.loads(_CAL_FILE.read_text(encoding="utf-8"))
+        dates = raw.get("dates") if isinstance(raw, dict) else raw
+        if isinstance(dates, list) and dates:
+            return sorted(str(d) for d in dates)
+    except FileNotFoundError:
+        pass
+    except Exception as exc:  # noqa: BLE001 - 缓存损坏不应影响主流程
+        logger.warning("交易日历缓存读取失败：%s", exc)
+    return []
+
+
+def _save_file(dates: list[str]) -> None:
+    try:
+        _CAL_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = _CAL_FILE.with_suffix(".json.tmp")
+        tmp.write_text(
+            json.dumps({"updated": datetime.now().isoformat(timespec="seconds"), "dates": dates},
+                       ensure_ascii=False),
+            encoding="utf-8",
+        )
+        tmp.replace(_CAL_FILE)
+    except Exception as exc:  # noqa: BLE001 - 只读挂载等场景忽略即可
+        logger.warning("交易日历缓存写入失败：%s", exc)
+
+
+def _fetch_remote() -> list[str]:
+    """联网拉取全量交易日历；失败抛异常。"""
+    from collectors.ak_compat import trade_calendar
+    import pandas as pd
+
+    cal = trade_calendar()
+    dates = pd.to_datetime(cal["trade_date"], errors="coerce").dt.strftime("%Y-%m-%d")
+    return sorted(d for d in dates.tolist() if isinstance(d, str))
+
+
+def _refresh_in_background() -> None:
+    """后台刷新磁盘与内存缓存，避免接口等待网络。"""
+    with _refresh_lock:
+        if _refreshing["on"]:
+            return
+        _refreshing["on"] = True
+
+    def _run() -> None:
+        try:
+            dates = _fetch_remote()
+            if dates:
+                _save_file(dates)
+                _CAL_CACHE.update({"at": time.time(), "day": date.today().isoformat(),
+                                   "dates": dates})
+        except Exception as exc:  # noqa: BLE001 - 后台刷新失败保留旧值
+            logger.warning("交易日历后台刷新失败，继续使用缓存：%s", exc)
+        finally:
+            with _refresh_lock:
+                _refreshing["on"] = False
+
+    threading.Thread(target=_run, name="trade-calendar-refresh", daemon=True).start()
 
 
 def _calendar_dates() -> list[str]:
-    """返回升序的 YYYY-MM-DD 交易日列表；失败返回空列表（结果缓存 10 分钟）。"""
+    """返回升序的 YYYY-MM-DD 交易日列表；失败返回空列表。
+
+    命中顺序：内存缓存 -> 磁盘缓存（并后台刷新）-> 网络同步（仅首次或跨年）。
+    """
     today = date.today().isoformat()
     cached = _CAL_CACHE.get("dates") or []
     if cached and _CAL_CACHE.get("day") == today and \
             time.time() - float(_CAL_CACHE.get("at") or 0) < _CAL_TTL_SEC:
         return list(cached)  # type: ignore[arg-type]
+
+    file_dates = _load_file()
+    if file_dates and file_dates[-1] >= today:
+        # 磁盘缓存已覆盖今天：立即可用，网络刷新转后台。
+        # 跨年后文件末尾日期会小于今天，此判断天然失效，走一次同步拉取补齐。
+        _CAL_CACHE.update({"at": time.time(), "day": today, "dates": file_dates})
+        _refresh_in_background()
+        return list(file_dates)
+
     try:
-        from collectors.ak_compat import trade_calendar
-        cal = trade_calendar()
-        import pandas as pd
-        dates = pd.to_datetime(cal["trade_date"], errors="coerce").dt.strftime("%Y-%m-%d")
-        result = sorted(d for d in dates.tolist() if isinstance(d, str))
+        # 串行化首次拉取：并发请求只需一个真正联网，其余等锁后直接命中缓存。
+        with _fetch_lock:
+            cached = _CAL_CACHE.get("dates") or []
+            if cached and _CAL_CACHE.get("day") == today:
+                return list(cached)  # type: ignore[arg-type]
+            dates = _fetch_remote()
     except Exception as exc:  # noqa: BLE001 - 交易日历不可用时降级
         logger.warning("交易日历获取失败，降级为自然日回退：%s", exc)
-        return list(cached) if cached else []  # type: ignore[arg-type]
-    if result:
-        _CAL_CACHE.update({"at": time.time(), "day": today, "dates": result})
-    return result
+        return list(file_dates) or list(cached)  # type: ignore[arg-type]
+    if dates:
+        _save_file(dates)
+        _CAL_CACHE.update({"at": time.time(), "day": today, "dates": dates})
+        return dates
+    return list(file_dates) or list(cached)  # type: ignore[arg-type]
 
 
 def last_completed_trade_day(reference: date | None = None) -> str:

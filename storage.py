@@ -13,6 +13,7 @@ import json
 import logging
 import sqlite3
 import functools
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -71,7 +72,40 @@ def _ensure_column(conn: sqlite3.Connection, table: str, column: str, definition
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
 
+# schema 幂等缓存：路径 -> 初始化时的 inode。见 init_schema 说明。
+_schema_guard = threading.Lock()
+_schema_ready: dict[str, int] = {}
+
+
+def _inode_of(path: Path) -> int:
+    try:
+        return path.stat().st_ino
+    except OSError:
+        return 0
+
+
 def init_schema(path: str | Path) -> None:
+    """建表 / 补列 / 写系统元信息（幂等）。
+
+    该函数位于 status_counts 等读取热路径上，而 executescript 需要写锁：
+    并发请求会互相排队（busy_timeout 30s），是页面刷新卡顿的主因。
+    这里按「路径 + inode」做进程内幂等——同一库文件只真正执行一次；
+    文件被删除重建（inode 变化）时自动重新初始化，兼容测试中的临时库。
+    """
+    target = Path(path)
+    key = str(target.resolve())
+    inode = _inode_of(target)
+    if inode and _schema_ready.get(key) == inode:
+        return
+    with _schema_guard:
+        inode = _inode_of(target) or inode
+        if inode and _schema_ready.get(key) == inode:
+            return
+        _init_schema_impl(path)
+        _schema_ready[key] = _inode_of(target) or inode
+
+
+def _init_schema_impl(path: str | Path) -> None:
     with connect(path) as conn:
         conn.executescript(
             """

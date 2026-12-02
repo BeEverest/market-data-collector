@@ -405,7 +405,16 @@
     "max_query_len": 4096,
     "max_url_len": 2048,
     "audit": true,
-    "trust_forwarded_for": false,
-    "_help": "网络攻击防护配置。rate_limit 单位：次/分钟（0=不限）；trust_forwarded_for 仅在部署于可信反向代理后置 true，否则攻击者可伪造 X-Forwarded-For 绕过按 IP 限流。"
+    "trust_forwarded_for": true,
+    "_help": "网络攻击防护配置。rate_limit 单位：次/分钟（0=不限）。trust_forwarded_for 已置 true（部署在可信反向代理之后）：解析 X-Forwarded-For 时从右往左跳过 trusted_proxies 中的地址，取第一个不可信地址作为客户端 IP。reverse proxy 必须**覆盖**（而非追加）客户端自带的 X-Forwarded-For，例如 nginx: proxy_set_header X-Forwarded-For $remote_addr;",
+    "trusted_proxies": [
+      "127.0.0.0/8",
+      "::1/128",
+      "10.0.0.0/8",
+      "172.16.0.0/12",
+      "192.168.0.0/16",
+      "fc00::/7",
+      "fe80::/10"
+    ]
   }
 }

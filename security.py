@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import re
 import threading
 import time
@@ -67,6 +68,9 @@ DEFAULT_SECURITY = {
     # 审计：记录鉴权失败、限流拦截、登录爆破等安全事件
     "audit": True,
     "trust_forwarded_for": False,      # 仅当确实部署在可信反代之后才置 True
+    # 可信反代网段（CIDR）。解析 XFF 时从右往左跳过这些地址。
+    # 默认覆盖回环与私有网段；反代不在这些范围内时（如云厂商 LB 公网段）显式补进来。
+    "trusted_proxies": [],
 }
 
 # ---------------- 工具 ----------------
@@ -283,20 +287,115 @@ def check_request(path: str, query: str, user_agent: str, content_length: int,
 
 # ---------------- 客户端 IP ----------------
 
+# 可信反代所在的内网/回环网段：解析 XFF 时把这些地址当作「可信跳」跳过。
+# 必须从右往左扫，因为**只有最右侧的几跳是本机反代追加的，最左侧完全由客户端控制**。
+_DEFAULT_TRUSTED_PROXIES = (
+    "127.0.0.0/8",
+    "::1/128",
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "169.254.0.0/16",
+    "fc00::/7",
+    "fe80::/10",
+)
 
-def client_ip(headers: dict, peer: str | None, trust_forwarded: bool) -> str:
+_DEFAULT_NETS_PARSED: tuple | None = None
+
+
+def _default_nets() -> tuple:
+    """默认可信网段（只解析一次）。"""
+    global _DEFAULT_NETS_PARSED
+    if _DEFAULT_NETS_PARSED is None:
+        nets = []
+        for n in _DEFAULT_TRUSTED_PROXIES:
+            try:
+                nets.append(ipaddress.ip_network(n, strict=False))
+            except ValueError:
+                continue
+        _DEFAULT_NETS_PARSED = tuple(nets)
+    return _DEFAULT_NETS_PARSED
+
+
+def _trusted_nets(cfg_extra=None) -> tuple:
+    """可信代理网段 = 默认网段 ∪ 配置额外网段。
+
+    **默认网段始终生效**：即使配置里写 `trusted_proxies: []`，也必须保留回环与私有网段。
+    否则「反代就在 127.0.0.1 / 10.x 上」这一最常见部署会完全不跳过可信跳，
+    从右往左取到的第一跳就是反代自己追加的伪造值——等于信任被关掉、限流被绕过。
+    """
+    nets = list(_default_nets())
+    for item in (cfg_extra or []):
+        try:
+            net = ipaddress.ip_network(str(item).strip(), strict=False)
+        except ValueError:
+            continue
+        if net not in nets:
+            nets.append(net)
+    return tuple(nets)
+
+
+def _is_trusted(addr: str, nets: tuple) -> bool:
+    try:
+        ip = ipaddress.ip_address(addr.strip().strip('"[]'))
+    except ValueError:
+        return False
+    return any(ip in n for n in nets)
+
+
+def _normalize_ip(addr: str) -> str:
+    """规范化并校验；非法返回空串。IPv4-mapped IPv6（::ffff:1.2.3.4）归一成 IPv4。"""
+    raw = addr.strip().strip('"').strip("[]")
+    if not raw:
+        return ""
+    # 去掉 :port（1.2.3.4:5678），但不能误伤裸 IPv6
+    if raw.count(":") == 1 and "." in raw:
+        raw = raw.split(":")[0]
+    try:
+        ip = ipaddress.ip_address(raw)
+    except ValueError:
+        return ""
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return str(ip)
+
+
+def client_ip(headers: dict, peer: str | None, trust_forwarded: bool,
+              trusted_proxies=None) -> str:
     """取客户端 IP。只有显式信任反代时才采信 X-Forwarded-For。
 
     默认不信任：否则攻击者只要伪造 X-Forwarded-For 就能绕过所有按 IP 的限流。
+
+    信任开启后**必须从右往左解析**：XFF 形如 `客户端, 反代1, 反代2`，只有右侧几跳
+    是自己反代追加的，最左侧那一段是客户端随手写的。取最左侧等于把限流开关交给攻击者
+    ——换一个假 IP 就换一个全新令牌桶。正确做法是跳过可信代理，取第一个不可信地址。
     """
-    if trust_forwarded:
-        xff = headers.get("x-forwarded-for") or ""
-        if xff:
-            return xff.split(",")[0].strip()[:64]
-        real = headers.get("x-real-ip") or ""
-        if real:
-            return real.strip()[:64]
-    return (peer or "unknown")[:64]
+    peer_clean = _normalize_ip(peer or "") or (peer or "unknown")[:64]
+    if not trust_forwarded:
+        return peer_clean
+
+    xff = headers.get("x-forwarded-for") or ""
+    if xff:
+        nets = _trusted_nets(trusted_proxies)
+        parts = [p for p in (s.strip() for s in xff.split(",")) if p]
+        if parts:
+            # 从右往左：跳过可信反代，第一个不可信的就是真实客户端
+            for hop in reversed(parts):
+                addr = _normalize_ip(hop)
+                if not addr:          # 畸形跳视为不可信，直接用 peer 兜底
+                    return peer_clean
+                if not _is_trusted(addr, nets):
+                    return addr
+            # 整条链都是可信内网：最常见的单级反代场景，即最左侧那一跳
+            last = _normalize_ip(parts[0])
+            return last or peer_clean
+
+    real = headers.get("x-real-ip") or ""
+    if real:
+        addr = _normalize_ip(real)
+        if addr:
+            return addr
+    return peer_clean
 
 
 # ---------------- 审计日志 ----------------
@@ -380,7 +479,8 @@ class SecurityGuard:
         return path.startswith("/api/")
 
     def ip_of(self, headers: dict, peer: str | None) -> str:
-        return client_ip(headers, peer, self.trust_forwarded)
+        return client_ip(headers, peer, self.trust_forwarded,
+                         self.cfg.get("trusted_proxies") or [])
 
     def security_headers(self) -> dict[str, str]:
         """安全响应头；HSTS 仅在 https 下有意义，这里给出但由上层决定是否加。"""

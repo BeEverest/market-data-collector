@@ -136,11 +136,73 @@ class TestClientIp:
         """默认不信任 X-Forwarded-For，否则伪造该头即可绕过全部按 IP 的限流。"""
         assert client_ip({"x-forwarded-for": "1.2.3.4"}, "10.0.0.1", False) == "10.0.0.1"
 
-    def test_uses_xff_when_trusted(self):
-        assert client_ip({"x-forwarded-for": "1.2.3.4, 5.6.7.8"}, "10.0.0.1", True) == "1.2.3.4"
-
     def test_unknown_peer(self):
         assert client_ip({}, None, False) == "unknown"
+
+    # ---- 信任反代后：必须从右往左跳过可信代理，取第一个不可信地址 ----
+
+    def test_single_proxy_takes_leftmost_client(self):
+        """单级反代：`客户端, 反代` —— 取客户端那一跳。"""
+        assert client_ip({"x-forwarded-for": "1.2.3.4, 10.0.0.5"}, "10.0.0.5", True) == "1.2.3.4"
+
+    def test_multi_proxy_chain(self):
+        """两级反代：跳过右侧两个私有网段，取客户端。"""
+        assert client_ip({"x-forwarded-for": "1.2.3.4, 10.0.0.5, 172.16.0.9"},
+                         "172.16.0.9", True) == "1.2.3.4"
+
+    def test_forged_xff_cannot_spoof(self):
+        """**关键安全用例**：客户端自带伪造 XFF，反代在右侧追加。
+
+        攻击者发 `X-Forwarded-For: 9.9.9.9`，nginx 用 `$proxy_add_x_forwarded_for`
+        追加成 `9.9.9.9, 1.2.3.4`，再经内网反代追加一跳 `10.0.0.5`。
+        最左侧 `9.9.9.9` 完全由攻击者控制；若实现取 `xff.split(",")[0]`，
+        每次换一个假 IP 就拿到全新令牌桶，限流形同虚设。
+        正确实现必须跳过可信跳，返回真实客户端 `1.2.3.4`。
+        """
+        headers = {"x-forwarded-for": "9.9.9.9, 1.2.3.4, 10.0.0.5"}
+        assert client_ip(headers, "10.0.0.5", True) == "1.2.3.4"
+
+    def test_append_mode_with_single_proxy(self):
+        """单级反代 + 追加模式：`伪造, 真实` + peer 为反代。
+
+        反代覆盖模式（proxy_set_header X-Forwarded-For $remote_addr）下
+        XFF 只有真实 IP；追加模式下则是 `伪造, 真实`。两种都必须返回真实 IP。
+        """
+        assert client_ip({"x-forwarded-for": "9.9.9.9, 1.2.3.4"}, "127.0.0.1", True) == "1.2.3.4"
+
+    def test_override_mode_ignores_forged(self):
+        """覆盖模式：nginx 已用真实来源替换了 XFF，伪造值根本进不来。"""
+        assert client_ip({"x-forwarded-for": "1.2.3.4"}, "127.0.0.1", True) == "1.2.3.4"
+
+    def test_all_trusted_chain_falls_back_to_peer(self):
+        """整条链都是内网（无客户端信息）：退化为最左可信跳，不影响可用性。"""
+        assert client_ip({"x-forwarded-for": "192.168.1.7, 10.0.0.5"},
+                         "10.0.0.5", True) == "192.168.1.7"
+
+    def test_malformed_hop_falls_back_to_peer(self):
+        """链中夹畸形值不可信，直接退回 peer，不能把垃圾字符串当 IP 用。"""
+        assert client_ip({"x-forwarded-for": "not-an-ip, 10.0.0.5"}, "10.0.0.5", True) == "10.0.0.5"
+
+    def test_ipv4_mapped_ipv6_normalized(self):
+        assert client_ip({"x-forwarded-for": "::ffff:1.2.3.4, 10.0.0.5"},
+                         "10.0.0.5", True) == "1.2.3.4"
+
+    def test_strips_port(self):
+        assert client_ip({"x-forwarded-for": "1.2.3.4:5678, 10.0.0.5"},
+                         "10.0.0.5", True) == "1.2.3.4"
+
+    def test_x_real_ip_used_when_no_xff(self):
+        assert client_ip({"x-real-ip": "1.2.3.4"}, "10.0.0.5", True) == "1.2.3.4"
+
+    def test_custom_trusted_proxies(self):
+        """反代在公网段（云 LB）时，需显式配置 trusted_proxies 才会被跳过。"""
+        hdr = {"x-forwarded-for": "1.2.3.4, 203.0.113.7"}
+        assert client_ip(hdr, "203.0.113.7", True, []) == "203.0.113.7"
+        assert client_ip(hdr, "203.0.113.7", True, ["203.0.113.0/24"]) == "1.2.3.4"
+
+    def test_non_trusted_path_immune_to_forged_header(self):
+        """关闭信任时，伪造头完全无效。"""
+        assert client_ip({"x-forwarded-for": "9.9.9.9"}, "10.0.0.5", False) == "10.0.0.5"
 
 
 class TestMergeConfig:

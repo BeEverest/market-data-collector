@@ -141,3 +141,35 @@ class TestSecurityStatus:
         client.get("/api/health", headers={"User-Agent": "sqlmap/1.7"})
         data = client.get("/api/security/status").json()
         assert data["audit_counts"].get("blocked_request", 0) >= 1
+
+
+class TestForwardedForSpoofing:
+    """伪造 X-Forwarded-For 不能绕过按 IP 限流（反代可信场景的核心安全属性）。"""
+
+    def test_forged_xff_does_not_create_new_bucket(self, client, monkeypatch, config, config_file):
+        """限流开启时，伪造头换不来新令牌桶：真实 IP 桶耗尽后照样 429。"""
+        _set_security(monkeypatch, config, config_file,
+                      trust_forwarded_for=True,
+                      rate_limit={"global_per_min": 0, "ip_per_min": 1,
+                                  "ip_burst": 2, "heavy_per_min": 0})
+        seen = []
+        for i in range(6):
+            # 客户端伪造不同的最左侧值；反代在右侧追加真实来源 203.0.113.9。
+            # 若实现取最左侧，每个伪造值都会拿到新桶 -> 永远不会 429。
+            r = client.get("/api/catalog",
+                           headers={"x-forwarded-for": f"8.8.8.{i}, 203.0.113.9"})
+            seen.append(r.status_code)
+        # 全部落在同一个真实 IP 桶上，突发额度 2 用完后必须 429
+        assert 429 in seen, f"伪造 XFF 绕过了限流：{seen}"
+        assert seen[-1] == 429, f"最后一个请求仍未被限流：{seen}"
+
+    def test_trust_disabled_ignores_forged_header(self, client, monkeypatch, config, config_file):
+        """关闭信任时，客户端伪造头完全无效，仍按 peer 计算。"""
+        _set_security(monkeypatch, config, config_file,
+                      trust_forwarded_for=False,
+                      rate_limit={"global_per_min": 0, "ip_per_min": 1,
+                                  "ip_burst": 2, "heavy_per_min": 0})
+        seen = [client.get("/api/catalog",
+                           headers={"x-forwarded-for": f"7.7.7.{i}"}).status_code
+                for i in range(6)]
+        assert seen[-1] == 429, f"伪造头绕过了限流：{seen}"

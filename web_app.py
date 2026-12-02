@@ -108,6 +108,14 @@ TRADE_RAW_COLUMNS_CN = {
     "lower1std": "-1σ",
     "upper2std": "+2σ",
     "lower2std": "-2σ",
+    "cn_1y": "中国国债收益率1年(%)",
+    "cn_5y": "中国国债收益率5年(%)",
+    "cn_10y": "中国国债收益率10年(%)",
+    "cn_30y": "中国国债收益率30年(%)",
+    "us_1y": "美国国债收益率1年(%)",
+    "us_5y": "美国国债收益率5年(%)",
+    "us_10y": "美国国债收益率10年(%)",
+    "us_30y": "美国国债收益率30年(%)",
     "source": "数据来源",
     "collected_at": "采集时间",
 }
@@ -126,6 +134,10 @@ TRADE_RAW_AMOUNT_DIVISOR = {
     "szse_amount": 1e12, "szse_float_mv": 1e12, "szse_total_mv": 1e12,
     "amount": 1e6,  # 全A个股快照成交额：元 → 百万（单只个股量级用百万更直观）
 }
+
+# 日交易原始表清单：预览、精确采集、编排采集共用同一份，新增数据源只改这里。
+TRADE_RAW_TABLES = ("exchange", "margin", "snapshot", "breadth", "congestion",
+                    "risk_premium", "bond_yield")
 
 # 日交易预览投资者数量字段换算除数（原值单位 人 → 目标单位 万名）。
 # 仅影响展示，原始表与计算宽表仍按「人」存储，不回写。
@@ -1634,7 +1646,7 @@ def api_data_trade(code: str | None = None, start: str | None = None,
     page_size = min(max(1, page_size), 100)
     date_order = "asc" if str(order).lower() == "asc" else "desc"
     table = (code or "exchange").strip().lower()
-    if table not in ("exchange", "margin", "snapshot", "breadth", "congestion", "risk_premium"):
+    if table not in TRADE_RAW_TABLES:
         table = "exchange"
     db_path = _db_path(_cfg())
     if not db_path:
@@ -1757,11 +1769,12 @@ def api_derived_export(month: str | None = None):
 @app.get("/api/trade/raw")
 def api_trade_raw(table: str = "exchange", start: str | None = None,
                   end: str | None = None, limit: int = 200):
-    """采集系统·日交易预览 Tab：预览 6 张交易原始表的落库数据（含原始单位）。"""
+    """采集系统·日交易预览 Tab：预览 7 张交易原始表的落库数据（含原始单位）。"""
     cfg = _cfg()
     db = _require_db(cfg)
-    if table not in ("exchange", "margin", "snapshot", "breadth", "congestion", "risk_premium"):
-        raise HTTPException(status_code=400, detail="table 应为 exchange/margin/snapshot/breadth/congestion/risk_premium")
+    if table not in TRADE_RAW_TABLES:
+        raise HTTPException(status_code=400,
+                            detail="table 应为 " + "/".join(TRADE_RAW_TABLES))
     df = storage.read_trade_raw(db, table, start, end)
     total = len(df)
     return {"table": table, "total": total,
@@ -1820,7 +1833,7 @@ def api_collect_trade(payload: dict | None = None):
     if isinstance(sources, str):
         sources = [s.strip() for s in sources.split(",") if s.strip()]
     if sources:
-        sources = [s for s in sources if s in ("exchange", "margin", "snapshot", "breadth", "congestion", "risk_premium")]
+        sources = [s for s in sources if s in TRADE_RAW_TABLES]
     start = (payload.get("start") or "").strip() or None
     end = (payload.get("end") or "").strip() or None
     job_id = _submit("collect_trade", lambda: _do_collect_trade(sources, start, end),
@@ -2847,7 +2860,7 @@ def api_collect_interface(payload: dict):
         sources = payload.get("codes") or payload.get("sources") or []
         if isinstance(sources, str):
             sources = [s.strip() for s in sources.split(",") if s.strip()]
-        sources = [s for s in sources if s in ("exchange", "margin", "snapshot", "breadth", "congestion", "risk_premium")]
+        sources = [s for s in sources if s in TRADE_RAW_TABLES]
         start = (payload.get("start") or "").strip() or None
         end = (payload.get("end") or "").strip() or None
         job_id = _submit("collect_trade", lambda: _do_collect_trade(sources or None, start, end),

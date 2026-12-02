@@ -35,10 +35,14 @@ SOURCE_MARGIN = "中国证券金融两融账户（akshare stock_margin_account_i
 SOURCE_SNAPSHOT = "新浪财经全A快照（akshare stock_zh_a_spot）"
 SOURCE_BREADTH_SINA = "新浪财经全A快照（MCP失败降级派生）"
 SOURCE_RISK_PREMIUM = "韭圈儿·股债性价比(FED风险溢价差值)"
+SOURCE_BOND_YIELD = "中债国债收益率曲线 + 中美国债收益率（akshare）"
 FUNDDB_EQUITY_BOND_API = "https://ai2.jiucaishuo.com/api/equity-bond"
 
 RAW_KEYS = ("exchange", "margin", "snapshot")
-SOURCES_KEYS = RAW_KEYS + ("breadth", "congestion", "risk_premium")
+SOURCES_KEYS = RAW_KEYS + ("breadth", "congestion", "risk_premium", "bond_yield")
+
+# 国债收益率期限（年）→ 落库列前缀。中美各 4 个期限，共 8 列。
+BOND_YIELD_TERMS = (1, 5, 10, 30)
 
 
 def catalog() -> list[dict]:
@@ -62,6 +66,9 @@ def catalog() -> list[dict]:
         {"code": "risk_premium", "name": "沪深300风险溢价率(FED差值)", "iface": "funddb api/equity-bond",
          "unit": "%", "granularity": "交易日", "source": SOURCE_RISK_PREMIUM,
          "fields": "value风险溢价率/ratio股债比/close指数点位/ma70/滚动均值与±1σ±2σ通道（数据源直采，日频全历史）"},
+        {"code": "bond_yield", "name": "国债收益率（中美各 1/5/10/30 年）", "iface": "bond_china_yield+bond_zh_us_rate+bond_gb_us_sina",
+         "unit": "%", "granularity": "交易日", "source": SOURCE_BOND_YIELD,
+         "fields": "中国1/5/10/30年期（中债国债收益率曲线）、美国5/10/30年期（bond_zh_us_rate）、美国1年期（新浪，2023-01 起）"},
     ]
 
 
@@ -539,6 +546,112 @@ def _collect_risk_premium(start_date: str, end_date: str, *, monitor,
         return pd.DataFrame()
 
 
+def _collect_bond_yield(start_date: str, end_date: str, *, monitor,
+                        collected_at: str, retries: int = 3,
+                        retry_interval: float = 2.0) -> pd.DataFrame:
+    """采集中美国债收益率（中国/美国各 1、5、10、30 年期）。
+
+    三个数据源职责分明，均只取源值、不做任何派生计算：
+      - 中国 1/5/10/30 年：bond_china_yield「中债国债收益率曲线」
+      - 美国 5/10/30 年：bond_zh_us_rate（一次返回中美两国，历史可回溯到 1990 年代）
+      - 美国 1 年：bond_gb_us_sina(美国1年期国债) 的 close（新浪仅 2023-01 起，更早留空）
+
+    三个源按交易日合并为一行：任一源当日有值即落库，缺的期限列留 NaN，
+    不做跨日插值、不回填，避免把非当日数据伪装成当日观测。
+    """
+    import akshare as ak
+
+    started = time.time()
+    frames: list[pd.DataFrame] = []
+    errors: list[str] = []
+
+    # ① 中国 1/5/10/30 年（国债收益率曲线，含 1 年期）
+    try:
+        cn = _fetch_with_retry(
+            lambda: ak.bond_china_yield(start_date=start_date.replace("-", ""),
+                                        end_date=end_date.replace("-", "")),
+            retries=retries, retry_interval=retry_interval)
+        if not cn.empty and "曲线名称" in cn.columns:
+            cn = cn[cn["曲线名称"].astype(str).str.contains("国债", na=False)].copy()
+        if not cn.empty:
+            cn["trade_date"] = pd.to_datetime(cn["日期"], errors="coerce").dt.strftime("%Y-%m-%d")
+            cn = cn.dropna(subset=["trade_date"])
+            out = pd.DataFrame({"trade_date": cn["trade_date"]})
+            for term in BOND_YIELD_TERMS:
+                col = f"{term}年"
+                out[f"cn_{term}y"] = (pd.to_numeric(cn[col], errors="coerce")
+                                      if col in cn.columns else pd.NA)
+            frames.append(out)
+    except Exception as exc:  # noqa: BLE001 - 单源失败不影响其它期限
+        errors.append(f"中国国债收益率(bond_china_yield)：{describe_failure(exc)}")
+        logger.warning("[交易·国债] 中国国债收益率失败：%s", exc)
+
+    # ② 美国 5/10/30 年（bond_zh_us_rate，历史长）
+    try:
+        us = _fetch_with_retry(lambda: ak.bond_zh_us_rate(start_date="19900101"),
+                               retries=retries, retry_interval=retry_interval)
+        if not us.empty:
+            us["trade_date"] = pd.to_datetime(us["日期"], errors="coerce").dt.strftime("%Y-%m-%d")
+            us = us.dropna(subset=["trade_date"])
+            us = us[(us["trade_date"] >= start_date) & (us["trade_date"] <= end_date)]
+            out = pd.DataFrame({"trade_date": us["trade_date"]})
+            for term in BOND_YIELD_TERMS:
+                if term == 1:  # 该接口未提供 1 年期，由 ③ 补齐
+                    continue
+                col = f"美国国债收益率{term}年"
+                out[f"us_{term}y"] = (pd.to_numeric(us[col], errors="coerce")
+                                      if col in us.columns else pd.NA)
+            if "us_5y" in out.columns or "us_10y" in out.columns:
+                frames.append(out)
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"美国国债收益率(bond_zh_us_rate)：{describe_failure(exc)}")
+        logger.warning("[交易·国债] 美国国债收益率失败：%s", exc)
+
+    # ③ 美国 1 年期（新浪，仅 2023-01 起）
+    try:
+        u1 = _fetch_with_retry(lambda: ak.bond_gb_us_sina(symbol="美国1年期国债"),
+                               retries=retries, retry_interval=retry_interval)
+        if not u1.empty and "close" in u1.columns:
+            u1 = u1.copy()
+            u1["trade_date"] = pd.to_datetime(u1["date"], errors="coerce").dt.strftime("%Y-%m-%d")
+            u1 = u1.dropna(subset=["trade_date"])
+            u1 = u1[(u1["trade_date"] >= start_date) & (u1["trade_date"] <= end_date)]
+            if not u1.empty:
+                frames.append(pd.DataFrame({
+                    "trade_date": u1["trade_date"],
+                    "us_1y": pd.to_numeric(u1["close"], errors="coerce"),
+                }))
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"美国1年期国债(bond_gb_us_sina)：{describe_failure(exc)}")
+        logger.warning("[交易·国债] 美国1年期失败：%s", exc)
+
+    if not frames:
+        reason = "；".join(errors) or f"区间 {start_date}~{end_date} 无国债收益率数据"
+        _report(monitor, key="trade.bond_yield", name="国债收益率(中/美 1·5·10·30年)",
+                status="failed", params={"start": start_date, "end": end_date},
+                started=started, attempts=retries, rows=0, error=reason)
+        logger.warning("[交易·国债] 采集失败：%s", reason)
+        return pd.DataFrame()
+
+    merged = frames[0]
+    for f in frames[1:]:
+        merged = merged.merge(f, on="trade_date", how="outer")
+    merged = merged[(merged["trade_date"] >= start_date)
+                    & (merged["trade_date"] <= end_date)]
+    merged = merged.sort_values("trade_date").reset_index(drop=True)
+    merged["source"] = SOURCE_BOND_YIELD
+    merged["collected_at"] = collected_at
+
+    _report(monitor, key="trade.bond_yield", name="国债收益率(中/美 1·5·10·30年)",
+            status="success", params={"start": start_date, "end": end_date,
+                                      "partial_errors": errors or None},
+            started=started, attempts=retries, rows=len(merged),
+            error="；".join(errors))
+    logger.info("[交易·国债] 采集 %d 行（%s ~ %s）%s", len(merged), start_date, end_date,
+                f"，部分源失败：{errors}" if errors else "")
+    return merged
+
+
 def _default_range() -> tuple[str, str]:
     day = last_completed_trade_day()
     return day, day
@@ -548,11 +661,11 @@ def collect_trade(codes: list[str] | None = None, start_date: str | None = None,
                   end_date: str | None = None, *, monitor=None, retries: int = 3,
                   retry_interval: float = 2.0, sources: list[str] | None = None,
                   db_path=None) -> dict[str, pd.DataFrame]:
-    """采集交易原始数据，返回 {exchange/margin/snapshot/breadth/congestion/risk_premium: DataFrame}。
+    """采集交易原始数据，返回 {exchange/margin/snapshot/breadth/congestion/risk_premium/bond_yield: DataFrame}。
 
     codes    : 兼容接口，实际以 sources 选择原始数据源
     start/end: YYYY-MM-DD；留空时默认最近一个已结束交易日（单日）
-    sources  : 要采集的原始源列表，留空采集全部六类
+    sources  : 要采集的原始源列表，留空采集全部七类
     """
     selected = list(sources or codes or SOURCES_KEYS)
     selected = [s for s in selected if s in SOURCES_KEYS]
@@ -589,6 +702,11 @@ def collect_trade(codes: list[str] | None = None, start_date: str | None = None,
                                                    collected_at=collected_at)
     if "risk_premium" in selected:
         result["risk_premium"] = _collect_risk_premium(
+            start_date, end_date, monitor=monitor, collected_at=collected_at,
+            retries=retries, retry_interval=retry_interval,
+        )
+    if "bond_yield" in selected:
+        result["bond_yield"] = _collect_bond_yield(
             start_date, end_date, monitor=monitor, collected_at=collected_at,
             retries=retries, retry_interval=retry_interval,
         )

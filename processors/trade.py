@@ -1,6 +1,6 @@
 """交易指标计算层（数据处理模块「交易」子 Tab）。
 
-只读取 6 张交易原始表 + 政策常量，按确认口径派生 11 项指标，写入 trade_observation 宽表。
+只读取 7 张交易原始表 + 政策常量，按确认口径派生指标，写入 trade_observation 宽表。
 所有规则为纯函数（compute_trade），便于单测；recompute_trade 负责增量/全量重算与幂等落库。
 
 口径（详见技术方案第四篇）：
@@ -12,6 +12,7 @@
   - 涨跌家数 = 快照涨跌幅 >0 / <0 / =0 的股票家数
   - 沪深300风险溢价率 = 韭圈儿 FED 差值直采（1/PE_TTM − 10Y国债收益率）
   - 融资保证金比例 = 政策阶梯常量（按交易日匹配生效值）
+  - 国债收益率（中/美各 1/5/10/30 年）= 采集层直取，计算层仅透传，不做二次派生
 """
 from __future__ import annotations
 
@@ -27,6 +28,19 @@ logger = logging.getLogger(__name__)
 GROUPS = {
     "A": "A. 市场成交",
     "B": "B. 两融核心",
+    "C": "C. 国债收益率",
+}
+
+# 国债收益率 8 项：中/美各 1、5、10、30 年期。采集层原样落库，计算层只透传，不做任何派生。
+BOND_YIELD_CODES = {
+    "cn_1y":  ("CN_BOND_1Y",  "中国国债收益率1年",  "中债国债收益率曲线(1年)，直取"),
+    "cn_5y":  ("CN_BOND_5Y",  "中国国债收益率5年",  "中债国债收益率曲线(5年)，直取"),
+    "cn_10y": ("CN_BOND_10Y", "中国国债收益率10年", "中债国债收益率曲线(10年)，直取"),
+    "cn_30y": ("CN_BOND_30Y", "中国国债收益率30年", "中债国债收益率曲线(30年)，直取"),
+    "us_1y":  ("US_BOND_1Y",  "美国国债收益率1年",  "新浪美国国债(1年)收盘，直取；仅 2023-01 起有值"),
+    "us_5y":  ("US_BOND_5Y",  "美国国债收益率5年",  "美国国债收益率(5年)，直取"),
+    "us_10y": ("US_BOND_10Y", "美国国债收益率10年", "美国国债收益率(10年)，直取"),
+    "us_30y": ("US_BOND_30Y", "美国国债收益率30年", "美国国债收益率(30年)，直取"),
 }
 
 INDICATORS: dict[str, dict] = {
@@ -52,6 +66,8 @@ INDICATORS: dict[str, dict] = {
                           "formula": "融资买入额 ÷ 全A成交额 ×100%"},
     "ACTIVE_INVESTORS": {"name": "参与交易投资者数", "group": "B", "unit": "人",
                          "formula": "两融账户参与交易的投资者数量，直取"},
+    **{code: {"name": name, "group": "C", "unit": "%", "formula": formula}
+       for code, name, formula in BOND_YIELD_CODES.values()},
 }
 
 # 融资保证金比例政策阶梯常量（生效日 -> 比例%）。可被 config.trade_policy.margin_ratio 覆盖。
@@ -74,7 +90,9 @@ OUTPUT_COLUMNS = [
     "trade_date", "total_amount", "concentration5", "risk_premium", "margin_ratio",
     "margin_financing_ratio", "margin_balance", "financing_balance",
     "securities_balance", "financing_to_float_mv", "financing_buy_pct",
-    "debt_investors", "active_investors", "up_count", "down_count", "flat_count", "source_set",
+    "debt_investors", "active_investors",
+    "cn_1y", "cn_5y", "cn_10y", "cn_30y", "us_1y", "us_5y", "us_10y", "us_30y",
+    "up_count", "down_count", "flat_count", "source_set",
 ]
 
 
@@ -93,20 +111,23 @@ def compute_trade(exchange_row: dict | None, margin_row: dict | None,
                   snapshot_df: pd.DataFrame | None, policy: list[dict] | None,
                   trade_date: str, breadth_row: dict | None = None,
                   congestion_row: dict | None = None,
-                  risk_row: dict | None = None) -> dict:
-    """纯函数：输入某交易日原始数据 + 政策常量，输出该日 11 指标 + 涨跌家数。
+                  risk_row: dict | None = None,
+                  bond_row: dict | None = None) -> dict:
+    """纯函数：输入某交易日原始数据 + 政策常量，输出该日指标 + 涨跌家数。
 
     exchange_row / margin_row : 对应原始表的单行 dict（无数据传 None）
     snapshot_df               : 该交易日全A个股快照 DataFrame
     breadth_row               : MCP 市场宽度原始行（快照缺失时兜底涨跌家数）
     congestion_row            : 乐咕大盘拥挤度原始行（快照缺失时兜底成交集中度）
     risk_row                  : 韭圈儿 FED 风险溢价原始行（数据源直采值）
+    bond_row                  : 国债收益率原始行（中/美各 1/5/10/30 年，直取透传）
     """
     ex = exchange_row or {}
     mg = margin_row or {}
     br = breadth_row or {}
     cg = congestion_row or {}
     rp = risk_row or {}
+    by = bond_row or {}
     snap = snapshot_df if snapshot_df is not None else pd.DataFrame()
 
     def num(v):
@@ -192,6 +213,10 @@ def compute_trade(exchange_row: dict | None, margin_row: dict | None,
         sources.append("congestion")
     if rp:
         sources.append("risk_premium")
+    if by:
+        sources.append("bond_yield")
+
+    bond_values = {col: num(by.get(col)) for col in BOND_YIELD_CODES}
 
     return {
         "trade_date": trade_date,
@@ -207,6 +232,7 @@ def compute_trade(exchange_row: dict | None, margin_row: dict | None,
         "financing_buy_pct": financing_buy_pct,
         "debt_investors": debt_investors,
         "active_investors": active_investors,
+        **bond_values,
         "up_count": up, "down_count": down, "flat_count": flat,
         "source_set": "+".join(sources),
     }
@@ -232,7 +258,7 @@ def recompute_trade(db_path: str, config: dict | None = None, run_id: str | None
 
     # 候选交易日 = 交易所 ∪ 两融 ∪ 市场宽度 ∪ 成交集中度 ∪ 风险溢价 ∪ 快照
     dates: set[str] = set()
-    for t in ("exchange", "margin", "breadth", "congestion", "risk_premium"):
+    for t in ("exchange", "margin", "breadth", "congestion", "risk_premium", "bond_yield"):
         dates.update(storage.trade_raw_dates(db_path, t))
     snap_dates = storage.trade_raw_dates(db_path, "snapshot")
     dates.update(snap_dates)
@@ -247,7 +273,8 @@ def recompute_trade(db_path: str, config: dict | None = None, run_id: str | None
                 " SELECT trade_date, run_id FROM trade_snapshot_raw UNION ALL"
                 " SELECT trade_date, run_id FROM trade_breadth_raw UNION ALL"
                 " SELECT trade_date, run_id FROM trade_congestion_raw UNION ALL"
-                " SELECT trade_date, run_id FROM trade_risk_premium_raw"
+                " SELECT trade_date, run_id FROM trade_risk_premium_raw UNION ALL"
+                " SELECT trade_date, run_id FROM trade_bond_yield_raw"
                 ") WHERE run_id=?", (run_id,)
             ).fetchall()
         run_dates = {str(r["trade_date"])[:10] for r in rows}
@@ -266,12 +293,15 @@ def recompute_trade(db_path: str, config: dict | None = None, run_id: str | None
         br_df = storage.read_trade_raw(db_path, "breadth", day, day)
         cg_df = storage.read_trade_raw(db_path, "congestion", day, day)
         rp_df = storage.read_trade_raw(db_path, "risk_premium", day, day)
+        by_df = storage.read_trade_raw(db_path, "bond_yield", day, day)
         ex_row = ex_df.iloc[0].to_dict() if not ex_df.empty else None
         mg_row = mg_df.iloc[0].to_dict() if not mg_df.empty else None
         br_row = br_df.iloc[0].to_dict() if not br_df.empty else None
         cg_row = cg_df.iloc[0].to_dict() if not cg_df.empty else None
         rp_row = rp_df.iloc[0].to_dict() if not rp_df.empty else None
-        rec = compute_trade(ex_row, mg_row, snap_df, policy, day, br_row, cg_row, rp_row)
+        by_row = by_df.iloc[0].to_dict() if not by_df.empty else None
+        rec = compute_trade(ex_row, mg_row, snap_df, policy, day, br_row, cg_row, rp_row,
+                            bond_row=by_row)
         rec["computed_at"] = computed_at
         results.append(rec)
 
@@ -302,6 +332,7 @@ def latest_snapshot(db_path: str) -> dict:
         "raw_breadth": len(storage.read_trade_raw(db_path, "breadth")),
         "raw_congestion": len(storage.read_trade_raw(db_path, "congestion")),
         "raw_risk_premium": len(storage.read_trade_raw(db_path, "risk_premium")),
+        "raw_bond_yield": len(storage.read_trade_raw(db_path, "bond_yield")),
     }
     return {"latest": latest, "coverage": coverage,
             "indicators": [{"code": c, **m} for c, m in INDICATORS.items()]}

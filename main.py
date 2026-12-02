@@ -441,7 +441,7 @@ def _collect_stat_records(monitor: Monitor, macro_df: pd.DataFrame,
 
 def collect_trade_raw(config: dict, monitor: Monitor, *, start_date=None, end_date=None,
                       sources: list[str] | None = None) -> dict[str, pd.DataFrame]:
-    """采集交易原始数据（只落库、不计算）。返回六类原始源 DataFrame。
+    """采集交易原始数据（只落库、不计算）。返回七类原始源 DataFrame。
 
     默认不读取持久化的 trade.start_date/end_date，始终按最近已结束交易日采集；
     精确采集表单临时传入的日期仍然最高优先。
@@ -461,7 +461,7 @@ def collect_trade_raw(config: dict, monitor: Monitor, *, start_date=None, end_da
 
 
 def _finish_trade(monitor: Monitor, raw: dict[str, pd.DataFrame], config: dict) -> dict[str, int]:
-    """把交易原始数据写入 6 张原始表（幂等 upsert），并记录采集统计。返回各表写入行数。"""
+    """把交易原始数据写入 7 张原始表（幂等 upsert），并记录采集统计。返回各表写入行数。"""
     db_path = _db_path(config)
     if not db_path:
         logger.warning("[交易] 交易原始表需 SQLite 存储，文件模式跳过")
@@ -475,6 +475,7 @@ def _finish_trade(monitor: Monitor, raw: dict[str, pd.DataFrame], config: dict) 
         "breadth": storage.upsert_trade_breadth(db_path, raw.get("breadth"), monitor.run_id),
         "congestion": storage.upsert_trade_congestion(db_path, raw.get("congestion"), monitor.run_id),
         "risk_premium": storage.upsert_trade_risk_premium(db_path, raw.get("risk_premium"), monitor.run_id),
+        "bond_yield": storage.upsert_trade_bond_yield(db_path, raw.get("bond_yield"), monitor.run_id),
     }
     # 采集统计：交易按原始源类别细分。
     # 完成度口径 = 当日接口是否成功执行，而非是否有新行：两融/快照等源在回溯日
@@ -487,6 +488,7 @@ def _finish_trade(monitor: Monitor, raw: dict[str, pd.DataFrame], config: dict) 
         "breadth": ("trade.market_breadth",),
         "congestion": ("trade.congestion",),
         "risk_premium": ("trade.risk_premium",),
+        "bond_yield": ("trade.bond_yield",),
     }
     succeeded = {(r.get("interface_key") or "") for r in getattr(monitor, "records", [])
                  if r.get("status") == "success"}

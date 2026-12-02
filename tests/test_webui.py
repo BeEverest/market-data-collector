@@ -133,7 +133,7 @@ def _seed_data(root: Path) -> tuple[Path, dict]:
     storage.append_collection_stats(db_path, stats)
 
     trade_rows = []
-    for date, amount in [("2026-10-23", 7000.0), ("2026-10-26", 7200.0)]:
+    for i, (date, amount) in enumerate([("2026-10-23", 7000.0), ("2026-10-26", 7200.0)]):
         trade_rows.append({
             "trade_date": date, "total_amount": amount, "concentration5": 45.2,
             "margin_ratio": 265.0, "margin_financing_ratio": 22.5,
@@ -141,6 +141,11 @@ def _seed_data(root: Path) -> tuple[Path, dict]:
             "securities_balance": 500.0, "financing_to_float_mv": 2.3,
             "financing_buy_pct": 8.5, "debt_investors": 500000,
             "up_count": 2200, "down_count": 1800, "flat_count": 200,
+            # 国债收益率（图3）：中美各 4 个期限，单位 %
+            "cn_1y": 1.15 + i * 0.01, "cn_5y": 1.30 + i * 0.01,
+            "cn_10y": 1.55 + i * 0.01, "cn_30y": 2.05 + i * 0.01,
+            "us_1y": 4.60 + i * 0.03, "us_5y": 4.75 + i * 0.04,
+            "us_10y": 4.90 + i * 0.05, "us_30y": 5.25 + i * 0.06,
             "source_set": "测试", "computed_at": "2026-11-26 10:00:00",
         })
     storage.upsert_trade(db_path, pd.DataFrame(trade_rows), "webui_test")
@@ -1000,12 +1005,76 @@ class TestDashboardNewViews:
         assert icon_ok["ok"] is True
 
     def test_trade_view_has_no_risk_chart(self, page):
-        """风险溢价率图3已迁至估值维度，日交易下只保留图1/图2。"""
+        """风险溢价率已迁至估值维度；日交易下为图1/图2/图3（国债收益率）。"""
         _switch(page, "dashtrade")
         view = page.locator("#v-dashtrade")
         assert view.locator('[data-chart-card="trade_market"]').count() == 1
         assert view.locator('[data-chart-card="trade_margin"]').count() == 1
+        assert view.locator('[data-chart-card="trade_bond"]').count() == 1
         assert view.locator('[data-chart-card="trade_risk"]').count() == 0
+        assert page._js_errors == []
+
+    def test_trade_bond_chart_has_two_percent_axes(self, page):
+        """图3国债收益率：中美各 4 条期限分居左右轴，刻度与 tooltip 均带 % 单位。"""
+        _switch(page, "dashtrade")
+        detail = page.evaluate(
+            """() => {
+              const card = document.querySelector('[data-chart-card="trade_bond"]');
+              if (!card) return {found: false};
+              const dom = card.querySelector('.chart-box');
+              const ins = echarts.getInstanceByDom(dom);
+              if (!ins) return {found: false};
+              const opt = ins.getOption();
+              const axes = opt.yAxis || [];
+              const fmt0 = axes[0] && axes[0].axisLabel && axes[0].axisLabel.formatter;
+              const tt = Array.isArray(opt.tooltip) ? opt.tooltip[0] : opt.tooltip;
+              let tip = '';
+              try {
+                tip = String(tt.formatter([
+                  {seriesName:'中国国债10年', value:[1685577600000, 1.56],
+                   axisValue:'2026-12-01', color:'#f00'},
+                ]));
+              } catch (e) { tip = 'ERR:' + e.message; }
+              return {
+                found: true,
+                axisCount: axes.length,
+                axisNames: axes.map(a => a.name),
+                axisIndexes: (opt.series || []).map(s => [s.name, s.yAxisIndex]),
+                labelText: typeof fmt0 === 'function' ? String(fmt0(1.5)) : String(fmt0),
+                tooltip: tip,
+                titleText: card.innerText,
+              };
+            }"""
+        )
+        assert detail["found"] is True, "日交易下未渲染图3国债收益率卡片"
+        assert detail["axisCount"] == 2
+        assert detail["axisNames"] == ["中国国债 (%)", "美国国债 (%)"], detail["axisNames"]
+        names = [n for n, _ in detail["axisIndexes"]]
+        assert names, f"图3未渲染任何序列；卡片文本={detail['titleText']!r}"
+        axes = dict(detail["axisIndexes"])
+        assert axes["中国国债1年"] == 0 and axes["中国国债30年"] == 0
+        assert axes["美国国债1年"] == 1 and axes["美国国债30年"] == 1
+        assert len([k for k, v in axes.items() if v == 0]) == 4
+        assert len([k for k, v in axes.items() if v == 1]) == 4
+        assert "%" in detail["labelText"]
+        assert "%" in detail["tooltip"]
+        assert "国债收益率曲线" in detail["titleText"]
+        assert page._js_errors == []
+
+    def test_deferred_rerender_keeps_view_and_reloads_data(self, page):
+        """首屏后 fillDeferredData 重建视图 DOM：不得弹回默认页，且当前视图要重新取数。
+
+        历史缺陷：renderViews() 会重建 #views 内所有节点，切到 ETF 计算页后
+        骨架「加载中…」节点被丢弃，异步回调写到旧节点上，页面永久停在骨架，
+        必须手动切走再切回才出数据。
+        """
+        page.evaluate("() => switchView('etfcalc')")
+        page.wait_for_function("() => window.__APP_DATA_READY === true", timeout=20000)
+        page.wait_for_timeout(800)
+        assert page.evaluate("curView") == "etfcalc"
+        assert page.locator("#v-etfcalc").is_visible()
+        page.wait_for_selector("#v-etfcalc [data-etfcalc-huijin-body] thead th", timeout=10000)
+        assert "加载中" not in page.locator("#v-etfcalc [data-etfcalc-huijin-body]").inner_text()
         assert page._js_errors == []
 
     def test_etf_dim_tab_click_before_data_load(self, page):

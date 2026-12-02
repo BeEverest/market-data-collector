@@ -979,7 +979,7 @@ async function loadPreview(kind, opts={}){
       etf:['交易日期','基金代码','基金简称','份额(亿份)','单位净值(元)','净流入(亿元)','采集时间'],
       index:['交易日期','指数代码','指数名称','开盘价','最高价','最低价','收盘价','涨跌幅(%)','采集时间'],
     };
-    // 日交易 6 张原始表列集合不同：按接口实际返回字段动态渲染，不能沿用 exchange 固定列。
+    // 日交易 7 张原始表列集合不同：按接口实际返回字段动态渲染，不能沿用 exchange 固定列。
     // 业务键是内部主键，不进入预览；首列保持交易日期以兼容日期排序入口。
     const tradeColsFallback = {
       exchange:['交易日期','沪市成交额(万亿)','沪市成交量(手)','沪市流通市值(万亿)','沪市总市值(万亿)','深市成交额(万亿)','深市流通市值(万亿)','深市总市值(万亿)','数据来源','采集时间'],
@@ -988,6 +988,7 @@ async function loadPreview(kind, opts={}){
       breadth:['交易日期','上涨家数','下跌家数','平盘家数','数据来源','采集时间'],
       congestion:['交易日期','收盘价','前5%成交额(万亿)','全A成交额(万亿)','成交集中度前5%(%)','数据来源','采集时间'],
       risk_premium:['交易日期','沪深300风险溢价率(%)','股债比','沪深300收盘','70日均线','滚动均值','+1σ','-1σ','+2σ','-2σ','数据来源','采集时间'],
+      bond_yield:['交易日期','中国国债收益率1年(%)','中国国债收益率5年(%)','中国国债收益率10年(%)','中国国债收益率30年(%)','美国国债收益率1年(%)','美国国债收益率5年(%)','美国国债收益率10年(%)','美国国债收益率30年(%)','数据来源','采集时间'],
     };
     let cols;
     if(kind==='trade'){
@@ -1095,7 +1096,7 @@ const statRow = (...c) => `<div class="row row-cards">${c.join('')}</div>`;
 /* 分类汇总卡片：标题 + 宏观/指数/ETF/交易 四类小计 */
 const CATS4 = [['macro','宏观','ic-blue','t-blue'],['index','指数','ic-purple','t-blue'],['etf','ETF','ic-green','t-green'],['trade','交易','ic-orange','t-orange']];
 const NET_SUMMARY_SUB = '今日真实净新增（幂等去重）';
-/* 交易采集数量：6 张交易原始表行数之和（与宏观/指数/ETF 观测表行数同口径） */
+/* 交易采集数量：7 张交易原始表行数之和（与宏观/指数/ETF 观测表行数同口径） */
 function tradeRawTotal(){
   const r = S.trade_raw_rows||{};
   return Object.values(r).reduce((a,b)=>a+(Number(b)||0),0);
@@ -1159,7 +1160,7 @@ function previewCodeOptions(kind){
   if(kind==='macro') return (CATALOG.macro||[]).map(x=>({v:x.code, l:`${x.name}（${x.code}）`}));
   if(kind==='etf') return (ETF_CFG.items||[]).map(x=>({v:x.code, l:`${x.code} ${x.name||''}`.trim()}));
   if(kind==='index') return (INDEX_CFG.items||[]).map(x=>({v:x.code, l:`${x.code} ${x.name||''}`.trim()}));
-  if(kind==='trade') return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','沪深300风险溢价率']].map(([v,l])=>({v,l}));
+  if(kind==='trade') return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','沪深300风险溢价率'],['bond_yield','国债收益率']].map(([v,l])=>({v,l}));
   return [];
 }
 /* 精确采集代码下拉：首项“全部”，其后为具体指标/标的（value=代码） */
@@ -1478,7 +1479,7 @@ const VIEWS = {
     statCard('database','ic-blue',fmt(S.macro_rows),'宏观观测',fmt(S.macro_indicators)+' 指标','t-blue')+
     statCard('coins','ic-green',fmt(S.etf_rows),'ETF 日频',fmt(S.etf_codes)+' 标的','t-blue')+
     statCard('chart-line','ic-purple',fmt(S.index_rows),'指数日线',fmt(S.index_codes)+' 指数','t-blue')+
-    statCard('scale','ic-orange',fmt(S.trade_rows),'交易观测','6 张原始表','t-green'))
+    statCard('scale','ic-orange',fmt(S.trade_rows),'交易观测','7 张原始表','t-green'))
     +`<div class="card"><div class="card-header"><h3><i class="ti ti-target" style="color:var(--blue)"></i> 当日采集完成度</h3><span class="sub">基准日 ${esc(OV_SUMMARY?.as_of||LAST||'—')} · 实际/预期按去重标的数统计</span></div><div class="card-body" data-ov-today>${ovTodayCards()}</div></div>
     <div class="grid-2"><div class="card"><div class="card-header"><h3><i class="ti ti-chart-area" style="color:var(--blue)"></i> 数据资产分布 · 细分口径</h3><span class="sub">按观测表存量行数</span></div><div class="card-body"><div id="ovAssetChart" style="height:430px"></div></div></div>
       <div class="card"><div class="card-header"><h3><i class="ti ti-clock" style="color:var(--ok)"></i> 最近运行</h3><span class="sub">任务中心最近 8 条</span></div><div class="card-body" data-recent-runs>${recentRunsTable()}</div></div></div>
@@ -1545,7 +1546,7 @@ const VIEWS = {
       + `<div class="card"><div class="card-header"><h3><i class="ti ti-list-check" style="color:var(--blue)"></i> 交易源目录（参考）</h3><span class="sub">采集层原始数据源 · 计算层据此派生 11 项交易指标</span></div><div class="card-body">
         <div class="table-responsive">${tbl(['代码','数据源名称','接口','单位','粒度','字段说明','来源'],
           cat.map(x=>[esc(x.code), esc(x.name), esc(x.iface), esc(x.unit), esc(x.granularity), esc(x.fields||'—'), esc(x.source||'—')]))}</div>
-        <div class="formula-note" style="margin-top:10px">交易原始表（exchange / margin / snapshot / breadth / congestion / risk_premium）为权威数据，**永不清理**；派生指标由计算层从原始表重算。</div>
+        <div class="formula-note" style="margin-top:10px">交易原始表（exchange / margin / snapshot / breadth / congestion / risk_premium / bond_yield）为权威数据，**永不清理**；派生指标由计算层从原始表重算。</div>
       </div></div>`;
   },
 
@@ -1592,13 +1593,13 @@ const VIEWS = {
       <div data-etfcalc-broad-body><div class="hint">加载中…</div></div><div data-etfcalc-pager="broad"></div>
     </div></div></div>`,
 
-  tradecalc:()=>head('交易计算','从 6 张原始表派生 11 项指标')+`<div class="trigger-grid">
+  tradecalc:()=>head('交易计算','从 7 张原始表派生 19 项指标')+`<div class="trigger-grid">
     <div class="trigger-card"><div class="tc-head"><h3>🔁 手动重算 <small>兜底</small></h3><span class="badge bg-blue-lt">已就绪</span></div><div class="tc-body">
       <div class="tc-row"><button class="btn btn-primary btn-sm" data-act="trade-recalc-all">重新计算全部</button><label class="prec-field">按交易日 <input class="prec-input" type="date" value="${LAST}" style="width:130px" data-trade-recalc-date></label><button class="btn btn-sm" data-act="trade-recalc-date">重算该日</button></div>
       <div class="tc-note">全量重算整表替换；按日重算只覆盖该交易日。差分/占比分母始终基于原始值计算。</div></div></div>
     <div class="trigger-card"><div class="tc-head"><h3>📊 原始数据覆盖</h3></div><div class="tc-body">
       <div class="tc-row"><span class="hint">交易所概况 / 两融账户 / 全A个股快照 · 共 ${fmt(S.trade_rows)} 交易日</span></div>
-      <div class="tc-note">快照仅当日不可回溯，集中度与涨跌家数自采集日起累计。六类原始表：exchange / margin / snapshot / breadth / congestion / risk_premium。</div></div></div></div>
+      <div class="tc-note">快照仅当日不可回溯，集中度与涨跌家数自采集日起累计。七类原始表：exchange / margin / snapshot / breadth / congestion / risk_premium / bond_yield。</div></div></div></div>
     <div class="formula-note"><div><b>全A成交额</b> = 沪成交金额(亿元) + 深成交金额(元)÷1e8</div><div><b>成交集中度(前5%)</b> = 个股成交额降序前 5% 之和 ÷ 全A成交额 ×100% · <b>两融余额</b> = 融资余额 + 融券余额</div><div><b>融资余额占流通市值比</b> = 融资余额 ÷（沪流通市值 + 深流通市值÷1e8）×100% · <b>融资买入额占比</b> = 融资买入额 ÷ 全A成交额 ×100%</div><div><b>融资保证金比例</b> 为政策阶梯常量（当前 100%），按交易日匹配生效值 · <b>涨跌家数</b> 由快照涨跌幅统计</div><div><b>沪深300风险溢价率</b> = 韭圈儿/股债性价比 FED 差值直采（1/沪深300 PE_TTM − 10年期国债收益率），单位 %，数值越高代表股票性价比越高</div></div>
     <div class="card"><div class="card-header"><h3><i class="ti ti-list-check" style="color:var(--blue)"></i> 11 项指标最新值</h3><span class="sub">${LAST}</span></div><div class="card-body">${tbl(['指标代码','指标名称','最新值','单位','数据来源'],TRADE_LATEST)}</div></div>`,
 
@@ -2052,6 +2053,23 @@ function renderChartNode(node, chart, months){
   while(ax.length<=maxIdx) ax.push({name:'占比 (%)',position:ax.length%2?'right':'left'});
   const tooltip = {trigger:'axis',axisPointer:{type:'cross'},confine:true};
   if(chart.id==='us_prices') tooltip.formatter = macroUsTooltipFormatter;
+  // 国债收益率：所有序列均为百分比，tooltip 统一带 %
+  if(chart.id==='trade_bond'){
+    tooltip.formatter = params => {
+      const rows = Array.isArray(params) ? params : (params ? [params] : []);
+      if(!rows.length) return '';
+      const title = esc(rows[0]?.axisValueLabel ?? rows[0]?.name ?? '');
+      const body = rows.map(p=>{
+        const raw = p.value;
+        const val = (raw==null||raw==='') ? '—'
+          : Number(raw).toLocaleString('zh-CN',{maximumFractionDigits:3}) + ' %';
+        return `<div style="display:flex;justify-content:space-between;gap:18px;align-items:center;margin-top:3px">`
+          + `<span style="display:inline-flex;align-items:center;gap:5px">${p.marker||''}${esc(p.seriesName??'')}</span>`
+          + `<b style="color:#fff;margin-left:auto">${val}</b></div>`;
+      }).join('');
+      return `<div style="min-width:190px"><div style="font-weight:600;margin-bottom:4px">${title}</div>${body}</div>`;
+    };
+  }
   ins.setOption({animation:false,color:CLR,
     tooltip,
     legend:{top:2,type:'scroll',textStyle:{fontSize:10}},
@@ -2060,6 +2078,8 @@ function renderChartNode(node, chart, months){
     yAxis:ax.map((a,i)=>{
       const opt = axisOpt(a,i);
       if(chart.id==='us_prices' && i===0) opt.axisLabel.formatter = v => (v==null?'':`${v}%`);
+      // 国债收益率两个轴都是 %，刻度统一加百分号
+      if(chart.id==='trade_bond') opt.axisLabel.formatter = v => (v==null?'':`${v}%`);
       return opt;
     }), series,
   },{notMerge:true});
@@ -2696,7 +2716,7 @@ function renderDash(){
   // ETF 图1（叠指数的汇金图）与图2 各自的明细卡片：按卡片类型占满一行
   const cardHtml = (c)=>{
     // pair 图由外层 chart-row-pair 并排承载，自身不再跨整行
-    const wide = !!c.wide || (!c.pair && (c.layout==='etf_overlay' || c.layout==='etf_rank' || c.layout==='trade_margin_split' || c.layout==='trade_market_split'));
+    const wide = !!c.wide || (!c.pair && (c.layout==='etf_overlay' || c.layout==='etf_rank' || c.layout==='trade_margin_split' || c.layout==='trade_market_split' || c.layout==='trade_bond_yield'));
     const tall = c.layout==='trade_margin_split' || c.layout==='trade_market_split' || c.layout==='etf_rank';
     // 汇金专属明细卡片只挂在汇金主图，避免其他叠加指数图重复出现汇金明细
     const extra = (c.id==='etf_huijin' && c.layout==='etf_overlay') ? `<div class="card extra-detail-card" data-extra="daily">
@@ -2812,7 +2832,8 @@ function fillDerived(){
   const groups=[
     ['A. 市场成交',[['TOTAL_AMOUNT','全A成交额','亿元','沪+深成交额'],['CONCENTRATION5','成交集中度(前5%)','%','个股成交额前5%占比'],['MARGIN_RATIO','平均维持担保比例','%','两融账户直取'],['MARGIN_FINANCING_RATIO','融资保证金比例','%','政策阶梯常量']]],
     ['B. 两融核心',[['MARGIN_BALANCE','两融余额','亿元','融资+融券'],['FINANCING_TO_FLOAT_MV','融资余额占流通市值比','%','融资÷流通市值'],['FINANCING_BUY_PCT','融资买入额占比','%','融资买入÷全A成交'],['ACTIVE_INVESTORS','参与交易投资者数','万名','直取（人→万名）']]],
-    ['C. 市场宽度',[['UP_COUNT','上涨家数','家','快照涨跌幅>0'],['DOWN_COUNT','下跌家数','家','快照涨跌幅<0']]],
+    ['C. 国债收益率',[['CN_BOND_1Y','中国国债收益率1年','%','中债国债曲线直取'],['CN_BOND_5Y','中国国债收益率5年','%','中债国债曲线直取'],['CN_BOND_10Y','中国国债收益率10年','%','中债国债曲线直取'],['CN_BOND_30Y','中国国债收益率30年','%','中债国债曲线直取'],['US_BOND_1Y','美国国债收益率1年','%','直取（2023-01 起）'],['US_BOND_5Y','美国国债收益率5年','%','直取'],['US_BOND_10Y','美国国债收益率10年','%','直取'],['US_BOND_30Y','美国国债收益率30年','%','直取']]],
+    ['D. 市场宽度',[['UP_COUNT','上涨家数','家','快照涨跌幅>0'],['DOWN_COUNT','下跌家数','家','快照涨跌幅<0']]],
   ];
   box.innerHTML = groups.map(([title,items])=>`<div class="ind-group"><h4>${title}</h4>${items.map(x=>`<div class="ind-item"><span class="code">${x[0]}</span><span class="nm">${x[1]}</span><span class="mini_tag">${x[2]}</span><span class="formula">${x[3]}</span></div>`).join('')}</div>`).join('');
   box.dataset.filled='1';
@@ -3626,8 +3647,19 @@ async function fillDeferredData(){
   // 所有视图都要按补齐后的数据重渲染：首屏骨架渲染时目录/配置还是空的，
   // 只重渲染当前视图会让其它页停留在空表格上（切过去也不会自愈）。
   renderViews();
-  if(curView==='ovCollect') renderOverview();
-  else if(curView && curView.startsWith('dash')) renderDash();   // 重建 DOM 后重画图表
+  // renderViews() 整体重建了 #views 内所有视图的 DOM，两个后果要一起处理：
+  // ① 重建后的骨架是新节点，原先在这些视图里发起的异步取数回调会指向已被丢弃的
+  //    旧节点（ETF 计算页会永远停在「加载中…」，必须手动切走再切回才出数据）；
+  // ② 首屏之后用户已经切到别的视图时，不能因为重建把他弹回默认页。
+  // 所以按重建后的 curView 重跑一次 switchView，由视图自己的进入钩子重新取数。
+  // 首屏尚未完成时 curView 还是初始值，而 init 里的 switchView('ovCollect')
+  // 会在本次 await 让出主线程后才执行，此时不重复触发，交给它。
+  if(curView && curView !== 'ovCollect'){
+    switchView(curView);
+  } else {
+    if(curView==='ovCollect') renderOverview();
+  }
+  if(curView && curView.startsWith('dash')) renderDash();   // 重建 DOM 后重画图表
   // 供自动化测试与「数据是否就绪」判断使用：补齐并重渲染后才置 true
   window.__APP_DATA_READY = true;
 }

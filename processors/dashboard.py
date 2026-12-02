@@ -921,6 +921,16 @@ TRADE_CHART_SPECS = [
             {"name": "两融余额 (亿元)", "position": "right", "offset": 52},
         ],
     },
+    {
+        "id": "trade_bond", "title": "图3：国债收益率曲线",
+        "note": "中国国债 1/5/10/30 年（左轴）与美国国债 1/5/10/30 年（右轴），单位均为 %；"
+                "美国 1 年期自 2023-01 起有值，更早区间该线自然留空",
+        "layout": "trade_bond_yield",
+        "y_axes": [
+            {"name": "中国国债 (%)", "position": "left"},
+            {"name": "美国国债 (%)", "position": "right"},
+        ],
+    },
 ]
 
 
@@ -1066,6 +1076,17 @@ def build_trade_charts(trade_df: pd.DataFrame, days: int | None = None,
             series("融资买入额占比", "financing_buy_pct", 3),
             series("两融余额", "margin_balance", 0),
             series("参与交易投资者数", "active_investors", 2, transform=lambda v: v / 1e4),
+        ],
+        "trade_bond": [
+            # y_axis_index: 0=左轴(中国国债收益率%), 1=右轴(美国国债收益率%)
+            series("中国国债1年", "cn_1y", 0),
+            series("中国国债5年", "cn_5y", 0),
+            series("中国国债10年", "cn_10y", 0),
+            series("中国国债30年", "cn_30y", 0),
+            series("美国国债1年", "us_1y", 1),
+            series("美国国债5年", "us_5y", 1),
+            series("美国国债10年", "us_10y", 1),
+            series("美国国债30年", "us_30y", 1),
         ],
     }
     return [_chart(spec, grouped[spec["id"]]) for spec in TRADE_CHART_SPECS]

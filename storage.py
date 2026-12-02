@@ -322,6 +322,25 @@ def init_schema(path: str | Path) -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_trisk_date ON trade_risk_premium_raw(trade_date DESC);
 
+            -- 国债收益率：中/美各 1、5、10、30 年期，采集层原样落库，不在本项目二次计算。
+            -- 三个数据源按交易日合并为一行，缺的期限列留 NULL（不做跨日插值/回填）。
+            CREATE TABLE IF NOT EXISTS trade_bond_yield_raw (
+                biz_key TEXT PRIMARY KEY,
+                trade_date TEXT NOT NULL,
+                cn_1y REAL,
+                cn_5y REAL,
+                cn_10y REAL,
+                cn_30y REAL,
+                us_1y REAL,
+                us_5y REAL,
+                us_10y REAL,
+                us_30y REAL,
+                source TEXT,
+                collected_at TEXT,
+                run_id TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_tbond_date ON trade_bond_yield_raw(trade_date DESC);
+
             CREATE TABLE IF NOT EXISTS trade_observation (
                 biz_key TEXT PRIMARY KEY,
                 trade_date TEXT NOT NULL,
@@ -337,6 +356,8 @@ def init_schema(path: str | Path) -> None:
                 financing_buy_pct REAL,
                 debt_investors REAL,
                 active_investors REAL,
+                cn_1y REAL, cn_5y REAL, cn_10y REAL, cn_30y REAL,
+                us_1y REAL, us_5y REAL, us_10y REAL, us_30y REAL,
                 up_count INTEGER,
                 down_count INTEGER,
                 flat_count INTEGER,
@@ -509,6 +530,9 @@ def init_schema(path: str | Path) -> None:
         # 旧库在线升级：只补列，不重建/不清理任何采集原数据。
         _ensure_column(conn, "trade_observation", "risk_premium", "REAL")
         _ensure_column(conn, "trade_observation", "active_investors", "REAL")
+        for _col in ("cn_1y", "cn_5y", "cn_10y", "cn_30y",
+                     "us_1y", "us_5y", "us_10y", "us_30y"):
+            _ensure_column(conn, "trade_observation", _col, "REAL")
         for _col in ("risk_premium", "ratio", "close", "ma70", "avg",
                      "upper1std", "lower1std", "upper2std", "lower2std"):
             _ensure_column(conn, "trade_risk_premium_raw", _col, "REAL")
@@ -1209,13 +1233,50 @@ def upsert_trade_risk_premium(path: str | Path, df: pd.DataFrame, run_id: str = 
     return len(records)
 
 
+def upsert_trade_bond_yield(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
+    """写入国债收益率原始表（按交易日 upsert，缺列留 NULL）。"""
+    if df is None or df.empty:
+        return 0
+    init_schema(path)
+    records = []
+    cols = ("cn_1y", "cn_5y", "cn_10y", "cn_30y", "us_1y", "us_5y", "us_10y", "us_30y")
+    for _, r in df.iterrows():
+        day = str(r.get("trade_date", ""))[:10]
+        if not day:
+            continue
+        records.append((
+            trade_raw_biz_key("BY", day), day,
+            *[_clean(r.get(c)) for c in cols],
+            str(r.get("source", "") or ""), str(r.get("collected_at", "") or ""), run_id,
+        ))
+    if not records:
+        return 0
+    with connect(path) as conn:
+        conn.executemany(
+            """INSERT INTO trade_bond_yield_raw(
+                biz_key, trade_date, cn_1y, cn_5y, cn_10y, cn_30y,
+                us_1y, us_5y, us_10y, us_30y, source, collected_at, run_id
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(biz_key) DO UPDATE SET
+                cn_1y=excluded.cn_1y, cn_5y=excluded.cn_5y,
+                cn_10y=excluded.cn_10y, cn_30y=excluded.cn_30y,
+                us_1y=excluded.us_1y, us_5y=excluded.us_5y,
+                us_10y=excluded.us_10y, us_30y=excluded.us_30y,
+                source=excluded.source, collected_at=excluded.collected_at,
+                run_id=excluded.run_id""",
+            records,
+        )
+    return len(records)
+
+
 def read_trade_raw(path: str | Path, table: str, start: str | None = None,
                    end: str | None = None) -> pd.DataFrame:
-    """读取交易原始表（含 risk_premium），可按日期范围过滤。"""
+    """读取交易原始表（含 risk_premium / bond_yield），可按日期范围过滤。"""
     init_schema(path)
     allowed = {"exchange": "trade_exchange_raw", "margin": "trade_margin_raw",
                "snapshot": "trade_snapshot_raw", "breadth": "trade_breadth_raw",
-               "congestion": "trade_congestion_raw", "risk_premium": "trade_risk_premium_raw"}
+               "congestion": "trade_congestion_raw", "risk_premium": "trade_risk_premium_raw",
+               "bond_yield": "trade_bond_yield_raw"}
     if table not in allowed:
         return pd.DataFrame()
     sql = f"SELECT * FROM {allowed[table]}"
@@ -1238,7 +1299,8 @@ def trade_raw_dates(path: str | Path, table: str) -> list[str]:
     init_schema(path)
     allowed = {"exchange": "trade_exchange_raw", "margin": "trade_margin_raw",
                "snapshot": "trade_snapshot_raw", "breadth": "trade_breadth_raw",
-               "congestion": "trade_congestion_raw", "risk_premium": "trade_risk_premium_raw"}
+               "congestion": "trade_congestion_raw", "risk_premium": "trade_risk_premium_raw",
+               "bond_yield": "trade_bond_yield_raw"}
     if table not in allowed:
         return []
     with connect(path) as conn:
@@ -1269,6 +1331,10 @@ def upsert_trade(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
             _clean(r.get("securities_balance")), _clean(r.get("financing_to_float_mv")),
             _clean(r.get("financing_buy_pct")), _clean(r.get("debt_investors")),
             _clean(r.get("active_investors")),
+            _clean(r.get("cn_1y")), _clean(r.get("cn_5y")),
+            _clean(r.get("cn_10y")), _clean(r.get("cn_30y")),
+            _clean(r.get("us_1y")), _clean(r.get("us_5y")),
+            _clean(r.get("us_10y")), _clean(r.get("us_30y")),
             _clean(r.get("up_count")), _clean(r.get("down_count")), _clean(r.get("flat_count")),
             str(r.get("source_set", "") or ""), str(r.get("computed_at", "") or ""), run_id,
         ))
@@ -1278,9 +1344,11 @@ def upsert_trade(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
                 biz_key, trade_date, total_amount, concentration5, risk_premium, margin_ratio,
                 margin_financing_ratio, margin_balance, financing_balance,
                 securities_balance, financing_to_float_mv, financing_buy_pct,
-                debt_investors, active_investors, up_count, down_count, flat_count,
+                debt_investors, active_investors,
+                cn_1y, cn_5y, cn_10y, cn_30y, us_1y, us_5y, us_10y, us_30y,
+                up_count, down_count, flat_count,
                 source_set, computed_at, run_id
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(biz_key) DO UPDATE SET
                 total_amount=excluded.total_amount, concentration5=excluded.concentration5,
                 risk_premium=excluded.risk_premium,
@@ -1293,6 +1361,10 @@ def upsert_trade(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
                 financing_buy_pct=excluded.financing_buy_pct,
                 debt_investors=excluded.debt_investors,
                 active_investors=excluded.active_investors,
+                cn_1y=excluded.cn_1y, cn_5y=excluded.cn_5y,
+                cn_10y=excluded.cn_10y, cn_30y=excluded.cn_30y,
+                us_1y=excluded.us_1y, us_5y=excluded.us_5y,
+                us_10y=excluded.us_10y, us_30y=excluded.us_30y,
                 up_count=excluded.up_count, down_count=excluded.down_count,
                 flat_count=excluded.flat_count, source_set=excluded.source_set,
                 computed_at=excluded.computed_at, run_id=excluded.run_id""",
@@ -1975,7 +2047,8 @@ def status_counts(path: str | Path) -> dict:
         for tname, tkey in [("exchange", "trade_exchange_raw"), ("margin", "trade_margin_raw"),
                             ("snapshot", "trade_snapshot_raw"), ("breadth", "trade_breadth_raw"),
                             ("congestion", "trade_congestion_raw"),
-                            ("risk_premium", "trade_risk_premium_raw")]:
+                            ("risk_premium", "trade_risk_premium_raw"),
+                            ("bond_yield", "trade_bond_yield_raw")]:
             raw_rows[tname] = int(conn.execute(
                 f"SELECT COUNT(*) AS n FROM {tkey}"
             ).fetchone()["n"])
@@ -2177,10 +2250,11 @@ CLEAN_TARGETS = {
 }
 
 # 系统硬规则：采集原数据是权威资产，不得进入任何自动/批量清理范围。
-# 交易 6 张 *_raw 表尤其不可删除；观测表只能在用户显式确认后按口径清理。
+# 交易 7 张 *_raw 表尤其不可删除；观测表只能在用户显式确认后按口径清理。
 IMMUTABLE_RAW_TABLES = (
     "trade_exchange_raw", "trade_margin_raw", "trade_snapshot_raw",
     "trade_breadth_raw", "trade_congestion_raw", "trade_risk_premium_raw",
+    "trade_bond_yield_raw",
 )
 COLLECTED_DATA_TABLES = IMMUTABLE_RAW_TABLES + tuple(
     spec["table"] for spec in CLEAN_TARGETS.values()

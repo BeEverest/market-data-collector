@@ -66,9 +66,9 @@ def catalog() -> list[dict]:
         {"code": "risk_premium", "name": "沪深300风险溢价率(FED差值)", "iface": "funddb api/equity-bond",
          "unit": "%", "granularity": "交易日", "source": SOURCE_RISK_PREMIUM,
          "fields": "value风险溢价率/ratio股债比/close指数点位/ma70/滚动均值与±1σ±2σ通道（数据源直采，日频全历史）"},
-        {"code": "bond_yield", "name": "国债收益率（中美各 1/5/10/30 年）", "iface": "bond_china_yield+bond_zh_us_rate+bond_gb_us_sina",
+        {"code": "bond_yield", "name": "国债收益率（中美各 1/5/10/30 年）", "iface": "bond_china_yield+bond_zh_us_yield_em+bond_gb_us_sina",
          "unit": "%", "granularity": "交易日", "source": SOURCE_BOND_YIELD,
-         "fields": "中国1/5/10/30年期（中债国债收益率曲线）、美国5/10/30年期（bond_zh_us_rate）、美国1年期（新浪，2023-01 起）"},
+         "fields": "中国1/5/10/30年期（中债国债收益率曲线）、美国5/10/30年期（bond_zh_us_yield_em）、美国1年期（新浪，2023-01 起）"},
     ]
 
 
@@ -553,7 +553,7 @@ def _collect_bond_yield(start_date: str, end_date: str, *, monitor,
 
     三个数据源职责分明，均只取源值、不做任何派生计算：
       - 中国 1/5/10/30 年：bond_china_yield「中债国债收益率曲线」
-      - 美国 5/10/30 年：bond_zh_us_rate（一次返回中美两国，历史可回溯到 1990 年代）
+      - 美国 5/10/30 年：bond_zh_us_yield_em（一次返回中美两国，历史可回溯到 1990 年代）
       - 美国 1 年：bond_gb_us_sina(美国1年期国债) 的 close（新浪仅 2023-01 起，更早留空）
 
     三个源按交易日合并为一行：任一源当日有值即落库，缺的期限列留 NaN，
@@ -586,9 +586,9 @@ def _collect_bond_yield(start_date: str, end_date: str, *, monitor,
         errors.append(f"中国国债收益率(bond_china_yield)：{describe_failure(exc)}")
         logger.warning("[交易·国债] 中国国债收益率失败：%s", exc)
 
-    # ② 美国 5/10/30 年（bond_zh_us_rate，历史长）
+    # ② 美国 5/10/30 年（bond_zh_us_yield_em，历史长）
     try:
-        us = _fetch_with_retry(lambda: ak.bond_zh_us_rate(start_date="19900101"),
+        us = _fetch_with_retry(lambda: ak.bond_zh_us_yield_em(start_date="19900101"),
                                retries=retries, retry_interval=retry_interval)
         if not us.empty:
             us["trade_date"] = pd.to_datetime(us["日期"], errors="coerce").dt.strftime("%Y-%m-%d")
@@ -604,7 +604,7 @@ def _collect_bond_yield(start_date: str, end_date: str, *, monitor,
             if "us_5y" in out.columns or "us_10y" in out.columns:
                 frames.append(out)
     except Exception as exc:  # noqa: BLE001
-        errors.append(f"美国国债收益率(bond_zh_us_rate)：{describe_failure(exc)}")
+        errors.append(f"美国国债收益率(bond_zh_us_yield_em)：{describe_failure(exc)}")
         logger.warning("[交易·国债] 美国国债收益率失败：%s", exc)
 
     # ③ 美国 1 年期（新浪，仅 2023-01 起）

@@ -1071,7 +1071,7 @@ const NAV = {
   ]},
   dashboard:{name:'数据看板',groups:[
     {cap:'可视化',items:[
-      {id:'dashmacro',name:'宏观指标',icon:'chart-area'},
+      {id:'dashmacro',name:'宏观维度',icon:'chart-area'},
       {id:'dashetf',name:'ETF 维度',icon:'chart-bar'},
       {id:'dashtrade',name:'日交易',icon:'chart-line'},
       {id:'dashbond',name:'债券',icon:'chart-dots'},
@@ -1470,6 +1470,43 @@ function bondTermPicker(){
     </div>
   </div>`;
 }
+/* 基金行业图2分类多选：后端一次给全 7 类 × 净值/份额 序列，前端按 fund_type 过滤。
+   选项名与后端 series.fund_type 完全一致。默认勾选股票基金 + 债券基金。 */
+const FUND_TYPE_OPTIONS = ['股票基金','混合基金','债券基金','货币市场基金','QDII基金','FOF基金','其他基金'];
+const FUND_DEFAULT_TYPES = ['股票基金','债券基金'];
+const FUND_TYPE_STATE_KEY = 'mdp_fund_types';
+let fundTypes = (()=>{
+  try{
+    const saved = JSON.parse(localStorage.getItem(FUND_TYPE_STATE_KEY)||'null');
+    if(Array.isArray(saved)){
+      const valid = saved.filter(x=>FUND_TYPE_OPTIONS.includes(x));
+      if(valid.length) return valid;
+    }
+  }catch(_){ /* 存储被禁用或内容损坏时回落到默认 */ }
+  return [...FUND_DEFAULT_TYPES];
+})();
+function saveFundTypes(){ localStorage.setItem(FUND_TYPE_STATE_KEY, JSON.stringify(fundTypes)); }
+function syncFundTypeUi(){
+  $$('[data-fund-type]').forEach(el=>{ el.checked = fundTypes.includes(el.dataset.fundType); });
+  $$('[data-fund-type-label]').forEach(el=>{ el.textContent = fundTypeLabel(); });
+}
+function fundTypeLabel(){
+  if(fundTypes.length === FUND_TYPE_OPTIONS.length) return '全部 7 类';
+  if(fundTypes.length === FUND_DEFAULT_TYPES.length
+     && fundTypes.every(x=>FUND_DEFAULT_TYPES.includes(x))) return '股票 / 债券';
+  return fundTypes.join('、');
+}
+function fundTypePicker(){
+  const item = (cn)=>`<label class="bond-term-item"><input type="checkbox" data-fund-type="${esc(cn)}" ${fundTypes.includes(cn)?'checked':''}>${esc(cn)}</label>`;
+  return `<div class="bond-term-picker" data-fund-picker>
+    <button type="button" class="btn btn-sm bond-term-toggle" data-act="fund-type-toggle" aria-expanded="false" title="选择要展示的基金类型，可多选"><i class="ti ti-filter"></i> 基金类型：<b data-fund-type-label>${esc(fundTypeLabel())}</b><i class="ti ti-chevron-down"></i></button>
+    <div class="bond-term-menu" data-fund-menu hidden>
+      <div class="bond-term-head"><b>基金类型（图2）</b><span class="hint">可多选，至少保留 1 类</span></div>
+      <div class="bond-term-cols"><div>${FUND_TYPE_OPTIONS.map(item).join('')}</div></div>
+      <div class="bond-term-foot"><button type="button" class="btn btn-sm" data-act="fund-type-reset">恢复默认（股票 / 债券）</button></div>
+    </div>
+  </div>`;
+}
 const ETF_DIMS = [['huijin','汇金'],['gold','黄金'],['broad','宽基']];
 let etfDim = 'huijin';
 // ETF 看板时间维度：日=逐交易日；周/月=该周期内各交易日环比合计（读 DWS 聚合表）
@@ -1521,7 +1558,7 @@ function dashShell(grp){
     : grp==='fund' ? '数据来源：中国证券投资基金业协会（AMAC）月度统计，2018 年起，缺月留空不插值'
     : grp==='bond' ? '中国 1/5/10/30 年（中债曲线）· 美国 1/5/10/30 年（中美国债 + 新浪），单位 %'
     : grp==='valuation' ? '百分位以全部历史为基准，不随日期窗口变化' : '';
-  const ctl = `${overlay}${grp==='bond'?bondTermPicker():''}
+  const ctl = `${overlay}${grp==='bond'?bondTermPicker():''}${grp==='fund'?fundTypePicker():''}
        <label class="prec-field">开始 <input class="prec-input" type="date" data-range-start value="" style="width:125px"></label>
        <label class="prec-field">结束 <input class="prec-input" type="date" data-range-end value="${LAST}" style="width:125px"></label>
        ${rangeQuick('dash-'+grp,12)}${hintText?`<span class="hint">${hintText}</span>`:''}`;
@@ -2105,7 +2142,8 @@ function renderChartNode(node, chart, months){
     return {
       name:s.name, type:s.type||'line', data, yAxisIndex:s.y_axis_index||0,
       smooth:true, showSymbol:false, connectNulls:true,
-      lineStyle:{width:2,color:CLR[i%CLR.length]}, itemStyle:{color:CLR[i%CLR.length]},
+      lineStyle:{width:2,color:CLR[i%CLR.length],...(s.dash?{type:'dashed'}:{})},
+      itemStyle:{color:CLR[i%CLR.length]},
     };
   });
   const maxIdx = Math.max(0,...series.map(s=>s.yAxisIndex));
@@ -2132,21 +2170,44 @@ function renderChartNode(node, chart, months){
   }
   // 国债收益率曲线横轴支持滚动/滑动：inside 滚轮缩放 + slider 底部滑块，默认展示近 1 年（约 250 交易日）
   const isBond = chart.id==='trade_bond';
+  // 基金行业两图：横轴可滑动 + 更大留白 + 两位小数，避免轴名/图例遮挡文字
+  const isFund = chart.id==='amac_fund_scale' || chart.id==='amac_fund_class';
+  if(isFund){
+    tooltip.formatter = params => {
+      const rows = Array.isArray(params) ? params : (params ? [params] : []);
+      if(!rows.length) return '';
+      const title = esc(rows[0]?.axisValueLabel ?? rows[0]?.name ?? '');
+      const body = rows.map(p=>{
+        const raw = p.value;
+        const val = (raw==null||raw==='') ? '—'
+          : Number(raw).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2});
+        return `<div style="display:flex;justify-content:space-between;gap:18px;align-items:center;margin-top:3px">`
+          + `<span style="display:inline-flex;align-items:center;gap:5px">${p.marker||''}${esc(p.seriesName??'')}</span>`
+          + `<b style="color:#fff;margin-left:auto">${val}</b></div>`;
+      }).join('');
+      return `<div style="min-width:190px"><div style="font-weight:600;margin-bottom:4px">${title}</div>${body}</div>`;
+    };
+  }
   const zoomStart = categories.length>250 ? Math.round((1-250/categories.length)*100) : 0;
-  const zoomOpt = isBond ? {dataZoom:[
-    {type:'inside',start:zoomStart,end:100},
-    {type:'slider',height:16,bottom:8,brushSelect:false,showDetail:true,start:zoomStart,end:100},
+  const zoomOpt = (isBond||isFund) ? {dataZoom:[
+    {type:'inside',start:isFund?0:zoomStart,end:100},
+    {type:'slider',height:16,bottom:8,brushSelect:false,showDetail:true,start:isFund?0:zoomStart,end:100},
   ]} : {};
+  const gridBottom = isBond||isFund ? 76 : 52;
   ins.setOption({animation:false,color:CLR,
     tooltip,
-    legend:{top:2,type:'scroll',textStyle:{fontSize:10}},
-    grid:{left:58,right:ax.length>1?40+(ax.length-1)*52:40,top:42,bottom:isBond?76:52},
-    xAxis:{type:'category',data:categories,axisLabel:{fontSize:9,hideOverlap:true,rotate:categories.length>18?30:0},axisLine:{lineStyle:{color:'#e3e9f2'}}},
+    legend:{top:2,type:'scroll',textStyle:{fontSize:10},...(isFund?{padding:[2,16,4,16]}:{})},
+    grid:{left:isFund?70:58,right:ax.length>1?(isFund?40+ax.length*54:40+(ax.length-1)*52):40,
+          top:isBond||isFund?46:42,bottom:gridBottom},
+    xAxis:{type:'category',data:categories,axisLabel:{fontSize:9,hideOverlap:true,rotate:categories.length>18?30:0,margin:isFund?12:8},axisLine:{lineStyle:{color:'#e3e9f2'}}},
     yAxis:ax.map((a,i)=>{
       const opt = axisOpt(a,i);
+      if(isFund) opt.nameTextStyle = {fontSize:9,color:'#8a97ac',padding:[0,0,6,0]};
       if(chart.id==='us_prices' && i===0) opt.axisLabel.formatter = v => (v==null?'':`${v}%`);
       // 国债收益率两个轴都是 %，刻度统一加百分号
       if(isBond) opt.axisLabel.formatter = v => (v==null?'':`${v}%`);
+      // 基金图刻度保留两位小数，名称与刻度不重叠
+      if(isFund) opt.axisLabel.formatter = v => (v==null||v==='')?'':Number(v).toFixed(2);
       return opt;
     }), series, ...zoomOpt,
   },{notMerge:true});
@@ -2840,6 +2901,9 @@ function renderDash(){
       const term = BOND_TERM_OPTIONS.find(t=>t[1]===s.name);
       return !term || bondTerms.includes(term[0]);
     })}));
+  // 基金行业图2：后端一次给全 7 类 × 净值/份额，前端按 fund_type 只保留勾选类型（副本）
+  if(grp==='fund') allCharts = allCharts.map(c=> c.id==='amac_fund_class' ? {...c,
+    series:(c.series||[]).filter(s=>!s.fund_type || fundTypes.includes(s.fund_type))} : c);
   const list = allCharts.map(c=>hasRange ? rangeChart(c, range, months) : c);
   // 有绝对区间时不再让渲染函数按 months 二次裁剪
   const renderMonths = hasRange ? null : months;
@@ -3110,6 +3174,22 @@ function handleAction(act, btn, e){
       bondTerms = [...BOND_DEFAULT_TERMS];
       saveBondTerms();
       syncBondTermUi();
+      renderDash();
+      break;
+    }
+    /* 基金行业 · 基金类型多选 */
+    case 'fund-type-toggle': {
+      const menu = btn.closest('[data-fund-picker]')?.querySelector('[data-fund-menu]');
+      if(menu){
+        menu.hidden = !menu.hidden;
+        btn.setAttribute('aria-expanded', String(!menu.hidden));
+      }
+      break;
+    }
+    case 'fund-type-reset': {
+      fundTypes = [...FUND_DEFAULT_TYPES];
+      saveFundTypes();
+      syncFundTypeUi();
       renderDash();
       break;
     }
@@ -3606,10 +3686,14 @@ async function saveIndexConfigUI(view, quiet){
 }
 function bindEvents(){
   document.addEventListener('click', e=>{
-    // 债券期限下拉：点击组件外任意位置关闭（不拦截后续业务处理）
+    // 债券期限 / 基金类型下拉：点击组件外任意位置关闭（不拦截后续业务处理）
     if(!e.target.closest('[data-bond-picker]')){
       $$('[data-bond-menu]').forEach(m=>{ m.hidden = true; });
       $$('[data-act="bond-term-toggle"]').forEach(b=>{ b.setAttribute('aria-expanded','false'); });
+    }
+    if(!e.target.closest('[data-fund-picker]')){
+      $$('[data-fund-menu]').forEach(m=>{ m.hidden = true; });
+      $$('[data-act="fund-type-toggle"]').forEach(b=>{ b.setAttribute('aria-expanded','false'); });
     }
     const mod = e.target.closest('.mod');
     if(mod){ switchMod(mod.dataset.mod); return; }
@@ -3675,6 +3759,19 @@ function bindEvents(){
       }
       saveBondTerms();
       syncBondTermUi();
+      renderDash();
+      return;
+    }
+    if(t.matches('[data-fund-type]')){
+      const cn = t.dataset.fundType;
+      if(t.checked){
+        if(!fundTypes.includes(cn)) fundTypes.push(cn);
+      }else{
+        if(fundTypes.length === 1){ t.checked = true; toast('至少保留 1 类基金','warn'); return; }
+        fundTypes = fundTypes.filter(x=>x!==cn);
+      }
+      saveFundTypes();
+      syncFundTypeUi();
       renderDash();
       return;
     }

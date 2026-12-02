@@ -1465,7 +1465,7 @@ class TestDashboardNewViews:
         nav = page.evaluate("""() => NAV.dashboard.groups.flatMap(g => g.items)
           .map(x => ({id:x.id, name:x.name}))""")
         assert nav == [
-            {"id": "dashmacro", "name": "宏观指标"},
+            {"id": "dashmacro", "name": "宏观维度"},
             {"id": "dashetf", "name": "ETF 维度"},
             {"id": "dashtrade", "name": "日交易"},
             {"id": "dashbond", "name": "债券"},
@@ -1524,7 +1524,8 @@ class TestDashboardNewViews:
         assert page._js_errors == []
 
     def test_fund_tab_navigation_and_two_charts(self, page):
-        """宏观顶部「基金行业」标签切到独立视图，2 张 AMAC 图，左侧仍高亮宏观指标。"""
+        """宏观顶部「基金行业」标签切到独立视图，2 张 AMAC 图，左侧仍高亮宏观指标。
+        并验证基金类型多选组件：默认勾选股票基金+债券基金。"""
         page.locator('.mod[data-mod="dashboard"]').click()
         _switch(page, "dashmacro")
         cn = page.locator("#v-dashmacro")
@@ -1545,6 +1546,82 @@ class TestDashboardNewViews:
         assert fund.locator('[data-chart-card="amac_fund_class"]').count() == 1
         assert "active" in (fund.locator('[data-macro-dim="fund"]').get_attribute("class") or "")
         assert "AMAC" in fund.inner_text()
+        # 基金类型多选：7 类，默认勾选股票基金 + 债券基金
+        assert fund.locator('[data-fund-type]').count() == 7
+        assert page.evaluate("() => fundTypes") == ["股票基金", "债券基金"]
+        assert fund.locator('[data-fund-type="股票基金"]').is_checked()
+        assert fund.locator('[data-fund-type="债券基金"]').is_checked()
+        assert not fund.locator('[data-fund-type="货币市场基金"]').is_checked()
+        assert "股票 / 债券" in fund.locator('[data-fund-type-label]').inner_text()
+        assert page._js_errors == []
+
+    def test_fund_type_picker_multi_select_and_persistence(self, page):
+        """基金类型多选：勾选实时重绘、恢复默认、至少保留一类、刷新持久化。"""
+        page.locator('.mod[data-mod="dashboard"]').click()
+        _switch(page, "dashfund")
+        fund = page.locator("#v-dashfund")
+        # 先展开下拉（菜单默认隐藏）
+        fund.locator('[data-act="fund-type-toggle"]').click()
+        # 勾选货币市场基金
+        fund.locator('[data-fund-type="货币市场基金"]').check()
+        assert "货币市场基金" in page.evaluate("() => fundTypes")
+        # 取消股票基金
+        fund.locator('[data-fund-type="股票基金"]').uncheck()
+        assert "股票基金" not in page.evaluate("() => fundTypes")
+        # 恢复默认
+        fund.locator('[data-act="fund-type-reset"]').click()
+        assert page.evaluate("() => fundTypes") == ["股票基金", "债券基金"]
+        # 至少保留一类：取消债券基金后再取消股票基金，最后一项被强制保留
+        fund.locator('[data-fund-type="债券基金"]').uncheck()
+        fund.locator('[data-fund-type="股票基金"]').click()
+        assert page.evaluate("() => fundTypes") == ["股票基金"]
+        assert fund.locator('[data-fund-type="股票基金"]').is_checked()
+        # 刷新后持久化
+        page.reload(wait_until="domcontentloaded")
+        page.wait_for_function("() => window.__APP_DATA_READY === true", timeout=30000)
+        assert page.evaluate("() => fundTypes") == ["股票基金"]
+        assert page.evaluate("() => localStorage.getItem('mdp_fund_types')") is not None
+        assert page._js_errors == []
+
+    def test_fund_charts_zoom_double_axis_and_two_decimals(self, page):
+        """基金行业2图：横轴可滑动、图2净值/份额双轴份额虚线、tooltip与刻度保留两位小数。"""
+        out = page.evaluate("""() => {
+          const node = document.createElement('div');
+          node.style.cssText = 'width:600px;height:320px;position:absolute;left:-9999px;top:0';
+          document.body.appendChild(node);
+          const chart = {
+            id:'amac_fund_class',
+            y_axes:[{name:'净值 (万亿元)',position:'left'},
+                    {name:'份额 (万亿份)',position:'right'}],
+            series:[
+              {name:'股票基金',type:'line',y_axis_index:0,dash:false,value_kind:'净值',fund_type:'股票基金',
+               data:[['2026-09',4.1],['2026-10',4.53]]},
+              {name:'股票基金份额',type:'line',y_axis_index:1,dash:true,value_kind:'份额',fund_type:'股票基金',
+               data:[['2026-09',3.2],['2026-10',3.4]]},
+            ],
+          };
+          const ins = renderChartNode(node, chart, 6);
+          const o = ins.getOption();
+          const tip = o.tooltip;
+          const f = Array.isArray(tip) ? tip[0].formatter : tip.formatter;
+          const html = f([
+            {axisValueLabel:'2026-10', seriesName:'股票基金', value:4.5, marker:'<span>●</span>'},
+            {axisValueLabel:'2026-10', seriesName:'股票基金份额', value:3.4, marker:'<span>●</span>'},
+          ]);
+          return {
+            zoom:(o.dataZoom||[]).map(z=>z.type),
+            axisNames:(o.yAxis||[]).map(a=>a.name),
+            series:(o.series||[]).map(s=>({name:s.name,axis:s.yAxisIndex,lineType:s.lineStyle&&s.lineStyle.type})),
+            axisFmt:o.yAxis[0].axisLabel.formatter(4.5),
+            html,
+          };
+        }""")
+        assert "inside" in out["zoom"] and "slider" in out["zoom"]
+        assert out["axisNames"] == ["净值 (万亿元)", "份额 (万亿份)"]
+        assert out["series"][0]["axis"] == 0 and out["series"][0]["lineType"] in (None, "solid")
+        assert out["series"][1]["axis"] == 1 and out["series"][1]["lineType"] == "dashed"
+        assert out["axisFmt"] == "4.50"
+        assert "4.50" in out["html"] and "3.40" in out["html"]
         assert page._js_errors == []
 
     def test_macro_signed_bars_and_deposit_chart(self, page):

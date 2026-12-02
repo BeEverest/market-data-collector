@@ -156,9 +156,12 @@ FUND_CHART_SPECS = [
         ],
     },
     {
-        "id": "amac_fund_class", "title": "图2：公募基金分类净值规模（AMAC）",
-        "note": "按基金类型拆分的净值规模(万亿元)：股票 / 混合 / 债券 / 货币 / QDII / FOF / 其他；货币基金口径含在内，缺月留空不插值",
-        "y_axes": [{"name": "净值 (万亿元)", "position": "left"}],
+        "id": "amac_fund_class", "title": "图2：公募基金分类净值规模/份额（AMAC）",
+        "note": "按基金类型拆分：实线=净值(万亿元, 左轴)、虚线=份额(万亿份, 右轴)；股票 / 混合 / 债券 / 货币 / QDII / FOF / 其他，顶部可多选筛选，默认股票+债券；缺月留空不插值",
+        "y_axes": [
+            {"name": "净值 (万亿元)", "position": "left"},
+            {"name": "份额 (万亿份)", "position": "right"},
+        ],
     },
 ]
 
@@ -401,40 +404,51 @@ def build_macro_charts(derived_df: pd.DataFrame, macro_df: pd.DataFrame,
 
 def build_fund_charts(macro_df: pd.DataFrame, months: int | None = 60,
                       start: str | None = None, end: str | None = None) -> list[dict]:
-    """装配基金行业 2 图：总量规模 + 分类净值（AMAC 月度）。
+    """装配基金行业 2 图：总量规模 + 分类净值/份额双轴（AMAC 月度）。
 
     months 控制展示最近 N 个月（None/0 为全部）；start/end 为绝对月份区间，
     口径与宏观/ETF/交易一致。净值亿元→万亿元、份额亿份→万亿份、数量只→千只。
+    图2 每类基金产出「净值」(左轴,实线) 与「份额」(右轴,虚线) 两条序列，
+    并带 fund_type / value_kind 字段供前端多选筛选。
     """
     specs = {s["id"]: s for s in FUND_CHART_SPECS}
-    # 分类净值：亿元 → 万亿元
+    # 总量 + 分类净值（亿元→万亿元）、分类份额（亿份→万亿份）、数量（只→千只）
     raw = {
         "amac_nav": _macro_value(macro_df, "AMAC_NAV_TOTAL", lambda v: v / 10000),
         "amac_share": _macro_value(macro_df, "AMAC_SHARE_TOTAL", lambda v: v / 10000),
         "amac_num": _macro_value(macro_df, "AMAC_NUM_TOTAL", lambda v: v / 1000),
-        "nav_stock": _macro_value(macro_df, "AMAC_NAV_STOCK", lambda v: v / 10000),
-        "nav_mixed": _macro_value(macro_df, "AMAC_NAV_MIXED", lambda v: v / 10000),
-        "nav_bond": _macro_value(macro_df, "AMAC_NAV_BOND", lambda v: v / 10000),
-        "nav_money": _macro_value(macro_df, "AMAC_NAV_MONEY", lambda v: v / 10000),
-        "nav_qdii": _macro_value(macro_df, "AMAC_NAV_QDII", lambda v: v / 10000),
-        "nav_fof": _macro_value(macro_df, "AMAC_NAV_FOF", lambda v: v / 10000),
-        "nav_other": _macro_value(macro_df, "AMAC_NAV_OTHER", lambda v: v / 10000),
     }
+    # (基金类型中文名, 净值代码, 份额代码)
+    class_defs = [
+        ("股票基金", "AMAC_NAV_STOCK", "AMAC_SHARE_STOCK"),
+        ("混合基金", "AMAC_NAV_MIXED", "AMAC_SHARE_MIXED"),
+        ("债券基金", "AMAC_NAV_BOND", "AMAC_SHARE_BOND"),
+        ("货币市场基金", "AMAC_NAV_MONEY", "AMAC_SHARE_MONEY"),
+        ("QDII基金", "AMAC_NAV_QDII", "AMAC_SHARE_QDII"),
+        ("FOF基金", "AMAC_NAV_FOF", "AMAC_SHARE_FOF"),
+        ("其他基金", "AMAC_NAV_OTHER", "AMAC_SHARE_OTHER"),
+    ]
+    for _cn, nav_code, share_code in class_defs:
+        raw["nav_" + nav_code] = _macro_value(macro_df, nav_code, lambda v: v / 10000)
+        raw["share_" + share_code] = _macro_value(macro_df, share_code, lambda v: v / 10000)
     use_range = bool(start or end)
     cutoff = "" if use_range else _cutoff_date(list(raw.values()), months)
 
-    def s(name, key, axis=0):
+    def s(name, key, axis=0, **extra):
         data = _slice_range(raw[key], start, end) if use_range else _slice(raw[key], cutoff)
-        return {"name": name, "data": data, "y_axis_index": axis, "type": "line"}
+        return {"name": name, "data": data, "y_axis_index": axis, "type": "line", **extra}
 
+    class_series = []
+    for cn, nav_code, share_code in class_defs:
+        class_series.append(s(cn, "nav_" + nav_code, 0,
+                              fund_type=cn, value_kind="净值", dash=False))
+        class_series.append(s(cn + "份额", "share_" + share_code, 1,
+                              fund_type=cn, value_kind="份额", dash=True))
     grouped = {
         "amac_fund_scale": [s("公募基金净值", "amac_nav", 0),
                             s("公募基金份额", "amac_share", 1),
                             s("公募基金数量", "amac_num", 2)],
-        "amac_fund_class": [s("股票基金", "nav_stock"), s("混合基金", "nav_mixed"),
-                            s("债券基金", "nav_bond"), s("货币市场基金", "nav_money"),
-                            s("QDII基金", "nav_qdii"), s("FOF基金", "nav_fof"),
-                            s("其他基金", "nav_other")],
+        "amac_fund_class": class_series,
     }
     return [_chart(specs[spec_id], grouped[spec_id])
             for spec_id in [x["id"] for x in FUND_CHART_SPECS]]

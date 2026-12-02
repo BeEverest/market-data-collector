@@ -185,17 +185,20 @@ class TestMacroDashboard:
 
 
 class TestFundDashboard:
-    """基金行业 2 图：AMAC 总量规模 + 分类净值，独立于中国宏观 8 图。"""
+    """基金行业 2 图：AMAC 总量规模 + 分类净值/份额双轴，独立于中国宏观 8 图。"""
 
     @staticmethod
     def _rows():
         rows = _macro_rows().to_dict("records")
-        # 总量：净值(亿元)/份额(亿份)/数量(只)；分类：股票/混合/债券/货币/QDII/FOF/其他净值(亿元)
+        # 总量：净值(亿元)/份额(亿份)/数量(只)；分类：各类型净值(亿元)+份额(亿份)
         vals = {
             "AMAC_NAV_TOTAL": 393204.86, "AMAC_SHARE_TOTAL": 339801.32, "AMAC_NUM_TOTAL": 14760.0,
             "AMAC_NAV_STOCK": 45301.61, "AMAC_NAV_MIXED": 31863.21, "AMAC_NAV_BOND": 126259.48,
             "AMAC_NAV_MONEY": 159113.22, "AMAC_NAV_QDII": 9536.59, "AMAC_NAV_FOF": 3071.39,
             "AMAC_NAV_OTHER": 18118.27,
+            "AMAC_SHARE_STOCK": 34000.0, "AMAC_SHARE_MIXED": 25000.0, "AMAC_SHARE_BOND": 100000.0,
+            "AMAC_SHARE_MONEY": 150000.0, "AMAC_SHARE_QDII": 8000.0, "AMAC_SHARE_FOF": 2500.0,
+            "AMAC_SHARE_OTHER": 15000.0,
         }
         for code, val in vals.items():
             for date in ("2026-09", "2026-10"):
@@ -228,15 +231,26 @@ class TestFundDashboard:
 
     def test_class_chart_series_and_units(self):
         cls = self.charts[1]
-        assert [a["name"] for a in cls["y_axes"]] == ["净值 (万亿元)"]
-        assert [s["name"] for s in cls["series"]] == [
-            "股票基金", "混合基金", "债券基金", "货币市场基金", "QDII基金", "FOF基金", "其他基金"]
-        assert all(s["y_axis_index"] == 0 for s in cls["series"])
-        # 亿元 → 万亿元，货币基金量级最大
-        money = next(s for s in cls["series"] if s["name"] == "货币市场基金")
-        assert round(money["data"][-1][1], 2) == round(159113.22 / 10000, 2)
-        assert money["data"][-1][1] > next(
-            s for s in cls["series"] if s["name"] == "股票基金")["data"][-1][1]
+        assert [a["name"] for a in cls["y_axes"]] == ["净值 (万亿元)", "份额 (万亿份)"]
+        # 7 类 × 净值(左轴,实线)+份额(右轴,虚线) = 14 条
+        assert len(cls["series"]) == 14
+        names = [s["name"] for s in cls["series"]]
+        assert names[:4] == ["股票基金", "股票基金份额", "混合基金", "混合基金份额"]
+        assert "债券基金" in names and "债券基金份额" in names
+        # 字段齐全供前端多选筛选
+        assert all(s.get("fund_type") and s.get("value_kind") for s in cls["series"])
+        navs = [s for s in cls["series"] if s.get("value_kind") == "净值"]
+        shares = [s for s in cls["series"] if s.get("value_kind") == "份额"]
+        assert len(navs) == len(shares) == 7
+        assert all(s["y_axis_index"] == 0 and s["dash"] is False for s in navs)
+        assert all(s["y_axis_index"] == 1 and s["dash"] is True for s in shares)
+        # 亿元/亿份 → 万亿，货币基金量级最大
+        money_nav = next(s for s in navs if s["name"] == "货币市场基金")
+        assert round(money_nav["data"][-1][1], 2) == round(159113.22 / 10000, 2)
+        assert money_nav["data"][-1][1] > next(
+            s for s in navs if s["name"] == "股票基金")["data"][-1][1]
+        stock_share = next(s for s in shares if s["name"] == "股票基金份额")
+        assert round(stock_share["data"][-1][1], 2) == round(34000.0 / 10000, 2)
 
     def test_no_data_returns_empty_charts(self):
         charts = build_fund_charts(pd.DataFrame(), months=3)

@@ -148,11 +148,10 @@ MACRO_CHART_SPECS = [
 FUND_CHART_SPECS = [
     {
         "id": "amac_fund_scale", "title": "图1：公募基金行业规模（AMAC）",
-        "note": "中国证券投资基金业协会月度统计：全部公募基金净值(万亿元, 左轴) / 份额(万亿份, 右轴) / 基金数量(千只, 右轴二)；数据自 2018 年起，缺月留空不插值",
+        "note": "中国证券投资基金业协会月度统计：全部公募基金净值与份额共用左轴(万亿) / 基金数量走右轴(千只)；数据自 2018 年起，缺月留空不插值",
         "y_axes": [
-            {"name": "净值 (万亿元)", "position": "left"},
-            {"name": "份额 (万亿份)", "position": "right", "offset": 0},
-            {"name": "数量 (千只)", "position": "right", "offset": 52},
+            {"name": "净值/份额 (万亿)", "position": "left"},
+            {"name": "数量 (千只)", "position": "right"},
         ],
     },
     {
@@ -446,8 +445,8 @@ def build_fund_charts(macro_df: pd.DataFrame, months: int | None = 60,
                               fund_type=cn, value_kind="份额", dash=True))
     grouped = {
         "amac_fund_scale": [s("公募基金净值", "amac_nav", 0),
-                            s("公募基金份额", "amac_share", 1),
-                            s("公募基金数量", "amac_num", 2)],
+                            s("公募基金份额", "amac_share", 0),
+                            s("公募基金数量", "amac_num", 1)],
         "amac_fund_class": class_series,
     }
     return [_chart(specs[spec_id], grouped[spec_id])

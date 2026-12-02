@@ -1498,11 +1498,16 @@ function fundTypeLabel(){
 }
 function fundTypePicker(){
   const item = (cn)=>`<label class="bond-term-item"><input type="checkbox" data-fund-type="${esc(cn)}" ${fundTypes.includes(cn)?'checked':''}>${esc(cn)}</label>`;
+  const main = ['股票基金','混合基金','债券基金','货币市场基金'];
+  const alt = ['QDII基金','FOF基金','其他基金'];
   return `<div class="bond-term-picker" data-fund-picker>
     <button type="button" class="btn btn-sm bond-term-toggle" data-act="fund-type-toggle" aria-expanded="false" title="选择要展示的基金类型，可多选"><i class="ti ti-filter"></i> 基金类型：<b data-fund-type-label>${esc(fundTypeLabel())}</b><i class="ti ti-chevron-down"></i></button>
     <div class="bond-term-menu" data-fund-menu hidden>
-      <div class="bond-term-head"><b>基金类型（图2）</b><span class="hint">可多选，至少保留 1 类</span></div>
-      <div class="bond-term-cols"><div>${FUND_TYPE_OPTIONS.map(item).join('')}</div></div>
+      <div class="bond-term-head"><b>基金类型（图2）</b><span class="hint">可多选，至少保留 1 项</span></div>
+      <div class="bond-term-cols">
+        <div><div class="bond-term-grp">境内基金 · 主流</div>${main.map(item).join('')}</div>
+        <div><div class="bond-term-grp">其他类型</div>${alt.map(item).join('')}</div>
+      </div>
       <div class="bond-term-foot"><button type="button" class="btn btn-sm" data-act="fund-type-reset">恢复默认（股票 / 债券）</button></div>
     </div>
   </div>`;
@@ -2149,7 +2154,11 @@ function renderChartNode(node, chart, months){
   const maxIdx = Math.max(0,...series.map(s=>s.yAxisIndex));
   const ax = (chart.y_axes||[]).slice();
   while(ax.length<=maxIdx) ax.push({name:'占比 (%)',position:ax.length%2?'right':'left'});
-  const tooltip = {trigger:'axis',axisPointer:{type:'cross'},confine:true};
+  // tooltip 立即隐藏（无淡出残影）+ 不透明背景 + 清晰文字，避免遮住图表文字/曲线
+  const tooltip = {trigger:'axis',axisPointer:{type:'cross'},confine:true,
+    transitionDuration:0,backgroundColor:'rgba(14,22,38,.97)',borderColor:'#2b3a52',borderWidth:1,
+    textStyle:{color:'#e9eef7',fontSize:11},
+    extraCssText:'box-shadow:0 8px 24px rgba(0,0,0,.45);border-radius:6px;'};
   if(chart.id==='us_prices') tooltip.formatter = macroUsTooltipFormatter;
   // 国债收益率：所有序列均为百分比，tooltip 统一带 %
   if(chart.id==='trade_bond'){
@@ -2193,16 +2202,16 @@ function renderChartNode(node, chart, months){
     {type:'inside',start:isFund?0:zoomStart,end:100},
     {type:'slider',height:16,bottom:8,brushSelect:false,showDetail:true,start:isFund?0:zoomStart,end:100},
   ]} : {};
-  const gridBottom = isBond||isFund ? 76 : 52;
+  const gridBottom = isBond ? 76 : isFund ? 66 : 52;
   ins.setOption({animation:false,color:CLR,
     tooltip,
-    legend:{top:2,type:'scroll',textStyle:{fontSize:10},...(isFund?{padding:[2,16,4,16]}:{})},
-    grid:{left:isFund?70:58,right:ax.length>1?(isFund?40+ax.length*54:40+(ax.length-1)*52):40,
-          top:isBond||isFund?46:42,bottom:gridBottom},
-    xAxis:{type:'category',data:categories,axisLabel:{fontSize:9,hideOverlap:true,rotate:categories.length>18?30:0,margin:isFund?12:8},axisLine:{lineStyle:{color:'#e3e9f2'}}},
+    legend:{top:2,type:'scroll',textStyle:{fontSize:10}},
+    grid:{left:isFund?58:58,right:ax.length>1?40+(ax.length-1)*52:40,
+          top:isBond||isFund?38:42,bottom:gridBottom},
+    xAxis:{type:'category',data:categories,axisLabel:{fontSize:9,hideOverlap:true,rotate:categories.length>18?30:0,margin:isFund?8:8},axisLine:{lineStyle:{color:'#e3e9f2'}}},
     yAxis:ax.map((a,i)=>{
       const opt = axisOpt(a,i);
-      if(isFund) opt.nameTextStyle = {fontSize:9,color:'#8a97ac',padding:[0,0,6,0]};
+      if(isFund) opt.nameTextStyle = {fontSize:9,color:'#8a97ac',padding:[0,0,3,0]};
       if(chart.id==='us_prices' && i===0) opt.axisLabel.formatter = v => (v==null?'':`${v}%`);
       // 国债收益率两个轴都是 %，刻度统一加百分号
       if(isBond) opt.axisLabel.formatter = v => (v==null?'':`${v}%`);

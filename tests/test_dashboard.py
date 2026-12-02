@@ -219,11 +219,12 @@ class TestFundDashboard:
 
     def test_scale_chart_axes_and_units(self):
         scale = self.charts[0]
+        # 净值/份额共用左轴(万亿)，数量走右轴(千只)
         assert [a["name"] for a in scale["y_axes"]] == [
-            "净值 (万亿元)", "份额 (万亿份)", "数量 (千只)"]
+            "净值/份额 (万亿)", "数量 (千只)"]
         assert [s["name"] for s in scale["series"]] == [
             "公募基金净值", "公募基金份额", "公募基金数量"]
-        assert [s["y_axis_index"] for s in scale["series"]] == [0, 1, 2]
+        assert [s["y_axis_index"] for s in scale["series"]] == [0, 0, 1]
         nav = scale["series"][0]["data"]
         assert round(nav[-1][1], 2) == round(393204.86 / 10000, 2)
         assert round(scale["series"][1]["data"][-1][1], 2) == round(339801.32 / 10000, 2)

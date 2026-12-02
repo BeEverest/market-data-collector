@@ -9,7 +9,7 @@ import storage
 from collectors import ak_compat
 from collectors import trade as trade_collector
 from monitor import Monitor
-from processors.dashboard import build_trade_charts
+from processors.dashboard import build_bond_charts, build_trade_charts
 from processors.trade import (
     INDICATORS, compute_trade, latest_snapshot, margin_policy_for, recompute_trade,
 )
@@ -454,7 +454,7 @@ class TestRiskPremiumCollector:
 
 
 class TestTradeCharts:
-    def test_build_three_charts(self):
+    def test_build_two_charts(self):
         df = pd.DataFrame([{
             "trade_date": "2026-11-24", "total_amount": 14000.0, "concentration5": 47.5,
             "margin_balance": 21290.0, "margin_ratio": 247.0, "up_count": 1951,
@@ -462,8 +462,8 @@ class TestTradeCharts:
             "active_investors": 540230.0,
         }])
         charts = build_trade_charts(df)
-        # 风险溢价率已迁至「估值」维度；日交易为图1/图2 + 图3 国债收益率。
-        assert [c["id"] for c in charts] == ["trade_market", "trade_margin", "trade_bond"]
+        # 风险溢价率已迁至「估值」维度，国债收益率已迁至「债券」维度
+        assert [c["id"] for c in charts] == ["trade_market", "trade_margin"]
         # _chart 会过滤无数据的序列：图1 四序列中成交额/集中度/涨跌家数均有值
         assert {s["name"] for s in charts[0]["series"]} == {
             "全A成交额", "成交集中度(前5%)", "上涨家数", "下跌家数"}
@@ -478,7 +478,7 @@ class TestTradeCharts:
 
     def test_empty_df(self):
         charts = build_trade_charts(pd.DataFrame())
-        assert len(charts) == 3 and all(c["series"] == [] for c in charts)
+        assert len(charts) == 2 and all(c["series"] == [] for c in charts)
 
 
 def test_indicator_codes():
@@ -566,17 +566,19 @@ class TestBondYield:
     def test_bond_yield_is_immutable_raw_table(self):
         assert "trade_bond_yield_raw" in storage.IMMUTABLE_RAW_TABLES
 
-    def test_dashboard_builds_third_chart_with_two_axes(self):
+    def test_bond_chart_is_separate_from_trade_with_two_axes(self):
         df = pd.DataFrame([
             {"trade_date": "2026-11-30", "cn_1y": 1.17, "cn_5y": 1.31, "cn_10y": 1.58,
              "cn_30y": 2.07, "us_1y": 4.64, "us_5y": 4.76, "us_10y": 4.93, "us_30y": 5.31},
             {"trade_date": "2026-12-01", "cn_1y": 1.18, "cn_5y": 1.32, "cn_10y": 1.56,
              "cn_30y": 2.05, "us_1y": 4.70, "us_5y": 4.89, "us_10y": 5.06, "us_30y": 5.41},
         ])
-        charts = build_trade_charts(df, months=0)
-        assert [c["id"] for c in charts] == ["trade_market", "trade_margin", "trade_bond"]
-        bond = charts[2]
-        assert bond["title"] == "图3：国债收益率曲线"
+        trade = build_trade_charts(df, months=0)
+        assert [c["id"] for c in trade] == ["trade_market", "trade_margin"]
+        charts = build_bond_charts(df, months=0)
+        assert [c["id"] for c in charts] == ["trade_bond"]
+        bond = charts[0]
+        assert bond["title"] == "国债收益率曲线"
         assert bond["layout"] == "trade_bond_yield"
         assert [a["name"] for a in bond["y_axes"]] == ["中国国债 (%)", "美国国债 (%)"]
         series = {s["name"]: s for s in bond["series"]}

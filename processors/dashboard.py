@@ -899,7 +899,7 @@ def build_etf_daily_detail(etf_df, tag_map, months: int = 12, date: str | None =
     }
 
 
-# ---------------- 交易看板（2 图；风险溢价率已迁至「估值」维度） ----------------
+# ---------------- 交易看板（2 图；风险溢价率已迁至「估值」维度、国债收益率已迁至「债券」维度） ----------------
 TRADE_CHART_SPECS = [
     {
         "id": "trade_market", "title": "图1：市场成交与集中度",
@@ -921,9 +921,14 @@ TRADE_CHART_SPECS = [
             {"name": "两融余额 (亿元)", "position": "right", "offset": 52},
         ],
     },
+]
+
+# 债券看板（1 图）：从日交易迁出的国债收益率曲线，期限由前端多选控制显示
+BOND_CHART_SPECS = [
     {
-        "id": "trade_bond", "title": "图3：国债收益率曲线",
+        "id": "trade_bond", "title": "国债收益率曲线",
         "note": "中国国债 1/5/10/30 年（左轴）与美国国债 1/5/10/30 年（右轴），单位均为 %；"
+                "顶部「期限」可多选，默认展示 1 年与 10 年；"
                 "美国 1 年期自 2023-01 起有值，更早区间该线自然留空",
         "layout": "trade_bond_yield",
         "y_axes": [
@@ -932,6 +937,19 @@ TRADE_CHART_SPECS = [
         ],
     },
 ]
+
+# 债券图可选期限：code → (序列名, 原始列, Y 轴序号)
+BOND_TERMS = [
+    ("cn_1y", "中国国债1年", "cn_1y", 0),
+    ("cn_5y", "中国国债5年", "cn_5y", 0),
+    ("cn_10y", "中国国债10年", "cn_10y", 0),
+    ("cn_30y", "中国国债30年", "cn_30y", 0),
+    ("us_1y", "美国国债1年", "us_1y", 1),
+    ("us_5y", "美国国债5年", "us_5y", 1),
+    ("us_10y", "美国国债10年", "us_10y", 1),
+    ("us_30y", "美国国债30年", "us_30y", 1),
+]
+DEFAULT_BOND_TERMS = ("cn_1y", "cn_10y", "us_1y", "us_10y")
 
 
 def build_valuation_charts(rp_df: pd.DataFrame, months: int = 12,
@@ -1077,16 +1095,39 @@ def build_trade_charts(trade_df: pd.DataFrame, days: int | None = None,
             series("两融余额", "margin_balance", 0),
             series("参与交易投资者数", "active_investors", 2, transform=lambda v: v / 1e4),
         ],
-        "trade_bond": [
-            # y_axis_index: 0=左轴(中国国债收益率%), 1=右轴(美国国债收益率%)
-            series("中国国债1年", "cn_1y", 0),
-            series("中国国债5年", "cn_5y", 0),
-            series("中国国债10年", "cn_10y", 0),
-            series("中国国债30年", "cn_30y", 0),
-            series("美国国债1年", "us_1y", 1),
-            series("美国国债5年", "us_5y", 1),
-            series("美国国债10年", "us_10y", 1),
-            series("美国国债30年", "us_30y", 1),
-        ],
     }
     return [_chart(spec, grouped[spec["id"]]) for spec in TRADE_CHART_SPECS]
+
+
+def build_bond_charts(trade_df: pd.DataFrame, months: int = 12,
+                      start: str | None = None, end: str | None = None) -> list[dict]:
+    """装配债券看板的国债收益率曲线（中/美各 1·5·10·30 年，双 % 轴）。
+
+    数据与日交易共用 trade_observation 宽表，日期口径也一致：
+    start/end 任一给出即按精确区间过滤，优先于 months；否则按近 months 个月
+    （基于最大交易日回推，0=全部）。后端一次装配全部 8 条序列，
+    前端「期限」多选只负责显示哪些，不做二次取数或插值。
+
+    y_axis_index: 0=左轴(中国国债收益率%), 1=右轴(美国国债收益率%)。
+    """
+    spec = BOND_CHART_SPECS[0]
+    if trade_df is None or trade_df.empty:
+        return [_chart(spec, [])]
+
+    df = trade_df.sort_values("trade_date").reset_index(drop=True)
+    if start or end:
+        df, _, _, _ = _date_window(df, 0, start, end, "trade_date")
+    else:
+        df, _, _, _ = _date_window(df, months, None, None, "trade_date")
+
+    def series(name: str, col: str, axis: int) -> dict:
+        data = []
+        for _, r in df.iterrows():
+            v = r.get(col)
+            if v is None or pd.isna(v):
+                continue  # 源缺该期限即留空，不用其它期限/相邻交易日填充
+            data.append([str(r["trade_date"]), float(v)])
+        return {"name": name, "data": data, "y_axis_index": axis, "type": "line"}
+
+    rows = [series(name, col, axis) for _, name, col, axis in BOND_TERMS]
+    return [_chart(spec, rows)]

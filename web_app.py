@@ -52,7 +52,8 @@ from collectors.index import catalog as index_catalog
 from collectors.trade_calendar import last_completed_trade_day
 from processors.derived import compute_derived
 from processors.dashboard import (
-    build_etf_charts, build_etf_daily_detail, build_macro_charts, build_trade_charts,
+    BOND_TERMS, DEFAULT_BOND_TERMS, build_bond_charts, build_etf_charts,
+    build_etf_daily_detail, build_macro_charts, build_trade_charts,
     build_us_macro_charts, build_valuation_charts,
 )
 from processors.overview import build_overview_summary
@@ -1967,6 +1968,16 @@ def api_dashboard(months: int = 12, etf_months: int = 12, days: int | None = Non
         "trade": {"charts": build_trade_charts(
             storage.read_trade(db), days=trade_days,
             months=trade_months, start=trade_start, end=trade_end)},
+        # 债券维度：国债收益率曲线从日交易迁出，日期口径与日交易完全一致。
+        # 后端一次返回全部 8 条序列与可选项，期限多选只影响前端显示。
+        "bond": {
+            "charts": build_bond_charts(
+                storage.read_trade(db), months=trade_months,
+                start=trade_start, end=trade_end),
+            "terms": [{"code": code, "name": name, "axis": axis}
+                      for code, name, _col, axis in BOND_TERMS],
+            "default_terms": list(DEFAULT_BOND_TERMS),
+        },
         "valuation": build_valuation_charts(
             storage.read_trade_raw(db, "risk_premium"), months=val_months,
             start=val_start, end=val_end),

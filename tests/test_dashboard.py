@@ -690,13 +690,12 @@ class TestTradeDashboardLayout:
             "active_investors": [540000 + i for i in range(len(dates))],
         })
 
-    def test_three_charts_with_margin_split_layout(self):
+    def test_two_charts_with_margin_split_layout(self):
         charts = build_trade_charts(self.df, days=60)
-        # 图3 现为国债收益率曲线（风险溢价率已迁至「估值」维度）
-        assert [c["id"] for c in charts] == ["trade_market", "trade_margin", "trade_bond"]
+        # 风险溢价率已迁至「估值」维度，国债收益率已迁至「债券」维度
+        assert [c["id"] for c in charts] == ["trade_market", "trade_margin"]
         assert charts[0]["layout"] == "trade_market_split"
         assert charts[1]["layout"] == "trade_margin_split"
-        assert charts[2]["layout"] == "trade_bond_yield"
         # 图1成交额按万亿元、两位小数展示：1000 亿元 -> 0.1 万亿元。
         amount = charts[0]["series"][0]
         assert amount["data"][0] == ["2026-11-10", 0.1]
@@ -723,9 +722,9 @@ class TestTradeDashboardLayout:
         assert margin["融资余额占流通市值比"]["y_axis_index"] == 3
         assert margin["融资买入额占比"]["y_axis_index"] == 3
 
-    def test_empty_df_still_returns_three_charts(self):
+    def test_empty_df_still_returns_two_charts(self):
         charts = build_trade_charts(pd.DataFrame(), days=60)
-        assert len(charts) == 3
+        assert len(charts) == 2
         assert charts[1]["layout"] == "trade_margin_split"
         assert charts[0]["series"] == []
 

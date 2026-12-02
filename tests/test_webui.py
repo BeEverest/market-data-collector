@@ -1005,18 +1005,36 @@ class TestDashboardNewViews:
         assert icon_ok["ok"] is True
 
     def test_trade_view_has_no_risk_chart(self, page):
-        """风险溢价率已迁至估值维度；日交易下为图1/图2/图3（国债收益率）。"""
+        """风险溢价率在估值、国债收益率在债券；日交易下只保留图1/图2。"""
         _switch(page, "dashtrade")
         view = page.locator("#v-dashtrade")
         assert view.locator('[data-chart-card="trade_market"]').count() == 1
         assert view.locator('[data-chart-card="trade_margin"]').count() == 1
-        assert view.locator('[data-chart-card="trade_bond"]').count() == 1
+        assert view.locator('[data-chart-card="trade_bond"]').count() == 0
         assert view.locator('[data-chart-card="trade_risk"]').count() == 0
         assert page._js_errors == []
 
-    def test_trade_bond_chart_has_two_percent_axes(self, page):
-        """图3国债收益率：中美各 4 条期限分居左右轴，刻度与 tooltip 均带 % 单位。"""
-        _switch(page, "dashtrade")
+    def test_bond_nav_item_exists(self, page):
+        """看板左侧导航新增「债券」入口，位于日交易与估值之间。"""
+        ids = page.evaluate("""() => NAV.dashboard.groups.flatMap(g=>g.items).map(x=>x.id)""")
+        assert ids == ["dashmacro", "dashetf", "dashtrade", "dashbond", "dashval"]
+        page.locator('.mod[data-mod="dashboard"]').click()
+        page.wait_for_timeout(250)
+        page.locator('.fn[data-view="dashbond"]').click()
+        page.wait_for_function("() => window.__APP_DATA_READY === true", timeout=20000)
+        assert page.evaluate("curView") == "dashbond"
+        assert page.locator("#v-dashbond").is_visible()
+        assert page._js_errors == []
+
+    def test_bond_chart_has_two_percent_axes(self, page):
+        """债券图双 % 轴，期限下拉默认只勾选 1 年/10 年（4 条曲线）。"""
+        _switch(page, "dashbond")
+        default = page.evaluate("() => bondTerms")
+        assert default == ["cn_1y", "cn_10y", "us_1y", "us_10y"]
+        assert page.locator("#v-dashbond [data-bond-picker]").count() == 1
+        checked = page.evaluate("""() => [...document.querySelectorAll('#v-dashbond [data-bond-term]')]
+          .filter(x=>x.checked).map(x=>x.dataset.bondTerm)""")
+        assert checked == default
         detail = page.evaluate(
             """() => {
               const card = document.querySelector('[data-chart-card="trade_bond"]');
@@ -1046,19 +1064,82 @@ class TestDashboardNewViews:
               };
             }"""
         )
-        assert detail["found"] is True, "日交易下未渲染图3国债收益率卡片"
+        assert detail["found"] is True, "债券页未渲染国债收益率卡片"
         assert detail["axisCount"] == 2
         assert detail["axisNames"] == ["中国国债 (%)", "美国国债 (%)"], detail["axisNames"]
         names = [n for n, _ in detail["axisIndexes"]]
-        assert names, f"图3未渲染任何序列；卡片文本={detail['titleText']!r}"
+        assert names, f"国债图未渲染任何序列；卡片文本={detail['titleText']!r}"
         axes = dict(detail["axisIndexes"])
-        assert axes["中国国债1年"] == 0 and axes["中国国债30年"] == 0
-        assert axes["美国国债1年"] == 1 and axes["美国国债30年"] == 1
-        assert len([k for k, v in axes.items() if v == 0]) == 4
-        assert len([k for k, v in axes.items() if v == 1]) == 4
+        # 默认 4 条：中美各 1 年 / 10 年
+        assert set(names) == {"中国国债1年", "中国国债10年", "美国国债1年", "美国国债10年"}
+        assert axes["中国国债1年"] == 0 and axes["中国国债10年"] == 0
+        assert axes["美国国债1年"] == 1 and axes["美国国债10年"] == 1
         assert "%" in detail["labelText"]
         assert "%" in detail["tooltip"]
         assert "国债收益率曲线" in detail["titleText"]
+        assert page._js_errors == []
+
+    def test_bond_term_picker_multi_select(self, page):
+        """期限多选：下拉展开、取消/新增期限实时重绘、恢复默认、至少保留一项、跨刷新持久化。"""
+        _switch(page, "dashbond")
+        view = page.locator("#v-dashbond")
+        picker = view.locator("[data-bond-picker]")
+        menu = picker.locator("[data-bond-menu]")
+        assert menu.is_hidden()
+
+        # 展开下拉
+        picker.locator('[data-act="bond-term-toggle"]').click()
+        assert menu.is_visible()
+        assert picker.locator("[data-bond-term]").count() == 8
+        assert picker.locator("[data-bond-term]:checked").count() == 4
+        assert "1年 / 10年" in picker.locator("[data-bond-term-label]").inner_text()
+
+        def series_names():
+            # renderDash 重建 DOM 后用 setTimeout 异步初始化 ECharts，等实例就绪再读
+            page.wait_for_function("""() => {
+              const dom = document.querySelector('#v-dashbond [data-chart-card="trade_bond"] .chart-box');
+              const ins = dom && echarts.getInstanceByDom(dom);
+              return !!(ins && (ins.getOption().series||[]).length === bondTerms.length);
+            }""", timeout=5000)
+            return page.evaluate("""() => {
+              const dom = document.querySelector('#v-dashbond [data-chart-card="trade_bond"] .chart-box');
+              const ins = dom && echarts.getInstanceByDom(dom);
+              return ins ? (ins.getOption().series||[]).map(s=>s.name) : [];
+            }""")
+
+        assert set(series_names()) == {"中国国债1年", "中国国债10年", "美国国债1年", "美国国债10年"}
+
+        # 勾选中国 5 年 → 立刻多一条曲线
+        picker.locator('[data-bond-term="cn_5y"]').check()
+        assert "中国国债5年" in series_names()
+        assert len(series_names()) == 5
+
+        # 取消全部原有 4 项中的 3 项，仅留 cn_5y 时也正常
+        for code in ("cn_1y", "cn_10y", "us_1y", "us_10y"):
+            picker.locator(f'[data-bond-term="{code}"]').uncheck()
+        assert series_names() == ["中国国债5年"]
+
+        # 最后一项不允许取消：业务会主动恢复勾选，故用 click 而非 uncheck
+        # （uncheck 会因状态被业务改回 true 而抛 "did not change its state"）
+        picker.locator('[data-bond-term="cn_5y"]').click()
+        assert page.evaluate("() => bondTerms") == ["cn_5y"]
+        assert picker.locator('[data-bond-term="cn_5y"]').is_checked()
+
+        # 恢复默认
+        picker.locator('[data-act="bond-term-reset"]').click()
+        assert page.evaluate("() => bondTerms") == ["cn_1y", "cn_10y", "us_1y", "us_10y"]
+        assert set(series_names()) == {"中国国债1年", "中国国债10年", "美国国债1年", "美国国债10年"}
+
+        # 刷新后保留上次选择
+        picker.locator('[data-bond-term="us_30y"]').check()
+        assert "美国国债30年" in series_names()
+        page.reload(wait_until="domcontentloaded")
+        page.wait_for_selector("#views .view.active", timeout=15000)
+        page.wait_for_function("() => window.__APP_DATA_READY === true", timeout=20000)
+        page.evaluate("() => switchView('dashbond')")
+        page.wait_for_timeout(600)
+        assert "us_30y" in page.evaluate("() => bondTerms")
+        assert page.locator('#v-dashbond [data-bond-term="us_30y"]').is_checked()
         assert page._js_errors == []
 
     def test_deferred_rerender_keeps_view_and_reloads_data(self, page):
@@ -1295,6 +1376,7 @@ class TestDashboardNewViews:
             {"id": "dashmacro", "name": "宏观指标"},
             {"id": "dashetf", "name": "ETF 维度"},
             {"id": "dashtrade", "name": "日交易"},
+            {"id": "dashbond", "name": "债券"},
             {"id": "dashval", "name": "估值"},
         ]
         page.locator('.mod[data-mod="dashboard"]').click()

@@ -1023,6 +1023,7 @@ async function loadDashboard(){
     if(seq !== dashLoadSeq) return;  // 过期请求：视图已切换，丢弃，避免重复重建 DOM
     DB = { macro:res.macro||{charts:[]}, macro_us:res.macro_us||{charts:[]},
            etf:res.etf||{charts:[]}, trade:res.trade||{charts:[]},
+           bond:res.bond||{charts:[],terms:[],default_terms:[]},
            valuation:res.valuation||{charts:[],summary:{}} };
     if(res.index_options && res.index_options.length){
       $$('[data-act="overlay-index"]').forEach(sel=>{
@@ -1072,6 +1073,7 @@ const NAV = {
       {id:'dashmacro',name:'宏观指标',icon:'chart-area'},
       {id:'dashetf',name:'ETF 维度',icon:'chart-bar'},
       {id:'dashtrade',name:'日交易',icon:'chart-line'},
+      {id:'dashbond',name:'债券',icon:'chart-dots'},
       {id:'dashval',name:'估值',icon:'gauge'},
     ]},
   ]},
@@ -1405,14 +1407,67 @@ function hydrateTables(){
   Object.keys(PREVIEW_STATE).forEach(k=>{ renderPreviewTable(k); renderPreviewPager(k); });
   renderEtfCfgTable();
 }
-const DASH_TITLE = {macro:'中国宏观',macro_us:'美国宏观',etf:'ETF 维度',trade:'日交易',valuation:'估值'};
+const DASH_TITLE = {macro:'中国宏观',macro_us:'美国宏观',etf:'ETF 维度',trade:'日交易',bond:'债券',valuation:'估值'};
 const DASH_SUB = {
   macro:'8 张图 · 统一日期联动',
   macro_us:'3 张图 · FRED 官方口径 · 统一日期联动',
   etf:'汇金 / 黄金 / 宽基 · 顶部标签切换 · 日/周/月时间维度 · 日期联动',
   trade:'2 张图 · 图1图2各一行 · 两融双 grid 联动',
+  bond:'中美国债收益率曲线 · 期限多选 · 默认 1 年 / 10 年',
   valuation:'沪深300风险溢价率（FED 差值）· ±1σ/±2σ 通道 · 全历史百分位',
 };
+/* 债券看板期限多选：后端一次给全 8 条序列，前端只控制显示哪几条。
+   与 processors/dashboard.py 的 BOND_TERMS / DEFAULT_BOND_TERMS 保持一致。 */
+// 第二列与后端 series.name 完全一致，renderDash 靠它匹配并过滤序列
+const BOND_TERM_OPTIONS = [
+  ['cn_1y','中国国债1年','中国',0], ['cn_5y','中国国债5年','中国',0],
+  ['cn_10y','中国国债10年','中国',0], ['cn_30y','中国国债30年','中国',0],
+  ['us_1y','美国国债1年','美国',1], ['us_5y','美国国债5年','美国',1],
+  ['us_10y','美国国债10年','美国',1], ['us_30y','美国国债30年','美国',1],
+];
+const BOND_DEFAULT_TERMS = ['cn_1y','cn_10y','us_1y','us_10y'];
+const BOND_STATE_KEY = 'mdp_bond_terms';
+let bondTerms = (()=>{
+  try{
+    const saved = JSON.parse(localStorage.getItem(BOND_STATE_KEY)||'null');
+    if(Array.isArray(saved)){
+      const valid = saved.filter(x=>BOND_TERM_OPTIONS.some(t=>t[0]===x));
+      if(valid.length) return valid;
+    }
+  }catch(_){ /* 存储被禁用或内容损坏时回落到默认 */ }
+  return [...BOND_DEFAULT_TERMS];
+})();
+function saveBondTerms(){ localStorage.setItem(BOND_STATE_KEY, JSON.stringify(bondTerms)); }
+/* 勾选变化后同步下拉里的复选框与按钮文字（不重建整页，避免下拉被收起） */
+function syncBondTermUi(){
+  $$('[data-bond-term]').forEach(el=>{ el.checked = bondTerms.includes(el.dataset.bondTerm); });
+  $$('[data-bond-term-label]').forEach(el=>{ el.textContent = bondTermLabel(); });
+}
+function bondTermLabel(){
+  if(bondTerms.length === BOND_TERM_OPTIONS.length) return '全部 8 项';
+  if(bondTerms.length === BOND_DEFAULT_TERMS.length
+     && bondTerms.every(x=>BOND_DEFAULT_TERMS.includes(x))) return '1年 / 10年';
+  return bondTerms.map(c=>BOND_TERM_OPTIONS.find(t=>t[0]===c)?.[1]||c).join('、');
+}
+function bondTermPicker(){
+  const item = (code)=>{
+    const t = BOND_TERM_OPTIONS.find(x=>x[0]===code);
+    return `<label class="bond-term-item"><input type="checkbox" data-bond-term="${code}" ${bondTerms.includes(code)?'checked':''}>${esc(t[1])}</label>`;
+  };
+  const cn = BOND_TERM_OPTIONS.filter(t=>t[2]==='中国').map(t=>t[0]);
+  const us = BOND_TERM_OPTIONS.filter(t=>t[2]==='美国').map(t=>t[0]);
+  return `<div class="bond-term-picker" data-bond-picker>
+    <button type="button" class="btn btn-sm bond-term-toggle" data-act="bond-term-toggle" aria-expanded="false" title="选择要展示的国债期限，可多选"><i class="ti ti-filter"></i> 期限：<b data-bond-term-label>${esc(bondTermLabel())}</b><i class="ti ti-chevron-down"></i></button>
+    <div class="bond-term-menu" data-bond-menu hidden>
+      <div class="bond-term-head"><b>国债期限</b><span class="hint">可多选，至少保留 1 项</span></div>
+      <div class="bond-term-cols">
+        <div><div class="bond-term-grp">中国国债 · 左轴</div>${cn.map(item).join('')}</div>
+        <div><div class="bond-term-grp">美国国债 · 右轴</div>${us.map(item).join('')}</div>
+      </div>
+      <div class="bond-term-foot"><button type="button" class="btn btn-sm" data-act="bond-term-reset">恢复默认（1年 / 10年）</button></div>
+    </div>
+  </div>`;
+}
 const ETF_DIMS = [['huijin','汇金'],['gold','黄金'],['broad','宽基']];
 let etfDim = 'huijin';
 // ETF 看板时间维度：日=逐交易日；周/月=该周期内各交易日环比合计（读 DWS 聚合表）
@@ -1460,8 +1515,9 @@ function dashShell(grp){
     ? `<div class="row row-cards" data-val-summary style="margin-bottom:12px"></div>` : '';
   const hintText = grp==='macro' ? '数据来源：宏观指标 / 宏观观测 / 上交所日线'
     : grp==='macro_us' ? '数据来源：FRED（美联储 / BLS / BEA）'
+    : grp==='bond' ? '中国 1/5/10/30 年（中债曲线）· 美国 1/5/10/30 年（中美国债 + 新浪），单位 %'
     : grp==='valuation' ? '百分位以全部历史为基准，不随日期窗口变化' : '';
-  const ctl = `${overlay}
+  const ctl = `${overlay}${grp==='bond'?bondTermPicker():''}
        <label class="prec-field">开始 <input class="prec-input" type="date" data-range-start value="" style="width:125px"></label>
        <label class="prec-field">结束 <input class="prec-input" type="date" data-range-end value="${LAST}" style="width:125px"></label>
        ${rangeQuick('dash-'+grp,12)}${hintText?`<span class="hint">${hintText}</span>`:''}`;
@@ -1605,7 +1661,7 @@ const VIEWS = {
 
   /* ---------------- 数据看板 ---------------- */
   dashmacro:()=>dashShell('macro'), dashmacro_us:()=>dashShell('macro_us'),
-  dashetf:()=>dashShell('etf'), dashtrade:()=>dashShell('trade'),
+  dashetf:()=>dashShell('etf'), dashtrade:()=>dashShell('trade'), dashbond:()=>dashShell('bond'),
   dashval:()=>dashShell('valuation'),
 
   /* ---------------- 运维监控 ---------------- */
@@ -2709,6 +2765,12 @@ function renderDash(){
   let allCharts = DB[grp].charts||[];
   // ETF 维度：严格按顶部标签（汇金/黄金/宽基）过滤，图表不得跨维度泄漏
   if(grp==='etf') allCharts = allCharts.filter(c=>c.dim===etfDim);
+  // 债券维度：后端一次给全 8 条期限，前端按多选只保留勾选的序列（副本，不污染 DB 原数据）
+  if(grp==='bond') allCharts = allCharts.map(c=>({...c,
+    series:(c.series||[]).filter(s=>{
+      const term = BOND_TERM_OPTIONS.find(t=>t[1]===s.name);
+      return !term || bondTerms.includes(term[0]);
+    })}));
   const list = allCharts.map(c=>hasRange ? rangeChart(c, range, months) : c);
   // 有绝对区间时不再让渲染函数按 months 二次裁剪
   const renderMonths = hasRange ? null : months;
@@ -2753,6 +2815,7 @@ function renderDash(){
   if(meta) meta.textContent = grp==='valuation'
     ? `风险溢价率 · 均值±1σ/±2σ · 全历史百分位 · 2 图`
     : grp==='etf' ? `当前维度：${dimLabel} · 时间维度：${periodLabel} · 已渲染 ${list.length} 图`
+    : grp==='bond' ? `已选 ${bondTerms.length} 项期限（${bondTermLabel()}）· ${list[0]?.series?.length||0} 条曲线`
     : `已渲染 ${list.length} 图`;
   // ETF 顶部标签的点击由全局事件委托统一处理（见 bindEvents），
   // 避免数据尚未加载、renderDash 尚未执行时点击无效而停留在汇金维度。
@@ -2965,6 +3028,22 @@ function handleAction(act, btn, e){
   const view = activeView();
   switch(act){
     case 'sidebar-toggle': { toggleSidebarCollapsed(); break; }
+    /* 债券看板 · 期限多选 */
+    case 'bond-term-toggle': {
+      const menu = btn.closest('[data-bond-picker]')?.querySelector('[data-bond-menu]');
+      if(menu){
+        menu.hidden = !menu.hidden;
+        btn.setAttribute('aria-expanded', String(!menu.hidden));
+      }
+      break;
+    }
+    case 'bond-term-reset': {
+      bondTerms = [...BOND_DEFAULT_TERMS];
+      saveBondTerms();
+      syncBondTermUi();
+      renderDash();
+      break;
+    }
     /* 采集控制台 */
     case 'collect-full': {
       const row = btn.closest('.ctl-row');
@@ -3458,6 +3537,11 @@ async function saveIndexConfigUI(view, quiet){
 }
 function bindEvents(){
   document.addEventListener('click', e=>{
+    // 债券期限下拉：点击组件外任意位置关闭（不拦截后续业务处理）
+    if(!e.target.closest('[data-bond-picker]')){
+      $$('[data-bond-menu]').forEach(m=>{ m.hidden = true; });
+      $$('[data-act="bond-term-toggle"]').forEach(b=>{ b.setAttribute('aria-expanded','false'); });
+    }
     const mod = e.target.closest('.mod');
     if(mod){ switchMod(mod.dataset.mod); return; }
     const fn = e.target.closest('.fn');
@@ -3512,6 +3596,19 @@ function bindEvents(){
   });
   document.addEventListener('change', e=>{
     const t = e.target;
+    if(t.matches('[data-bond-term]')){
+      const code = t.dataset.bondTerm;
+      if(t.checked){
+        if(!bondTerms.includes(code)) bondTerms.push(code);
+      }else{
+        if(bondTerms.length === 1){ t.checked = true; toast('至少保留 1 项期限','warn'); return; }
+        bondTerms = bondTerms.filter(x=>x!==code);
+      }
+      saveBondTerms();
+      syncBondTermUi();
+      renderDash();
+      return;
+    }
     if(t.matches('[data-act="prec-cat"]')){
       const sel = t.closest('.ctl-row')?.querySelector('[data-prec-code]');
       if(sel) sel.innerHTML = precCodeOptionsHtml(t.value);

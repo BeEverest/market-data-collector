@@ -378,3 +378,21 @@ body,.app-shell,.layout,.main,#views{background:var(--bg)!important;color:var(--
 .ov-detail-group{margin-bottom:10px}
 .ov-detail-group h4{font-size:12px;color:var(--ink);margin:0 0 5px}
 .ov-detail-group .table-wrap table{font-size:11px}
+
+/* 债券看板 · 期限多选下拉（日交易迁出的国债收益率曲线） */
+.bond-term-picker{position:relative;display:inline-flex;align-items:center}
+.bond-term-picker .bond-term-toggle{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;border:1px solid rgba(148,163,184,.35);background:rgba(148,163,184,.10);color:var(--ink)}
+.bond-term-picker .bond-term-toggle:hover{background:rgba(37,99,235,.14);border-color:var(--blue);color:var(--blue)}
+.bond-term-picker .bond-term-toggle b{font-weight:600}
+.bond-term-picker .bond-term-menu{position:absolute;top:calc(100% + 6px);left:0;z-index:60;min-width:330px;padding:12px 14px;border-radius:10px;border:1px solid var(--line);background:var(--card-2);box-shadow:0 14px 36px rgba(0,0,0,.55)}
+.bond-term-menu[hidden]{display:none!important}
+.bond-term-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding-bottom:8px;margin-bottom:8px;border-bottom:1px solid var(--line)}
+.bond-term-head b{font-size:12.5px;color:var(--ink)}
+.bond-term-head .hint{color:var(--muted);font-size:11.5px}
+.bond-term-cols{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.bond-term-grp{font-size:11.5px;color:var(--muted);margin-bottom:6px;font-weight:600}
+.bond-term-item{display:flex;align-items:center;gap:7px;padding:5px 3px;font-size:12.5px;color:var(--ink);cursor:pointer;border-radius:4px}
+.bond-term-item:hover{background:rgba(91,155,255,.18)}
+.bond-term-item input{width:14px;height:14px;accent-color:var(--blue);cursor:pointer;margin:0}
+.bond-term-foot{display:flex;justify-content:flex-end;margin-top:10px;padding-top:8px;border-top:1px solid var(--line)}
+.bond-term-foot .btn{font-size:11.5px;padding:3px 9px}

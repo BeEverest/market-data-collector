@@ -1022,6 +1022,7 @@ async function loadDashboard(){
     const res = await api('/api/dashboard?' + params.toString());
     if(seq !== dashLoadSeq) return;  // 过期请求：视图已切换，丢弃，避免重复重建 DOM
     DB = { macro:res.macro||{charts:[]}, macro_us:res.macro_us||{charts:[]},
+           fund:res.fund||{charts:[]},
            etf:res.etf||{charts:[]}, trade:res.trade||{charts:[]},
            bond:res.bond||{charts:[],terms:[],default_terms:[]},
            valuation:res.valuation||{charts:[],summary:{}} };
@@ -1407,10 +1408,11 @@ function hydrateTables(){
   Object.keys(PREVIEW_STATE).forEach(k=>{ renderPreviewTable(k); renderPreviewPager(k); });
   renderEtfCfgTable();
 }
-const DASH_TITLE = {macro:'中国宏观',macro_us:'美国宏观',etf:'ETF 维度',trade:'日交易',bond:'债券',valuation:'估值'};
+const DASH_TITLE = {macro:'中国宏观',macro_us:'美国宏观',fund:'基金行业',etf:'ETF 维度',trade:'日交易',bond:'债券',valuation:'估值'};
 const DASH_SUB = {
   macro:'8 张图 · 统一日期联动',
   macro_us:'3 张图 · FRED 官方口径 · 统一日期联动',
+  fund:'2 张图 · AMAC 公募基金月度统计 · 统一日期联动',
   etf:'汇金 / 黄金 / 宽基 · 顶部标签切换 · 日/周/月时间维度 · 日期联动',
   trade:'2 张图 · 图1图2各一行 · 两融双 grid 联动',
   bond:'中美国债收益率曲线 · 期限多选 · 默认 1 年 / 10 年',
@@ -1473,7 +1475,7 @@ let etfDim = 'huijin';
 // ETF 看板时间维度：日=逐交易日；周/月=该周期内各交易日环比合计（读 DWS 聚合表）
 const ETF_PERIODS = [['day','日'],['week','周'],['month','月']];
 let etfPeriod = 'day';
-const MACRO_DIMS = [['macro','中国'],['macro_us','美国']];
+const MACRO_DIMS = [['macro','中国'],['macro_us','美国'],['fund','基金行业']];
 // 同步标签高亮：renderDash 与切换时共用，确保任何时刻只有一个维度处于激活态
 function syncEtfDimTabs(view){
   (view||$('.view.active'))?.querySelectorAll('.etf-dim-tab').forEach(b=>{
@@ -1481,7 +1483,8 @@ function syncEtfDimTabs(view){
   });
 }
 function syncMacroDimTabs(view){
-  const grp = curView==='dashmacro_us' ? 'macro_us' : curView==='dashmacro' ? 'macro' : '';
+  const grp = curView==='dashmacro_us' ? 'macro_us' : curView==='dashmacro' ? 'macro'
+            : curView==='dashfund' ? 'fund' : '';
   (view||$('.view.active'))?.querySelectorAll('.macro-dim-tab').forEach(b=>{
     b.classList.toggle('active', b.dataset.macroDim===grp);
   });
@@ -1496,7 +1499,7 @@ function dashShell(grp){
   const overlay = grp==='etf'
     ? `<label class="prec-field">叠加指数 <select class="form-select" style="width:135px" data-act="overlay-index" title="ETF 主图上方叠加的指数日线（汇金/宽基主图）"><option value="000001">上证指数 000001</option><option value="000300">沪深300 000300</option><option value="000688">科创50 000688</option><option value="399006">创业板指 399006</option></select></label>`
     : '';
-  // 顶部维度标签：ETF 为汇金/黄金/宽基；宏观为中国/美国（形式保持一致）
+  // 顶部维度标签：ETF 为汇金/黄金/宽基；宏观为中国/美国/基金行业（形式保持一致）
   const dimTabs = grp==='etf'
     ? `<div class="etf-dim-tabs" style="display:flex;gap:6px;margin-bottom:10px">${ETF_DIMS.map(([k,l])=>
         `<button type="button" class="btn btn-sm etf-dim-tab ${k===etfDim?'active':''}" data-etf-dim="${k}">${l}</button>`).join('')}</div>`
@@ -1506,7 +1509,7 @@ function dashShell(grp){
              `<button type="button" class="seg-btn ${k===etfPeriod?'active':''}" data-etf-period="${k}">${l}</button>`).join('')}</span>
            <span class="hint">日=逐交易日；周/月=该周期内各交易日环比合计</span>
          </div>`
-    : (grp==='macro'||grp==='macro_us')
+    : (grp==='macro'||grp==='macro_us'||grp==='fund')
       ? `<div class="macro-dim-tabs" style="display:flex;gap:6px;margin-bottom:10px">${MACRO_DIMS.map(([k,l])=>
           `<button type="button" class="btn btn-sm macro-dim-tab ${k===grp?'active':''}" data-macro-dim="${k}">${l}</button>`).join('')}</div>`
       : '';
@@ -1515,6 +1518,7 @@ function dashShell(grp){
     ? `<div class="row row-cards" data-val-summary style="margin-bottom:12px"></div>` : '';
   const hintText = grp==='macro' ? '数据来源：宏观指标 / 宏观观测 / 上交所日线'
     : grp==='macro_us' ? '数据来源：FRED（美联储 / BLS / BEA）'
+    : grp==='fund' ? '数据来源：中国证券投资基金业协会（AMAC）月度统计，2018 年起，缺月留空不插值'
     : grp==='bond' ? '中国 1/5/10/30 年（中债曲线）· 美国 1/5/10/30 年（中美国债 + 新浪），单位 %'
     : grp==='valuation' ? '百分位以全部历史为基准，不随日期窗口变化' : '';
   const ctl = `${overlay}${grp==='bond'?bondTermPicker():''}
@@ -1660,7 +1664,7 @@ const VIEWS = {
     <div class="card"><div class="card-header"><h3><i class="ti ti-list-check" style="color:var(--blue)"></i> 11 项指标最新值</h3><span class="sub">${LAST}</span></div><div class="card-body">${tbl(['指标代码','指标名称','最新值','单位','数据来源'],TRADE_LATEST)}</div></div>`,
 
   /* ---------------- 数据看板 ---------------- */
-  dashmacro:()=>dashShell('macro'), dashmacro_us:()=>dashShell('macro_us'),
+  dashmacro:()=>dashShell('macro'), dashmacro_us:()=>dashShell('macro_us'), dashfund:()=>dashShell('fund'),
   dashetf:()=>dashShell('etf'), dashtrade:()=>dashShell('trade'), dashbond:()=>dashShell('bond'),
   dashval:()=>dashShell('valuation'),
 
@@ -1956,10 +1960,10 @@ function switchView(id){
   curView = id;
   $$('.view').forEach(x=>x.classList.remove('active'));
   const el = byId('v-'+id); if(el) el.classList.add('active');
-  // 宏观顶部中国/美国标签切换视图时，左侧导航仍统一高亮「宏观指标」
-  const navId = id==='dashmacro_us' ? 'dashmacro' : id;
+  // 宏观顶部中国/美国/基金行业标签切换视图时，左侧导航仍统一高亮「宏观指标」
+  const navId = (id==='dashmacro_us'||id==='dashfund') ? 'dashmacro' : id;
   $$('.fn').forEach(x=>x.classList.toggle('active',x.dataset.view===navId));
-  if(id==='dashmacro'||id==='dashmacro_us') syncMacroDimTabs(byId('v-'+id));
+  if(id==='dashmacro'||id==='dashmacro_us'||id==='dashfund') syncMacroDimTabs(byId('v-'+id));
   if(id.startsWith('dash')) setTimeout(()=>{ loadDashboard(); }, 30);
   if(id==='ovCollect') setTimeout(renderOverview, 60);
   // 进入采集控制台立即补最新状态并回放日志，不等 15s 定时周期
@@ -2885,7 +2889,7 @@ function renderDash(){
   // ETF 顶部标签的点击由全局事件委托统一处理（见 bindEvents），
   // 避免数据尚未加载、renderDash 尚未执行时点击无效而停留在汇金维度。
   if(grp==='etf'){ syncEtfDimTabs(view); syncEtfPeriodBtns(view); }
-  if(grp==='macro'||grp==='macro_us') syncMacroDimTabs(view);
+  if(grp==='macro'||grp==='macro_us'||grp==='fund') syncMacroDimTabs(view);
   setTimeout(()=>{
     list.forEach((c,idx)=>{
       const card = box.querySelector(`[data-chart-card="${c.id}"]`);
@@ -3611,11 +3615,11 @@ function bindEvents(){
     if(mod){ switchMod(mod.dataset.mod); return; }
     const fn = e.target.closest('.fn');
     if(fn){ switchView(fn.dataset.view); return; }
-    // 宏观顶部标签：中国 / 美国，形式同 ETF 维度标签，切换对应看板视图
+    // 宏观顶部标签：中国 / 美国 / 基金行业，形式同 ETF 维度标签，切换对应看板视图
     const macroTab = e.target.closest('.macro-dim-tab');
     if(macroTab){
       const next = macroTab.dataset.macroDim;
-      const viewId = next==='macro_us' ? 'dashmacro_us' : next==='macro' ? 'dashmacro' : '';
+      const viewId = next==='macro_us' ? 'dashmacro_us' : next==='fund' ? 'dashfund' : next==='macro' ? 'dashmacro' : '';
       if(viewId && viewId!==curView) switchView(viewId);
       else syncMacroDimTabs(macroTab.closest('.view'));
       return;

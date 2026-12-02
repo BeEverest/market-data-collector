@@ -1494,14 +1494,14 @@ class TestDashboardNewViews:
         assert page._js_errors == []
 
     def test_macro_top_tabs_switch_country(self, page):
-        """宏观页面顶部中国/美国标签：形式同 ETF 维度标签，点击切换对应视图。"""
+        """宏观页面顶部中国/美国/基金行业标签：形式同 ETF 维度标签，点击切换对应视图。"""
         page.locator('.mod[data-mod="dashboard"]').click()
         _switch(page, "dashmacro")
         cn = page.locator("#v-dashmacro")
         us = page.locator("#v-dashmacro_us")
-        assert cn.locator(".macro-dim-tab").count() == 2
-        assert us.locator(".macro-dim-tab").count() == 2
-        assert [b.inner_text() for b in cn.locator(".macro-dim-tab").all()] == ["中国", "美国"]
+        assert cn.locator(".macro-dim-tab").count() == 3
+        assert us.locator(".macro-dim-tab").count() == 3
+        assert [b.inner_text() for b in cn.locator(".macro-dim-tab").all()] == ["中国", "美国", "基金行业"]
         assert "active" in (cn.locator('[data-macro-dim="macro"]').get_attribute("class") or "")
         assert "active" in (us.locator('[data-macro-dim="macro_us"]').get_attribute("class") or "")
 
@@ -1521,6 +1521,30 @@ class TestDashboardNewViews:
         assert page.evaluate("document.querySelector('.view.active')?.id") == "v-dashmacro"
         assert cn.locator("[data-chart-card]").count() > 0
         assert "active" in (cn.locator('[data-macro-dim="macro"]').get_attribute("class") or "")
+        assert page._js_errors == []
+
+    def test_fund_tab_navigation_and_two_charts(self, page):
+        """宏观顶部「基金行业」标签切到独立视图，2 张 AMAC 图，左侧仍高亮宏观指标。"""
+        page.locator('.mod[data-mod="dashboard"]').click()
+        _switch(page, "dashmacro")
+        cn = page.locator("#v-dashmacro")
+        # 顶部第三个标签为「基金行业」
+        assert [b.inner_text() for b in cn.locator(".macro-dim-tab").all()] == [
+            "中国", "美国", "基金行业"]
+        with page.expect_response(lambda r: "/api/dashboard" in r.url, timeout=30000) as resp_info:
+            cn.locator('[data-macro-dim="fund"]').click()
+        assert resp_info.value.status == 200
+        assert [c["id"] for c in resp_info.value.json().get("fund", {}).get("charts", [])] == [
+            "amac_fund_scale", "amac_fund_class"]
+        page.wait_for_timeout(500)
+        assert page.evaluate("document.querySelector('.view.active')?.id") == "v-dashfund"
+        assert page.evaluate("document.querySelector('.fn.active')?.dataset.view") == "dashmacro"
+        fund = page.locator("#v-dashfund")
+        assert fund.locator("[data-chart-card]").count() == 2
+        assert fund.locator('[data-chart-card="amac_fund_scale"]').count() == 1
+        assert fund.locator('[data-chart-card="amac_fund_class"]').count() == 1
+        assert "active" in (fund.locator('[data-macro-dim="fund"]').get_attribute("class") or "")
+        assert "AMAC" in fund.inner_text()
         assert page._js_errors == []
 
     def test_macro_signed_bars_and_deposit_chart(self, page):

@@ -43,6 +43,10 @@ FRED = "FRED（美联储 / BLS / BEA）"
 SFR_STOCK_IFACE = "sfr_stock_official"
 SFR_STOCK_SOURCE = "中国人民银行（调查统计司·社会融资规模存量统计表）"
 
+# 公募基金行业数据：中国证券投资基金业协会（AMAC）官方统计
+AMAC_FUND_IFACE = "amac_public_fund"
+AMAC_FUND_SOURCE = "中国证券投资基金业协会（AMAC·公募基金行业数据）"
+
 # 接口键 -> 中文名称，用于监控报告
 IFACE_NAMES = {
     "macro_china_money_supply": "货币供应量 M0/M1/M2",
@@ -50,6 +54,7 @@ IFACE_NAMES = {
     "macro_rmb_loan": "人民币贷款余额",
     "macro_china_shrzgm": "社会融资规模增量（旧插值口径，已停用）",
     SFR_STOCK_IFACE: "社会融资规模存量（央行官方统计表）",
+    AMAC_FUND_IFACE: "公募基金行业数据（AMAC）",
     "macro_china_hgjck": "海关进出口",
     "macro_china_consumer_goods_retail": "社会消费品零售总额",
     "macro_china_cpi": "CPI 居民消费价格指数",
@@ -95,6 +100,21 @@ CATALOG: list[dict] = [
     {"code": "US_NONFARM", "name": "美国非农新增就业", "iface": "fred_PAYEMS", "unit": "千人", "granularity": "月度", "source": FRED},
     {"code": "US_RATE_UPPER", "name": "美国联邦基金目标利率上限", "iface": "fred_DFEDTARU", "unit": "%", "granularity": "月度", "source": FRED},
     {"code": "US_RATE_LOWER", "name": "美国联邦基金目标利率下限", "iface": "fred_DFEDTARL", "unit": "%", "granularity": "月度", "source": FRED},
+    # ---- 公募基金行业数据（AMAC，月度）----
+    {"code": "AMAC_FUND_NUM", "name": "公募基金数量", "iface": AMAC_FUND_IFACE, "unit": "只", "granularity": "月度", "source": AMAC_FUND_SOURCE},
+    {"code": "AMAC_FUND_SCALE", "name": "公募基金规模", "iface": AMAC_FUND_IFACE, "unit": "万亿元", "granularity": "月度", "source": AMAC_FUND_SOURCE},
+    {"code": "AMAC_MGR_NUM", "name": "公募基金管理人数量", "iface": AMAC_FUND_IFACE, "unit": "家", "granularity": "月度", "source": AMAC_FUND_SOURCE},
+    *[
+        {"code": f"{code_prefix}_{suffix}",
+         "name": f"公募基金{label}{cn}",
+         "iface": AMAC_FUND_IFACE, "unit": unit, "granularity": "月度", "source": AMAC_FUND_SOURCE}
+        for code_prefix, label, unit in (
+            ("AMAC_NAV", "净值", "亿元"), ("AMAC_SHARE", "份额", "亿份"), ("AMAC_NUM", "数量", "只"))
+        for suffix, cn in (
+            ("STOCK", "股票基金"), ("MIXED", "混合基金"), ("BOND", "债券基金"),
+            ("MONEY", "货币市场基金"), ("QDII", "QDII基金"), ("FOF", "基金中基金"),
+            ("OTHER", "其他基金"), ("TOTAL", "全部基金"))
+    ],
 ]
 
 CODE_TO_IFACE: dict[str, str] = {item["code"]: item["iface"] for item in CATALOG}
@@ -271,6 +291,7 @@ def collect_macro(
     sa_mom_url: str = "",
     sfr_stock_map: dict[str, tuple[float, float]] | None = None,
     sfr_stock_url: str = "",
+    amac_fund_map: dict[str, dict[str, float]] | None = None,
 ) -> pd.DataFrame:
     """采集月度宏观指标，返回统一 schema 的 DataFrame。
 
@@ -284,6 +305,8 @@ def collect_macro(
     sfr_stock_map：社融存量 {YYYY-MM: (存量万亿, 官方增速%)}；传入时直接写入，
         为 None 时自动抓取央行官方存量统计表；抓取失败或传空 dict {} 时本次不产出该指标，
         不再回退到任何插值/估算口径。
+    amac_fund_map：公募基金 {代码: {YYYY-MM: 数值}}；传入时直接写入，为 None 时自动抓取 AMAC
+        官方汇总与分类月度数据；传空 dict {} 可显式禁用（测试/离线用）。
     """
     import akshare as ak
 
@@ -465,6 +488,96 @@ def collect_macro(
                     category="宏观", interface_key=f"macro.{SFR_STOCK_IFACE}",
                     interface_name=sfr_label, status="failed", error=reason,
                     params=sfr_params, duration_sec=time.time() - started,
+                )
+
+    # ============ 公募基金行业数据（AMAC 官方统计） ============
+    if only is None or AMAC_FUND_IFACE in only:
+        started = time.time()
+        amac_label = IFACE_NAMES[AMAC_FUND_IFACE]
+        amac_params = {
+            **call_params, "interface": AMAC_FUND_IFACE,
+            "source": "中国证券投资基金业协会",
+            "受影响标的": "公募基金数量/规模/管理人、分类净值/份额/数量",
+        }
+        try:
+            from collectors import macro_amac_fund as amac
+
+            before = len(rows)
+            if amac_fund_map is not None:
+                fund_map = amac_fund_map  # 显式传入（测试/回填）
+                amac_params["source"] = "调用方传入"
+            else:
+                # 汇总最新一期
+                fund_map, upd = amac.fetch_summary()
+                amac_params["summary_update"] = upd
+                # 分类月度：按采集窗口逐月抓；无窗口默认最近 24 个月
+                months: list[tuple[int, int]] = []
+                if start_date or end_date:
+                    lo = start_date or "2018-01"
+                    hi = end_date or datetime.now().strftime("%Y-%m")
+                    y, m = int(lo[:4]), int(lo[5:7])
+                    ey, em = int(hi[:4]), int(hi[5:7])
+                    while (y, m) <= (ey, em):
+                        months.append((y, m))
+                        m += 1
+                        if m == 13:
+                            y, m = y + 1, 1
+                else:
+                    now = datetime.now()
+                    y, m = now.year, now.month
+                    for _ in range(24):
+                        months.append((y, m))
+                        m -= 1
+                        if m == 0:
+                            y, m = y - 1, 12
+                got = 0
+                for y, m in sorted(months):
+                    try:
+                        part = amac.fetch_asset_statics(y, m)
+                    except Exception as exc:  # 单月失败不影响其它月
+                        logger.warning("  │ [公募基金] %d-%02d 抓取失败：%s", y, m, exc)
+                        continue
+                    for code, by_month in part.items():
+                        target = fund_map.setdefault(code, {})
+                        for d, v in by_month.items():
+                            if start_date and d < start_date:
+                                continue
+                            if end_date and d > end_date:
+                                continue
+                            target[d] = v
+                            got += 1
+                amac_params["months_queried"] = len(months)
+                amac_params["class_rows"] = got
+
+            written = 0
+            for code, by_month in sorted(fund_map.items()):
+                meta = next((c for c in CATALOG if c["code"] == code), None)
+                if not meta:
+                    continue
+                for d, v in sorted(by_month.items()):
+                    before_rows = len(rows)
+                    add(code, meta["name"], d, v, meta["unit"], source=AMAC_FUND_SOURCE)
+                    written += len(rows) - before_rows
+            logger.info("  │ [公募基金] AMAC 写入 %d 行（%d 个指标）", written,
+                        len({c for c in fund_map if c in CODE_TO_IFACE}))
+
+            if monitor:
+                monitor.record(
+                    category="宏观", interface_key=f"macro.{AMAC_FUND_IFACE}",
+                    interface_name=amac_label, status="success",
+                    attempts=1, rows=written, params=amac_params,
+                    duration_sec=time.time() - started,
+                )
+        except Exception as exc:
+            reason = describe_failure(
+                exc, url="https://www.amac.org.cn/sjtj/datastatistics/fundindustrydata/",
+                extra="受影响标的=公募基金行业数据（AMAC）")
+            logger.error("  │ [公募基金] AMAC 数据抓取失败，本次不产出：%s", reason)
+            if monitor:
+                monitor.record(
+                    category="宏观", interface_key=f"macro.{AMAC_FUND_IFACE}",
+                    interface_name=amac_label, status="failed", error=reason,
+                    params=amac_params, duration_sec=time.time() - started,
                 )
 
     logger.info("  ├ 海关：进出口（出口 / 进口 / 进出口总额）")

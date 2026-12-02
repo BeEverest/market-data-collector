@@ -47,8 +47,9 @@ class TestToFloat:
 class TestCatalog:
     def test_codes_are_unique_and_complete(self):
         codes = [item["code"] for item in macro.catalog()]
-        assert len(codes) == len(set(codes)) == 25
-        for code in ("M2", "CN_GDP", "US_GDP", "US_CORE_CPI", "US_RATE_UPPER", "US_RATE_LOWER"):
+        assert len(codes) == len(set(codes)) == 52
+        for code in ("M2", "CN_GDP", "US_GDP", "US_CORE_CPI", "US_RATE_UPPER", "US_RATE_LOWER",
+                     "AMAC_FUND_NUM", "AMAC_NAV_TOTAL", "AMAC_SHARE_TOTAL"):
             assert code in codes
 
     def test_catalog_returns_copies(self):

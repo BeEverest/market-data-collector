@@ -53,7 +53,7 @@ from collectors.trade_calendar import last_completed_trade_day
 from processors.derived import compute_derived
 from processors.dashboard import (
     BOND_TERMS, DEFAULT_BOND_TERMS, build_bond_charts, build_etf_charts,
-    build_etf_daily_detail, build_macro_charts, build_trade_charts,
+    build_etf_daily_detail, build_fund_charts, build_macro_charts, build_trade_charts,
     build_us_macro_charts, build_valuation_charts,
 )
 from processors.overview import build_overview_summary
@@ -1962,6 +1962,8 @@ def api_dashboard(months: int = 12, etf_months: int = 12, days: int | None = Non
                                                macro_start, macro_end)},
         "macro_us": {"charts": build_us_macro_charts(macro_df, months,
                                                      macro_start, macro_end)},
+        # 基金行业维度：AMAC 公募基金总量 + 分类净值，日期口径与宏观一致。
+        "fund": {"charts": build_fund_charts(macro_df, months, macro_start, macro_end)},
         "etf": {"charts": build_etf_charts(etf_df, etf_cfg.get("tags", {}), etf_months,
                                            etf_start, etf_end, index_df, overlay_index,
                                            period=etf_period, name_map=_fund_name_map())},

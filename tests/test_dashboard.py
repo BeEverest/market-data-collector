@@ -8,8 +8,8 @@ from fastapi.testclient import TestClient
 import storage
 import web_app
 from processors.dashboard import (
-    build_etf_charts, build_etf_daily_detail, build_macro_charts, build_trade_charts,
-    build_us_macro_charts, build_valuation_charts,
+    build_etf_charts, build_etf_daily_detail, build_fund_charts, build_macro_charts,
+    build_trade_charts, build_us_macro_charts, build_valuation_charts,
 )
 from processors.overview import build_overview_summary
 
@@ -101,9 +101,9 @@ class TestMacroDashboard:
             "m2_market", "hh_deposit", "gold", "loan_new_chart",
         ]
         assert self.charts[0]["title"].startswith("图1")
-        assert self.charts[-1]["title"].startswith("图8")
+        assert self.charts[7]["title"].startswith("图8")
         # 图8：人民币存款当月新增（余额月度差分），柱状单轴
-        deposit = self.charts[-1]
+        deposit = self.charts[7]
         assert deposit["title"].endswith("人民币存款当月新增")
         assert deposit["series"][0]["name"] == "人民币存款当月新增"
         assert deposit["series"][0]["type"] == "bar"
@@ -116,7 +116,7 @@ class TestMacroDashboard:
         assert deposit["series"][0]["color_by_sign"] is True
 
     def test_deposit_monthly_delta(self):
-        deposit = self.charts[-1]
+        deposit = self.charts[7]  # 图8：人民币存款当月新增
         assert deposit["series"][0]["data"] == [["2026-09", 100.0], ["2026-10", -100.0]]
 
     def test_chart_series_and_axes(self):
@@ -182,6 +182,66 @@ class TestMacroDashboard:
             start="2026-08-15", end="2026-10-01")
         s2 = next(c for c in charts2 if c["id"] == "gold")["series"][0]
         assert [d for d, _ in s2["data"]] == ["2026-08", "2026-10"]
+
+
+class TestFundDashboard:
+    """基金行业 2 图：AMAC 总量规模 + 分类净值，独立于中国宏观 8 图。"""
+
+    @staticmethod
+    def _rows():
+        rows = _macro_rows().to_dict("records")
+        # 总量：净值(亿元)/份额(亿份)/数量(只)；分类：股票/混合/债券/货币/QDII/FOF/其他净值(亿元)
+        vals = {
+            "AMAC_NAV_TOTAL": 393204.86, "AMAC_SHARE_TOTAL": 339801.32, "AMAC_NUM_TOTAL": 14760.0,
+            "AMAC_NAV_STOCK": 45301.61, "AMAC_NAV_MIXED": 31863.21, "AMAC_NAV_BOND": 126259.48,
+            "AMAC_NAV_MONEY": 159113.22, "AMAC_NAV_QDII": 9536.59, "AMAC_NAV_FOF": 3071.39,
+            "AMAC_NAV_OTHER": 18118.27,
+        }
+        for code, val in vals.items():
+            for date in ("2026-09", "2026-10"):
+                rows.append({"指标代码": code, "指标名称": code, "日期": date,
+                             "数值": val, "单位": "亿元", "同比(%)": None, "环比(%)": None,
+                             "数据源": "AMAC", "采集时间": "test", "run_id": "test"})
+        return pd.DataFrame(rows)
+
+    def setup_method(self):
+        self.charts = build_fund_charts(self._rows(), months=3)
+
+    def test_two_charts_in_order(self):
+        assert [c["id"] for c in self.charts] == ["amac_fund_scale", "amac_fund_class"]
+        assert self.charts[0]["title"].startswith("图1")
+        assert self.charts[1]["title"].startswith("图2")
+        # 两张图均来自 AMAC，与宏观 gdp_trade 等无关
+        assert all(c["id"].startswith("amac") for c in self.charts)
+
+    def test_scale_chart_axes_and_units(self):
+        scale = self.charts[0]
+        assert [a["name"] for a in scale["y_axes"]] == [
+            "净值 (万亿元)", "份额 (万亿份)", "数量 (千只)"]
+        assert [s["name"] for s in scale["series"]] == [
+            "公募基金净值", "公募基金份额", "公募基金数量"]
+        assert [s["y_axis_index"] for s in scale["series"]] == [0, 1, 2]
+        nav = scale["series"][0]["data"]
+        assert round(nav[-1][1], 2) == round(393204.86 / 10000, 2)
+        assert round(scale["series"][1]["data"][-1][1], 2) == round(339801.32 / 10000, 2)
+        assert round(scale["series"][2]["data"][-1][1], 2) == 14.76
+
+    def test_class_chart_series_and_units(self):
+        cls = self.charts[1]
+        assert [a["name"] for a in cls["y_axes"]] == ["净值 (万亿元)"]
+        assert [s["name"] for s in cls["series"]] == [
+            "股票基金", "混合基金", "债券基金", "货币市场基金", "QDII基金", "FOF基金", "其他基金"]
+        assert all(s["y_axis_index"] == 0 for s in cls["series"])
+        # 亿元 → 万亿元，货币基金量级最大
+        money = next(s for s in cls["series"] if s["name"] == "货币市场基金")
+        assert round(money["data"][-1][1], 2) == round(159113.22 / 10000, 2)
+        assert money["data"][-1][1] > next(
+            s for s in cls["series"] if s["name"] == "股票基金")["data"][-1][1]
+
+    def test_no_data_returns_empty_charts(self):
+        charts = build_fund_charts(pd.DataFrame(), months=3)
+        assert [c["id"] for c in charts] == ["amac_fund_scale", "amac_fund_class"]
+        assert all(c["series"] == [] for c in charts)
 
 
 class TestUsMacroDashboard:
@@ -507,7 +567,9 @@ class TestDashboardApi:
         data = client.get("/api/dashboard?months=12&etf_months=12").json()
         assert data["months"] == 12 and data["etf_months"] == 12
         assert len(data["macro"]["charts"]) == 8
-        assert data["macro"]["charts"][-1]["id"] == "loan_new_chart"
+        assert "amac_fund" not in [c["id"] for c in data["macro"]["charts"]]
+        assert [c["id"] for c in data["fund"]["charts"]] == [
+            "amac_fund_scale", "amac_fund_class"]
         assert [c["id"] for c in data["macro_us"]["charts"]] == [
             "us_gdp", "us_prices", "us_rates"]
         assert [c["id"] for c in data["etf"]["charts"]] == [

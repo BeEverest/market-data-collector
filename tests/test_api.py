@@ -229,7 +229,7 @@ class TestReadOnlyApis:
 
     def test_catalog_and_etf_config(self, client):
         catalog = client.get("/api/catalog").json()
-        assert len(catalog["macro"]) == 25
+        assert len(catalog["macro"]) == 52
         assert {item["code"] for item in catalog["etf"]} == {"510050", "159915"}
         cfg = client.get("/api/etf/config").json()
         assert set(cfg["codes"]) == {"510050", "159915"}

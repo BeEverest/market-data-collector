@@ -143,6 +143,26 @@ MACRO_CHART_SPECS = [
 ]
 
 
+# 公募基金行业维度（顶部「基金行业」Tab）：从中国宏观迁出，独立成 2 图。
+# 数据来自 AMAC 月度统计（findFundIndData 汇总 + findAssetStatics 分类），2018 年起。
+FUND_CHART_SPECS = [
+    {
+        "id": "amac_fund_scale", "title": "图1：公募基金行业规模（AMAC）",
+        "note": "中国证券投资基金业协会月度统计：全部公募基金净值(万亿元, 左轴) / 份额(万亿份, 右轴) / 基金数量(千只, 右轴二)；数据自 2018 年起，缺月留空不插值",
+        "y_axes": [
+            {"name": "净值 (万亿元)", "position": "left"},
+            {"name": "份额 (万亿份)", "position": "right", "offset": 0},
+            {"name": "数量 (千只)", "position": "right", "offset": 52},
+        ],
+    },
+    {
+        "id": "amac_fund_class", "title": "图2：公募基金分类净值规模（AMAC）",
+        "note": "按基金类型拆分的净值规模(万亿元)：股票 / 混合 / 债券 / 货币 / QDII / FOF / 其他；货币基金口径含在内，缺月留空不插值",
+        "y_axes": [{"name": "净值 (万亿元)", "position": "left"}],
+    },
+]
+
+
 def _clean_number(value) -> float | None:
     try:
         if value is None or (isinstance(value, float) and math.isnan(value)):
@@ -323,7 +343,7 @@ def _chart(spec: dict, series: list[dict]) -> dict:
 def build_macro_charts(derived_df: pd.DataFrame, macro_df: pd.DataFrame,
                        index_df: pd.DataFrame, months: int | None = 60,
                        start: str | None = None, end: str | None = None) -> list[dict]:
-    """装配宏观 8 张图；months 控制展示最近 N 个月（None/0 为全部）。
+    """装配宏观 8 张图（公募基金已迁至「基金行业」维度）；months 控制展示最近 N 个月（None/0 为全部）。
 
     start/end 为 YYYY-MM-DD（或 YYYY-MM）绝对日期区间，与 ETF/交易看板口径一致；
     任一给出即优先于 months，避免"近3年/自定义"仍被默认近一年数据限制。
@@ -377,6 +397,47 @@ def build_macro_charts(derived_df: pd.DataFrame, macro_df: pd.DataFrame,
     }
     return [_chart(specs[spec_id], grouped[spec_id])
             for spec_id in [x["id"] for x in MACRO_CHART_SPECS]]
+
+
+def build_fund_charts(macro_df: pd.DataFrame, months: int | None = 60,
+                      start: str | None = None, end: str | None = None) -> list[dict]:
+    """装配基金行业 2 图：总量规模 + 分类净值（AMAC 月度）。
+
+    months 控制展示最近 N 个月（None/0 为全部）；start/end 为绝对月份区间，
+    口径与宏观/ETF/交易一致。净值亿元→万亿元、份额亿份→万亿份、数量只→千只。
+    """
+    specs = {s["id"]: s for s in FUND_CHART_SPECS}
+    # 分类净值：亿元 → 万亿元
+    raw = {
+        "amac_nav": _macro_value(macro_df, "AMAC_NAV_TOTAL", lambda v: v / 10000),
+        "amac_share": _macro_value(macro_df, "AMAC_SHARE_TOTAL", lambda v: v / 10000),
+        "amac_num": _macro_value(macro_df, "AMAC_NUM_TOTAL", lambda v: v / 1000),
+        "nav_stock": _macro_value(macro_df, "AMAC_NAV_STOCK", lambda v: v / 10000),
+        "nav_mixed": _macro_value(macro_df, "AMAC_NAV_MIXED", lambda v: v / 10000),
+        "nav_bond": _macro_value(macro_df, "AMAC_NAV_BOND", lambda v: v / 10000),
+        "nav_money": _macro_value(macro_df, "AMAC_NAV_MONEY", lambda v: v / 10000),
+        "nav_qdii": _macro_value(macro_df, "AMAC_NAV_QDII", lambda v: v / 10000),
+        "nav_fof": _macro_value(macro_df, "AMAC_NAV_FOF", lambda v: v / 10000),
+        "nav_other": _macro_value(macro_df, "AMAC_NAV_OTHER", lambda v: v / 10000),
+    }
+    use_range = bool(start or end)
+    cutoff = "" if use_range else _cutoff_date(list(raw.values()), months)
+
+    def s(name, key, axis=0):
+        data = _slice_range(raw[key], start, end) if use_range else _slice(raw[key], cutoff)
+        return {"name": name, "data": data, "y_axis_index": axis, "type": "line"}
+
+    grouped = {
+        "amac_fund_scale": [s("公募基金净值", "amac_nav", 0),
+                            s("公募基金份额", "amac_share", 1),
+                            s("公募基金数量", "amac_num", 2)],
+        "amac_fund_class": [s("股票基金", "nav_stock"), s("混合基金", "nav_mixed"),
+                            s("债券基金", "nav_bond"), s("货币市场基金", "nav_money"),
+                            s("QDII基金", "nav_qdii"), s("FOF基金", "nav_fof"),
+                            s("其他基金", "nav_other")],
+    }
+    return [_chart(specs[spec_id], grouped[spec_id])
+            for spec_id in [x["id"] for x in FUND_CHART_SPECS]]
 
 
 def build_us_macro_charts(macro_df: pd.DataFrame, months: int | None = 60,

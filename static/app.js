@@ -183,7 +183,7 @@ function toast(msg, type='info'){
 function modal(title, body, onOk, okText='确认'){
   const root = byId('modalRoot');
   root.innerHTML = `<div class="modal-mask"><div class="modal-box">
-    <div class="modal-head"><i class="ti ti-question-circle" style="color:var(--blue)"></i>${esc(title)}</div>
+    <div class="modal-head"><i class="ti ti-help-circle" style="color:var(--blue)"></i>${esc(title)}</div>
     <div class="modal-body">${body}</div>
     <div class="modal-foot"><button class="btn btn-sm" data-act="modal-cancel">取消</button><button class="btn btn-primary btn-sm" data-act="modal-ok">${esc(okText)}</button></div>
   </div></div>`;
@@ -1188,7 +1188,7 @@ const NAV = {
       {id:'mon-health',name:'接口健康度',icon:'heartbeat'},
       {id:'mon-detail',name:'调用明细',icon:'list'},
       {id:'mon-stats',name:'采集量统计',icon:'chart-bar'},
-      {id:'mon-timing',name:'看板接口耗时',icon:'timer'},
+      {id:'mon-timing',name:'看板接口耗时',icon:'stopwatch'},
     ]},
     {cap:'任务管理',items:[{id:'tasks',name:'任务中心',icon:'list-check'}]},
     {cap:'调度管理',items:[{id:'tasksched',name:'任务调度',icon:'calendar-clock'}]},

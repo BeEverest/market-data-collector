@@ -1034,6 +1034,22 @@ class TestWebPage:
         assert "看板接口耗时" in nav.inner_text()
         nav.click()
         page.wait_for_timeout(500)
+        # 导航项图标必须是字体中真实存在的 stopwatch（曾误用不存在的 timer 导致空白）
+        icon = nav.locator("i.ti")
+        assert icon.count() == 1
+        assert "ti-stopwatch" in (icon.get_attribute("class") or "")
+        rendered = page.evaluate(
+            """() => {
+              const el = document.querySelector('.fn[data-view="mon-timing"] i.ti');
+              if (!el) return null;
+              const cs = getComputedStyle(el, ':before');
+              return {content: cs.content, font: cs.fontFamily,
+                      loaded: document.fonts.check('16px tabler-icons')};
+            }"""
+        )
+        assert rendered and rendered["font"] == "tabler-icons"
+        assert rendered["content"] not in ("none", "normal", "")
+        assert rendered["loaded"] is True
         view = page.locator("#v-mon-timing")
         assert view.is_visible()
         assert view.locator('[data-timing-filter]').count() == 1
@@ -1622,6 +1638,9 @@ class TestDashboardNewViews:
         assert [b.inner_text() for b in cn.locator(".macro-dim-tab").all()] == [
             "中国", "美国", "基金行业"]
         _click_tab_and_wait(page, '#v-dashmacro .macro-dim-tab[data-macro-dim="fund"]', "dashfund")
+        # 视图激活可能早于看板数据回填，等 DB.fund 就绪后再断言
+        page.wait_for_function(
+            "() => ((DB.fund && DB.fund.charts) || []).length === 2", timeout=20000)
         assert page.evaluate("() => (DB.fund?.charts || []).map(c => c.id)") == [
             "amac_fund_scale", "amac_fund_class"]
         assert page.evaluate("document.querySelector('.view.active')?.id") == "v-dashfund"

@@ -2126,18 +2126,25 @@ function renderChartNode(node, chart, months){
       return `<div style="min-width:190px"><div style="font-weight:600;margin-bottom:4px">${title}</div>${body}</div>`;
     };
   }
+  // 国债收益率曲线横轴支持滚动/滑动：inside 滚轮缩放 + slider 底部滑块，默认展示近 1 年（约 250 交易日）
+  const isBond = chart.id==='trade_bond';
+  const zoomStart = categories.length>250 ? Math.round((1-250/categories.length)*100) : 0;
+  const zoomOpt = isBond ? {dataZoom:[
+    {type:'inside',start:zoomStart,end:100},
+    {type:'slider',height:16,bottom:8,brushSelect:false,showDetail:true,start:zoomStart,end:100},
+  ]} : {};
   ins.setOption({animation:false,color:CLR,
     tooltip,
     legend:{top:2,type:'scroll',textStyle:{fontSize:10}},
-    grid:{left:58,right:ax.length>1?40+(ax.length-1)*52:40,top:42,bottom:52},
+    grid:{left:58,right:ax.length>1?40+(ax.length-1)*52:40,top:42,bottom:isBond?76:52},
     xAxis:{type:'category',data:categories,axisLabel:{fontSize:9,hideOverlap:true,rotate:categories.length>18?30:0},axisLine:{lineStyle:{color:'#e3e9f2'}}},
     yAxis:ax.map((a,i)=>{
       const opt = axisOpt(a,i);
       if(chart.id==='us_prices' && i===0) opt.axisLabel.formatter = v => (v==null?'':`${v}%`);
       // 国债收益率两个轴都是 %，刻度统一加百分号
-      if(chart.id==='trade_bond') opt.axisLabel.formatter = v => (v==null?'':`${v}%`);
+      if(isBond) opt.axisLabel.formatter = v => (v==null?'':`${v}%`);
       return opt;
-    }), series,
+    }), series, ...zoomOpt,
   },{notMerge:true});
   return ins;
 }
@@ -2264,15 +2271,40 @@ function renderValuationBandNode(node, chart, months){
     {name:'均值−2σ',type:'line',data:dataOf(l2||{data:[]}),yAxisIndex:0,smooth:false,showSymbol:false,
       lineStyle:{width:1,color:CLR[5],type:'dotted',opacity:.6},itemStyle:{color:CLR[5]}},
   ];
+  // 叠加沪深300收盘点位（右轴）：与风险溢价率同一交易日，量级为点、与 % 分轴
+  const idxS=find('沪深300');
+  if(idxS && (idxS.data||[]).length){
+    series.push({name:'沪深300',type:'line',data:dataOf(idxS),yAxisIndex:1,smooth:true,showSymbol:false,
+      lineStyle:{width:1.6,color:'#e8b339',opacity:.85},itemStyle:{color:'#e8b339'}});
+  }
   ins.setOption({animation:false,color:CLR,
     tooltip:{trigger:'axis',axisPointer:{type:'cross'},confine:true,
-      valueFormatter:v=>v==null?'—':Number(v).toFixed(2)+' %'},
+      formatter: params => {
+        const rows = Array.isArray(params) ? params : (params ? [params] : []);
+        if(!rows.length) return '';
+        const title = esc(rows[0]?.axisValueLabel ?? rows[0]?.name ?? '');
+        const body = rows.map(p=>{
+          const nm = esc(p.seriesName ?? '');
+          const isIdx = nm === '沪深300';
+          const raw = p.value;
+          const val = (raw==null||raw==='') ? '—'
+            : Number(raw).toLocaleString('zh-CN',{maximumFractionDigits:isIdx?0:2}) + (isIdx?' 点':' %');
+          return `<div style="display:flex;justify-content:space-between;gap:18px;align-items:center;margin-top:3px">`
+            + `<span style="display:inline-flex;align-items:center;gap:5px">${p.marker||''}${nm}</span>`
+            + `<b style="color:#fff;margin-left:auto">${val}</b></div>`;
+        }).join('');
+        return `<div style="min-width:185px"><div style="font-weight:600;margin-bottom:4px">${title}</div>${body}</div>`;
+      }},
     legend:{top:2,type:'scroll',textStyle:{fontSize:10}},
-    grid:{left:58,right:38,top:44,bottom:64},
+    grid:{left:58,right:(idxS && (idxS.data||[]).length)?62:38,top:44,bottom:64},
     xAxis:{type:'category',data:categories,axisLabel:{fontSize:9,hideOverlap:true,rotate:categories.length>18?30:0},axisLine:{lineStyle:{color:'#e3e9f2'}}},
-    yAxis:{type:'value',scale:true,name:'风险溢价率 (%)',nameTextStyle:{fontSize:9,color:'#8a97ac'},
-      axisLabel:{fontSize:9,color:'#8a97ac',formatter:v=>Number(v).toFixed(1)+'%'},
-      splitLine:{lineStyle:{color:'#edf1f7'}}},
+    yAxis:[
+      {type:'value',scale:true,name:'风险溢价率 (%)',nameTextStyle:{fontSize:9,color:'#8a97ac'},
+        axisLabel:{fontSize:9,color:'#8a97ac',formatter:v=>Number(v).toFixed(1)+'%'},
+        splitLine:{lineStyle:{color:'#edf1f7'}}},
+      {type:'value',scale:true,name:'沪深300 (点)',position:'right',nameTextStyle:{fontSize:9,color:'#8a97ac'},
+        axisLabel:{fontSize:9,color:'#8a97ac',formatter:v=>Number(v).toFixed(0)},splitLine:{show:false}},
+    ],
     dataZoom:[{type:'inside'},{type:'slider',height:16,bottom:6,brushSelect:false}],
     series,
   },{notMerge:true});
@@ -2282,25 +2314,50 @@ function renderValuationPercentileNode(node, chart, months){
   if(!node) return null;
   const ins = initChart(node);
   const categories = filteredData(chart, months);
-  const s=(chart.series||[])[0]||{data:[]};
-  const m=new Map(s.data||[]);
+  const pctS=(chart.series||[]).find(s=>s.name==='历史百分位')||{data:[]};
+  const m=new Map(pctS.data||[]);
   const data=categories.map(c=>m.has(c)?m.get(c):null);
-  ins.setOption({animation:false,color:CLR,
-    tooltip:{trigger:'axis',axisPointer:{type:'cross'},confine:true,
-      valueFormatter:v=>v==null?'—':Number(v).toFixed(1)+'%'},
-    legend:{show:false},
-    grid:{left:58,right:38,top:44,bottom:64},
-    xAxis:{type:'category',data:categories,axisLabel:{fontSize:9,hideOverlap:true,rotate:categories.length>18?30:0},axisLine:{lineStyle:{color:'#e3e9f2'}}},
-    yAxis:{type:'value',min:0,max:100,name:'历史百分位 (%)',nameTextStyle:{fontSize:9,color:'#8a97ac'},
-      axisLabel:{fontSize:9,color:'#8a97ac',formatter:'{value}%'},splitLine:{lineStyle:{color:'#edf1f7'}}},
-    dataZoom:[{type:'inside'},{type:'slider',height:16,bottom:6,brushSelect:false}],
-    series:[{name:'历史百分位',type:'line',data,smooth:true,showSymbol:false,connectNulls:true,
+  const idxS=(chart.series||[]).find(s=>s.name==='沪深300')||null;
+  const idxMap=idxS ? new Map(idxS.data||[]) : null;
+  const idxData=idxMap ? categories.map(c=>idxMap.has(c)?idxMap.get(c):null) : null;
+  const seriesList=[{name:'历史百分位',type:'line',data,smooth:true,showSymbol:false,connectNulls:true,
       lineStyle:{width:2,color:CLR[1]},itemStyle:{color:CLR[1]},
       areaStyle:{color:CLR[1],opacity:.12},
       markLine:{silent:true,symbol:'none',data:[
         {yAxis:80,lineStyle:{color:CLR[4],type:'dashed',width:1},label:{formatter:'80% 高估区',position:'insideEndTop',color:'#c5282d',fontSize:10}},
         {yAxis:20,lineStyle:{color:CLR[3],type:'dashed',width:1},label:{formatter:'20% 低估区',position:'insideEndTop',color:'#8056d8',fontSize:10}},
-      ]}}],
+      ]}}];
+  if(idxData && idxS.data.length) seriesList.push({name:'沪深300',type:'line',data:idxData,yAxisIndex:1,
+    smooth:true,showSymbol:false,connectNulls:true,lineStyle:{width:1.6,color:'#e8b339',opacity:.85},itemStyle:{color:'#e8b339'}});
+  ins.setOption({animation:false,color:CLR,
+    tooltip:{trigger:'axis',axisPointer:{type:'cross'},confine:true,
+      formatter: params => {
+        const rows = Array.isArray(params) ? params : (params ? [params] : []);
+        if(!rows.length) return '';
+        const title = esc(rows[0]?.axisValueLabel ?? rows[0]?.name ?? '');
+        const body = rows.map(p=>{
+          const nm = esc(p.seriesName ?? '');
+          const isIdx = nm === '沪深300';
+          const raw = p.value;
+          const val = (raw==null||raw==='') ? '—'
+            : Number(raw).toLocaleString('zh-CN',{maximumFractionDigits:isIdx?0:1}) + (isIdx?' 点':'%');
+          return `<div style="display:flex;justify-content:space-between;gap:18px;align-items:center;margin-top:3px">`
+            + `<span style="display:inline-flex;align-items:center;gap:5px">${p.marker||''}${nm}</span>`
+            + `<b style="color:#fff;margin-left:auto">${val}</b></div>`;
+        }).join('');
+        return `<div style="min-width:185px"><div style="font-weight:600;margin-bottom:4px">${title}</div>${body}</div>`;
+      }},
+    legend:{top:2,type:'scroll',show:!!(idxData && idxS.data.length),textStyle:{fontSize:10}},
+    grid:{left:58,right:(idxData && idxS.data.length)?62:38,top:44,bottom:64},
+    xAxis:{type:'category',data:categories,axisLabel:{fontSize:9,hideOverlap:true,rotate:categories.length>18?30:0},axisLine:{lineStyle:{color:'#e3e9f2'}}},
+    yAxis:[
+      {type:'value',min:0,max:100,name:'历史百分位 (%)',nameTextStyle:{fontSize:9,color:'#8a97ac'},
+        axisLabel:{fontSize:9,color:'#8a97ac',formatter:'{value}%'},splitLine:{lineStyle:{color:'#edf1f7'}}},
+      {type:'value',scale:true,name:'沪深300 (点)',position:'right',nameTextStyle:{fontSize:9,color:'#8a97ac'},
+        axisLabel:{fontSize:9,color:'#8a97ac',formatter:v=>Number(v).toFixed(0)},splitLine:{show:false}},
+    ],
+    dataZoom:[{type:'inside'},{type:'slider',height:16,bottom:6,brushSelect:false}],
+    series:seriesList,
   },{notMerge:true});
   return ins;
 }

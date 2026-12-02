@@ -989,6 +989,54 @@ class TestDashboardNewViews:
         assert view.locator('[data-chart-card="val_fed_percentile"]').count() == 1
         assert page._js_errors == []
 
+    def test_valuation_charts_overlay_hs300_right_axis(self, page):
+        """两张估值图都叠加沪深300点位（右轴），tooltip 按系列区分单位，左轴不受影响。"""
+        out = page.evaluate("""() => {
+          const mk = (id, layout, mainName, mainVal, yaxes) => {
+            const node = document.createElement('div');
+            node.style.cssText = 'width:600px;height:320px;position:absolute;left:-9999px;top:0';
+            document.body.appendChild(node);
+            const chart = {
+              id, layout, y_axes: yaxes,
+              series:[
+                {name:mainName,type:'line',y_axis_index:0,data:[['2026-11-20',mainVal]]},
+                {name:'沪深300',type:'line',y_axis_index:1,data:[['2026-11-20',4100.5]]},
+              ],
+            };
+            const ins = id==='val_fed_band'
+              ? renderValuationBandNode(node, chart, 6)
+              : renderValuationPercentileNode(node, chart, 6);
+            const opt = ins.getOption();
+            const tt = Array.isArray(opt.tooltip) ? opt.tooltip[0] : opt.tooltip;
+            const tip = tt.formatter([
+              {axisValueLabel:'2026-11-20',seriesName:mainName,value:mainVal,marker:'<span>●</span>',color:'#f00'},
+              {axisValueLabel:'2026-11-20',seriesName:'沪深300',value:4100.5,marker:'<span>●</span>',color:'#f00'},
+            ]);
+            const res = {
+              axisNames:(opt.yAxis||[]).map(a=>a.name),
+              axisPositions:(opt.yAxis||[]).map(a=>a.position||'left'),
+              series:(opt.series||[]).map(s=>[s.name,s.yAxisIndex]),
+              tip,
+            };
+            node.remove();
+            return res;
+          };
+          return {
+            band: mk('val_fed_band','valuation_band','风险溢价率',5.6,
+              [{name:'风险溢价率 (%)',position:'left'},{name:'沪深300 (点)',position:'right'}]),
+            pct: mk('val_fed_percentile','valuation_percentile','历史百分位',72.0,
+              [{name:'历史百分位 (%)',position:'left'},{name:'沪深300 (点)',position:'right'}]),
+          };
+        }""")
+        for key, main_name in (("band", "风险溢价率"), ("pct", "历史百分位")):
+            res = out[key]
+            assert res["axisNames"] == [f"{main_name} (%)", "沪深300 (点)"], res["axisNames"]
+            assert res["axisPositions"] == ["left", "right"]
+            assert ["沪深300", 1] in res["series"], res["series"]
+            assert "4,101 点" in res["tip"] or "4101 点" in res["tip"], res["tip"]
+            assert ("5.6 %" in res["tip"]) if key == "band" else ("72%" in res["tip"]), res["tip"]
+        assert page._js_errors == []
+
     def test_valuation_nav_icon_exists(self, page):
         """估值导航图标必须使用 CSS 中真实存在的 ti-gauge，不能是无效的 chart-gauge。"""
         icon_ok = page.evaluate("""() => {
@@ -1045,6 +1093,7 @@ class TestDashboardNewViews:
               const opt = ins.getOption();
               const axes = opt.yAxis || [];
               const fmt0 = axes[0] && axes[0].axisLabel && axes[0].axisLabel.formatter;
+              const zooms = opt.dataZoom || [];
               const tt = Array.isArray(opt.tooltip) ? opt.tooltip[0] : opt.tooltip;
               let tip = '';
               try {
@@ -1060,6 +1109,8 @@ class TestDashboardNewViews:
                 axisIndexes: (opt.series || []).map(s => [s.name, s.yAxisIndex]),
                 labelText: typeof fmt0 === 'function' ? String(fmt0(1.5)) : String(fmt0),
                 tooltip: tip,
+                zoomTypes: zooms.map(z => z.type),
+                zoomRange: zooms.map(z => [z.start, z.end]),
                 titleText: card.innerText,
               };
             }"""
@@ -1077,6 +1128,10 @@ class TestDashboardNewViews:
         assert "%" in detail["labelText"]
         assert "%" in detail["tooltip"]
         assert "国债收益率曲线" in detail["titleText"]
+        # 横轴可滚动/滑动：inside 滚轮缩放 + slider 底部滑块
+        assert detail["zoomTypes"] == ["inside", "slider"], detail["zoomTypes"]
+        assert all(r == [0, 100] or (r[1] == 100 and 0 <= r[0] < 100)
+                   for r in detail["zoomRange"])
         assert page._js_errors == []
 
     def test_bond_term_picker_multi_select(self, page):

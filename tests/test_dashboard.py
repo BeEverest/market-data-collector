@@ -768,7 +768,8 @@ class TestValuationDashboard:
         band = data["charts"][0]
         assert band["layout"] == "valuation_band"
         names = [s["name"] for s in band["series"]]
-        assert names == ["风险溢价率", "历史均值", "均值+1σ", "均值−1σ", "均值+2σ", "均值−2σ"]
+        assert names == ["风险溢价率", "历史均值", "均值+1σ", "均值−1σ",
+                         "均值+2σ", "均值−2σ", "沪深300"]
         assert band["series"][0]["data"][0][0] == "2026-11-18"
         assert len(band["bands"]["std1"]) == 5
         assert len(band["bands"]["std2"]) == 5
@@ -777,6 +778,22 @@ class TestValuationDashboard:
         # 全历史百分位：最小=20%，最大=100%
         vals = [v for _, v in pct["series"][0]["data"]]
         assert vals[0] == 20.0 and vals[-1] == 100.0
+
+    def test_hs300_overlaid_on_both_charts_right_axis(self):
+        """两张估值图都叠加沪深300收盘点位（右轴），与溢价率同一交易日、原值不改。"""
+        data = build_valuation_charts(self.df, months=12)
+        band, pct = data["charts"]
+        # 两图 y_axes 都含右轴沪深300
+        assert [a["name"] for a in band["y_axes"]] == ["风险溢价率 (%)", "沪深300 (点)"]
+        assert [a["name"] for a in pct["y_axes"]] == ["历史百分位 (%)", "沪深300 (点)"]
+        for chart, other in ((band, "风险溢价率"), (pct, "历史百分位")):
+            idx = [s for s in chart["series"] if s["name"] == "沪深300"]
+            assert len(idx) == 1
+            assert idx[0]["y_axis_index"] == 1
+            assert idx[0]["data"] == [[d, 3900.0] for d in self.df["trade_date"]]
+            main = [s for s in chart["series"] if s["name"] == other][0]
+            assert [d for d, _ in idx[0]["data"]] == [d for d, _ in main["data"]]
+        assert "沪深300" in band["note"] and "沪深300" in pct["note"]
 
     def test_summary_latest(self):
         data = build_valuation_charts(self.df, months=12)

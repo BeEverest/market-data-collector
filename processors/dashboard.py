@@ -44,16 +44,23 @@ VALUATION_CHART_SPECS = [
     {
         "id": "val_fed_band", "title": "沪深300风险溢价率（FED 差值）· 均值 ±1σ/±2σ",
         "note": "直采韭圈儿股债性价比：1/沪深300 PE_TTM − 10年期国债收益率；"
-                "均值与标准差为历史全样本滚动值，越高代表股票性价比越高",
+                "均值与标准差为历史全样本滚动值，越高代表股票性价比越高；"
+                "右轴叠加沪深300收盘点位（点），可与溢价率反向对照",
         "layout": "valuation_band",
-        "y_axes": [{"name": "风险溢价率 (%)", "position": "left"}],
+        "y_axes": [
+            {"name": "风险溢价率 (%)", "position": "left"},
+            {"name": "沪深300 (点)", "position": "right"},
+        ],
     },
     {
         "id": "val_fed_percentile", "title": "沪深300风险溢价率 · 全历史百分位",
         "note": "百分位 = 当前风险溢价率低于历史所有交易日的比例（0~100%，越高越便宜）；"
-                "以全部历史为基准，不随展示窗口变化",
+                "以全部历史为基准，不随展示窗口变化；右轴叠加沪深300收盘点位（点）",
         "layout": "valuation_percentile",
-        "y_axes": [{"name": "历史百分位 (%)", "position": "left"}],
+        "y_axes": [
+            {"name": "历史百分位 (%)", "position": "left"},
+            {"name": "沪深300 (点)", "position": "right"},
+        ],
     },
 ]
 
@@ -1015,6 +1022,10 @@ def build_valuation_charts(rp_df: pd.DataFrame, months: int = 12,
         series("均值+2σ", up2_list),
         series("均值−2σ", low2_list),
     ]
+    # 沪深300收盘点位：估值原始表 trade_risk_premium_raw 自带 close 列，
+    # 与风险溢价率同一行同一交易日，口径天然一致；右轴叠加，不改溢价率数值。
+    hs300_list = col("close")
+    band_series.append(series("沪深300", hs300_list, 1))
     # 通道上下沿数据供前端渲染 markArea 阴影带
     bands = {
         "std1": [[d, lo, hi] for d, lo, hi in zip(date_list, low1_list, up1_list)
@@ -1022,7 +1033,7 @@ def build_valuation_charts(rp_df: pd.DataFrame, months: int = 12,
         "std2": [[d, lo, hi] for d, lo, hi in zip(date_list, low2_list, up2_list)
                  if lo is not None and hi is not None and d in visible],
     }
-    pct_series = [series("历史百分位", pct_list)]
+    pct_series = [series("历史百分位", pct_list), series("沪深300", hs300_list, 1)]
 
     band_chart = _chart(specs["val_fed_band"], band_series)
     band_chart["bands"] = bands

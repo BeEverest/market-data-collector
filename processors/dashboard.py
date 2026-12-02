@@ -910,7 +910,7 @@ def build_etf_daily_detail(etf_df, tag_map, months: int = 12, date: str | None =
 TRADE_CHART_SPECS = [
     {
         "id": "trade_market", "title": "图1：市场成交与集中度",
-        "note": "上下两图联动滚动：上图 全A成交额(万亿元, 两位小数)/成交集中度前5%(%)；下图 涨跌家数(家)",
+        "note": "上下两图联动滚动：上图 全A成交额(万亿元, 两位小数)/成交集中度前5%(%)，金线为成交额20日均线(滚动基准)；下图 涨跌家数(家)",
         "layout": "trade_market_split",
         "y_axes": [
             {"name": "成交额 (万亿元)", "position": "left"},
@@ -1066,6 +1066,16 @@ def build_trade_charts(trade_df: pd.DataFrame, days: int | None = None,
         return [_chart(spec, []) for spec in TRADE_CHART_SPECS]
 
     df = trade_df.sort_values("trade_date").reset_index(drop=True)
+    # 全A成交额20日均线（MA20）：必须在截取展示窗口「之前」基于完整历史计算，
+    # 否则窗口首日的均线只用到窗口内少量样本、明显失真。亿元口径，展示时同成交额 /1e4 转万亿元。
+    # 历史早期成交额大量缺失（NaN 占位行，含假期），先丢掉空值、按「最近20个有效交易日」
+    # 滚动取均值再映射回日期，避免 NaN 打断窗口导致基准线断断续续。
+    if "total_amount" in df.columns:
+        amt = pd.to_numeric(df["total_amount"], errors="coerce")
+        valid = amt.dropna()
+        ma_valid = valid.rolling(20, min_periods=20).mean()
+        df["total_amount_ma20"] = amt.copy()
+        df.loc[valid.index, "total_amount_ma20"] = ma_valid
     if start or end:
         df, _, _, _ = _date_window(df, 0, start, end, "trade_date")
     elif days is not None:
@@ -1092,6 +1102,8 @@ def build_trade_charts(trade_df: pd.DataFrame, days: int | None = None,
         "trade_market": [
             # total_amount 存量为亿元；看板按万亿元展示并固定两位小数。
             series("全A成交额", "total_amount", 0, "bar", lambda v: v / 1e4),
+            # MA20 基准线：与成交额同轴（万亿元），基于完整历史滚动、随展示窗口截取。
+            series("成交额20日均线", "total_amount_ma20", 0, "line", lambda v: v / 1e4),
             series("成交集中度(前5%)", "concentration5", 1),
             series("上涨家数", "up_count", 2),
             series("下跌家数", "down_count", 2),

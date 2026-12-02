@@ -481,6 +481,43 @@ class TestWebPage:
         assert detail["chartHeight"] >= 500
         assert page._js_errors == []
 
+    def test_trade_market_ma20_line_style(self, page):
+        """图1成交额20日均线：上图左轴、金色加粗线压在柱状图之上。"""
+        out = page.evaluate("""() => {
+          const node = document.createElement('div');
+          node.style.cssText = 'width:800px;height:560px;position:absolute;left:-9999px;top:0';
+          document.body.appendChild(node);
+          const chart = {
+            id:'trade_market', layout:'trade_market_split',
+            y_axes:[{name:'成交额 (万亿元)',position:'left'},
+                    {name:'集中度 (%)',position:'right'},
+                    {name:'涨跌家数 (家)',position:'left'}],
+            series:[
+              {name:'全A成交额',type:'bar',y_axis_index:0,data:[['2026-11-20',1.8],['2026-11-21',1.9]]},
+              {name:'成交额20日均线',type:'line',y_axis_index:0,data:[['2026-11-20',1.7],['2026-11-21',1.75]]},
+              {name:'成交集中度(前5%)',type:'line',y_axis_index:1,data:[['2026-11-20',45]]},
+              {name:'上涨家数',type:'line',y_axis_index:2,data:[['2026-11-20',2000]]},
+            ],
+          };
+          const ins = renderTradeMarketSplitNode(node, chart, 6);
+          const opts = ins.getOption();
+          const s = (opts.series||[]).find(x=>x.name==='成交额20日均线');
+          const res = s ? {
+            found:true, type:s.type, yAxisIndex:s.yAxisIndex, xAxisIndex:s.xAxisIndex,
+            color:s.lineStyle&&s.lineStyle.color, width:s.lineStyle&&s.lineStyle.width,
+            z:s.z, zLevel:s.zLevel,
+          } : {found:false};
+          node.remove();
+          return res;
+        }""")
+        assert out["found"] is True
+        assert out["type"] == "line"
+        assert out["yAxisIndex"] == 0 and out["xAxisIndex"] == 0  # 上图左轴，与成交额同轴
+        assert out["color"].lower() == "#f0a500"
+        assert out["width"] >= 2
+        assert out["z"] >= 5  # 压在柱状图之上
+        assert page._js_errors == []
+
     def test_etf_tag_config_modal_multi_select(self, page):
         """ETF 配置：无重复 chips 行；配置弹窗多选取代旧的编辑标签。"""
         _switch(page, "etfcfg")

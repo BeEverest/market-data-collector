@@ -747,6 +747,63 @@ class TestTradeDashboardLayout:
         assert self._dates(charts) == ["2026-11-17", "2026-11-18", "2026-11-19"]
 
 
+class TestTradeAmountMa20:
+    """图1 全A成交额20日均线：基于完整历史、按有效交易日滚动、随窗口截取。"""
+
+    def _df(self, n=25, nan_idx=()):
+        dates = [f"2026-11-{d:02d}" for d in range(1, n + 1)]
+        amount = [1000 + i * 100 for i in range(n)]
+        for i in nan_idx:
+            amount[i] = None
+        return pd.DataFrame({
+            "trade_date": dates, "total_amount": amount,
+            "concentration5": [45.0] * n, "up_count": [2000] * n, "down_count": [1500] * n,
+            "margin_balance": [18000] * n, "margin_ratio": [280] * n,
+            "margin_financing_ratio": [80.0] * n, "financing_to_float_mv": [2.3] * n,
+            "financing_buy_pct": [8.5] * n, "debt_investors": [500000] * n,
+            "active_investors": [540000] * n,
+        })
+
+    def test_ma20_series_on_amount_axis(self):
+        charts = build_trade_charts(self._df(), days=0, months=12)
+        market = charts[0]
+        ma = [s for s in market["series"] if s["name"] == "成交额20日均线"]
+        assert len(ma) == 1
+        assert ma[0]["y_axis_index"] == 0  # 与成交额同轴（万亿元）
+        assert ma[0]["type"] == "line"
+        assert "20日均线" in market["note"]
+
+    def test_ma20_uses_full_history_not_window(self):
+        """窗口只截取显示点；MA20 仍基于窗口之前完整历史，窗口首日也有正确均线。"""
+        df = self._df(n=30)
+        full = build_trade_charts(df, days=0, months=12)[0]
+        ma_full = {d: v for d, v in next(s for s in full["series"]
+                     if s["name"] == "成交额20日均线")["data"]}
+        # 取最后 5 个交易日作精确窗口
+        win = build_trade_charts(df, start="2026-11-26", end="2026-11-30")[0]
+        ma_win = next(s for s in win["series"] if s["name"] == "成交额20日均线")["data"]
+        assert len(ma_win) == 5
+        for d, v in ma_win:
+            assert v == ma_full[d]  # 与全量结果完全一致，未按窗口重算
+
+    def test_ma20_skips_nan_placeholders(self):
+        """成交额为空的占位日（假期）不打断滚动窗口，按最近20个有效交易日均值。"""
+        df = self._df(n=25, nan_idx=(5, 6))
+        market = build_trade_charts(df, days=0, months=12)[0]
+        ma = next(s for s in market["series"] if s["name"] == "成交额20日均线")["data"]
+        valid = [v for v in df["total_amount"] if pd.notna(v)]
+        assert ma[-1][1] == round(sum(valid[-20:]) / 20 / 1e4, 2)
+        # 前 19 个有效交易日不满 20 样本 → 不出均线，_points 从首个满窗日开始
+        assert len(ma) == 25 - 2 - 20 + 1
+
+    def test_ma20_empty_when_under_20_days(self):
+        """不足 20 个有效交易日时不出均线，且不影响其余序列。"""
+        df = self._df(n=10)
+        market = build_trade_charts(df, days=0, months=12)[0]
+        assert [s["name"] for s in market["series"]] == ["全A成交额", "成交集中度(前5%)",
+                                                          "上涨家数", "下跌家数"]
+
+
 class TestValuationDashboard:
     """估值页：FED 风险溢价率 + ±1σ/±2σ 均值通道 + 全历史百分位。"""
 

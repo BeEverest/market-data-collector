@@ -387,5 +387,25 @@
     "host": "0.0.0.0",
     "port": 8000,
     "_help": "Web 看板监听地址与端口；启动：python web_app.py"
+  },
+  "security": {
+    "enabled": true,
+    "rate_limit": {
+      "global_per_min": 3000,
+      "ip_per_min": 600,
+      "ip_burst": 120,
+      "heavy_per_min": 300
+    },
+    "login_guard": {
+      "max_failures": 5,
+      "lock_seconds": 900,
+      "window_seconds": 300
+    },
+    "max_body_bytes": 1048576,
+    "max_query_len": 4096,
+    "max_url_len": 2048,
+    "audit": true,
+    "trust_forwarded_for": false,
+    "_help": "网络攻击防护配置。rate_limit 单位：次/分钟（0=不限）；trust_forwarded_for 仅在部署于可信反向代理后置 true，否则攻击者可伪造 X-Forwarded-For 绕过按 IP 限流。"
   }
 }

@@ -616,7 +616,7 @@ class TestDashboardApi:
 
     def test_dashboard_endpoint_uses_full_etf_names(self, client, db_path, config, monkeypatch):
         """看板接口把完整中文名映射透传到 ETF 排名图，不再直接暴露场内简称。"""
-        web_app._DASH_CACHE.clear()
+        web_app._invalidate_dash_cache()
         etf_cfg = dict(config["etf"])
         etf_cfg["tags"] = {"510050": ["汇金"]}
         storage.save_etf_config(db_path, etf_cfg)
@@ -628,7 +628,7 @@ class TestDashboardApi:
         assert "上证50ETF华夏" in names
         assert "50ETF" not in names
         assert any(m["name"] == "上证50ETF华夏" for m in detail["rank_meta"])
-        web_app._DASH_CACHE.clear()
+        web_app._invalidate_dash_cache()
 
     def test_dashboard_endpoint_macro_date_range(self, client, db_path):
         storage.upsert_derived(db_path, _derived_rows(["GOLD_NEW_TON"], ["2026-08", "2026-10"]))
@@ -1307,7 +1307,7 @@ class TestEtfTimeDimension:
         etf_cfg = dict(config["etf"])
         etf_cfg["tags"] = {"510050": ["汇金", "宽基"]}
         storage.save_etf_config(db_path, etf_cfg)
-        web_app._DASH_CACHE.clear()
+        web_app._invalidate_dash_cache()
 
         def chart(payload, cid):
             return next(c for c in payload["etf"]["charts"] if c["id"] == cid)

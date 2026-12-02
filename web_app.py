@@ -31,6 +31,7 @@ from fastapi import FastAPI, HTTPException, Request, UploadFile, File
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
+from starlette.concurrency import run_in_threadpool
 
 BASE_DIR = Path(__file__).resolve().parent
 import sys
@@ -41,6 +42,8 @@ from main import (
     collect_interface, load_config, collect_trade_raw, _finish_trade,
 )
 import storage
+import dash_cache
+import security
 import auth
 from task_center import (
     CATEGORY_COLLECT, CATEGORY_PROCESS, TaskCancelled, TaskCenter, TaskSpec,
@@ -166,13 +169,25 @@ def _identity_bypass() -> dict:
 DASH_TIMING_PATHS = ("/api/dashboard", "/api/dashboard/etf-daily")
 
 
-def _record_dash_timing(request: Request, response, started: float) -> None:
-    """落一条看板接口耗时。任何失败静默忽略，绝不影响主请求。"""
+
+# ---- 看板耗时异步批量落库 ---------------------------------------------------
+# 改造前：每个 /api/dashboard 请求同步做一次 INSERT + 一次「排序后 OFFSET 删除」，
+# 两次写事务在高并发下互相争锁，TPS 越高越明显。
+# 现在：请求只把记录丢进内存队列，后台单线程每 2 秒或攒满 200 条批量写一次。
+# 队列满时丢弃并计数（监控数据可以丢，主请求不能慢）。
+_TIMING_QUEUE: deque[dict] = deque(maxlen=5000)
+_TIMING_LOCK = threading.Lock()
+_TIMING_WORKER_LOCK = threading.Lock()  # 单独一把锁，避免与队列锁嵌套死锁
+_TIMING_FLUSH_EVERY = 2.0     # 秒
+_TIMING_FLUSH_BATCH = 200     # 条
+_TIMING_LOST = 0
+_TIMING_WORKER: threading.Thread | None = None
+
+
+def _record_dash_timing_async(request: Request, response, started: float) -> None:
+    """把耗时记录放进内存队列，立即返回（零 IO）。"""
+    global _TIMING_LOST
     try:
-        db = _db_path(_cfg())
-        if not db:
-            return
-        now = datetime.now()
         status = response.status_code
         cache = response.headers.get("x-dash-cache") or "direct"
         if status >= 400:
@@ -181,11 +196,10 @@ def _record_dash_timing(request: Request, response, started: float) -> None:
         params: dict[str, str] = {}
         for key, value in request.query_params.items():
             params[key] = value
-            if len(str(params)) > 480:  # 参数截断，避免长日期串撑大表
+            if len(str(params)) > 480:
                 break
-        storage.append_api_timing(db, [{
-            "req_time": now.strftime("%Y-%m-%d %H:%M:%S"),
-            "req_date": now.strftime("%Y-%m-%d"),
+        rec = {
+            "req_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "path": request.url.path,
             "method": request.method,
             "status_code": status,
@@ -194,9 +208,58 @@ def _record_dash_timing(request: Request, response, started: float) -> None:
             "build_ms": response.headers.get("x-dash-build-ms"),
             "resp_bytes": len(body) if body is not None else None,
             "params": json.dumps(params, ensure_ascii=False),
-        }])
-    except Exception as exc:  # noqa: BLE001 - 监控失败不能影响看板返回
-        logger.debug("看板耗时记录失败：%s", exc)
+        }
+        with _TIMING_LOCK:
+            if len(_TIMING_QUEUE) >= _TIMING_QUEUE.maxlen:
+                _TIMING_LOST += 1
+                return
+            _TIMING_QUEUE.append(rec)
+        _ensure_timing_worker()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("看板耗时入队失败：%s", exc)
+
+
+def _flush_timing_queue() -> int:
+    """把队列里的记录批量写库，返回写入条数。"""
+    with _TIMING_LOCK:
+        if not _TIMING_QUEUE:
+            return 0
+        batch = list(_TIMING_QUEUE)
+        _TIMING_QUEUE.clear()
+    try:
+        db = _db_path(_cfg())
+        if not db:
+            return 0
+        rows = []
+        for rec in batch:
+            r = dict(rec)
+            r["req_date"] = r["req_time"][:10]
+            rows.append(r)
+        storage.append_api_timing(db, rows)
+        return len(rows)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("看板耗时批量落库失败（丢弃 %d 条）：%s", len(batch), exc)
+        return 0
+
+
+def _timing_worker_loop() -> None:
+    while True:
+        time.sleep(_TIMING_FLUSH_EVERY)
+        _flush_timing_queue()
+
+
+def _ensure_timing_worker() -> None:
+    """懒启动后台落库线程（daemon，进程退出时未落库的少量记录可丢）。"""
+    global _TIMING_WORKER
+    if _TIMING_WORKER is not None and _TIMING_WORKER.is_alive():
+        return
+    with _TIMING_WORKER_LOCK:
+        if _TIMING_WORKER is not None and _TIMING_WORKER.is_alive():
+            return
+        t = threading.Thread(target=_timing_worker_loop, name="dash-timing-flush",
+                             daemon=True)
+        t.start()
+        _TIMING_WORKER = t
 
 
 def _auth_check(request: Request):
@@ -226,15 +289,130 @@ def _auth_check(request: Request):
     return None
 
 
+# 全局安全门面：限流 / 登录防爆破 / 请求校验 / 安全响应头 / 审计。
+# 配置从 config.json 的 security 段读取，热更新（改配置后下一次请求即生效）。
+_SEC_GUARD = security.SecurityGuard(None)
+_SEC_CFG_STAMP: dict[str, object] = {"stamp": None}
+
+
+def _sec() -> security.SecurityGuard:
+    """取安全门面；配置变化时重建（mtime 感知，几乎零开销）。"""
+    try:
+        cfg = _cfg().get("security")
+    except Exception:  # noqa: BLE001 - 配置读不出来时用默认值，不能挡住服务
+        return _SEC_GUARD
+    stamp = json.dumps(cfg, sort_keys=True, ensure_ascii=False) if cfg else ""
+    if _SEC_CFG_STAMP["stamp"] != stamp:
+        _SEC_GUARD.configure(cfg)
+        _SEC_CFG_STAMP["stamp"] = stamp
+    return _SEC_GUARD
+
+
+def _apply_sec_headers(response, guard: security.SecurityGuard) -> None:
+    """给响应补安全头。已存在的不覆盖（路由可自行定制）。"""
+    try:
+        for key, value in guard.security_headers().items():
+            if key not in response.headers:
+                response.headers[key] = value
+    except Exception:  # noqa: BLE001
+        pass
+
+
 @app.middleware("http")
 async def _auth_guard(request: Request, call_next):
-    """统一鉴权 + 看板接口耗时统计。"""
-    timed = request.url.path in DASH_TIMING_PATHS
+    """安全防护 + 统一鉴权 + 看板接口耗时统计。
+
+    关键性能约束：`_auth_check` 内部要查 SQLite（同步 IO），**必须放到线程池**。
+    改造前它在事件循环里直接调用，2 核下实测 TPS 恒为 16 且不随并发增长——
+    所有请求都在事件循环里排队等这次同步查库。
+
+    安全层顺序（快失败优先，尽量不付昂贵代价）：
+      1) 请求尺寸/载荷/扫描器 UA 检查（纯字符串匹配，微秒级）
+      2) 限流（内存令牌桶，微秒级）
+      3) 鉴权（查库，线程池）
+    """
+    path = request.url.path
+    timed = path in DASH_TIMING_PATHS
     started = time.perf_counter() if timed else 0.0
-    denied = _auth_check(request)
-    response = denied if denied is not None else await call_next(request)
+    guard = _sec()
+
+    # ---- 1) 请求准入检查 ----
+    if guard.enabled and path.startswith("/api/"):
+        try:
+            headers = {k.lower(): v for k, v in request.headers.items()}
+            raw_cl = headers.get("content-length") or "0"
+            clen = int(raw_cl) if raw_cl.isdigit() else 0
+            limits = guard.cfg
+            verdict = security.check_request(
+                path, str(request.url.query),
+                headers.get("user-agent", ""), clen,
+                int(limits.get("max_body_bytes", 1048576)),
+                int(limits.get("max_query_len", 4096)),
+                int(limits.get("max_url_len", 2048)),
+            )
+            if not verdict.ok:
+                ip = guard.ip_of(headers, request.client.host if request.client else None)
+                guard.audit.add("blocked_request", ip, path, verdict.reason)
+                resp = JSONResponse({"detail": verdict.reason}, status_code=verdict.status)
+                _apply_sec_headers(resp, guard)
+                if timed:
+                    _record_dash_timing_async(request, resp, started)
+                return resp
+        except Exception as exc:  # noqa: BLE001 - 校验自身故障不能挡住请求
+            logger.debug("请求准入检查异常：%s", exc)
+
+    # ---- 2) 限流 ----
+    if guard.enabled and guard.limit_paths(path):
+        try:
+            headers = {k.lower(): v for k, v in request.headers.items()}
+            ip = guard.ip_of(headers, request.client.host if request.client else None)
+            allowed, retry = True, 0
+            reason = ""
+            if not guard.global_bucket.allow():
+                allowed, retry, reason = False, guard.global_bucket.retry_after(), "全站请求过于频繁"
+            else:
+                ok, retry = guard.ip_buckets.allow(ip)
+                if not ok:
+                    allowed, reason = False, "请求过于频繁，请稍后重试"
+                elif guard.is_heavy(path):
+                    ok2, retry2 = guard.heavy_buckets.allow(ip)
+                    if not ok2:
+                        allowed, retry, reason = False, retry2, "重接口调用过于频繁"
+            if not allowed:
+                guard.audit.add("rate_limited", ip, path, reason)
+                resp = JSONResponse(
+                    {"detail": reason, "retry_after": retry},
+                    status_code=429,
+                    headers={"Retry-After": str(retry)},
+                )
+                _apply_sec_headers(resp, guard)
+                if timed:
+                    _record_dash_timing_async(request, resp, started)
+                return resp
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("限流检查异常：%s", exc)
+
+    # ---- 3) 鉴权 ----
+    if path == "/" or path.startswith("/static/"):
+        response = await call_next(request)
+    else:
+        denied = await run_in_threadpool(_auth_check, request)
+        response = denied if denied is not None else await call_next(request)
+        # 鉴权失败计入审计（便于发现暴力破解与越权探测）
+        if denied is not None and guard.cfg.get("audit", True):
+            try:
+                headers = {k.lower(): v for k, v in request.headers.items()}
+                ip = guard.ip_of(headers, request.client.host if request.client else None)
+                guard.audit.add("auth_denied", ip, path, str(getattr(denied, "status_code", "")))
+            except Exception:  # noqa: BLE001
+                pass
+
+    if guard.enabled:
+        _apply_sec_headers(response, guard)
+
     if timed:
-        _record_dash_timing(request, response, started)
+        # 耗时落库改异步批量，不占用本次请求的等待时间
+        _record_dash_timing_async(request, response, started)
     return response
 
 
@@ -350,9 +528,41 @@ if not any(isinstance(h, LiveLogHandler) for h in _root_logger.handlers):
 
 CONFIG_PATH = BASE_DIR / "config.json"
 
+# ---- 配置内存缓存 -----------------------------------------------------------
+# `load_config` 每次都要 open 文件 + json.load，且内部还会 init_schema、
+# 读写 ETF/指数配置（多次 SQLite 往返），实测单次 1.08ms。它被几乎每个接口调用，
+# 2 核机器上这直接吃掉了大半可用 TPS。
+# 以 mtime + size 作为失效依据：配置只在保存时被改写，mtime 必然变化，
+# 因此不会有「改了不生效」的问题（测试替换 config 文件同样会改变 mtime）。
+_CFG_CACHE: dict[str, object] = {"mtime": None, "size": None, "data": None}
+_CFG_LOCK = threading.RLock()
+
 
 def _cfg() -> dict:
-    return load_config(str(CONFIG_PATH))
+    try:
+        st = CONFIG_PATH.stat()
+        stamp = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        # 配置文件缺失或不可读：退回原始实现，让上层拿到一致的报错
+        return load_config(str(CONFIG_PATH))
+
+    cached = _CFG_CACHE
+    if cached["data"] is not None and cached["mtime"] == stamp:
+        return cached["data"]  # type: ignore[return-value]
+
+    with _CFG_LOCK:
+        # 双重检查：并发首次加载时只真正读一次
+        if _CFG_CACHE["data"] is not None and _CFG_CACHE["mtime"] == stamp:
+            return _CFG_CACHE["data"]  # type: ignore[return-value]
+        data = load_config(str(CONFIG_PATH))
+        _CFG_CACHE.update({"mtime": stamp, "size": st.st_size, "data": data})
+        return data
+
+
+def _cfg_invalidate() -> None:
+    """主动丢弃配置缓存（配置写入后调用，避免依赖 mtime 精度）。"""
+    with _CFG_LOCK:
+        _CFG_CACHE.update({"mtime": None, "size": None, "data": None})
 
 
 def _scheduler_cfg() -> dict:
@@ -585,7 +795,7 @@ TASK_CENTER = TaskCenter.instance(lambda: _db_path(_cfg()))
 
 def _post_task_hooks() -> None:
     """任务结束后的统一收尾：看板缓存失效 + DWS 补齐水位（未变更时是空操作）。"""
-    _DASH_CACHE.clear()
+    _invalidate_dash_cache()
     try:
         from processors import dw as dw_etl
 
@@ -1317,15 +1527,45 @@ def _auth_db():
 
 
 @app.post("/api/auth/login")
-def api_auth_login(body: dict):
+def api_auth_login(body: dict, request: Request = None):
     db = _auth_db()
     if not db:
         raise HTTPException(status_code=503, detail="数据库不可用")
+    guard = _sec()
+    headers = {k.lower(): v for k, v in (request.headers.items() if request else [])}
+    ip = guard.ip_of(headers, request.client.host if (request and request.client) else None)
+    username = str(body.get("username") or "").strip()
+    guard_key = security.LoginGuard.key(ip, username)
+
+    # 防爆破：先看是否已锁定，锁定期间直接拒绝（不查库，避免拖慢）
+    if guard.enabled:
+        left = guard.login_guard.is_locked(guard_key)
+        if left > 0:
+            guard.audit.add("login_locked", ip, "/api/auth/login", f"{username} 剩余 {left}s")
+            raise HTTPException(
+                status_code=429,
+                detail=f"尝试次数过多，请 {left} 秒后再试",
+                headers={"Retry-After": str(left)},
+            )
+
     auth.ensure_default_admin(db)
     auth.purge_expired(db)
-    user = auth.authenticate(db, str(body.get("username") or ""), str(body.get("password") or ""))
+    user = auth.authenticate(db, username, str(body.get("password") or ""))
     if not user:
+        if guard.enabled:
+            locked, info = guard.login_guard.record_failure(guard_key)
+            guard.audit.add("login_failed", ip, "/api/auth/login",
+                            f"{username} " + (f"已锁定 {info}s" if locked else f"剩余 {info} 次"))
+            if locked:
+                raise HTTPException(
+                    status_code=429,
+                    detail=f"失败次数过多，已锁定 {info} 秒",
+                    headers={"Retry-After": str(info)},
+                )
         raise HTTPException(status_code=401, detail="用户名或密码错误")
+    # 登录成功：清零该组合的失败计数
+    if guard.enabled:
+        guard.login_guard.reset(guard_key)
     token = auth.create_session(db, user["id"])
     resp = JSONResponse({"user": auth.identity(user), "token": token})
     resp.set_cookie("mdp_session", token, max_age=auth.SESSION_HOURS * 3600,
@@ -1532,7 +1772,7 @@ def api_dw_rebuild():
 
     db = _require_db(_cfg())
     result = dw_etl.rebuild_all(db)
-    _DASH_CACHE.clear()
+    _invalidate_dash_cache()
     logger.warning("手动重建数仓分层：DWS %s 行，清理快照 %s 份",
                    result["dws"]["rows"], result["ads_cleared"])
     return result
@@ -1816,7 +2056,7 @@ def api_derived_recompute(payload: dict | None = None):
                 "month": month, "code": code}
 
     n = _recompute_derived(_cfg(), trigger=trigger, month=month, code=code)
-    _DASH_CACHE.clear()  # 派生指标变化直接影响宏观图，看板缓存失效
+    _invalidate_dash_cache()  # 派生指标变化直接影响宏观图，看板缓存失效
     return {"ok": True, "rows": n, "month": month, "code": code}
 
 
@@ -1915,13 +2155,91 @@ def api_collect_trade(payload: dict | None = None):
 # /api/dashboard 每次都要把 ETF(6 万+)/指数(3 万+)/宏观全量读进 pandas 再逐图聚合，
 # 单次约 2 秒；切换 Tab、重复刷新会反复付这份成本，在 2 核机器上直接表现为「系统卡」。
 # 按请求参数缓存结果，两个失效入口：
-#   1) 采集/重跑/导入等写操作结束后主动 clear（见 _run_job），下次刷新立即读到新数据；
+#   1) 采集/重跑/导入等写操作结束后主动失效（见 _invalidate_dash_cache），下次刷新立即读到新数据；
 #   2) TTL 兜底，防止漏掉的写路径长期返回旧值。
 # 不用数据库文件 mtime 做版本戳：WAL 在 checkpoint 后会被删除重建，mtime 反复变化，
 # 会导致缓存几乎永不命中。
-_DASH_CACHE: dict[tuple, tuple[float, dict]] = {}
 _DASH_CACHE_TTL = 120.0
-_DASH_CACHE_MAX = 16
+# 预序列化 + 预压缩缓存：命中时零 json/gzip 计算，直接回字节（见 dash_cache.py）。
+# 旧实现缓存的是 dict，命中时仍要 json.dumps(5.4ms) + gzip level6(12.9ms)，
+# 2 核下这是主要成本；新缓存把这两步挪到实算时做一次。
+_DASH_RESP_CACHE = dash_cache.DashboardCache(max_entries=64, ttl=_DASH_CACHE_TTL)
+
+
+def _invalidate_dash_cache() -> None:
+    """看板缓存统一失效入口：写操作结束后调用，保证下次刷新读到新数据。"""
+    _DASH_RESP_CACHE.clear()
+
+
+# ---- 实算合并（single-flight）----------------------------------------------
+# 实测：实算一次 452ms；但 4~8 个请求同时打同一冷参数时，会各自完整重算一遍，
+# GIL 争用让每个都退化成 3.6~7.6 秒，比串行还慢——这是「缓存被打穿」时服务雪崩的根因。
+# 这里让同参数只算一次：算的线程负责 build，其余请求在条件变量上等待并复用结果。
+_BUILD_LOCKS: dict[tuple, threading.Lock] = {}
+_BUILD_LOCKS_GUARD = threading.Lock()
+# 等同参数构建完成的最长等待：实算约 0.45s，超时说明构建方卡住，由等待方接管重算。
+BUILD_WAIT_SEC = 30.0
+
+# ---- 并发实算闸门 -----------------------------------------------------------
+# 实算路径是 CPU 密集的（pandas 聚合），2 核机器上同时跑多个只会互相拖慢：
+# 实测 8 个不同冷参数并发时，每个都要 17~18 秒（单发仅 1.3 秒），GIL 争用放大约 13 倍。
+# 用信号量把「同时在算」的请求数限制住，超出的请求直接返回 503 + Retry-After，
+# 让客户端退避，而不是把整台机器拖死。
+MAX_CONCURRENT_BUILD = max(1, int(os.environ.get("MDC_MAX_BUILD", "2") or 2))
+_BUILD_SLOTS = threading.BoundedSemaphore(MAX_CONCURRENT_BUILD)
+# 等待闸门的超时：宁可快速失败也不让请求堆积
+BUILD_SLOT_WAIT_SEC = float(os.environ.get("MDC_BUILD_WAIT", "20") or 20)
+
+# 运行期计数：证明「并发合并」和「过载卸载」真的在生效，而不是只写在文档里
+_BUILD_COUNTERS = {"shared": 0, "shed": 0}
+_BUILD_COUNTERS_LOCK = threading.Lock()
+
+
+def _bump_build_counter(name: str) -> None:
+    with _BUILD_COUNTERS_LOCK:
+        _BUILD_COUNTERS[name] = _BUILD_COUNTERS.get(name, 0) + 1
+
+
+def _build_lock_for(key: tuple) -> threading.Lock:
+    """取（或创建）某个缓存键的构建锁。key 数量有界（缓存上限 64），不会无限增长。"""
+    with _BUILD_LOCKS_GUARD:
+        lock = _BUILD_LOCKS.get(key)
+        if lock is None:
+            if len(_BUILD_LOCKS) > 256:  # 防御性清理：正常不会触发
+                _BUILD_LOCKS.clear()
+            lock = threading.Lock()
+            _BUILD_LOCKS[key] = lock
+        return lock
+
+
+def _dash_respond(request: Request, response: Response, cached: dash_cache.CachedResponse,
+                  cache_status: str):
+    """把预序列化+预压缩的响应直接下发：304 命中则连字节都不发。"""
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    if response is not None:
+        response.headers["x-dash-cache"] = cache_status
+        response.headers["ETag"] = cached.etag
+        response.headers["x-dash-generated-at"] = now_str
+    # 条件请求：内容未变直接 304，省掉一次 344KB 传输
+    if dash_cache.etag_matches(request.headers.get("if-none-match"), cached.etag):
+        return Response(status_code=304, headers={
+            "ETag": cached.etag,
+            "x-dash-cache": "not-modified",
+            "x-dash-generated-at": now_str,
+        })
+
+    gzip_ok = dash_cache.accepts_gzip(request.headers.get("accept-encoding"))
+    body = cached.body(gzip_ok)
+    headers = {
+        "x-dash-cache": cache_status,
+        "x-dash-generated-at": now_str,
+        "ETag": cached.etag,
+        "Cache-Control": "private, max-age=30",
+        "Vary": "Accept-Encoding",
+    }
+    if gzip_ok:
+        headers["content-encoding"] = "gzip"
+    return Response(content=body, media_type="application/json", headers=headers)
 
 
 @app.get("/api/dashboard")
@@ -1933,7 +2251,7 @@ def api_dashboard(months: int = 12, etf_months: int = 12, days: int | None = Non
                   trade_end: str | None = None,
                   val_months: int = 12, val_start: str | None = None,
                   val_end: str | None = None, etf_period: str = "day",
-                  response: Response = None):
+                  response: Response = None, request: Request = None):
     """数据看板：宏观/ETF/交易三组图，共用系统数据源。
 
     months/etf_months/trade_months 均为月份范围（0=全部），默认近一年；
@@ -1961,14 +2279,56 @@ def api_dashboard(months: int = 12, etf_months: int = 12, days: int | None = Non
     cache_key = (months, etf_months, days, macro_start, macro_end, etf_start, etf_end,
                  overlay_index, trade_days, trade_months, trade_start, trade_end,
                  val_months, val_start, val_end, etf_period)
-    cache_hit = _DASH_CACHE.get(cache_key)
-    if cache_hit and time.time() - cache_hit[0] < _DASH_CACHE_TTL:
-        payload = dict(cache_hit[1])
-        payload["generated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        payload["cached"] = True
-        if response is not None:
-            response.headers["x-dash-cache"] = "memory"
-        return payload
+    hit = _DASH_RESP_CACHE.get(cache_key)
+    if hit is not None:
+        return _dash_respond(request, response, hit, "memory")
+
+    # 实算合并（single-flight）：同参数并发时只让一个请求真正构建，
+    # 其余请求等它算完直接复用结果。实算约 450ms，若不合并，N 个并发会重复算 N 次，
+    # GIL 争用下每个都退化成数秒——这是缓存被打穿时服务雪崩的主因。
+    build_lock = _build_lock_for(cache_key)
+    if not build_lock.acquire(blocking=False):
+        # 已有请求在算：等它完成（超时视为对方异常，自己接管）
+        if build_lock.acquire(timeout=BUILD_WAIT_SEC):
+            build_lock.release()
+            hit = _DASH_RESP_CACHE.get(cache_key)
+            if hit is not None:
+                _bump_build_counter("shared")
+                return _dash_respond(request, response, hit, "shared")
+        build_lock.acquire()
+    # 闸门：限制同时实算的数量，保护 2 核机器不被 CPU 密集任务拖死
+    if not _BUILD_SLOTS.acquire(timeout=BUILD_SLOT_WAIT_SEC):
+        build_lock.release()
+        _bump_build_counter("shed")
+        logger.warning("实算闸门已满（上限 %d），返回 503 让客户端退避", MAX_CONCURRENT_BUILD)
+        return Response(
+            content=json.dumps({"detail": "服务繁忙，请稍后重试"}, ensure_ascii=False).encode(),
+            status_code=503,
+            media_type="application/json",
+            headers={"Retry-After": "3", "x-dash-cache": "shed"},
+        )
+    try:
+        return _dash_build_and_respond(
+            request, response, cfg, db, cache_key,
+            months, etf_months, days, macro_start, macro_end,
+            etf_start, etf_end, overlay_index, trade_days,
+            trade_months, trade_start, trade_end,
+            val_months, val_start, val_end, etf_period)
+    finally:
+        _BUILD_SLOTS.release()
+        build_lock.release()
+
+
+def _dash_build_and_respond(request, response, cfg, db, cache_key,
+                            months, etf_months, days, macro_start, macro_end,
+                            etf_start, etf_end, overlay_index, trade_days,
+                            trade_months, trade_start, trade_end,
+                            val_months, val_start, val_end, etf_period):
+    """真正的实算路径：读全量数据 → 逐图聚合 → 写缓存 → 返回。"""
+    # 拿到构建权后再查一次缓存：可能刚被别人构建好
+    hit = _DASH_RESP_CACHE.get(cache_key)
+    if hit is not None:
+        return _dash_respond(request, response, hit, "memory")
 
     # ---- ADS 应用层：按「参数签名 + 数据版本」取成品结果 ----
     # 数据一变 data_version 就自增，旧快照自动失效；进程重启也不丢，冷启动无需重算。
@@ -1979,10 +2339,8 @@ def api_dashboard(months: int = 12, etf_months: int = 12, days: int | None = Non
         payload = dict(snapshot)
         payload["generated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         payload["cached"] = True
-        _DASH_CACHE[cache_key] = (time.time(), payload)
-        if response is not None:
-            response.headers["x-dash-cache"] = "ads"
-        return payload
+        cached = _DASH_RESP_CACHE.put(cache_key, payload)
+        return _dash_respond(request, response, cached, "ads")
 
     # ---- DWS 汇总层：确保 ETF 环比宽表与源数据同水位（未变更时直接跳过）----
     try:
@@ -2059,9 +2417,6 @@ def api_dashboard(months: int = 12, etf_months: int = 12, days: int | None = Non
             start=val_start, end=val_end),
     }
 
-    if len(_DASH_CACHE) >= _DASH_CACHE_MAX:
-        _DASH_CACHE.clear()
-    _DASH_CACHE[cache_key] = (time.time(), payload)
 
     # 回写 ADS：失败不影响本次返回，下次仍可重算
     try:
@@ -2072,12 +2427,16 @@ def api_dashboard(months: int = 12, etf_months: int = 12, days: int | None = Non
     except Exception as exc:  # noqa: BLE001
         logger.warning("看板快照写入失败：%s", exc)
 
+    build_ms = int((time.perf_counter() - started) * 1000)
     payload = dict(payload)
     payload["cached"] = False
+    # 实算结果直接进响应缓存，下一次请求即可零成本命中
+    cached = _DASH_RESP_CACHE.put(cache_key, payload)
+    resp = _dash_respond(request, response, cached, "miss")
+    resp.headers["x-dash-build-ms"] = str(build_ms)
     if response is not None:
-        response.headers["x-dash-cache"] = "miss"
-        response.headers["x-dash-build-ms"] = str(int((time.perf_counter() - started) * 1000))
-    return payload
+        response.headers["x-dash-build-ms"] = str(build_ms)
+    return resp
 
 
 @app.get("/api/dashboard/etf-daily")
@@ -2900,7 +3259,7 @@ def api_etf_config_set(payload: dict):
         cfg["etf"] = etf
     _save_config(cfg)  # config.json 仅作镜像，便于回滚
     logger.info("ETF 配置已更新：%d 只标的", len(etf.get("codes", [])))
-    _DASH_CACHE.clear()  # ETF 代码/标签变化影响看板分组
+    _invalidate_dash_cache()  # ETF 代码/标签变化影响看板分组
     return {"ok": True, "config": _etf_config_view()}
 
 
@@ -2969,7 +3328,7 @@ def api_index_config_set(payload: dict):
         cfg["index"] = idx
     _save_config(cfg)  # config.json 仅作镜像，便于回滚
     logger.info("指数配置已更新：%d 个标的", len(idx.get("codes", [])))
-    _DASH_CACHE.clear()  # 指数清单变化影响叠加指数下拉与图线
+    _invalidate_dash_cache()  # 指数清单变化影响叠加指数下拉与图线
     return {"ok": True, "config": _index_config_view()}
 
 
@@ -3041,7 +3400,7 @@ def api_clean(payload: dict | None = None):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     logger.warning("Web 触发数据清理：%s", result)
-    _DASH_CACHE.clear()  # 清理改动了业务表，看板缓存失效
+    _invalidate_dash_cache()  # 清理改动了业务表，看板缓存失效
     return result
 
 
@@ -3239,6 +3598,70 @@ def api_scheduler_set(payload: dict):
 @app.get("/api/health")
 def api_health():
     return {"status": "ok", "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+
+
+@app.get("/api/security/status")
+def api_security_status():
+    """安全防护运行状态：限流配置、审计事件统计、看板缓存与实算闸门状态。
+
+    只读、无敏感信息，运维用。鉴权沿用全局规则（管理员/运维可访问）。
+    """
+    guard = _sec()
+    rl = guard.cfg.get("rate_limit", {})
+    lg = guard.cfg.get("login_guard", {})
+    return {
+        "enabled": guard.enabled,
+        "rate_limit": {
+            "global_per_min": rl.get("global_per_min"),
+            "ip_per_min": rl.get("ip_per_min"),
+            "ip_burst": rl.get("ip_burst"),
+            "heavy_per_min": rl.get("heavy_per_min"),
+        },
+        "login_guard": {
+            "max_failures": lg.get("max_failures"),
+            "lock_seconds": lg.get("lock_seconds"),
+            "window_seconds": lg.get("window_seconds"),
+        },
+        "limits": {
+            "max_body_bytes": guard.cfg.get("max_body_bytes"),
+            "max_query_len": guard.cfg.get("max_query_len"),
+            "max_url_len": guard.cfg.get("max_url_len"),
+        },
+        "trust_forwarded_for": guard.trust_forwarded,
+        "audit_counts": guard.audit.counts(),
+        "audit_recent": guard.audit.recent(limit=50),
+        "dashboard_cache": _DASH_RESP_CACHE.stats(),
+        "build_gate": {
+            "max_concurrent": MAX_CONCURRENT_BUILD,
+            "wait_seconds": BUILD_SLOT_WAIT_SEC,
+            "shared_hits": _BUILD_COUNTERS.get("shared", 0),
+            "shed_total": _BUILD_COUNTERS.get("shed", 0),
+        },
+        "timing_queue": {
+            "pending": len(_TIMING_QUEUE),
+            "lost": _TIMING_LOST,
+        },
+    }
+
+
+# ---------------- 全局异常兜底 ----------------
+# 任何未捕获异常都不应该把堆栈泄露给客户端（信息泄露），也不该让连接裸断。
+@app.exception_handler(Exception)
+async def _unhandled_exc_handler(request: Request, exc: Exception):
+    logger.exception("未处理异常 %s %s：%s", request.method, request.url.path, exc)
+    try:
+        guard = _sec()
+        ip = guard.ip_of({k.lower(): v for k, v in request.headers.items()},
+                         request.client.host if request.client else None)
+        guard.audit.add("server_error", ip, request.url.path, type(exc).__name__)
+    except Exception:  # noqa: BLE001
+        pass
+    resp = JSONResponse({"detail": "服务器内部错误，请稍后重试"}, status_code=500)
+    try:
+        _apply_sec_headers(resp, _sec())
+    except Exception:  # noqa: BLE001
+        pass
+    return resp
 
 
 # 字体 MIME 类型：Python 默认未注册 woff/woff2，会退化为 octet-stream。

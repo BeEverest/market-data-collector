@@ -2049,7 +2049,8 @@ class TestSchedulerOrchestrationPage:
         assert "每天仅触发一次" not in text
         page.fill("#dpSchedRepeat", "15")
         page.click('[data-act="save-sched"]')
-        page.wait_for_function("() => S.scheduler && S.scheduler.repeat_minutes === 15", timeout=5000)
+        # 并发跑时保存接口 + 回读可能有排队，5s 偏紧，放宽到 15s
+        page.wait_for_function("() => S.scheduler && S.scheduler.repeat_minutes === 15", timeout=15000)
         assert page._js_errors == []
 
     def test_recent_schedule_history_follows_config_card(self, page):

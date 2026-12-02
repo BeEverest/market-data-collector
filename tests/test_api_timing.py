@@ -83,12 +83,26 @@ class TestApiTimingStorage:
 class TestApiTimingApi:
     def test_timing_recorded_on_dashboard_call(self, client, db_path):
         client.get("/api/dashboard")
+        # 耗时改为内存队列 + 后台批量落库（避免每请求两次写事务争锁），
+        # 测试里显式触发一次 flush 再断言，不依赖后台线程的 2 秒节拍。
+        web_app._flush_timing_queue()
         df = storage.read_api_timing(db_path)
         assert len(df) >= 1
         row = df.iloc[0]
         assert row["path"] in web_app.DASH_TIMING_PATHS
-        assert row["cache_status"] in ("memory", "ads", "miss", "direct", "error")
+        assert row["cache_status"] in ("memory", "ads", "miss", "shared", "direct", "error")
         assert row["duration_ms"] >= 0
+
+    def test_timing_queue_is_batched(self, client, db_path):
+        """多次请求应合并成批量写入，而不是每请求一次事务。"""
+        for _ in range(5):
+            client.get("/api/dashboard")
+        pending = len(web_app._TIMING_QUEUE)
+        assert pending >= 1
+        web_app._flush_timing_queue()
+        assert len(web_app._TIMING_QUEUE) == 0
+        df = storage.read_api_timing(db_path)
+        assert len(df) >= pending
 
     def test_report_endpoint(self, client, db_path):
         storage.init_schema(db_path)

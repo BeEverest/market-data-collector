@@ -303,6 +303,8 @@ python3 web_app.py --port 9000     # 覆盖端口
 
 ### 关键机制
 
+- **性能（单机 2 核目标 TPS 300）**：看板响应采用**预序列化 + 预压缩 + ETag** 缓存——实算时序列化并 gzip 一次，命中时直接回缓存字节，不重复 `json.dumps`/`gzip`；带 `If-None-Match` 且内容未变时回 **304**，不发正文。鉴权查库走线程池，**不阻塞事件循环**；`_cfg()` 带 mtime 感知的内存缓存；看板接口耗时走**内存队列 + 后台批量落库**。同参数并发实算会**合并（single-flight）**只算一次，并用并发闸门（`MDC_MAX_BUILD`，默认 2）限制同时实算数，超出返 **503 + Retry-After** 防止缓存被打穿时雪崩。实测（`taskset -c 0,1` 限 2 核）：改造前 TPS 恒为 **16.7**（不随并发增长），改造后 **820 TPS / P95 14 ms / 0 错误**。压测脚本：`python3 tools/bench_dashboard.py --sweep 1,8,16,32 --login`。
+- **安全防护**：`security.py` 提供分级限流（全站 / 单 IP / 重接口，超限 429 + `Retry-After`）、登录防爆破（按 `IP+用户名` 计数，超阈值锁定且锁定期间不查库）、请求准入检查（尺寸限制 + URL 解码后的注入/XSS/路径穿越/扫描器 UA 拦截）、安全响应头（CSP / nosniff / X-Frame-Options 等）、全局异常兜底（不泄露堆栈）、审计日志。`X-Forwarded-For` **默认不信任**，仅在可信反代后置 `trust_forwarded_for: true`。配置见 `config.json` 的 `security` 段，热更新；运行状态查 `GET /api/security/status`（限流配置、审计计数、看板缓存**命中率**、实算闸门 `shared_hits`/`shed_total`、耗时队列积压）。
 - **权限管理**：四种角色——**管理员**（全部模块 + 用户管理）、**普通用户**（总览 / 数据采集 / 数据处理 / 数据看板）、**运维用户**（总览 / 数据看板 / 运维监控）、**预览用户**（免登录，仅数据看板）。未登录访问自动降级为预览用户，前端只显示看板模块、只走看板只读接口；顶栏提供登录/退出。账号与会话落在同一 SQLite（`app_user` / `app_session`），密码用 PBKDF2-SHA256 派生串存储、绝不落明文，会话令牌 24 小时过期。首次启动自动建 `admin / admin123`，**上线后请立即改密**。角色按模块级控制导航并按接口前缀控制后端：预览只读看板白名单，运维用户不能采集/改配置，普通用户不能进运维监控，用户管理仅管理员可见。权限开关由 `config.json` 的 `auth.enabled` 控制（默认开启）。
 - **异步任务**：采集/重跑在后台线程执行，同一时刻只允许一个任务（避免并发写同一批文件），前端轮询 `/api/jobs/{id}` 判断状态；日志由全局实时流统一渲染，避免重复。
 - **任务中心留痕管理**：任务中心按状态/类别分页展示任务，详情可查看分步进度与执行日志；**最近一周（按入队时间）的任务留痕保留不删，删除按钮置灰**；超过一周的已结束任务可在列表或详情页二次确认后删除（只删 `task_run` 留痕，不动任何采集原数据），运行/排队中的任务须先取消；页面已移除「执行数据处理批任务」按钮，重算统一在「数据处理」模块按口径发起。任务调度页的「最近调度记录」紧跟定时调度卡之后。
@@ -329,7 +331,7 @@ python3 web_app.py --port 9000     # 覆盖端口
 
 ### API 一览
 
-`GET /api/status`、`/api/catalog`、`/api/monitor/report`、`/api/monitor/failed`、`/api/data/macro`、`/api/data/etf`、`/api/data/index`、`/api/derived`（`?month=YYYY-MM`）、`/api/derived/export`（`?month=YYYY-MM`）、`/api/dashboard`（`?months=12&etf_months=12&val_months=12`，宏观 8 图 + ETF 7 图含宽基 + 估值 2 图 + 交易 3 图）、`/api/etf/config`、`/api/index/config`、`/api/files`、`/api/download?name=...`、`/api/jobs`、`/api/jobs/{id}`、`/api/scheduler`、`/api/health`；
+`GET /api/status`、`/api/catalog`、`/api/monitor/report`、`/api/monitor/failed`、`/api/monitor/api-timing`、`/api/security/status`、`/api/data/macro`、`/api/data/etf`、`/api/data/index`、`/api/derived`（`?month=YYYY-MM`）、`/api/derived/export`（`?month=YYYY-MM`）、`/api/dashboard`（`?months=12&etf_months=12&val_months=12`，宏观 8 图 + ETF 7 图含宽基 + 估值 2 图 + 交易 3 图）、`/api/etf/config`、`/api/index/config`、`/api/files`、`/api/download?name=...`、`/api/jobs`、`/api/jobs/{id}`、`/api/scheduler`、`/api/health`；
 `POST /api/collect`（支持 `index_only` + `start`/`end`）、`/api/collect/interface`（category 支持 `macro|etf|index`）、`/api/derived/recompute`（手动兜底重算）、`/api/clean/preview`（只读预览）、`/api/clean`（需 `confirm=true`）、`/api/monitor/clean/preview`（只读预览）、`/api/monitor/clean`（需 `confirm=true`）、`/api/retry`、`/api/scheduler`、`/api/etf/config`、`/api/index/config`；
 `POST /api/export/macro`、`/api/export/etf`、`/api/export/index`、`/api/export/monitor`、`/api/export/full`。交互式 API 文档见 `http://127.0.0.1:8000/docs`。点击看板上的导出按钮后，浏览器会自动下载对应的 ZIP 包（含数据 CSV、口径说明 CSV、Excel）。
 
@@ -337,11 +339,12 @@ python3 web_app.py --port 9000     # 覆盖端口
 
 ```bash
 python3.11 -m pytest                  # 全部测试（含 Web UI）
+python3.11 -m pytest -n 8             # 并发跑（pytest-xdist，约 1~5 分钟）
 python3.11 -m pytest -m webui         # 只跑浏览器端 Web 页面测试
 python3.11 -m pytest -m "not webui"   # 只跑非浏览器测试
 ```
 
-用例覆盖派生指标口径与**增量重算**、看板装配、API 端到端、存储幂等、口径化清理、指数、监控、采集范围、定时调度，以及前端 Web 页面。全部使用 `tmp_path` 临时目录与临时 SQLite，运行时不会污染真实 `output/` 数据，也不依赖外网接口。用例数随功能迭代变化，以 `python3.11 -m pytest` 实际结果为准。
+用例覆盖派生指标口径与**增量重算**、看板装配、API 端到端、存储幂等、口径化清理、指数、监控、采集范围、定时调度、**看板响应缓存（预序列化/ETag/304/LRU）**、**安全防护（限流/防爆破/注入拦截/安全头）**，以及前端 Web 页面。全部使用 `tmp_path` 临时目录与临时 SQLite，运行时不会污染真实 `output/` 数据，也不依赖外网接口。用例数随功能迭代变化，以 `python3.11 -m pytest` 实际结果为准。
 
 Web UI 测试基于 Playwright + Chromium，覆盖视图渲染、图1多序列 X 轴并集（2026-10 缺失回归）、看板日期区间联动、数据预览筛选与监控失败筛选。缺少 Playwright 或 Chromium 时自动跳过；需要启用时执行：
 

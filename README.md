@@ -40,21 +40,35 @@
 ```
 market_data_collector/
 ├── config.json              # 配置文件（ETF 代码、日期区间、重试参数等）
-├── main.py                  # 命令行入口
-├── web_app.py               # Web 看板服务（FastAPI）
-├── storage.py               # SQLite 主存储层：业务主键、upsert、查询、ETF/指数配置
+├── main.py                  # 命令行入口（采集编排）
+├── web_app.py               # 兼容门面 → market_data/api
+├── storage.py               # 兼容门面 → market_data/storage
+├── auth.py                  # 兼容门面 → market_data/security/accounts
+├── security.py              # 兼容门面 → market_data/security/guard
+├── monitor.py               # 兼容门面 → market_data/monitoring
+├── task_center.py           # 兼容门面 → market_data/task_center
+├── dash_cache.py            # 兼容门面 → market_data/dash_cache
+├── exporter.py              # 兼容门面 → market_data/transfer/exporter
+├── importer.py              # 兼容门面 → market_data/transfer/importer
 ├── migrate_to_sqlite.py     # 一次性迁移 CSV/JSONL/config 到 SQLite（幂等）
+├── market_data/             # 主包：唯一实现所在，按职责分层，依赖单向
+│   ├── storage/             # 存储层：连接建表/观测数据/交易/监控/配置/定时任务/运维
+│   ├── api/                 # HTTP 路由层：state → runtime → security/dataio → tasks → 各业务域
+│   ├── security/            # 安全领域：accounts（账号·角色·会话）、guard（限流·防爆破·审计）
+│   ├── transfer/            # 导入导出：exporter、importer
+│   ├── monitoring.py        # 接口运维监控：状态记录、失败追踪、重跑任务、报告
+│   ├── task_center.py       # 任务中心：提交、并发闸门、状态与历史
+│   └── dash_cache.py        # 看板响应缓存：预序列化 + 预压缩 + ETag
+├── collectors/              # 采集器（按数据源分文件：macro / etf / index / trade / 基金业协会等）
+├── processors/              # 计算层：派生指标、DWS 宽表、看板数据装配
 ├── static/                  # 前端页面（原生 HTML/CSS/JS，无构建）
 │   ├── index.html
 │   ├── style.css
 │   └── app.js
-├── collectors/
-│   ├── macro.py             # 宏观数据采集
-│   ├── etf.py               # ETF 日频份额/规模采集
-│   └── index.py             # 指数近一年日线采集（上证/沪深300/科创50/创业板指）
-├── exporter.py              # 宏观/ETF/指数/接口监控分类导出 + 全量 ZIP（均含口径说明）
-├── monitor.py               # 接口运维监控：状态记录、失败追踪、重跑任务、报告
-├── requirements.txt
+├── tests/                   # 测试：后端单元/接口 + WebUI（Playwright）
+├── scripts/                 # 运维脚本
+├── docs/                    # 技术文档与性能验证
+├── requirements.txt         # 运行依赖（pyproject.toml 为同一套依赖的规范来源）
 ├── Dockerfile               # 生产镜像（Python 3.11 slim + 时区 + 健康检查）
 ├── docker-compose.yml       # 一键部署：./data 挂载为 /app/output 持久化数据
 ├── docker/entrypoint.sh     # 容器入口：仅准备目录并启动，绝不清理数据
@@ -70,6 +84,12 @@ market_data_collector/
         ├── interface_runs.jsonl      # 旧版监控历史（迁移基线，只读保留）
         └── 运维监控报告_*.xlsx        # 旧版监控报告
 ```
+
+> **根目录那些同名 .py 是什么？** 它们是**兼容门面**：实现已迁到 `market_data/`，
+> 门面只做 re-export，因此 `import storage`、`web_app.xxx`、测试里的
+> `monkeypatch.setattr(web_app, "CONFIG_PATH", ...)` 等既有写法全部无需改动。
+> 门面对「赋值」做了广播（`auth.X = v` 会同步写回实现模块），避免门面与实现
+> 各持一份副本导致「改了不生效」。新代码请直接 `from market_data.xxx import ...`。
 
 ## 三、安装与运行
 

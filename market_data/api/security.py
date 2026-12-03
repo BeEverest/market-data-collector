@@ -29,7 +29,7 @@ from starlette.concurrency import run_in_threadpool
 # 业务层依赖（单向，不反向引用上层）
 import storage
 import dash_cache
-import security as security_lib  # 安全库本体（本模块同名，必须用别名）
+from ..security import guard as security_lib  # 安全领域包（与本模块同名，必须用别名）
 from auth import *  # noqa: F401,F403  账号库：会话解析等
 import auth
 from task_center import (

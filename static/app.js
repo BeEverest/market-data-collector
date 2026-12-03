@@ -942,6 +942,139 @@ function etfCalcParams(view){
   const range = chartRange(view);
   return {months:String(months), start:range.start, end:range.end};
 }
+
+/* ---------------- 汇金资金流四窗口卡片 ----------------
+ * 顶部四张卡片：近半年 / 近一个月 / 近一周 / 最近一个交易日，
+ * 每张给出「汇金合计申赎净流入」与「汇金合计份额变化」，并标注实际起止日期。
+ *
+ * 口径说明（与明细表、看板图完全一致，避免同一页面出现两套数字）：
+ *  - 份额变化 = 当日份额 − 上一交易日份额，来自后端「份额变化(亿份)」列；
+ *  - 申赎净流入 = 份额变化 × 当日单位净值，来自后端「净流入(亿元)」列；
+ *  - 区间值 = 区间内各交易日逐日累加（即 backend 的 cum_share / cum_net 末值）。
+ *
+ * 窗口按「自然日历回推」：以最新交易日为终点往前 6 个月 / 1 个月 / 7 天。
+ * 注意 end 当天是包含的，故回推天数用 6 天（一周）与自然月偏移一致地处理。
+ */
+const ETF_FLOW_WINDOWS = [
+  {key:'half_year', label:'近半年',   months:6, days:0,  icon:'calendar-stats'},
+  {key:'month',     label:'近一个月', months:1, days:0,  icon:'calendar-month'},
+  {key:'week',      label:'近一周',   months:0, days:6,  icon:'calendar-week'},
+  {key:'day',       label:'最近一个交易日', months:0, days:0, icon:'calendar-event'},
+];
+
+/* 日期字符串（YYYY-MM-DD）加减：用 UTC 避免本地时区把日期挪一天 */
+function shiftYmd(ymd, {months=0, days=0}={}){
+  const [y,m,d] = String(ymd).slice(0,10).split('-').map(Number);
+  if(!y || !m || !d) return ymd;
+  let dt = new Date(Date.UTC(y, m-1, d));
+  if(days) dt.setUTCDate(dt.getUTCDate() + days);
+  if(months){
+    const day = dt.getUTCDate();
+    dt.setUTCDate(1);
+    dt.setUTCMonth(dt.getUTCMonth() + months);
+    // 月末回退：1/31 减一个月得到 12/31 而非 3/3
+    const last = new Date(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth()+1, 0)).getUTCDate();
+    dt.setUTCDate(Math.min(day, last));
+  }
+  return dt.toISOString().slice(0,10);
+}
+
+function etfCalcFlowCardsSkeleton(kind){
+  const label = kind==='broad' ? '宽基' : '汇金';
+  return `<div class="row row-cards" style="margin-bottom:12px">` + ETF_FLOW_WINDOWS.map(w=>
+    `<div class="col-sm-6 col-lg-3"><div class="stat-card">
+      <div class="ic ic-blue"><i class="ti ti-${w.icon}"></i></div>
+      <div class="val muted-inline">—</div>
+      <div class="lbl">${w.label} · ${label}合计 计算中…</div>
+    </div></div>`).join('') + `</div>`;
+}
+
+/* 把一个窗口内各交易日的 change / net 累加。net 为 null 表示份额折算日，跳过不计入净流入。 */
+function etfSumFlow(rows){
+  let change = 0, net = 0, days = 0, netDays = 0;
+  let first = '', last = '';
+  for(const r of rows){
+    days += 1;
+    change += Number(r.change || 0);
+    if(r.net != null && r.net !== ''){ net += Number(r.net); netDays += 1; }
+    const d = String(r.date||'').slice(0,10);
+    if(d){ if(!first || d < first) first = d; if(!last || d > last) last = d; }
+  }
+  return {change, net, days, netDays, first, last};
+}
+
+/**
+ * 由全量逐日行构造四个窗口的汇总。
+ * rows 需为「按日期倒序」的每日汇总（后端 view=total 的返回顺序）。
+ */
+function buildEtfFlowWindows(rows){
+  const sorted = (rows||[]).filter(r=>r && r.date)
+    .map(r=>({...r, date:String(r.date).slice(0,10)}))
+    .sort((a,b)=> a.date < b.date ? 1 : a.date > b.date ? -1 : 0);  // 倒序
+  if(!sorted.length) return {windows:[], latest:''};
+  const latest = sorted[0].date;
+  const out = ETF_FLOW_WINDOWS.map(w=>{
+    if(w.key === 'day'){
+      const today = sorted.filter(r=>r.date===latest);
+      const s = etfSumFlow(today);
+      return {...w, ...s, from:latest, to:latest};
+    }
+    const from = w.months ? shiftYmd(latest, {months:-w.months})
+                          : shiftYmd(latest, {days:-w.days});
+    // 起点当天也算在内：>= from 且 <= latest
+    const win = sorted.filter(r=> r.date >= from && r.date <= latest);
+    const s = etfSumFlow(win);
+    return {...w, ...s, from: s.first || from, to:latest};
+  });
+  return {windows:out, latest};
+}
+
+function etfFlowCardsHtml(windows, kind){
+  const label = kind==='broad' ? '宽基' : '汇金';
+  return `<div class="row row-cards" style="margin-bottom:12px">` + windows.map(w=>{
+    const netNull = w.netDays === 0;
+    const netHtml = netNull ? '<span class="muted-inline">无有效净值</span>' : signed(w.net, '亿元');
+    // 区间只有 1 天时「区间合计」等价于单日，避免重复标注造成误解
+    const span = w.from === w.to ? w.from : `${w.from} ~ ${w.to}`;
+    return `<div class="col-sm-6 col-lg-3"><div class="stat-card">
+      <div class="ic ic-blue"><i class="ti ti-${w.icon}"></i></div>
+      <div class="val">${netHtml}</div>
+      <div class="lbl">${w.label} · ${label}合计申赎净流入</div>
+      <div class="lbl" style="margin-top:6px">份额变化 ${signed(w.change, '亿份')}</div>
+      <div class="lbl" style="margin-top:6px;color:var(--muted)"><i class="ti ti-calendar" style="font-size:11px"></i> ${esc(span)} · ${w.days} 个交易日</div>
+    </div></div>`;
+  }).join('') + `</div>`;
+}
+
+/* 四窗口卡片独立取数：需要覆盖近半年，且不能受下方表格的区间筛选影响 */
+let ETF_FLOW_SEQ = 0;
+async function loadEtfFlowCards(view){
+  if(!view) return;
+  const box = view.querySelector('[data-etfcalc-flow-cards]');
+  if(!box) return;
+  const seq = ++ETF_FLOW_SEQ;
+  const kind = etfCalcDim;
+  try{
+    // months=0 取全量历史，保证近半年窗口在历史不足时也有完整起点
+    const qs = new URLSearchParams({months:'0', view:'total', dim:kind});
+    const res = await apiRetry('/api/dashboard/etf-daily?'+qs.toString());
+    // 只校验序号：curView 在别处声明（后续行），异步回调里读它虽然运行时安全，
+    // 但这里用视图是否仍挂载来判定，语义更直接，也不依赖声明顺序。
+    if(seq !== ETF_FLOW_SEQ) return;
+    const cur = activeView() || view;
+    if(!cur.isConnected) return;
+    const target = cur.querySelector('[data-etfcalc-flow-cards]');
+    if(!target) return;
+    const {windows} = buildEtfFlowWindows(res.rows||[]);
+    target.innerHTML = windows.length
+      ? etfFlowCardsHtml(windows, kind)
+      : `<div class="hint">暂无${kind==='broad'?'宽基':'汇金'}每日数据</div>`;
+  }catch(e){
+    const target = (activeView()||view).querySelector('[data-etfcalc-flow-cards]');
+    if(target) target.innerHTML = `<div class="hint">近半年资金流卡片加载失败：${esc(e.message||e)}</div>`;
+  }
+}
+
 function etfCalcSummaryCfg(kind){
   const c = ETF_CALC_DETAIL_CFG[kind], label = c.label;
   const cols = ['交易日', `${label}总份额(亿份)`, `${label}总规模(亿元)`, '份额变化(亿份)',
@@ -1007,6 +1140,8 @@ async function loadEtfCalc(){
   const tableBox = view.querySelector(tableSel);
   if(!tableBox) return;
   tableBox.innerHTML = '<div class="hint">加载中…</div>';
+  // 顶部四窗口卡片与下方明细表数据源不同（全量历史 vs 区间筛选），并行拉取互不阻塞
+  loadEtfFlowCards(view);
   try{
     const qs = new URLSearchParams({...rangeParams, view:'total'});
     const res = await apiRetry('/api/dashboard/etf-daily?'+qs.toString());
@@ -1791,6 +1926,7 @@ const VIEWS = {
     <div class="formula-note"><div><b>流通份额变化</b> = 当日份额 − 上一交易日份额（亿份）</div><div><b>申赎净流入</b> = 份额变化 × 当日单位净值（亿元），剔除价格涨跌的市值波动；净值单日涨跌超 ±20% 视为份额折算，净流入置空</div><div><b>累计份额变化 / 累计申赎净流入 / 累计规模变化</b> = 从所选区间起始交易日逐日累加，末值即区间净变化 / 净流入 / 规模变化</div></div>
     <div class="ctl-params" style="margin-bottom:12px"><label class="prec-field">开始 <input class="prec-input" type="date" style="width:125px" data-range-start></label><span class="hint">~</span><label class="prec-field">结束 <input class="prec-input" type="date" style="width:125px" data-range-end></label>${rangeQuick('etfcalc',12)}<button class="btn btn-sm" data-act="etfcalc-refresh"><i class="ti ti-refresh"></i> 刷新</button><button class="btn btn-sm" data-act="etfcalc-export"><i class="ti ti-file-export"></i> 导出 CSV（按区间）</button><span class="hint" data-range-hint></span><span class="hint" data-etfcalc-count>加载中…</span></div>
     <div data-calc-pane="huijin" ${etfCalcDim==='huijin'?'':'hidden'}>
+      <div data-etfcalc-flow-cards>${etfCalcFlowCardsSkeleton('huijin')}</div>
       <div class="mini_tag" style="display:inline-block;margin-bottom:8px" data-etfcalc-summary>汇金合计统计中…</div>
       <div data-etfcalc-huijin-body><div class="hint">加载中…</div></div><div data-etfcalc-pager="huijin"></div>
     </div>

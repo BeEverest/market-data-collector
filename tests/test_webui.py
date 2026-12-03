@@ -2332,7 +2332,7 @@ class TestSchedulerOrchestrationPage:
 
 
 class TestOverviewFlowCards:
-    """总览两张窗口卡片：最近一个交易日 / 近一周 × 汇金 / 黄金 / 宽基合计净流入。"""
+    """总览两张窗口卡片：最近一个交易日 / 近一周 × 汇金 / 黄金 / 宽基合计申赎净流入。"""
 
     def test_two_cards_cover_three_dimensions(self, page, live_server):
         _switch(page, "ovCollect")
@@ -2340,7 +2340,7 @@ class TestOverviewFlowCards:
             "() => document.querySelectorAll('#v-ovCollect [data-ov-flow=\"day\"] .ov-flow-row').length === 3",
             timeout=10000)
         txt = page.locator("#v-ovCollect").inner_text()
-        for label in ("最近一个交易日", "近一周", "汇金合计", "黄金合计", "宽基合计"):
+        for label in ("最近一个交易日", "近一周", "合计申赎净流入", "汇金合计", "黄金合计", "宽基合计"):
             assert label in txt, label
         assert page.locator('[data-ov-flow="day"] .ov-flow-row').count() == 3
         assert page.locator('[data-ov-flow="week"] .ov-flow-row').count() == 3

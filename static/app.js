@@ -857,7 +857,7 @@ function ovProgress(cat){
 }
 /* 总览净流入卡片：与 ETF 维度四窗口卡片共用逐日数据与窗口口径（etfFlowRows /
  * buildEtfFlowWindows），这里只取「最近一个交易日 / 近一周」两个窗口，
- * 按汇金、黄金、宽基三个维度展示合计净流入；切页复用内存缓存，不额外打后端。 */
+ * 按汇金、黄金、宽基三个维度展示合计申赎净流入；切页复用内存缓存，不额外打后端。 */
 const OV_FLOW_DIMS = [['huijin','汇金'],['gold','黄金'],['broad','宽基']];
 function ovFlowSkeleton(){
   return OV_FLOW_DIMS.map(([dim,label])=>`<div class="ov-flow-row" data-ov-flow-dim="${dim}">
@@ -2044,8 +2044,8 @@ const VIEWS = {
     statCard('chart-line','ic-purple',fmt(S.index_rows),'指数日线',fmt(S.index_codes)+' 指数','t-blue')+
     statCard('scale','ic-orange',fmt(S.trade_rows),'交易观测','7 张原始表','t-green'))
     +`<div class="grid-2 ov-flow-grid">
-      <div class="card"><div class="card-header"><h3><i class="ti ti-calendar-event" style="color:var(--blue)"></i> 最近一个交易日 · 合计净流入</h3><span class="sub" data-ov-flow-sub="day">加载中…</span></div><div class="card-body" data-ov-flow="day">${ovFlowSkeleton()}</div></div>
-      <div class="card"><div class="card-header"><h3><i class="ti ti-calendar-week" style="color:var(--ok)"></i> 近一周 · 合计净流入</h3><span class="sub" data-ov-flow-sub="week">加载中…</span></div><div class="card-body" data-ov-flow="week">${ovFlowSkeleton()}</div></div>
+      <div class="card"><div class="card-header"><h3><i class="ti ti-calendar-event" style="color:var(--blue)"></i> 最近一个交易日 · 合计申赎净流入</h3><span class="sub" data-ov-flow-sub="day">加载中…</span></div><div class="card-body" data-ov-flow="day">${ovFlowSkeleton()}</div></div>
+      <div class="card"><div class="card-header"><h3><i class="ti ti-calendar-week" style="color:var(--ok)"></i> 近一周 · 合计申赎净流入</h3><span class="sub" data-ov-flow-sub="week">加载中…</span></div><div class="card-body" data-ov-flow="week">${ovFlowSkeleton()}</div></div>
     </div>`
     +`<div class="card"><div class="card-header"><h3><i class="ti ti-target" style="color:var(--blue)"></i> 当日采集完成度</h3><span class="sub">基准日 ${esc(OV_SUMMARY?.as_of||LAST||'—')} · 实际/预期按去重标的数统计</span></div><div class="card-body" data-ov-today>${ovTodayCards()}</div></div>
     <div class="grid-2"><div class="card"><div class="card-header"><h3><i class="ti ti-chart-area" style="color:var(--blue)"></i> 数据资产分布 · 细分口径</h3><span class="sub">按观测表存量行数</span></div><div class="card-body"><div id="ovAssetChart" style="height:430px"></div></div></div>

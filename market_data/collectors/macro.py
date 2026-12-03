@@ -24,7 +24,7 @@ from datetime import datetime
 import pandas as pd
 import requests
 
-from collectors import ak_compat
+from . import ak_compat
 from monitor import describe_failure, describe_http_failure
 
 logger = logging.getLogger(__name__)

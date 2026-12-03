@@ -56,11 +56,13 @@ market_data_collector/
 │   ├── api/                 # HTTP 路由层：state → runtime → security/dataio → tasks → 各业务域
 │   ├── security/            # 安全领域：accounts（账号·角色·会话）、guard（限流·防爆破·审计）
 │   ├── transfer/            # 导入导出：exporter、importer
+│   ├── collectors/          # 采集器（按数据源分文件：macro / etf / index / trade / 基金业协会等）
+│   ├── processors/          # 计算层：派生指标、DWS 宽表、看板数据装配
 │   ├── monitoring.py        # 接口运维监控：状态记录、失败追踪、重跑任务、报告
 │   ├── task_center.py       # 任务中心：提交、并发闸门、状态与历史
 │   └── dash_cache.py        # 看板响应缓存：预序列化 + 预压缩 + ETag
-├── collectors/              # 采集器（按数据源分文件：macro / etf / index / trade / 基金业协会等）
-├── processors/              # 计算层：派生指标、DWS 宽表、看板数据装配
+├── collectors/              # 兼容门面 → market_data.collectors（含子模块别名注册）
+├── processors/              # 兼容门面 → market_data.processors（含子模块别名注册）
 ├── static/                  # 前端页面（原生 HTML/CSS/JS，无构建）
 │   ├── index.html
 │   ├── style.css

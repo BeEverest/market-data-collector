@@ -39,22 +39,22 @@ import auth
 from task_center import (
     CATEGORY_COLLECT, CATEGORY_PROCESS, TaskCancelled, TaskCenter, TaskSpec,
 )
-from processors import trade as trade_calc
+from ..processors import trade as trade_calc
 from exporter import export_etf, export_full, export_index, export_macro, export_monitor
 from monitor import Monitor, format_failure_detail
-from collectors.macro import catalog as macro_catalog
-from collectors.etf import get_fund_name_map
-from collectors.index import catalog as index_catalog
-from collectors.trade_calendar import last_completed_trade_day, last_completed_trade_day_n
-from processors.derived import compute_derived
-from processors.dashboard import (
+from ..collectors.macro import catalog as macro_catalog
+from ..collectors.etf import get_fund_name_map
+from ..collectors.index import catalog as index_catalog
+from ..collectors.trade_calendar import last_completed_trade_day, last_completed_trade_day_n
+from ..processors.derived import compute_derived
+from ..processors.dashboard import (
     BOND_TERMS, DEFAULT_BOND_TERMS, ETF_DAILY_DIM_TAGS,
     build_bond_charts, build_etf_charts, build_etf_daily_detail,
     build_fund_charts, build_macro_charts, build_overview_flow_windows,
     build_trade_charts, build_us_macro_charts, build_valuation_charts,
 )
-from processors.overview import build_overview_summary
-from processors.etf_change import compute_etf_changes
+from ..processors.overview import build_overview_summary
+from ..processors.etf_change import compute_etf_changes
 
 router = APIRouter()
 

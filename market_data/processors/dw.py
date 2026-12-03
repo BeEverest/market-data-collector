@@ -37,7 +37,7 @@ import time
 from pathlib import Path
 
 import storage
-from processors.etf_change import SPLIT_NAV_CHANGE_THRESHOLD
+from .etf_change import SPLIT_NAV_CHANGE_THRESHOLD
 
 logger = logging.getLogger(__name__)
 

@@ -24,8 +24,8 @@ from datetime import date, datetime, timedelta
 import pandas as pd
 
 import storage
-from collectors import ak_compat
-from collectors.trade_calendar import last_completed_trade_day
+from . import ak_compat
+from .trade_calendar import last_completed_trade_day
 from monitor import describe_failure
 
 logger = logging.getLogger(__name__)

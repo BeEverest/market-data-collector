@@ -23,7 +23,7 @@ from datetime import date, timedelta
 
 import pandas as pd
 
-from processors.derived import _shift_month
+from .derived import _shift_month
 
 ETF_DASHBOARD_TAGS = ["汇金", "黄金", "宽基"]
 

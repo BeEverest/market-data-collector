@@ -22,8 +22,8 @@ from datetime import date, datetime, timedelta
 
 import pandas as pd
 
-from collectors.ak_compat import index_daily, index_daily_name
-from collectors.trade_calendar import last_completed_trade_day
+from .ak_compat import index_daily, index_daily_name
+from .trade_calendar import last_completed_trade_day
 
 from monitor import describe_failure
 

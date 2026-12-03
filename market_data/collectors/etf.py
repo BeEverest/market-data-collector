@@ -25,8 +25,8 @@ import requests
 
 from monitor import describe_failure, describe_http_failure
 from storage import ETF_FALLBACK_SOURCE
-from collectors.rate_limit import wait as throttle_wait, wait_szse as szse_throttle_wait
-from collectors.trade_calendar import resolve_default_end
+from .rate_limit import wait as throttle_wait, wait_szse as szse_throttle_wait
+from .trade_calendar import resolve_default_end
 
 logger = logging.getLogger(__name__)
 

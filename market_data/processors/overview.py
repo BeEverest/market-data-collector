@@ -15,9 +15,9 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta
 
 import storage
-from collectors.macro import IFACE_NAMES, catalog as macro_catalog
-from collectors.index import catalog as index_catalog
-from collectors.trade import catalog as trade_catalog
+from ..collectors.macro import IFACE_NAMES, catalog as macro_catalog
+from ..collectors.index import catalog as index_catalog
+from ..collectors.trade import catalog as trade_catalog
 
 CAT_KEYS = {"宏观": "macro", "ETF": "etf", "指数": "index", "交易": "trade"}
 CAT_NAMES = {"macro": "宏观指标", "etf": "ETF", "index": "指数", "trade": "交易指标"}

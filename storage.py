@@ -212,6 +212,22 @@ def _init_schema_impl(path: str | Path) -> None:
                 updated_at TEXT NOT NULL
             );
 
+            -- 可管理的定时任务清单：每条记录是一个独立的定时触发项。
+            -- 与主调度（scheduler_config 的单一编排）并存：主调度跑整条流水线，
+            -- 这里的每个任务按时单独触发一个任务中心任务（如仅两融采集）。
+            CREATE TABLE IF NOT EXISTS scheduled_task (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                params TEXT NOT NULL DEFAULT '{}',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                time TEXT NOT NULL,
+                catch_up_minutes INTEGER NOT NULL DEFAULT 30,
+                repeat_minutes INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS meta (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -2437,6 +2453,137 @@ def save_scheduler_config(path: str | Path, cfg: dict) -> dict:
     return cfg
 
 
+# ---------- 可管理的定时任务清单 ----------
+# 定时任务的真相源：SQLite scheduled_task，每条记录独立启停/改时刻/改参数。
+# 种子任务：两融账户采集（T-1 数据发布较晚，单独排程可在主调度之外补采）。
+DEFAULT_SCHEDULED_TASKS: list[dict] = [
+    {
+        "id": "margin_daily",
+        "name": "两融账户采集",
+        "kind": "collect_trade",
+        "params": {"sources": ["margin"]},
+        # 两融是 T-1 且上游发布偏晚（实测 12-02 数据到次日中午才放出），
+        # 因此独立于主调度的 09:25，排到中午之后；补跑窗口覆盖到下午。
+        "enabled": 1,
+        "time": "12:00",
+        "catch_up_minutes": 180,
+        "repeat_minutes": 30,
+    },
+]
+_SCHEDULED_FIELDS = ("name", "kind", "params", "enabled", "time",
+                     "catch_up_minutes", "repeat_minutes")
+
+
+def _scheduled_row(row) -> dict:
+    task = {
+        "id": row["id"], "name": row["name"], "kind": row["kind"],
+        "params": json.loads(row["params"] or "{}"),
+        "enabled": bool(row["enabled"]), "time": row["time"],
+        "catch_up_minutes": int(row["catch_up_minutes"] or 0),
+        "repeat_minutes": int(row["repeat_minutes"] or 0),
+        "created_at": row["created_at"], "updated_at": row["updated_at"],
+    }
+    return task
+
+
+def seed_scheduled_tasks(path: str | Path, seeds: list[dict] | None = None) -> int:
+    """首次初始化种子定时任务；已存在的 id 不覆盖，避免用户改过的配置被重置。"""
+    init_schema(path)
+    seeds = seeds if seeds is not None else DEFAULT_SCHEDULED_TASKS
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    added = 0
+    with connect(path) as conn:
+        for item in seeds:
+            task_id = str(item.get("id") or "").strip()
+            if not task_id:
+                continue
+            exists = conn.execute(
+                "SELECT 1 FROM scheduled_task WHERE id=?", (task_id,)).fetchone()
+            if exists:
+                continue
+            params = item.get("params") or {}
+            conn.execute(
+                "INSERT INTO scheduled_task(id, name, kind, params, enabled, time, "
+                "catch_up_minutes, repeat_minutes, created_at, updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (task_id, str(item.get("name") or task_id),
+                 str(item.get("kind") or "collect_trade"),
+                 json.dumps(params, ensure_ascii=False),
+                 1 if item.get("enabled") else 0,
+                 str(item.get("time") or "09:00"),
+                 int(item.get("catch_up_minutes") or 0),
+                 int(item.get("repeat_minutes") or 0), now, now),
+            )
+            added += 1
+    return added
+
+
+def list_scheduled_tasks(path: str | Path) -> list[dict]:
+    init_schema(path)
+    with connect(path) as conn:
+        rows = conn.execute(
+            "SELECT * FROM scheduled_task ORDER BY time, id").fetchall()
+    return [_scheduled_row(r) for r in rows]
+
+
+def get_scheduled_task(path: str | Path, task_id: str) -> dict | None:
+    init_schema(path)
+    with connect(path) as conn:
+        row = conn.execute(
+            "SELECT * FROM scheduled_task WHERE id=?", (task_id,)).fetchone()
+    return _scheduled_row(row) if row else None
+
+
+def create_scheduled_task(path: str | Path, data: dict) -> dict:
+    init_schema(path)
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    task_id = str(data.get("id") or uuid4().hex[:12]).strip()
+    params = data.get("params") or {}
+    with connect(path) as conn:
+        if conn.execute("SELECT 1 FROM scheduled_task WHERE id=?", (task_id,)).fetchone():
+            raise ValueError(f"任务 ID 已存在：{task_id}")
+        conn.execute(
+            "INSERT INTO scheduled_task(id, name, kind, params, enabled, time, "
+            "catch_up_minutes, repeat_minutes, created_at, updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (task_id, str(data.get("name") or task_id), str(data.get("kind") or "collect_trade"),
+             json.dumps(params, ensure_ascii=False), 1 if data.get("enabled") else 0,
+             str(data.get("time") or "09:00"), int(data.get("catch_up_minutes") or 0),
+             int(data.get("repeat_minutes") or 0), now, now),
+        )
+    return get_scheduled_task(path, task_id)
+
+
+def update_scheduled_task(path: str | Path, task_id: str, patch: dict) -> dict | None:
+    init_schema(path)
+    current = get_scheduled_task(path, task_id)
+    if current is None:
+        return None
+    merged = dict(current)
+    for key in _SCHEDULED_FIELDS:
+        if key in patch:
+            merged[key] = patch[key]
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with connect(path) as conn:
+        conn.execute(
+            "UPDATE scheduled_task SET name=?, kind=?, params=?, enabled=?, time=?, "
+            "catch_up_minutes=?, repeat_minutes=?, updated_at=? WHERE id=?",
+            (str(merged["name"]), str(merged["kind"]),
+             json.dumps(merged["params"] or {}, ensure_ascii=False),
+             1 if merged["enabled"] else 0, str(merged["time"]),
+             int(merged["catch_up_minutes"] or 0), int(merged["repeat_minutes"] or 0),
+             now, task_id),
+        )
+    return get_scheduled_task(path, task_id)
+
+
+def delete_scheduled_task(path: str | Path, task_id: str) -> bool:
+    init_schema(path)
+    with connect(path) as conn:
+        cur = conn.execute("DELETE FROM scheduled_task WHERE id=?", (task_id,))
+    return bool(cur.rowcount)
+
+
 def log_export(path: str | Path, scope: str, file_path: str, row_counts: dict) -> None:
     init_schema(path)
     with connect(path) as conn:
@@ -2624,8 +2771,8 @@ def clean_monitor_data(path: str | Path, start: str | None = None,
 # 采集原数据（观测表 + 交易 *_raw 表）永不进入 clear_all；
 # 观测表的按口径删除只走 clean_data()，且必须由用户在危险操作中显式确认。
 CLEAR_TABLES = [
-    "interface_run", "etf_config", "index_config", "scheduler_config", "meta", "export_log",
-    "collection_stat", "new_row_log",
+    "interface_run", "etf_config", "index_config", "scheduler_config", "scheduled_task",
+    "meta", "export_log", "collection_stat", "new_row_log",
 ]
 
 

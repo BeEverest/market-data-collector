@@ -1,0 +1,162 @@
+"""可管理的定时任务：存储 CRUD、API 校验、独立触发与冷却。"""
+from __future__ import annotations
+
+import json
+from datetime import datetime
+
+import pytest
+from fastapi.testclient import TestClient
+
+import storage
+import web_app
+
+
+@pytest.fixture
+def client(base, config_file, monkeypatch):
+    monkeypatch.setattr(web_app, "CONFIG_PATH", config_file)
+    monkeypatch.setattr(web_app, "BASE_DIR", base)
+    with TestClient(web_app.app) as c:
+        yield c
+
+
+class TestScheduledTaskStorage:
+    def test_seed_is_idempotent_and_keeps_user_edits(self, db_path):
+        assert storage.seed_scheduled_tasks(db_path) == 1
+        assert storage.seed_scheduled_tasks(db_path) == 0
+        seed = storage.get_scheduled_task(db_path, "margin_daily")
+        assert seed["name"] == "两融账户采集"
+        assert seed["kind"] == "collect_trade"
+        assert seed["params"]["sources"] == ["margin"]
+
+        storage.update_scheduled_task(db_path, "margin_daily",
+                                      {"enabled": True, "time": "11:30"})
+        storage.seed_scheduled_tasks(db_path)
+        kept = storage.get_scheduled_task(db_path, "margin_daily")
+        assert kept["enabled"] is True and kept["time"] == "11:30"
+
+    def test_crud_roundtrip(self, db_path):
+        created = storage.create_scheduled_task(db_path, {
+            "id": "bond_daily", "name": "国债收益率采集", "kind": "collect_trade",
+            "params": {"sources": ["bond_yield"]}, "enabled": True,
+            "time": "10:30", "catch_up_minutes": 60, "repeat_minutes": 15,
+        })
+        assert created["id"] == "bond_daily" and created["enabled"] is True
+        assert storage.get_scheduled_task(db_path, "bond_daily")["params"]["sources"] == ["bond_yield"]
+
+        updated = storage.update_scheduled_task(db_path, "bond_daily", {"enabled": False})
+        assert updated["enabled"] is False
+        assert updated["time"] == "10:30"  # 未改字段保留
+
+        ids = [t["id"] for t in storage.list_scheduled_tasks(db_path)]
+        assert "bond_daily" in ids
+        assert storage.delete_scheduled_task(db_path, "bond_daily") is True
+        assert storage.get_scheduled_task(db_path, "bond_daily") is None
+        assert storage.delete_scheduled_task(db_path, "bond_daily") is False
+
+
+class TestScheduledTaskApi:
+    def test_list_contains_seed_and_kind_catalog(self, client, db_path):
+        storage.seed_scheduled_tasks(db_path)
+        data = client.get("/api/scheduled-tasks").json()
+        assert any(t["id"] == "margin_daily" for t in data["tasks"])
+        kinds = {k["key"] for k in data["kinds"]}
+        assert "collect_trade" in kinds and "dw_rebuild" in kinds
+
+    def test_create_update_delete(self, client):
+        r = client.post("/api/scheduled-tasks", json={
+            "name": "数仓重建", "kind": "dw_rebuild", "time": "13:00", "enabled": True,
+        })
+        assert r.status_code == 200
+        task_id = r.json()["task"]["id"]
+
+        r = client.put(f"/api/scheduled-tasks/{task_id}", json={"time": "14:00", "enabled": False})
+        assert r.status_code == 200
+        assert r.json()["task"]["time"] == "14:00" and r.json()["task"]["enabled"] is False
+
+        r = client.delete(f"/api/scheduled-tasks/{task_id}")
+        assert r.status_code == 200
+        assert client.get("/api/scheduled-tasks").json()["tasks"] == [] or \
+            all(t["id"] != task_id for t in client.get("/api/scheduled-tasks").json()["tasks"])
+
+    @pytest.mark.parametrize("payload,field", [
+        ({"name": "", "kind": "dw_rebuild", "time": "09:00"}, "名称"),
+        ({"name": "x", "kind": "unknown", "time": "09:00"}, "类型"),
+        ({"name": "x", "kind": "dw_rebuild", "time": "25:00"}, "time"),
+        ({"name": "x", "kind": "dw_rebuild", "time": "09:00", "repeat_minutes": -1}, "repeat"),
+    ])
+    def test_invalid_payload_rejected(self, client, payload, field):
+        r = client.post("/api/scheduled-tasks", json=payload)
+        assert r.status_code == 400
+
+    def test_run_submit(self, client, db_path, monkeypatch):
+        storage.seed_scheduled_tasks(db_path)
+        calls = []
+        monkeypatch.setattr(web_app, "_submit_runner",
+                            lambda kind, runner, **kw: calls.append((kind, kw)) or "tid1")
+        r = client.post("/api/scheduled-tasks/margin_daily/run", json={})
+        assert r.status_code == 200
+        assert calls[0][0] == "collect_trade"
+        assert calls[0][1]["params"]["sources"] == ["margin"]
+        assert calls[0][1]["trigger"] == "manual"
+
+    def test_run_missing_task(self, client):
+        assert client.post("/api/scheduled-tasks/not-exist/run", json={}).status_code == 404
+
+
+class TestScheduledTaskTrigger:
+    @staticmethod
+    def _prepare(monkeypatch, db_path, *, repeat=0):
+        storage.seed_scheduled_tasks(db_path)
+        storage.update_scheduled_task(db_path, "margin_daily",
+                                      {"enabled": True, "time": "10:00",
+                                       "catch_up_minutes": 120, "repeat_minutes": repeat})
+        calls = []
+        monkeypatch.setattr(web_app, "_submit_runner",
+                            lambda kind, runner, **kw: calls.append(kw) or "tid")
+        monkeypatch.setattr(web_app.TASK_CENTER, "last_scheduled_at",
+                            lambda day, kind="orchestration", name=None: None)
+        monkeypatch.setattr(web_app.TASK_CENTER, "scheduled_today",
+                            lambda day, kind="orchestration", name=None: False)
+        return calls
+
+    def test_due_before_time_and_catch_up_respected(self, base, config_file, monkeypatch, db_path):
+        monkeypatch.setattr(web_app, "CONFIG_PATH", config_file)
+        monkeypatch.setattr(web_app, "BASE_DIR", base)
+        calls = self._prepare(monkeypatch, db_path)
+        sched = web_app.Scheduler()
+
+        sched._tick_scheduled_tasks(datetime(2026, 12, 3, 9, 0))   # 未到点
+        assert calls == []
+        sched._tick_scheduled_tasks(datetime(2026, 12, 3, 13, 0))  # 超过补跑窗口
+        assert calls == []
+        sched._tick_scheduled_tasks(datetime(2026, 12, 3, 11, 0))  # 窗口内
+        assert len(calls) == 1
+        assert calls[0]["name"] == "两融账户采集" and calls[0]["trigger"] == "schedule"
+
+    def test_once_per_day_dedup(self, base, config_file, monkeypatch, db_path):
+        monkeypatch.setattr(web_app, "CONFIG_PATH", config_file)
+        monkeypatch.setattr(web_app, "BASE_DIR", base)
+        calls = self._prepare(monkeypatch, db_path)
+        sched = web_app.Scheduler()
+        sched._tick_scheduled_tasks(datetime(2026, 12, 3, 11, 0))
+        sched._tick_scheduled_tasks(datetime(2026, 12, 3, 11, 1))
+        sched._tick_scheduled_tasks(datetime(2026, 12, 3, 11, 30))
+        assert len(calls) == 1
+
+    def test_repeat_cooldown(self, base, config_file, monkeypatch, db_path):
+        monkeypatch.setattr(web_app, "CONFIG_PATH", config_file)
+        monkeypatch.setattr(web_app, "BASE_DIR", base)
+        calls = self._prepare(monkeypatch, db_path, repeat=10)
+        sched = web_app.Scheduler()
+        sched._tick_scheduled_tasks(datetime(2026, 12, 3, 11, 0))
+        sched._tick_scheduled_tasks(datetime(2026, 12, 3, 11, 5))
+        sched._tick_scheduled_tasks(datetime(2026, 12, 3, 11, 12))
+        assert len(calls) == 2
+
+    def test_disabled_task_not_triggered(self, base, config_file, monkeypatch, db_path):
+        monkeypatch.setattr(web_app, "CONFIG_PATH", config_file)
+        monkeypatch.setattr(web_app, "BASE_DIR", base)
+        calls = self._prepare(monkeypatch, db_path)
+        storage.update_scheduled_task(db_path, "margin_daily", {"enabled": False})
+        web_app.Scheduler()._tick_scheduled_tasks(datetime(2026, 12, 3, 11, 0))
+        assert calls == []

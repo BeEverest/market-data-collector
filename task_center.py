@@ -372,41 +372,49 @@ class TaskCenter:
         """有任务正在执行或队列里还有待跑任务。"""
         return self.running.is_set() or not self._queue.empty()
 
-    def last_scheduled_at(self, day: str, kind: str = "orchestration") -> str | None:
+    def last_scheduled_at(self, day: str, kind: str = "orchestration",
+                          name: str | None = None) -> str | None:
         """当天最近一次调度触发的 queued_at（YYYY-MM-DD HH:MM:SS），无则 None。
 
         用于调度器的「触发后冷却 N 分钟」判定：跨进程重启后内存标记丢失，
         仍能从库里的任务留痕推算出上次触发时刻，避免重启即重复触发。
+
+        name 给定则按任务名精确匹配（可管理的定时任务各有独立 name，用来做
+        每个任务自己的冷却判定）；否则按 kind 匹配，保持主调度的原有行为。
         """
         db = self._db_provider()
         if not db:
             return None
+        where, key = ("name=?", name) if name is not None else ("kind=?", kind)
         try:
             with storage.connect(db) as conn:
                 row = conn.execute(
-                    "SELECT queued_at FROM task_run WHERE kind=? AND trigger_type='schedule' "
+                    f"SELECT queued_at FROM task_run WHERE {where} AND trigger_type='schedule' "
                     "AND substr(queued_at, 1, 10)=? ORDER BY queued_at DESC LIMIT 1",
-                    (kind, day),
+                    (key, day),
                 ).fetchone()
         except Exception:  # noqa: BLE001 - 查询失败按「无记录」处理，宁可多跑一次
             return None
         return str(row["queued_at"]) if row else None
 
-    def scheduled_today(self, day: str, kind: str = "orchestration") -> bool:
+    def scheduled_today(self, day: str, kind: str = "orchestration",
+                        name: str | None = None) -> bool:
         """当天是否已有调度触发的任务记录。
 
         调度器内存里的「今日已触发」标记会随进程重启丢失，重启后若仍在补跑窗口内
         就会重复触发一次。这里用库里的任务记录做第二道判断，跨重启也成立。
+        name 给定则按任务名精确匹配（独立定时任务各自冷却），否则按 kind。
         """
         db = self._db_provider()
         if not db:
             return False
+        where, key = ("name=?", name) if name is not None else ("kind=?", kind)
         try:
             with storage.connect(db) as conn:
                 row = conn.execute(
-                    "SELECT 1 FROM task_run WHERE kind=? AND trigger_type='schedule' "
+                    f"SELECT 1 FROM task_run WHERE {where} AND trigger_type='schedule' "
                     "AND substr(queued_at, 1, 10)=? LIMIT 1",
-                    (kind, day),
+                    (key, day),
                 ).fetchone()
         except Exception:  # noqa: BLE001 - 查询失败按「未触发」处理，宁可多跑一次
             return False

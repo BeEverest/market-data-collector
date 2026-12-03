@@ -1374,6 +1374,9 @@ class Scheduler:
         self._thread: threading.Thread | None = None
         self._last_triggered: str | None = None
         self._last_triggered_at: datetime | None = None
+        # 可管理定时任务各自的触发记忆：{任务名: 最近触发时刻}。
+        # 与 DB 留痕双保险，防止同一分钟内轮询多次重复提交（DB 写失败时尤其重要）。
+        self._task_last_at: dict[str, datetime] = {}
 
     @staticmethod
     def _cooldown_minutes(cfg: dict) -> int:
@@ -1418,6 +1421,75 @@ class Scheduler:
         key = f"already:{repeat_min}:{last_at:%H:%M}"
         return True, reason, key, last_at
 
+    def _tick_scheduled_tasks(self, now: datetime) -> None:
+        """逐条检查可管理的定时任务，到点且过冷却后各自提交一个独立任务。
+
+        与主调度互不干扰：主调度跑整条编排；这里每条记录按自己的时刻/类型/参数
+        触发任务中心的一个任务。冷却按任务名独立判定（跨重启看 task_run 留痕）。
+        """
+        db = _db_path(_cfg())
+        if not db:
+            return
+        try:
+            tasks = storage.list_scheduled_tasks(db)
+        except Exception as exc:  # noqa: BLE001 - 查询失败下一轮再试
+            logger.warning("【定时调度】读取定时任务清单失败：%s", exc)
+            return
+        day = now.strftime("%Y-%m-%d")
+        for task in tasks:
+            if not task.get("enabled"):
+                continue
+            try:
+                due_at = datetime.combine(
+                    now.date(), datetime.strptime(task["time"], "%H:%M").time())
+            except (ValueError, TypeError, KeyError):
+                logger.warning("【定时调度】任务 %s 时刻非法，跳过：%s",
+                               task.get("name"), task.get("time"))
+                continue
+            late_min = (now - due_at).total_seconds() / 60
+            if late_min < 0:
+                continue
+            catch_up = int(task.get("catch_up_minutes") or 0)
+            if late_min > catch_up:
+                continue
+
+            name = task["name"]
+            repeat_min = int(task.get("repeat_minutes") or 0)
+            # 内存记忆优先（同进程精确），跨进程重启回退到 task_run 留痕
+            last_at = self._task_last_at.get(name)
+            if last_at is not None and last_at.strftime("%Y-%m-%d") != day:
+                last_at = None
+            if last_at is None:
+                stored = TASK_CENTER.last_scheduled_at(day, name=name)
+                if stored:
+                    try:
+                        last_at = datetime.strptime(stored, "%Y-%m-%d %H:%M:%S")
+                    except (ValueError, TypeError):
+                        last_at = None
+            if repeat_min == 0:
+                if last_at is not None or TASK_CENTER.scheduled_today(day, name=name):
+                    continue
+            elif last_at is not None:
+                elapsed = (now - last_at).total_seconds() / 60
+                if elapsed < repeat_min:
+                    continue
+
+            kind = task["kind"]
+            try:
+                runner, _task_name, params = _build_task_runner(kind, task.get("params") or {})
+            except ValueError as exc:
+                logger.warning("【定时调度】任务 %s 类型不可执行：%s", name, exc)
+                continue
+            try:
+                task_id = _submit_runner(
+                    kind, runner, name=name, params=params, trigger="schedule")
+                self._task_last_at[name] = now
+                logger.info("【定时调度】任务 %s 已触发：task_id=%s，类型=%s，参数=%s%s",
+                            name, task_id, kind, params,
+                            f"（补跑：迟到 {late_min:.0f} 分钟）" if late_min >= 1 else "（准点）")
+            except Exception as exc:  # noqa: BLE001 - 单条失败不影响其它任务
+                logger.warning("【定时调度】任务 %s 提交失败：%s", name, exc)
+
     def start(self):
         if self._thread and self._thread.is_alive():
             return
@@ -1436,6 +1508,9 @@ class Scheduler:
                 target = cfg.get("time", "08:30")
                 run_type = cfg.get("run_type", "full")
                 catch_up = int(cfg.get("catch_up_minutes", 30) or 0)
+
+                # 可管理的定时任务逐条独立判定，与主调度并行互不干扰
+                self._tick_scheduled_tasks(now)
 
                 if not cfg.get("enabled"):
                     # 仅在同一状态首次出现时说明一次，避免 15 秒轮询刷屏
@@ -2715,6 +2790,105 @@ def _build_task_runner(kind: str, params: dict):
     return runner, name, params
 
 
+# ---------------- 可管理的定时任务 ----------------
+# 每条定时任务复用任务中心的执行体（_build_task_runner），因此这里只登记
+# 允许被定时触发的类型与默认参数，不重复实现采集逻辑。
+SCHED_TASK_KINDS: dict[str, dict] = {
+    "collect_trade": {
+        "name": "交易数据采集", "category": "collect",
+        "params_hint": "sources: 交易源代码数组，如 ['margin']；为空采全部",
+        "default_params": {"sources": []},
+    },
+    "collect_full": {
+        "name": "全量采集", "category": "collect",
+        "params_hint": "无需参数（macro_only/etf_only/index_only 可按需设 true）",
+        "default_params": {},
+    },
+    "collect_partial": {
+        "name": "精确采集", "category": "collect",
+        "params_hint": "category: 类别；codes: 标的代码数组；start/end: 可选日期",
+        "default_params": {"category": "", "codes": []},
+    },
+    "derived_recompute": {
+        "name": "派生指标重算", "category": "process", "params_hint": "无需参数",
+        "default_params": {},
+    },
+    "trade_recompute": {
+        "name": "交易指标重算", "category": "process",
+        "params_hint": "full: true 全量；trade_date: 指定单日",
+        "default_params": {"full": True},
+    },
+    "dw_rebuild": {
+        "name": "数仓分层重建", "category": "process", "params_hint": "无需参数",
+        "default_params": {},
+    },
+    "process_batch": {
+        "name": "数据处理批任务", "category": "process", "params_hint": "无需参数",
+        "default_params": {},
+    },
+}
+
+
+def _validate_scheduled_task(payload: dict, *, partial: bool = False) -> dict:
+    """校验定时任务字段，返回归一化后的可写字段；部分更新只含出现的字段。"""
+    out: dict = {}
+    if not partial or "name" in payload:
+        name = str(payload.get("name") or "").strip()
+        if not name:
+            raise ValueError("任务名称不能为空")
+        out["name"] = name
+    if not partial or "kind" in payload:
+        kind = str(payload.get("kind") or "").strip()
+        if kind not in SCHED_TASK_KINDS:
+            raise ValueError(f"任务类型应为 {' / '.join(SCHED_TASK_KINDS)}")
+        out["kind"] = kind
+    if not partial or "params" in payload:
+        params = payload.get("params") or {}
+        if not isinstance(params, dict):
+            raise ValueError("params 应为对象")
+        out["params"] = params
+    if not partial or "time" in payload:
+        tm = str(payload.get("time") or "").strip()
+        try:
+            datetime.strptime(tm, "%H:%M")
+        except (ValueError, TypeError):
+            raise ValueError("time 应为 HH:MM（24 小时制）")
+        out["time"] = tm
+    if not partial or "enabled" in payload:
+        out["enabled"] = bool(payload.get("enabled", True))
+    for field in ("catch_up_minutes", "repeat_minutes"):
+        if not partial or field in payload:
+            try:
+                value = int(payload.get(field, 30 if field == "catch_up_minutes" else 0))
+            except (ValueError, TypeError):
+                raise ValueError(f"{field} 应为 0~720 的整数")
+            if not 0 <= value <= 720:
+                raise ValueError(f"{field} 应为 0~720 的整数")
+            out[field] = value
+    return out
+
+
+def _scheduled_task_catalog() -> dict:
+    db = _db_path(_cfg())
+    tasks = storage.list_scheduled_tasks(db) if db else []
+    now = datetime.now()
+    view = []
+    for t in tasks:
+        try:
+            due = datetime.combine(now.date(), datetime.strptime(t["time"], "%H:%M").time())
+            next_run = due.strftime("%Y-%m-%d %H:%M") if due > now else (
+                (due + timedelta(days=1)).strftime("%Y-%m-%d %H:%M"))
+        except (ValueError, TypeError):
+            next_run = "-"
+        last = TASK_CENTER.last_scheduled_at(now.strftime("%Y-%m-%d"), name=t["name"])
+        view.append({**t, "next_run": next_run, "last_trigger": last,
+                     "kind_name": SCHED_TASK_KINDS.get(t["kind"], {}).get("name", t["kind"])})
+    return {
+        "tasks": view,
+        "kinds": [{"key": k, **v} for k, v in SCHED_TASK_KINDS.items()],
+    }
+
+
 @app.get("/api/tasks")
 def api_tasks(category: str | None = None, status: str | None = None,
               page: int = 1, page_size: int = 20, limit: int | None = None):
@@ -3600,6 +3774,73 @@ def api_scheduler_set(payload: dict):
     return {"ok": True, "config": api_scheduler_get()}
 
 
+@app.get("/api/scheduled-tasks")
+def api_scheduled_tasks_list():
+    """定时任务清单 + 可执行类型目录（创建/编辑表单的数据源）。"""
+    return _scheduled_task_catalog()
+
+
+@app.post("/api/scheduled-tasks")
+def api_scheduled_tasks_create(payload: dict):
+    try:
+        data = _validate_scheduled_task(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    db = _db_path(_cfg())
+    if not db:
+        raise HTTPException(status_code=503, detail="数据库不可用")
+    try:
+        task = storage.create_scheduled_task(db, data)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {"ok": True, "task": task}
+
+
+@app.put("/api/scheduled-tasks/{task_id}")
+def api_scheduled_tasks_update(task_id: str, payload: dict):
+    if not payload:
+        raise HTTPException(status_code=400, detail="无有效配置项")
+    try:
+        patch = _validate_scheduled_task(payload, partial=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    db = _db_path(_cfg())
+    if not db:
+        raise HTTPException(status_code=503, detail="数据库不可用")
+    task = storage.update_scheduled_task(db, task_id, patch)
+    if task is None:
+        raise HTTPException(status_code=404, detail="定时任务不存在")
+    return {"ok": True, "task": task}
+
+
+@app.delete("/api/scheduled-tasks/{task_id}")
+def api_scheduled_tasks_delete(task_id: str):
+    db = _db_path(_cfg())
+    if not db:
+        raise HTTPException(status_code=503, detail="数据库不可用")
+    if not storage.delete_scheduled_task(db, task_id):
+        raise HTTPException(status_code=404, detail="定时任务不存在")
+    return {"ok": True, "id": task_id}
+
+
+@app.post("/api/scheduled-tasks/{task_id}/run")
+def api_scheduled_tasks_run(task_id: str):
+    """手动触发一次定时任务（按该任务的类型/参数），不写调度冷却留痕。"""
+    db = _db_path(_cfg())
+    if not db:
+        raise HTTPException(status_code=503, detail="数据库不可用")
+    task = storage.get_scheduled_task(db, task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="定时任务不存在")
+    try:
+        runner, _name, params = _build_task_runner(task["kind"], task.get("params") or {})
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    task_id_new = _submit_runner(task["kind"], runner, name=task["name"],
+                                 params=params, trigger="manual")
+    return {"ok": True, "task_id": task_id_new, "id": task_id_new}
+
+
 @app.get("/api/health")
 def api_health():
     return {"status": "ok", "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
@@ -3750,6 +3991,16 @@ def main():
             logger.debug("ETF 名称快照预热失败：%s", exc)
 
     threading.Thread(target=_warm_up, daemon=True, name="warm-up").start()
+
+    # 定时任务种子：首次启动写入「两融账户采集」等默认任务；已改过的任务不覆盖。
+    try:
+        sched_db = _db_path(_cfg())
+        if sched_db:
+            added = storage.seed_scheduled_tasks(sched_db)
+            if added:
+                logger.info("定时任务种子写入：%d 条（可在任务调度页增删改）", added)
+    except Exception as exc:  # noqa: BLE001 - 种子失败不该阻断服务
+        logger.warning("定时任务种子写入失败：%s", exc)
 
     scheduler.start()
     logger.info("投研大盘数据采集系统启动：http://127.0.0.1:%d", port)

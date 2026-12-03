@@ -2331,6 +2331,68 @@ class TestSchedulerOrchestrationPage:
         assert page._js_errors == []
 
 
+class TestScheduledTasksPage:
+    """任务调度页的定时任务清单：查询、创建、编辑、启停、删除都能在浏览器完成。"""
+
+    def test_seed_task_visible_with_management_controls(self, page, live_server):
+        import storage as _storage
+        import json as _json
+        cfg = _json.loads(web_app.CONFIG_PATH.read_text(encoding="utf-8"))
+        db = _storage.db_path(cfg, web_app.BASE_DIR)
+        _storage.seed_scheduled_tasks(db)
+
+        _switch(page, "tasksched")
+        page.wait_for_function(
+            "() => typeof SCHED_TASKS !== 'undefined' && SCHED_TASKS.tasks && SCHED_TASKS.tasks.length > 0",
+            timeout=10000)
+        cards = page.eval_on_selector_all(
+            "#v-tasksched .card-header h3", "els => els.map(e => e.innerText.trim())")
+        assert any("定时任务清单" in h for h in cards)
+
+        row = page.evaluate("""() => {
+            const tr = [...document.querySelectorAll('#v-tasksched tbody tr')]
+              .find(r => r.innerText.includes('两融账户采集'));
+            return tr ? tr.innerText : null;
+        }""")
+        assert row and "交易数据采集" in row and "12:00" in row, row
+        assert '"sources":["margin"]' in row, row
+        assert page.locator('[data-act="schedtask-add"]').count() == 1
+        assert page.locator('[data-act="schedtask-del"]').count() >= 1
+        assert page._js_errors == []
+
+    def test_create_and_delete_task_via_api_state(self, page):
+        """通过页面接口创建→编辑→启停→删除，清单即时刷新。"""
+        _switch(page, "tasksched")
+        page.wait_for_function("() => typeof SCHED_TASKS !== 'undefined'", timeout=10000)
+        created = page.evaluate("""async () => {
+            const r = await fetch('/api/scheduled-tasks', {
+                method:'POST', headers:{'Content-Type':'application/json'},
+                body: JSON.stringify({name:'UT 数仓重建', kind:'dw_rebuild', time:'15:30', enabled:false})
+            });
+            return (await r.json()).task.id;
+        }""")
+        assert created
+        page.evaluate("async () => { await loadScheduledTasks(); rerenderView('tasksched'); }")
+        assert "UT 数仓重建" in page.locator("#v-tasksched").inner_text()
+
+        # 编辑：改时刻并启用
+        page.evaluate("""async id => {
+            await fetch('/api/scheduled-tasks/'+id, {method:'PUT',
+                headers:{'Content-Type':'application/json'},
+                body:JSON.stringify({time:'16:45', enabled:true})});
+            await loadScheduledTasks(); rerenderView('tasksched');
+        }""", created)
+        assert "16:45" in page.locator("#v-tasksched").inner_text()
+
+        # 删除
+        page.evaluate("""async id => {
+            await fetch('/api/scheduled-tasks/'+id, {method:'DELETE'});
+            await loadScheduledTasks(); rerenderView('tasksched');
+        }""", created)
+        assert "UT 数仓重建" not in page.locator("#v-tasksched").inner_text()
+        assert page._js_errors == []
+
+
 class TestAuthWebUI:
     """权限角色在真实浏览器中的导航与登录行为（鉴权逐例打开）。"""
 

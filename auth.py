@@ -53,6 +53,7 @@ PATH_ROLES = {
     "/api/monitor/": ("admin", "ops"),
     "/api/tasks": ("admin", "ops"),
     "/api/scheduler": ("admin", "ops"),
+    "/api/scheduled-tasks": ("admin", "ops"),
     "/api/schedule-windows": ("admin", "ops"),
     "/api/users": ("admin",),
     "/api/live-logs": ("admin", "normal", "ops"),

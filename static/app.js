@@ -112,6 +112,11 @@ let SCHED_WINDOWS = {macro:{start:'',end:'',months:1}, etf:{start:'',end:'',days
 async function loadScheduleWindows(){
   try { SCHED_WINDOWS = await api('/api/schedule-windows'); } catch(e){ console.warn('loadScheduleWindows', e); }
 }
+/* 可管理的定时任务清单：任务类型/参数提示全部来自后端目录，前端不硬编码 */
+let SCHED_TASKS = {tasks:[], kinds:[]};
+async function loadScheduledTasks(){
+  try { SCHED_TASKS = await api('/api/scheduled-tasks'); } catch(e){ console.warn('loadScheduledTasks', e); }
+}
 let LAST = '', WEEK_START = '';
 function shiftDate(iso, days){
   if(!iso) return '';
@@ -1323,7 +1328,7 @@ async function loadDashboard(force){
 async function loadAllBase(){
   // 监控报表单独按需加载：首屏只要 overview，完整报表留到进入运维页时再拉
   await Promise.allSettled([loadStatus(), loadCatalog(), loadConfigs(), loadTradeLatest(),
-                            loadScheduleWindows(), loadMonitor(['overview'])]);
+                            loadScheduleWindows(), loadScheduledTasks(), loadMonitor(['overview'])]);
 }
 
 /* ---------------- 导航结构（覆盖原系统全部功能） ---------------- */
@@ -1862,6 +1867,88 @@ function dashShell(grp){
       <div class="grid-2 ${grp==='trade'?'one-col':''}" data-dash-charts></div></div></div>`;
 }
 
+/* ---------------- 定时任务清单（可增删改查） ---------------- */
+function scheduledTaskTable(){
+  const tasks = SCHED_TASKS.tasks||[];
+  if(!tasks.length) return '<div class="hint">暂无定时任务。点击右上角「新建任务」添加，例如单独排程两融账户采集。</div>';
+  const kindName = k => (SCHED_TASKS.kinds||[]).find(x=>x.key===k)?.name || k;
+  const rows = tasks.map(t=>{
+    const params = Object.keys(t.params||{}).length ? JSON.stringify(t.params) : '—';
+    return [
+      esc(t.name), esc(kindName(t.kind)), esc(t.time),
+      `<span class="tag ${t.enabled?'success':'failed'}">${t.enabled?'启用':'停用'}</span>`,
+      esc(params), esc(t.next_run||'—'), esc((t.last_trigger||'').slice(5) || '—'),
+      `<button class="btn btn-sm" data-act="schedtask-edit" data-id="${esc(t.id)}">编辑</button>
+       <button class="btn btn-sm" data-act="schedtask-toggle" data-id="${esc(t.id)}">${t.enabled?'停用':'启用'}</button>
+       <button class="btn btn-sm" data-act="schedtask-run" data-id="${esc(t.id)}"><i class="ti ti-player-play"></i> 运行</button>
+       <button class="btn btn-sm btn-danger" data-act="schedtask-del" data-id="${esc(t.id)}">删除</button>`,
+    ];
+  });
+  return `<div class="hint" style="margin-bottom:8px">每条任务按自己的时刻/参数独立触发，与主调度并行；重复间隔 0=每天仅一次，补跑窗口内可触发。改动即时生效。</div>`
+    + tbl(['任务名称','类型','触发时刻','状态','参数','下次运行','最近触发','操作'], rows);
+}
+function openSchedTaskModal(task){
+  const isEdit = !!task;
+  const kinds = SCHED_TASKS.kinds||[];
+  const curKind = task?.kind || kinds[0]?.key || 'collect_trade';
+  const hint = kinds.find(k=>k.key===curKind)?.params_hint || 'JSON 对象，如 {"sources":["margin"]}';
+  // modal-ok 会先清空 DOM 再调回调，所以表单值必须实时同步到草稿对象
+  const draft = {name:task?.name||'', kind:curKind, time:task?.time||'09:00',
+    params:JSON.stringify(task?.params||{},null,2),
+    catch_up_minutes:Number(task?.catch_up_minutes??30),
+    repeat_minutes:Number(task?.repeat_minutes??0), enabled:task?.enabled!==false};
+  const body = `
+    <label class="prec-field">任务名称</label>
+    <input class="prec-input" id="stName" style="width:100%" value="${esc(draft.name)}" placeholder="如：两融账户采集">
+    <label class="prec-field" style="margin-top:8px">任务类型</label>
+    <select class="form-select" id="stKind" style="width:100%" data-act="schedtask-kind">${kinds.map(k=>
+      `<option value="${esc(k.key)}" ${k.key===curKind?'selected':''}>${esc(k.name)}（${esc(k.key)}）</option>`).join('')}</select>
+    <label class="prec-field" style="margin-top:8px">触发时刻</label>
+    <input class="prec-input" type="time" id="stTime" value="${esc(draft.time)}" style="width:120px">
+    <label class="prec-field" style="margin-top:8px">参数（JSON）</label>
+    <textarea class="prec-input" id="stParams" rows="3" style="width:100%;font-family:monospace">${esc(draft.params)}</textarea>
+    <div class="hint" id="stHint">${esc(hint)}</div>
+    <div class="tc-row" style="margin-top:8px"><label class="prec-field">补跑窗口</label>
+      <input class="prec-input" type="number" id="stCatchUp" min="0" max="720" value="${draft.catch_up_minutes}" style="width:70px"><span class="hint">分钟</span>
+      <label class="prec-field" style="margin-left:12px">重复间隔</label>
+      <input class="prec-input" type="number" id="stRepeat" min="0" max="720" value="${draft.repeat_minutes}" style="width:70px"><span class="hint">分钟（0=每日一次）</span>
+      <label class="switch-row" style="margin-left:12px"><input type="checkbox" id="stEnabled" ${draft.enabled?'checked':''}> 启用</label></div>`;
+  const sync = ()=>{
+    draft.name = byId('stName')?.value||'';
+    draft.time = byId('stTime')?.value||'';
+    draft.params = byId('stParams')?.value||'{}';
+    draft.catch_up_minutes = Number(byId('stCatchUp')?.value||0);
+    draft.repeat_minutes = Number(byId('stRepeat')?.value||0);
+    draft.enabled = byId('stEnabled')?.checked ?? true;
+  };
+  modal(isEdit?'编辑定时任务':'新建定时任务', body, ()=>{
+    if(!draft.name.trim()){ toast('请填写任务名称','err'); return; }
+    let params;
+    try { params = JSON.parse(draft.params||'{}'); }
+    catch(e){ toast('参数不是合法 JSON','err'); return; }
+    if(!params || typeof params!=='object' || Array.isArray(params)){ toast('参数应为 JSON 对象','err'); return; }
+    const payload = {name:draft.name.trim(), kind:draft.kind, time:draft.time, params,
+      catch_up_minutes:draft.catch_up_minutes, repeat_minutes:draft.repeat_minutes,
+      enabled:draft.enabled};
+    const url = isEdit ? '/api/scheduled-tasks/'+encodeURIComponent(task.id) : '/api/scheduled-tasks';
+    const req = isEdit ? api(url,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})
+                       : postJSON(url,payload);
+    req.then(()=>{ toast(isEdit?'任务已更新':'任务已创建','ok');
+      loadScheduledTasks().then(()=>rerenderView('tasksched')); })
+      .catch(e=>toast('保存失败：'+e.message,'err'));
+  }, isEdit?'保存':'创建');
+  ['stName','stTime','stParams','stCatchUp','stRepeat','stEnabled'].forEach(id=>{
+    const el=byId(id); if(el){ el.addEventListener('input',sync); el.addEventListener('change',sync); }
+  });
+  // 类型切换时同步草稿并更新参数提示
+  const kindSel = byId('stKind');
+  if(kindSel) kindSel.addEventListener('change', ()=>{
+    draft.kind = kindSel.value;
+    const hint = (SCHED_TASKS.kinds||[]).find(k=>k.key===draft.kind)?.params_hint || '';
+    const h = byId('stHint'); if(h) h.textContent = hint;
+  });
+}
+
 const VIEWS = {
   /* ---------------- 总览 ---------------- */
   ovCollect:()=>head('总览','系统数据资产一屏总览 · 最近交易日 '+LAST)+statRow(
@@ -2111,7 +2198,8 @@ const VIEWS = {
       </div>
       <div class="tc-row" style="margin-top:6px"><span class="hint">当前编排：<b>${esc(S.scheduler?.flow_summary||'—')}</b></span></div>
       <div class="tc-row tc-row-foot"><button class="btn btn-primary btn-sm" data-act="save-sched">保存调度配置</button><button class="btn btn-sm" data-act="sched-run-now"><i class="ti ti-player-play"></i> 立即触发一次</button></div>
-      <div class="tc-note">宏观采集窗口：${mw.start} ~ ${mw.end}（当前月 + 前 ${lb} 月）· 采集完成后自动增量重算 · 重复间隔 ${rp} 分钟（0=每日一次） · 忙时排队等待</div></div></div></div>
+      <div class="tc-note">宏观采集窗口：${mw.start} ~ ${mw.end}（当前月 + 前 ${lb} 月）· 采集完成后自动增量重算 · 重复间隔 ${rp} 分钟（0=每日一次）· 忙时排队等待</div></div></div></div>
+    <div class="card"><div class="card-header"><h3><i class="ti ti-list-check" style="color:var(--blue)"></i> 定时任务清单 <small>独立管理 · 可增删改查</small></h3><span class="sub"><button class="btn btn-primary btn-sm" data-act="schedtask-add"><i class="ti ti-plus"></i> 新建任务</button></span></div><div class="card-body">${scheduledTaskTable()}</div></div>
     <div class="card"><div class="card-header"><h3><i class="ti ti-history" style="color:var(--blue)"></i> 最近调度记录</h3><span class="sub">来自实时监控记录</span></div><div class="card-body">${schedHistory.length ? tbl(['触发时间','运行ID','范围','状态','调用数','耗时'], schedHistory) : '<div class="hint">暂无定时调度记录，到点触发后将在此显示。</div>'}</div></div>
     <div class="card"><div class="card-header"><h3><i class="ti ti-info-circle" style="color:var(--muted)"></i> 触发逻辑说明</h3></div><div class="card-body"><ol class="steps">
       <li><b>触发条件</b>：进入触发时刻后 <b>补跑窗口</b>（默认 30 分钟）内，按<b>重复间隔</b>（冷却分钟数）触发；间隔为 0 时保持每天仅一次，大于 0 时冷却结束即可再次触发（本次配置 ${rp} 分钟）。判定顺序：未启用 → 未到点 → 超过补跑窗口（放弃本轮）→ 冷却未结束（内存时刻 + 当天调度留痕，重启也不会立刻重复）→ 已有任务运行中则<b>排队等待</b>而不是丢弃。每一步的取舍都会写进实时日志。</li>
@@ -2304,7 +2392,7 @@ function switchView(id){
   else if(id.startsWith('mon-')) setTimeout(()=>loadMonitor().then(()=>rerenderView(id)), 30);
   if(id==='tasks') setTimeout(()=>{ loadTasks(); startTaskTimer(); }, 30);
   if(id!=='tasks') stopTaskTimer();
-  if(id==='tasksched') setTimeout(()=>loadScheduleWindows().then(()=>rerenderView('tasksched')), 30);
+  if(id==='tasksched') setTimeout(()=>Promise.all([loadScheduleWindows(),loadScheduledTasks()]).then(()=>rerenderView('tasksched')), 30);
   if(id==='etfcfg'||id==='tradecfg') setTimeout(()=>loadScheduleWindows().then(()=>rerenderView(id)), 30);
   if(id==='users') setTimeout(()=>loadUsers(), 30);
   window.scrollTo({top:0,behavior:'smooth'});
@@ -3666,6 +3754,39 @@ function handleAction(act, btn, e){
         .catch(e=>toast('提交失败：'+e.message,'err'));
       break;
     }
+    case 'schedtask-add': { openSchedTaskModal(null); break; }
+    case 'schedtask-edit': {
+      const t = (SCHED_TASKS.tasks||[]).find(x=>x.id===btn.dataset.id);
+      if(t) openSchedTaskModal(t);
+      break;
+    }
+    case 'schedtask-toggle': {
+      const t = (SCHED_TASKS.tasks||[]).find(x=>x.id===btn.dataset.id);
+      if(!t) break;
+      api('/api/scheduled-tasks/'+encodeURIComponent(t.id),{method:'PUT',
+        headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:!t.enabled})})
+        .then(()=>{ toast(t.enabled?'任务已停用':'任务已启用','ok');
+          loadScheduledTasks().then(()=>rerenderView('tasksched')); })
+        .catch(e=>toast('操作失败：'+e.message,'err'));
+      break;
+    }
+    case 'schedtask-run': {
+      postJSON('/api/scheduled-tasks/'+encodeURIComponent(btn.dataset.id)+'/run',{})
+        .then(r=>{ toast('任务已提交：'+(r.task_id||''),'ok'); loadTasks(); })
+        .catch(e=>toast('提交失败：'+e.message,'err'));
+      break;
+    }
+    case 'schedtask-del': {
+      const t = (SCHED_TASKS.tasks||[]).find(x=>x.id===btn.dataset.id);
+      if(!t) break;
+      modal('删除定时任务', `确认删除定时任务 <code>${esc(t.name)}</code>？仅删除定时器配置，不影响已采集数据与执行留痕，删除后不可恢复。`, ()=>{
+        api('/api/scheduled-tasks/'+encodeURIComponent(t.id),{method:'DELETE'})
+          .then(()=>{ toast('任务已删除','ok'); closeModal();
+            loadScheduledTasks().then(()=>rerenderView('tasksched')); })
+          .catch(e=>toast('删除失败：'+e.message,'err'));
+      }, '删除');
+      break;
+    }
     case 'etf-add': { openEtfAddModal(); break; }
     case 'idx-add': { openIndexAddModal(); break; }
     case 'macro-add': { openMacroAddModal(); break; }
@@ -4268,7 +4389,7 @@ function applyDefaultRanges(){
 /* 首屏之后的补充数据：目录、各类配置、交易快照、调度窗口、监控总览 */
 async function fillDeferredData(){
   await Promise.allSettled([loadCatalog(), loadConfigs(), loadTradeLatest(),
-                            loadScheduleWindows(), loadMonitor(['overview']),
+                            loadScheduleWindows(), loadScheduledTasks(), loadMonitor(['overview']),
                             loadOverviewSummary(14)]);
   $('#hdDate').textContent = LAST ? ('交易日 ' + LAST) : '—';
   // 所有视图都要按补齐后的数据重渲染：首屏骨架渲染时目录/配置还是空的，

@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 # 三级缓存：进程内存(10min) -> 磁盘文件(跨重启) -> 网络(仅首次/跨年)。
 _CAL_CACHE: dict[str, object] = {"at": 0.0, "day": "", "dates": []}
 _CAL_TTL_SEC = 600.0
-_CAL_FILE = Path(__file__).resolve().parent.parent / "output" / "trade_calendar.json"
+_CAL_FILE = Path(__file__).resolve().parents[2] / "output" / "trade_calendar.json"
 
 _refresh_lock = threading.Lock()
 _fetch_lock = threading.Lock()

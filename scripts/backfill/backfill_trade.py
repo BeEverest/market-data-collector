@@ -9,8 +9,8 @@
 - 全A个股快照接口仅返回当日，无法回溯历史，本脚本不处理（历史快照只能逐日积累）。
 
 用法：
-    python tools/backfill_trade.py --start 2020-01-01 --end 2026-11-24
-    python tools/backfill_trade.py --start 2020-01-01 --force-exchange --no-recompute
+    python scripts/backfill/backfill_trade.py --start 2020-01-01 --end 2026-11-24
+    python scripts/backfill/backfill_trade.py --start 2020-01-01 --force-exchange --no-recompute
 """
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ from pathlib import Path
 import pandas as pd
 import requests
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 import storage  # noqa: E402

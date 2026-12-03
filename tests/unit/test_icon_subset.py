@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-BASE = Path(__file__).resolve().parent.parent
+BASE = Path(__file__).resolve().parents[2]
 CSS = BASE / "static" / "style.css"
 APP_JS = BASE / "static" / "app.js"
 INDEX_HTML = BASE / "static" / "index.html"

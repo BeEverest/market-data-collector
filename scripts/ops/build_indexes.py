@@ -5,9 +5,9 @@
 再跑 `ANALYZE` 让查询规划器拿到真实的选择性统计，最后输出索引清单与体积。
 
 用法：
-    python3.11 tools/build_indexes.py                     # 用 config.json 里的库
-    python3.11 tools/build_indexes.py --db data/market_data.db
-    python3.11 tools/build_indexes.py --explain           # 附带关键查询执行计划
+    python3.11 scripts/ops/build_indexes.py                     # 用 config.json 里的库
+    python3.11 scripts/ops/build_indexes.py --db data/market_data.db
+    python3.11 scripts/ops/build_indexes.py --explain           # 附带关键查询执行计划
 
 设计说明：
 - 全部 `CREATE INDEX IF NOT EXISTS`，可重复执行，不会改动任何业务数据。
@@ -23,7 +23,7 @@ import sys
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 

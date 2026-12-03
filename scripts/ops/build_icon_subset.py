@@ -11,11 +11,11 @@
 
 用法：
     # 1) 先确认要保留的全部图标（从 app.js / index.html 里扫出来）
-    python3 tools/build_icon_subset.py --scan
+    python3 scripts/ops/build_icon_subset.py --scan
     # 2) 合并进子集（自动从全量字体取字形）
-    python3 tools/build_icon_subset.py --merge
+    python3 scripts/ops/build_icon_subset.py --merge
     # 3) 校验：列出仍在用但子集里缺字形的图标
-    python3 tools/build_icon_subset.py --check
+    python3 scripts/ops/build_icon_subset.py --check
 
 脚本会同时产出 .woff2 与 .woff，并把 CSS 里的版本号参数递增，
 避免浏览器继续用旧缓存。
@@ -33,7 +33,7 @@ try:
 except ImportError:  # pragma: no cover
     sys.exit("需要 fonttools：pip install fonttools brotli")
 
-BASE = Path(__file__).resolve().parent.parent
+BASE = Path(__file__).resolve().parents[2]
 FONTS = BASE / "static" / "fonts"
 FULL_WOFF2 = FONTS / "tabler-icons.woff2"
 FULL_WOFF = FONTS / "tabler-icons.woff"

@@ -59,7 +59,7 @@ services:
       - ngrok
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      - ./tools/watchdog.py:/app/watchdog.py:ro
+      - ./scripts/ops/watchdog.py:/app/watchdog.py:ro
     command: ["python", "-u", "/app/watchdog.py"]
     environment:
       WATCHDOG_TARGETS: "market-data-collector,market-data-ngrok"

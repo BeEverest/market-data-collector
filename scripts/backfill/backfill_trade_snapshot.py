@@ -21,9 +21,9 @@ from pathlib import Path
 import pandas as pd
 import requests
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "scripts" / "backfill"))
 
 import storage  # noqa: E402
 from backfill_trade_eastmoney import mcp_call  # noqa: E402

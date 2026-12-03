@@ -7,9 +7,9 @@
 - 支持预热与多档并发扫描，便于找出容量拐点。
 
 用法：
-  python3 tools/bench_dashboard.py --url http://127.0.0.1:3001/api/dashboard \\
+  python3 scripts/bench/bench_dashboard.py --url http://127.0.0.1:3001/api/dashboard \\
       --concurrency 16 --duration 20
-  python3 tools/bench_dashboard.py --sweep 1,2,4,8,16,32 --duration 15
+  python3 scripts/bench/bench_dashboard.py --sweep 1,2,4,8,16,32 --duration 15
 """
 from __future__ import annotations
 

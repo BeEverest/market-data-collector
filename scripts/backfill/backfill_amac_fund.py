@@ -6,9 +6,9 @@
 - 轻量限速，避免对协会站点造成压力。
 
 用法：
-    python3.11 tools/backfill_amac_fund.py                    # 2018 至今年
-    python3.11 tools/backfill_amac_fund.py --start-year 2021
-    python3.11 tools/backfill_amac_fund.py --interval 0.6     # 自定义请求间隔秒
+    python3.11 scripts/backfill/backfill_amac_fund.py                    # 2018 至今年
+    python3.11 scripts/backfill/backfill_amac_fund.py --start-year 2021
+    python3.11 scripts/backfill/backfill_amac_fund.py --interval 0.6     # 自定义请求间隔秒
 """
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pandas as pd
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 import storage  # noqa: E402

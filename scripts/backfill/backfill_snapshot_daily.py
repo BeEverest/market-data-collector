@@ -8,8 +8,8 @@
 北交所旧代码（43/83/87/88 开头）按 920 迁移规则映射。
 
 用法：
-  python tools/backfill_snapshot_daily.py --start 2026-11-26 --end 2026-12-02
-  python tools/backfill_snapshot_daily.py --date 2026-12-02 --limit 5 --no-recompute
+  python scripts/backfill/backfill_snapshot_daily.py --start 2026-11-26 --end 2026-12-02
+  python scripts/backfill/backfill_snapshot_daily.py --date 2026-12-02 --limit 5 --no-recompute
 """
 from __future__ import annotations
 
@@ -23,9 +23,9 @@ from pathlib import Path
 
 import pandas as pd
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "scripts" / "backfill"))
 
 import storage  # noqa: E402
 from backfill_trade_snapshot import (  # noqa: E402

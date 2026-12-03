@@ -7,9 +7,9 @@
 - 全程只读源库，不修改、不清理任何采集原数据。
 
 用法：
-    python tools/export_db.py                      # 导出到 output/db_export
-    python tools/export_db.py --out /tmp/backup    # 指定输出目录
-    python tools/export_db.py --no-sql             # 只导出 .db + manifest
+    python scripts/ops/export_db.py                      # 导出到 output/db_export
+    python scripts/ops/export_db.py --out /tmp/backup    # 指定输出目录
+    python scripts/ops/export_db.py --no-sql             # 只导出 .db + manifest
 """
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 import storage  # noqa: E402

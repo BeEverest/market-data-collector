@@ -1151,7 +1151,7 @@ class TestWebPage:
 
     def test_api_requests_disable_browser_cache(self):
         """所有 API 请求禁用浏览器缓存，避免状态卡片拿到旧值。"""
-        src = (Path(__file__).parents[1] / "static" / "app.js").read_text(encoding="utf-8")
+        src = (Path(__file__).parents[2] / "static" / "app.js").read_text(encoding="utf-8")
         assert "fetch(url, {...opts, cache:'no-store'})" in src
 
     def test_monitor_stats_dual_dimension_filter(self, page):

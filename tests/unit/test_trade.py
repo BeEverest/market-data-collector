@@ -1,8 +1,15 @@
 """交易数据层测试：原始数据落库 + 计算层口径 + 重算 + 看板装配。"""
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
 import pandas as pd
 import pytest
+
+_SCRIPTS_BACKFILL = Path(__file__).resolve().parents[2] / "scripts" / "backfill"
+if str(_SCRIPTS_BACKFILL) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_BACKFILL))
 
 import main
 import storage
@@ -39,7 +46,7 @@ class _FakeMonitor:
 
 def _force_mcp_error(monkeypatch, message="你的积分已用完～请购买套餐包"):
     """让涨跌家数的 MCP 主链路稳定失败，以便验证降级路径。"""
-    import tools.backfill_trade_eastmoney as eastmoney
+    import backfill_trade_eastmoney as eastmoney
 
     def boom(*args, **kwargs):
         raise RuntimeError(message)
@@ -228,7 +235,7 @@ class TestTradeStorage:
 
     def test_mcp_quota_message_is_business_error(self):
         """MCP 返回 message 但无 data 时必须抛错，不能被解析成空数据。"""
-        from tools.backfill_trade_eastmoney import _check_mcp_payload
+        from backfill_trade_eastmoney import _check_mcp_payload
 
         with pytest.raises(RuntimeError, match="积分已用完"):
             _check_mcp_payload({"message": "你的积分已用完～请购买套餐包"})
@@ -241,7 +248,7 @@ class TestTradeStorage:
 
         import akshare as ak
 
-        mcp_mod = importlib.import_module("tools.backfill_trade_eastmoney")
+        mcp_mod = importlib.import_module("backfill_trade_eastmoney")
 
         class FakeResp:
             def __init__(self, payload):

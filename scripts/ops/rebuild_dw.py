@@ -2,10 +2,10 @@
 """数据仓库分层运维：查看 DWS/ADS 状态、重建汇总层、清空看板快照。
 
 用法：
-    python3.11 tools/rebuild_dw.py --status      # 只看状态，不动数据
-    python3.11 tools/rebuild_dw.py               # 按水位增量判定，落后才重建
-    python3.11 tools/rebuild_dw.py --force       # 强制重建 DWS 并清空 ADS
-    python3.11 tools/rebuild_dw.py --clear-ads   # 只清看板快照（不动 DWS）
+    python3.11 scripts/ops/rebuild_dw.py --status      # 只看状态，不动数据
+    python3.11 scripts/ops/rebuild_dw.py               # 按水位增量判定，落后才重建
+    python3.11 scripts/ops/rebuild_dw.py --force       # 强制重建 DWS 并清空 ADS
+    python3.11 scripts/ops/rebuild_dw.py --clear-ads   # 只清看板快照（不动 DWS）
 
 DWS 重建只读 ODS（etf_observation），不改动任何采集原数据。
 """
@@ -16,7 +16,7 @@ import json
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 

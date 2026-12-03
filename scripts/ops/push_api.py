@@ -12,7 +12,7 @@
 用法：
     export GITHUB_TOKEN=ghp_xxx          # 优先；不设则回退到会话历史里找 token
     cd /workspace/market_data_collector
-    python3 tools/push_api.py
+    python3 scripts/ops/push_api.py
 
 token 解析优先级：环境变量 GITHUB_TOKEN → CODEBUDDY_TRANSCRIPT → 会话历史 jsonl。
 """
@@ -27,7 +27,7 @@ from pathlib import Path
 
 import requests
 
-CWD = Path(__file__).resolve().parent.parent
+CWD = Path(__file__).resolve().parents[2]
 
 
 def _sh(args: list[str]) -> str:

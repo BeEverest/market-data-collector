@@ -4,7 +4,7 @@
 盘中或指定历史日期时不能据此落库。本模块按用户明确指定的历史交易日，
 从东财历史 K 线接口逐股获取收盘价/成交量/成交额/涨跌幅，构建快照原始行。
 
-与 tools/backfill_trade_snapshot.py 的分工：
+与 scripts/backfill/backfill_trade_snapshot.py 的分工：
 - 本模块供「精确采集」在线调用，返回 DataFrame 交给统一的 _finish_trade 落库；
 - tools 脚本用于离线批量修正/扩充，直接写库并触发派生表重算。
 

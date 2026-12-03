@@ -19,7 +19,7 @@ from pathlib import Path
 import pandas as pd
 import requests
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 import storage  # noqa: E402
@@ -133,7 +133,7 @@ def main() -> int:
 
     ex = storage.read_trade_raw(args.db, "exchange")
     if ex.empty:
-        raise SystemExit("trade_exchange_raw 为空，请先运行 tools/backfill_trade.py")
+        raise SystemExit("trade_exchange_raw 为空，请先运行 scripts/backfill/backfill_trade.py")
     filled = 0
     rows = []
     today = datetime.now().strftime("%Y-%m-%d %H:%M:%S")

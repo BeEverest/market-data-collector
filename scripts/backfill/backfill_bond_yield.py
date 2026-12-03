@@ -5,9 +5,9 @@
 - 中债曲线最早 2006-03-01；美国 5/10/30 年可回溯 1990 年代；美国 1 年自 2023-01-24。
 
 用法：
-    python3.11 tools/backfill_bond_yield.py                 # 2006 至今年
-    python3.11 tools/backfill_bond_yield.py --start-year 2020
-    python3.11 tools/backfill_bond_yield.py --no-recompute  # 只补原始表
+    python3.11 scripts/backfill/backfill_bond_yield.py                 # 2006 至今年
+    python3.11 scripts/backfill/backfill_bond_yield.py --start-year 2020
+    python3.11 scripts/backfill/backfill_bond_yield.py --no-recompute  # 只补原始表
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 import storage  # noqa: E402

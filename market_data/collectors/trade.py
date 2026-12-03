@@ -17,9 +17,12 @@
 """
 from __future__ import annotations
 
+import importlib
 import logging
+import sys
 import time
 from datetime import date, datetime, timedelta
+from pathlib import Path
 
 import pandas as pd
 
@@ -27,6 +30,19 @@ import storage
 from . import ak_compat
 from .trade_calendar import last_completed_trade_day
 from monitor import describe_failure
+
+_BACKFILL_DIR = Path(__file__).resolve().parents[2] / "scripts" / "backfill"
+
+
+def _backfill_module(name: str):
+    """导入 scripts/backfill 下的补数模块。
+
+    涨跌家数、成交集中度的接口解析逻辑与补数脚本共用同一套实现，
+    避免两处各写一份解析导致口径漂移。脚本目录不在包内，需显式入 path。
+    """
+    if str(_BACKFILL_DIR) not in sys.path:
+        sys.path.insert(0, str(_BACKFILL_DIR))
+    return importlib.import_module(name)
 
 logger = logging.getLogger(__name__)
 
@@ -241,7 +257,7 @@ def _snapshot_trade_date(df: pd.DataFrame, now: datetime | None = None) -> str:
     - 仅含时间时，必须确认本地已收盘（15:00 后）才标记为当天；
     - 盘中/凌晨取到的是实时或不稳定快照，禁止回退并错标到上一交易日。
 
-    历史交易日请用 `tools/backfill_trade_snapshot.py` 按明确日期补数。
+    历史交易日请用 `scripts/backfill/backfill_trade_snapshot.py` 按明确日期补数。
     """
     now = now or datetime.now()
     if "时间戳" in df.columns:
@@ -414,8 +430,9 @@ def _collect_breadth(start_date: str, end_date: str, *, monitor,
     """按明确区间采集涨跌家数（东财 MCP），失败降级新浪快照并留痕。"""
     started = time.time()
     try:
-        from tools.backfill_trade_breadth import SOURCE, parse_breadth
-        from tools.backfill_trade_eastmoney import mcp_call
+        _breadth = _backfill_module("backfill_trade_breadth")
+        SOURCE, parse_breadth = _breadth.SOURCE, _breadth.parse_breadth
+        mcp_call = _backfill_module("backfill_trade_eastmoney").mcp_call
 
         query = (f"东方财富全A(沪深京)(800004.EI)指数在{start_date}至{end_date}每个交易日的"
                  "上涨家数、下跌家数、平盘家数，请完整列出所有交易日")
@@ -469,9 +486,10 @@ def _collect_congestion(start_date: str, end_date: str, *, monitor,
     """按明确区间采集成交集中度（乐咕同源接口 + 最新表）。"""
     started = time.time()
     try:
-        from tools.backfill_trade_congestion import (
-            fetch_api_items, parse_api_items, parse_latest_table,
-        )
+        _congestion = _backfill_module("backfill_trade_congestion")
+        fetch_api_items = _congestion.fetch_api_items
+        parse_api_items = _congestion.parse_api_items
+        parse_latest_table = _congestion.parse_latest_table
 
         items, html = fetch_api_items()
         values: dict[str, dict] = {}

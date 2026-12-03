@@ -27,7 +27,7 @@ DWS 计算口径与 `processors/etf_change.py` 严格对齐：
 - 净流入 = (份额 - 上一份额) × 当日净值；单位净值单日变动超过
   `SPLIT_NAV_CHANGE_THRESHOLD`（20%）视为份额折算，净流入置空。
 
-一致性由 `tests/test_dw.py` 用逐行比对守护。
+一致性由 `tests/unit/test_dw.py` 用逐行比对守护。
 """
 from __future__ import annotations
 

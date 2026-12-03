@@ -365,8 +365,11 @@ body,.app-shell,.layout,.main,#views{background:var(--bg)!important;color:var(--
 .flow-card .fc-v small{font-size:10px;font-weight:500;color:var(--muted);margin-left:0}
 .flow-card .fc-foot{display:flex;align-items:center;gap:4px;padding-top:7px;border-top:1px dashed var(--line);
   font-size:10.5px;color:var(--muted);white-space:nowrap;overflow:hidden}
-.flow-card .fc-foot i{font-size:11px}
-.flow-card .fc-foot span{overflow:hidden;text-overflow:ellipsis}
+.flow-card .fc-foot i{font-size:11px;flex:0 0 auto}
+.flow-card .fc-period{overflow:hidden;text-overflow:ellipsis}
+/* 「汇金合计」口径署名：每张卡只出现一次，统一收在右下角 */
+.flow-card .fc-scope{margin-left:auto;flex:0 0 auto;padding-left:7px;border-left:1px solid var(--line);
+  font-size:10px;line-height:1;letter-spacing:.3px;color:#7f93b3}
 @media(max-width:1280px){.etf-flow-cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:680px){.etf-flow-cards{grid-template-columns:1fr}}
 

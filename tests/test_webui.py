@@ -398,7 +398,7 @@ class TestWebPage:
     def test_etf_dash_flow_cards_four_windows(self, page):
         """数据看板 · ETF 维度 · 汇金顶部四张卡片：近半年 / 近一个月 / 近一周 / 最近一个交易日。
 
-        每张给出「汇金合计申赎净流入」「汇金合计份额变化」并注明起止日期；天数必须严格递减。
+        每张给出「申赎净流入」「份额变化」并注明起止日期，「汇金合计」口径统一在右下角；天数必须严格递减。
         """
         _switch(page, "dashetf")
         page.locator('#v-dashetf [data-etf-dim="huijin"]').click()
@@ -407,19 +407,34 @@ class TestWebPage:
         cards = page.evaluate("""() => [...document.querySelectorAll(
             '#v-dashetf [data-etf-flow-cards] .flow-card')].map(c => ({
                 name: c.querySelector('.fc-name')?.innerText.trim(),
+                scope: c.querySelector('.fc-scope')?.innerText.trim(),
                 all: c.innerText.replace(/\\s+/g, ' ').trim(),
                 vals: [...c.querySelectorAll('.fc-v')].map(v => v.innerText.replace(/\\s+/g, ' ').trim())
             }))""")
         assert len(cards) == 4, cards
         assert [c["name"] for c in cards] == ["近半年", "近一个月", "近一周", "最近一个交易日"]
+        # 「汇金合计」口径只在右下角出现一次，两列标签不再带前缀
+        assert [c["scope"] for c in cards] == ["汇金合计"] * 4, cards
         for c in cards:
-            assert "汇金合计申赎净流入" in c["all"], c["all"]
-            assert "汇金合计份额变化" in c["all"], c["all"]
+            assert "申赎净流入" in c["all"], c["all"]
+            assert "份额变化" in c["all"], c["all"]
+            assert c["all"].count("汇金合计") == 1, c["all"]
             assert "亿元" in c["all"] and "亿份" in c["all"], c["all"]
             assert "交易日" in c["all"], c["all"]
             # 两个指标都必须有数值或明确空态，不能停在骨架占位
             assert len(c["vals"]) == 2, c
             assert all(v and "—" not in v for v in c["vals"]), c["vals"]
+
+        # 口径署名必须在卡片右下角（右边缘对齐、位于底部行）
+        pos = page.evaluate("""() => [...document.querySelectorAll(
+            '#v-dashetf [data-etf-flow-cards] .flow-card')].map(c => {
+                const s = c.querySelector('.fc-scope').getBoundingClientRect();
+                const f = c.querySelector('.fc-foot').getBoundingClientRect();
+                const b = c.getBoundingClientRect();
+                return {right: Math.round(b.right - s.right), bottom: Math.round(b.bottom - s.bottom),
+                        inFoot: Math.abs(f.bottom - s.bottom) < 14};
+            })""")
+        assert all(p["right"] <= 16 and p["inFoot"] for p in pos), pos
 
         # 窗口天数：125/22/5/1 这类严格递减关系（历史足够时）
         spans = page.evaluate("""() => [...document.querySelectorAll(

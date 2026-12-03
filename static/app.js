@@ -979,14 +979,19 @@ function shiftYmd(ymd, {months=0, days=0}={}){
   return dt.toISOString().slice(0,10);
 }
 
-function etfCalcFlowCardsSkeleton(kind){
-  const label = kind==='broad' ? '宽基' : '汇金';
-  return `<div class="row row-cards" style="margin-bottom:12px">` + ETF_FLOW_WINDOWS.map(w=>
-    `<div class="col-sm-6 col-lg-3"><div class="stat-card">
-      <div class="ic ic-blue"><i class="ti ti-${w.icon}"></i></div>
-      <div class="val muted-inline">—</div>
-      <div class="lbl">${w.label} · ${label}合计 计算中…</div>
-    </div></div>`).join('') + `</div>`;
+/* 卡片内部布局：头部（图标 + 窗口名 + 交易日数）→ 两列指标 → 底部区间日期
+ * 四个窗口并排，因此把「主值 / 份额变化」做成等权两列，便于横向对比，
+ * 日期收进底部虚线分隔的一行小字，避免主数值被四行文字淹没。 */
+function etfFlowCardsSkeleton(){
+  return ETF_FLOW_WINDOWS.map(w=>`<div class="flow-card">
+      <div class="fc-head"><span class="fc-ic"><i class="ti ti-${w.icon}"></i></span>
+        <span class="fc-name">${w.label}</span><span class="fc-days">…</span></div>
+      <div class="fc-body">
+        <div class="fc-kv"><div class="fc-k">汇金合计申赎净流入</div><div class="fc-v muted-inline">—</div></div>
+        <div class="fc-kv"><div class="fc-k">汇金合计份额变化</div><div class="fc-v muted-inline">—</div></div>
+      </div>
+      <div class="fc-foot"><i class="ti ti-calendar"></i><span>计算中…</span></div>
+    </div>`).join('');
 }
 
 /* 把一个窗口内各交易日的 change / net 累加。net 为 null 表示份额折算日，跳过不计入净流入。 */
@@ -1029,50 +1034,75 @@ function buildEtfFlowWindows(rows){
   return {windows:out, latest};
 }
 
-function etfFlowCardsHtml(windows, kind){
-  const label = kind==='broad' ? '宽基' : '汇金';
-  return `<div class="row row-cards" style="margin-bottom:12px">` + windows.map(w=>{
+function etfFlowCardsHtml(windows){
+  return windows.map(w=>{
     const netNull = w.netDays === 0;
-    const netHtml = netNull ? '<span class="muted-inline">无有效净值</span>' : signed(w.net, '亿元');
-    // 区间只有 1 天时「区间合计」等价于单日，避免重复标注造成误解
     const span = w.from === w.to ? w.from : `${w.from} ~ ${w.to}`;
-    return `<div class="col-sm-6 col-lg-3"><div class="stat-card">
-      <div class="ic ic-blue"><i class="ti ti-${w.icon}"></i></div>
-      <div class="val">${netHtml}</div>
-      <div class="lbl">${w.label} · ${label}合计申赎净流入</div>
-      <div class="lbl" style="margin-top:6px">份额变化 ${signed(w.change, '亿份')}</div>
-      <div class="lbl" style="margin-top:6px;color:var(--muted)"><i class="ti ti-calendar" style="font-size:11px"></i> ${esc(span)} · ${w.days} 个交易日</div>
-    </div></div>`;
-  }).join('') + `</div>`;
+    const netHtml = netNull
+      ? '<span class="muted-inline" style="font-size:13px">无有效净值</span>'
+      : signed(w.net, '亿元');
+    // 份额变化为 0 时仍按中性灰显示，避免 0 被红色误读成上涨
+    const zero = Math.abs(Number(w.change||0)) < 1e-9;
+    const changeHtml = zero ? `<span class="muted-inline">${fmtNum(0)} <small>亿份</small></span>`
+                            : signed(w.change, '亿份');
+    return `<div class="flow-card" data-flow-window="${w.key}">
+      <div class="fc-head"><span class="fc-ic"><i class="ti ti-${w.icon}"></i></span>
+        <span class="fc-name">${w.label}</span><span class="fc-days">${w.days} 个交易日</span></div>
+      <div class="fc-body">
+        <div class="fc-kv"><div class="fc-k">汇金合计申赎净流入</div><div class="fc-v">${netHtml}</div></div>
+        <div class="fc-kv"><div class="fc-k">汇金合计份额变化</div><div class="fc-v">${changeHtml}</div></div>
+      </div>
+      <div class="fc-foot"><i class="ti ti-calendar"></i><span>${esc(span)}</span></div>
+    </div>`;
+  }).join('');
 }
 
-/* 四窗口卡片独立取数：需要覆盖近半年，且不能受下方表格的区间筛选影响 */
+/* 四窗口卡片独立取数：需要覆盖近半年，且不受看板日期框筛选影响。
+ * 全量历史约 2400 行 / 190KB，加 2 分钟内存缓存，切维度或切回页面时不重复请求；
+ * 点「刷新图表」时强制重取（见 dash-refresh 处理）。 */
 let ETF_FLOW_SEQ = 0;
-async function loadEtfFlowCards(view){
-  if(!view) return;
-  const box = view.querySelector('[data-etfcalc-flow-cards]');
-  if(!box) return;
+const ETF_FLOW_CACHE = {at:0, rows:null};
+const ETF_FLOW_TTL = 120000;
+async function etfFlowRows(force){
+  const now = Date.now();
+  if(!force && ETF_FLOW_CACHE.rows && now - ETF_FLOW_CACHE.at < ETF_FLOW_TTL)
+    return ETF_FLOW_CACHE.rows;
+  const qs = new URLSearchParams({months:'0', view:'total', dim:'huijin'});
+  const res = await apiRetry('/api/dashboard/etf-daily?'+qs.toString());
+  ETF_FLOW_CACHE.at = now;
+  ETF_FLOW_CACHE.rows = res.rows||[];
+  return ETF_FLOW_CACHE.rows;
+}
+async function loadEtfFlowCards(box, force){
+  if(!box || box.hidden) return;
   const seq = ++ETF_FLOW_SEQ;
-  const kind = etfCalcDim;
+  if(!box.children.length) box.innerHTML = etfFlowCardsSkeleton();
   try{
-    // months=0 取全量历史，保证近半年窗口在历史不足时也有完整起点
-    const qs = new URLSearchParams({months:'0', view:'total', dim:kind});
-    const res = await apiRetry('/api/dashboard/etf-daily?'+qs.toString());
-    // 只校验序号：curView 在别处声明（后续行），异步回调里读它虽然运行时安全，
-    // 但这里用视图是否仍挂载来判定，语义更直接，也不依赖声明顺序。
-    if(seq !== ETF_FLOW_SEQ) return;
-    const cur = activeView() || view;
-    if(!cur.isConnected) return;
-    const target = cur.querySelector('[data-etfcalc-flow-cards]');
-    if(!target) return;
-    const {windows} = buildEtfFlowWindows(res.rows||[]);
-    target.innerHTML = windows.length
-      ? etfFlowCardsHtml(windows, kind)
-      : `<div class="hint">暂无${kind==='broad'?'宽基':'汇金'}每日数据</div>`;
+    const rows = await etfFlowRows(force);
+    if(seq !== ETF_FLOW_SEQ || !box.isConnected || box.hidden) return;
+    const {windows, latest} = buildEtfFlowWindows(rows);
+    if(!windows.length){
+      box.innerHTML = '<div class="hint">暂无汇金每日数据</div>';
+      return;
+    }
+    // 内容签名：日/周/月切换会重新走 renderDash，数据没变就不重绘，避免闪烁
+    const sig = latest + '|' + windows.map(w=>
+      `${w.key}:${w.days}:${(Number(w.net)||0).toFixed(4)}:${(Number(w.change)||0).toFixed(4)}`).join(',');
+    if(box.dataset.sig === sig) return;
+    box.dataset.sig = sig;
+    box.innerHTML = etfFlowCardsHtml(windows);
   }catch(e){
-    const target = (activeView()||view).querySelector('[data-etfcalc-flow-cards]');
-    if(target) target.innerHTML = `<div class="hint">近半年资金流卡片加载失败：${esc(e.message||e)}</div>`;
+    if(seq !== ETF_FLOW_SEQ) return;
+    if(box.isConnected) box.innerHTML = `<div class="hint">资金流卡片加载失败：${esc(e.message||e)}</div>`;
   }
+}
+/* 只有「汇金」维度展示；黄金/宽基隐藏，避免把汇金的数按到别的维度上 */
+function syncEtfFlowCards(view, force){
+  const box = (view||activeView())?.querySelector('[data-etf-flow-cards]');
+  if(!box) return;
+  if(etfDim !== 'huijin'){ box.hidden = true; return; }
+  box.hidden = false;
+  loadEtfFlowCards(box, force);
 }
 
 function etfCalcSummaryCfg(kind){
@@ -1140,8 +1170,6 @@ async function loadEtfCalc(){
   const tableBox = view.querySelector(tableSel);
   if(!tableBox) return;
   tableBox.innerHTML = '<div class="hint">加载中…</div>';
-  // 顶部四窗口卡片与下方明细表数据源不同（全量历史 vs 区间筛选），并行拉取互不阻塞
-  loadEtfFlowCards(view);
   try{
     const qs = new URLSearchParams({...rangeParams, view:'total'});
     const res = await apiRetry('/api/dashboard/etf-daily?'+qs.toString());
@@ -1797,6 +1825,8 @@ function dashShell(grp){
   // 估值当前摘要卡片（数据到达后由 renderDash 填充）
   const valSummary = grp==='valuation'
     ? `<div class="row row-cards" data-val-summary style="margin-bottom:12px"></div>` : '';
+  // ETF 维度 · 汇金：四窗口资金流卡片（仅汇金维度显示，数据到达后由 renderDash 填充）
+  const flowCards = grp==='etf' ? `<div class="etf-flow-cards" data-etf-flow-cards hidden></div>` : '';
   const hintText = grp==='macro' ? '数据来源：宏观指标 / 宏观观测 / 上交所日线'
     : grp==='macro_us' ? '数据来源：FRED（美联储 / BLS / BEA）'
     : grp==='fund' ? '数据来源：中国证券投资基金业协会（AMAC）月度统计，2018 年起，缺月留空不插值'
@@ -1810,7 +1840,7 @@ function dashShell(grp){
   return head(`数据看板 · ${title}`, DASH_SUB[grp]||'')
     + `<div class="card"><div class="card-header"><h3><i class="ti ti-chart-line" style="color:var(--blue)"></i> ${title}</h3>
       <div style="flex:1"></div><button class="btn btn-sm" data-act="dash-refresh"><i class="ti ti-refresh"></i> 刷新图表</button><span class="hint" data-dash-meta></span></div>
-    <div class="card-body">${valSummary}${dimTabs}<div class="ctl-params" style="margin-bottom:12px">${ctl}</div>
+    <div class="card-body">${valSummary}${dimTabs}${flowCards}<div class="ctl-params" style="margin-bottom:12px">${ctl}</div>
       <div class="grid-2 ${grp==='trade'?'one-col':''}" data-dash-charts></div></div></div>`;
 }
 
@@ -1926,7 +1956,6 @@ const VIEWS = {
     <div class="formula-note"><div><b>流通份额变化</b> = 当日份额 − 上一交易日份额（亿份）</div><div><b>申赎净流入</b> = 份额变化 × 当日单位净值（亿元），剔除价格涨跌的市值波动；净值单日涨跌超 ±20% 视为份额折算，净流入置空</div><div><b>累计份额变化 / 累计申赎净流入 / 累计规模变化</b> = 从所选区间起始交易日逐日累加，末值即区间净变化 / 净流入 / 规模变化</div></div>
     <div class="ctl-params" style="margin-bottom:12px"><label class="prec-field">开始 <input class="prec-input" type="date" style="width:125px" data-range-start></label><span class="hint">~</span><label class="prec-field">结束 <input class="prec-input" type="date" style="width:125px" data-range-end></label>${rangeQuick('etfcalc',12)}<button class="btn btn-sm" data-act="etfcalc-refresh"><i class="ti ti-refresh"></i> 刷新</button><button class="btn btn-sm" data-act="etfcalc-export"><i class="ti ti-file-export"></i> 导出 CSV（按区间）</button><span class="hint" data-range-hint></span><span class="hint" data-etfcalc-count>加载中…</span></div>
     <div data-calc-pane="huijin" ${etfCalcDim==='huijin'?'':'hidden'}>
-      <div data-etfcalc-flow-cards>${etfCalcFlowCardsSkeleton('huijin')}</div>
       <div class="mini_tag" style="display:inline-block;margin-bottom:8px" data-etfcalc-summary>汇金合计统计中…</div>
       <div data-etfcalc-huijin-body><div class="hint">加载中…</div></div><div data-etfcalc-pager="huijin"></div>
     </div>
@@ -3221,7 +3250,7 @@ function renderDash(){
     : `已渲染 ${list.length} 图`;
   // ETF 顶部标签的点击由全局事件委托统一处理（见 bindEvents），
   // 避免数据尚未加载、renderDash 尚未执行时点击无效而停留在汇金维度。
-  if(grp==='etf'){ syncEtfDimTabs(view); syncEtfPeriodBtns(view); }
+  if(grp==='etf'){ syncEtfDimTabs(view); syncEtfPeriodBtns(view); syncEtfFlowCards(view); }
   if(grp==='macro'||grp==='macro_us'||grp==='fund') syncMacroDimTabs(view);
   setTimeout(()=>{
     list.forEach((c,idx)=>{
@@ -3812,7 +3841,7 @@ function handleAction(act, btn, e){
       break;
     }
     case 'range': applyQuickRange(btn); break;
-    case 'dash-refresh': loadDashboard(true).then(()=>toast('图表已刷新','ok')); break;
+    case 'dash-refresh': ETF_FLOW_CACHE.at = 0; loadDashboard(true).then(()=>toast('图表已刷新','ok')); break;
     /* 宏观指标 / 交易计算 */
     case 'derived-month-step': case 'derived-month-now': {
       const inp = view?.querySelector('[data-derived-view-month]');
@@ -4024,6 +4053,8 @@ function bindEvents(){
         syncEtfDimTabs(dim.closest('.view'));
         // 图表容器尚未填充时 renderDash 会安全返回；数据到达后会按新维度过滤
         renderDash();
+        // 卡片只属于汇金维度，不依赖图表数据是否已就绪，单独同步一次
+        syncEtfFlowCards(dim.closest('.view'));
       }
       return;
     }

@@ -395,37 +395,35 @@ class TestWebPage:
         assert "dim=broad" in export_url and "months=" in export_url
         assert page._js_errors == []
 
-    def test_etf_calc_flow_cards_four_windows(self, page):
-        """汇金计算页顶部四张卡片：近半年 / 近一个月 / 近一周 / 最近一个交易日。
+    def test_etf_dash_flow_cards_four_windows(self, page):
+        """数据看板 · ETF 维度 · 汇金顶部四张卡片：近半年 / 近一个月 / 近一周 / 最近一个交易日。
 
-        每张给出「申赎净流入」「份额变化」并注明起止日期；日期必须严格递减包含。
+        每张给出「汇金合计申赎净流入」「汇金合计份额变化」并注明起止日期；天数必须严格递减。
         """
-        _switch(page, "etfcalc")
-        page.wait_for_selector("#v-etfcalc [data-etfcalc-flow-cards] .stat-card .val",
-                               timeout=15000)
+        _switch(page, "dashetf")
+        page.locator('#v-dashetf [data-etf-dim="huijin"]').click()
+        page.wait_for_selector("#v-dashetf [data-etf-flow-cards] .flow-card .fc-v",
+                               timeout=20000)
         cards = page.evaluate("""() => [...document.querySelectorAll(
-            '[data-etfcalc-flow-cards] .stat-card')].map(c => ({
-                val: c.querySelector('.val')?.innerText.trim(),
-                lbl: c.querySelector('.lbl')?.innerText.trim(),
-                all: c.innerText
+            '#v-dashetf [data-etf-flow-cards] .flow-card')].map(c => ({
+                name: c.querySelector('.fc-name')?.innerText.trim(),
+                all: c.innerText.replace(/\\s+/g, ' ').trim(),
+                vals: [...c.querySelectorAll('.fc-v')].map(v => v.innerText.replace(/\\s+/g, ' ').trim())
             }))""")
         assert len(cards) == 4, cards
-        labels = [c["lbl"] for c in cards]
-        assert labels == ["近半年 · 汇金合计申赎净流入",
-                          "近一个月 · 汇金合计申赎净流入",
-                          "近一周 · 汇金合计申赎净流入",
-                          "最近一个交易日 · 汇金合计申赎净流入"]
+        assert [c["name"] for c in cards] == ["近半年", "近一个月", "近一周", "最近一个交易日"]
         for c in cards:
-            # 每张都要有份额变化与日期
-            assert "份额变化" in c["all"], c["all"]
-            assert "亿份" in c["all"], c["all"]
+            assert "汇金合计申赎净流入" in c["all"], c["all"]
+            assert "汇金合计份额变化" in c["all"], c["all"]
+            assert "亿元" in c["all"] and "亿份" in c["all"], c["all"]
             assert "交易日" in c["all"], c["all"]
-            # 净流入必须有数值或明确的空态说明，不能是骨架占位
-            assert c["val"] and "计算中" not in c["val"], c["val"]
+            # 两个指标都必须有数值或明确空态，不能停在骨架占位
+            assert len(c["vals"]) == 2, c
+            assert all(v and "—" not in v for v in c["vals"]), c["vals"]
 
         # 窗口天数：125/22/5/1 这类严格递减关系（历史足够时）
         spans = page.evaluate("""() => [...document.querySelectorAll(
-            '[data-etfcalc-flow-cards] .stat-card')].map(c => {
+            '#v-dashetf [data-etf-flow-cards] .flow-card')].map(c => {
                 const t = c.innerText.match(/(\\d+)\\s*个交易日/);
                 return t ? Number(t[1]) : null;
             })""")
@@ -434,47 +432,68 @@ class TestWebPage:
         assert spans[-1] == 1, f"最近一个交易日应为 1 天：{spans}"
         assert page._js_errors == []
 
-    def test_etf_calc_flow_cards_icons_render(self, page):
+    def test_etf_dash_flow_cards_hidden_on_other_dims(self, page):
+        """其它维度（黄金/宽基）不得显示汇金资金流卡片，避免数字串维度。"""
+        _switch(page, "dashetf")
+        page.locator('#v-dashetf [data-etf-dim="huijin"]').click()
+        page.wait_for_selector("#v-dashetf [data-etf-flow-cards] .flow-card", timeout=20000)
+        page.locator('#v-dashetf [data-etf-dim="broad"]').click()
+        page.wait_for_function(
+            """() => { const b = document.querySelector('#v-dashetf [data-etf-flow-cards]');
+                       return !b || b.hidden || !b.offsetParent; }""", timeout=10000)
+        page.locator('#v-dashetf [data-etf-dim="huijin"]').click()
+        page.wait_for_selector("#v-dashetf [data-etf-flow-cards] .flow-card", timeout=20000)
+        assert page.evaluate(
+            "() => document.querySelector('[data-etf-flow-cards]').querySelectorAll('.flow-card').length") == 4
+        assert page._js_errors == []
+
+    def test_etf_dash_flow_cards_icons_render(self, page):
         """四个窗口图标必须真实渲染。
 
         字体为子集（约 78 个字形），CSS 里定义了类名但子集缺字形时，
         图标会渲染成 0 宽度空白——不报错、不 404，只能靠测宽度发现。
         """
-        _switch(page, "etfcalc")
-        page.wait_for_selector("#v-etfcalc [data-etfcalc-flow-cards] .stat-card", timeout=15000)
+        _switch(page, "dashetf")
+        page.locator('#v-dashetf [data-etf-dim="huijin"]').click()
+        page.wait_for_selector("#v-dashetf [data-etf-flow-cards] .flow-card", timeout=20000)
         page.evaluate("document.fonts.ready")
         widths = page.evaluate("""() => [...document.querySelectorAll(
-            '[data-etfcalc-flow-cards] .stat-card .ic i')].map(e => ({
+            '#v-dashetf [data-etf-flow-cards] .flow-card .fc-ic i')].map(e => ({
                 cls: e.className, w: Math.round(e.getBoundingClientRect().width)
             }))""")
         assert len(widths) == 4, widths
         blank = [x for x in widths if x["w"] == 0]
         assert not blank, f"以下图标在字体子集中缺字形（渲染为空白）：{blank}"
 
-    def test_etf_calc_sum_matches_daily_rows(self, page):
-        """卡片聚合口径必须与下方明细表一致：单日卡 = 明细表首行的净流入与份额变化。"""
-        _switch(page, "etfcalc")
-        page.wait_for_selector("#v-etfcalc [data-etfcalc-huijin-body] tbody tr", timeout=15000)
-        page.wait_for_selector("#v-etfcalc [data-etfcalc-flow-cards] .stat-card", timeout=15000)
-        first = page.evaluate("""() => {
-            const tr = document.querySelector('[data-etfcalc-huijin-body] tbody tr[data-date]');
-            const tds = [...tr.querySelectorAll('td')].map(td => td.innerText.trim());
-            return {date: tr.dataset.date, change: tds[3], net: tds[4]};
+    def test_etf_dash_flow_card_day_matches_daily_rows(self, page):
+        """单日卡片必须等于接口最新交易日的真实净流入与份额变化（防止窗口切片错位）。"""
+        _switch(page, "dashetf")
+        page.locator('#v-dashetf [data-etf-dim="huijin"]').click()
+        page.wait_for_selector("#v-dashetf [data-etf-flow-cards] .flow-card", timeout=20000)
+        rows = page.evaluate("""async () => {
+            const r = await fetch('/api/dashboard/etf-daily?months=0&view=total&dim=huijin');
+            return (await r.json()).rows || [];
         }""")
+        assert rows, "接口无逐日数据"
+        latest = max(rows, key=lambda r: str(r["date"]))
         day = page.evaluate("""() => {
-            const cards = [...document.querySelectorAll('[data-etfcalc-flow-cards] .stat-card')];
-            const c = cards[cards.length - 1];
-            return {all: c.innerText};
+            const c = document.querySelector('#v-dashetf [data-flow-window="day"]');
+            return {all: c.innerText.replace(/\\s+/g, ' ')};
         }""")
-        # 明细表首行日期必须出现在「最近一个交易日」卡片里
-        assert first["date"] in day["all"], f"卡片日期与明细表首行不一致：{day['all']}"
-        # 去掉千分位与符号后比对数值
-        def num(s):
-            return str(s).replace(",", "").replace("+", "").strip().split()[0]
-        assert num(first["net"]) in day["all"].replace(",", ""), \
-            f"单日净流入不一致：表={first['net']} 卡={day['all']}"
-        assert num(first["change"]) in day["all"].replace(",", ""), \
-            f"单日份额变化不一致：表={first['change']} 卡={day['all']}"
+        # 卡片日期必须是接口最新交易日
+        assert str(latest["date"])[:10] in day["all"], f"卡片日期不是最新交易日：{day['all']}"
+        flat = day["all"].replace(",", "")
+
+        def variants(v):
+            s = f"{float(v):,.2f}".replace(",", "")
+            return {s, s.rstrip("0").rstrip(".")}
+
+        if latest.get("net") is not None:
+            assert any(x in flat for x in variants(latest["net"])), \
+                f"单日净流入不一致：接口={latest['net']} 卡={day['all']}"
+        if latest.get("change") is not None:
+            assert any(x in flat for x in variants(latest["change"])), \
+                f"单日份额变化不一致：接口={latest['change']} 卡={day['all']}"
 
     def test_chart1_includes_latest_month_from_secondary_series(self, page):
         """回归：GDP 为季度序列，不能让进出口同比的最新月份没有 X 轴坐标。"""
@@ -2260,3 +2279,4 @@ class TestAuthWebUI:
         assert set(self._visible_mods(page)) == {"overview", "dashboard", "ops"}
         assert page.evaluate("() => canMod('collect')") is False
         assert page._js_errors == []
+

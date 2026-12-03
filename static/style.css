@@ -342,6 +342,34 @@ body,.app-shell,.layout,.main,#views{background:var(--bg)!important;color:var(--
 [data-etfcalc-body] .table-wrap,[data-etfcalc-shares-body] .table-wrap{max-height:440px}
 [data-etfcalc-pager]{padding:2px 14px 8px}
 
+/* 数据看板 · ETF 维度 · 汇金：四窗口资金流卡片
+   内部布局：头部（图标 + 窗口名 + 交易日徽标）→ 等权双列指标 → 底部区间日期 */
+.etf-flow-cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:12px}
+.etf-flow-cards[hidden]{display:none!important}
+.flow-card{position:relative;display:flex;flex-direction:column;gap:9px;padding:11px 13px 10px;
+  border:1px solid var(--line);border-radius:11px;background:var(--card);box-shadow:0 1px 2px rgba(2,10,22,.16);overflow:hidden}
+.flow-card::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--blue);opacity:.5}
+.flow-card .fc-head{display:flex;align-items:center;gap:7px;min-width:0}
+.flow-card .fc-ic{width:24px;height:24px;border-radius:7px;display:grid;place-items:center;font-size:14px;
+  background:rgba(91,155,255,.14);color:var(--blue);flex:0 0 auto}
+.flow-card .fc-name{font-size:12.5px;font-weight:650;color:var(--ink);white-space:nowrap}
+.flow-card .fc-days{margin-left:auto;flex:0 0 auto;font-size:10px;color:var(--muted);background:var(--card-2);
+  border:1px solid var(--line);border-radius:20px;padding:1px 7px;white-space:nowrap}
+.flow-card .fc-body{display:grid;grid-template-columns:1fr 1fr;gap:14px;position:relative}
+.flow-card .fc-body::after{content:"";position:absolute;left:50%;top:1px;bottom:1px;width:1px;
+  background:var(--line);transform:translateX(-50%)}
+.flow-card .fc-kv{min-width:0}
+.flow-card .fc-k{font-size:10.5px;line-height:1.35;color:var(--muted)}
+.flow-card .fc-v{font-size:17px;font-weight:700;line-height:1.2;margin-top:3px;color:var(--ink);
+  font-variant-numeric:tabular-nums;letter-spacing:-.2px;white-space:nowrap}
+.flow-card .fc-v small{font-size:10px;font-weight:500;color:var(--muted);margin-left:0}
+.flow-card .fc-foot{display:flex;align-items:center;gap:4px;padding-top:7px;border-top:1px dashed var(--line);
+  font-size:10.5px;color:var(--muted);white-space:nowrap;overflow:hidden}
+.flow-card .fc-foot i{font-size:11px}
+.flow-card .fc-foot span{overflow:hidden;text-overflow:ellipsis}
+@media(max-width:1280px){.etf-flow-cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:680px){.etf-flow-cards{grid-template-columns:1fr}}
+
 
 /* 采集控制台分类汇总卡片（采集数量汇总 / 当日采集数据汇总） */
 .summary-card{min-height:0;padding:11px 14px!important}

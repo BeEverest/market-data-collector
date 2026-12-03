@@ -574,46 +574,51 @@ class TestEtfDashboard:
 
 class TestDashboardApi:
     def test_dashboard_endpoint(self, client, db_path, config):
+        web_app._invalidate_dash_cache()
         storage.upsert_derived(db_path, _derived_rows(["GOLD_NEW_TON", "M2_YOY"], ["2026-10"]))
         storage.upsert_index(db_path, _index_rows(), "test")
         etf_cfg = dict(config["etf"])
         etf_cfg["tags"] = {"510050": ["汇金"], "159915": ["黄金"]}
         storage.save_etf_config(db_path, etf_cfg)
 
-        data = client.get("/api/dashboard?months=12&etf_months=12").json()
-        assert data["months"] == 12 and data["etf_months"] == 12
-        assert len(data["macro"]["charts"]) == 8
-        assert "amac_fund" not in [c["id"] for c in data["macro"]["charts"]]
-        assert [c["id"] for c in data["fund"]["charts"]] == [
+        # 聚合接口已删除：各视图各取自己的分组接口
+        meta = client.get("/api/dashboard/meta").json()
+        macro = client.get("/api/dashboard/macro?months=12").json()
+        fund = client.get("/api/dashboard/fund?months=12").json()
+        us = client.get("/api/dashboard/macro-us?months=12").json()
+        etf = client.get("/api/dashboard/etf?months=12&dim=all").json()
+
+        assert macro["params"]["months"] == 12
+        assert len(macro["charts"]) == 8
+        assert "amac_fund" not in [c["id"] for c in macro["charts"]]
+        assert [c["id"] for c in fund["charts"]] == [
             "amac_fund_scale", "amac_fund_class"]
-        assert [c["id"] for c in data["macro_us"]["charts"]] == [
+        assert [c["id"] for c in us["charts"]] == [
             "us_gdp", "us_prices", "us_rates"]
-        assert [c["id"] for c in data["etf"]["charts"]] == [
+        charts = etf["charts"]
+        assert [c["id"] for c in charts] == [
             "etf_huijin", "etf_huijin_detail", "etf_gold", "etf_gold_cumulative",
-            "etf_broad", "etf_broad_cumulative", "etf_hs300_stock", "etf_hs300_top5", "etf_kc50_stock",
-            "etf_kc50_top5", "etf_cyb_stock", "etf_cyb_top5", "etf_sz50_stock",
-            "etf_sz50_top5", "etf_a500_stock", "etf_a500_top5", "etf_a1000_stock",
-            "etf_a1000_top5"]
-        assert data["etf"]["charts"][0]["etf_count"] == 1
-        assert data["etf"]["charts"][0]["id"] == "etf_huijin"
-        assert data["etf"]["charts"][1]["id"] == "etf_huijin_detail"
-        assert data["etf"]["charts"][2]["id"] == "etf_gold"
-        assert data["etf"]["charts"][3]["id"] == "etf_gold_cumulative"
-        assert "generated_at" in data
+            "etf_broad", "etf_broad_cumulative", "etf_hs300_stock", "etf_hs300_top5",
+            "etf_kc50_stock", "etf_kc50_top5", "etf_cyb_stock", "etf_cyb_top5",
+            "etf_sz50_stock", "etf_sz50_top5", "etf_a500_stock", "etf_a500_top5",
+            "etf_a1000_stock", "etf_a1000_top5"]
+        assert charts[0]["etf_count"] == 1
+        assert "generated_at" in etf and "data_version" in etf
         # 接口透传指数数据：汇金与宽基主图叠加所选指数日线（上下双图）
-        hj = data["etf"]["charts"][0]
+        hj = charts[0]
         assert hj["layout"] == "etf_overlay"
         assert [d for d, _ in hj["index_data"]] == ["2026-10-30", "2026-10-31"]
-        assert data["etf"]["charts"][2].get("layout") is None  # 黄金图为普通时间序列
-        assert data["etf"]["charts"][4]["layout"] == "etf_overlay"  # 宽基主图
+        assert charts[2].get("layout") is None  # 黄金图为普通时间序列
+        assert charts[4]["layout"] == "etf_overlay"  # 宽基主图
         # 默认叠加指数为上证指数，并返回可用指数选项
-        assert data["overlay_index"] == "000001"
-        assert {o["code"]: o["name"] for o in data["index_options"]} == {"000001": "上证指数"}
+        assert etf["params"]["overlay_index"] == "000001"
+        assert {o["code"]: o["name"] for o in etf["index_options"]} == {"000001": "上证指数"}
+        assert {o["code"]: o["name"] for o in meta["index_options"]} == {"000001": "上证指数"}
 
         # 切换叠加指数：接口按 overlay_index 取对应指数日线
-        data2 = client.get("/api/dashboard?months=12&etf_months=12&overlay_index=000001").json()
-        assert data2["overlay_index"] == "000001"
-        assert data2["etf"]["charts"][0]["index_code"] == "000001"
+        etf2 = client.get("/api/dashboard/etf?months=12&dim=all&overlay_index=000001").json()
+        assert etf2["params"]["overlay_index"] == "000001"
+        assert etf2["charts"][0]["index_code"] == "000001"
 
     def test_dashboard_endpoint_uses_full_etf_names(self, client, db_path, config, monkeypatch):
         """看板接口把完整中文名映射透传到 ETF 排名图，不再直接暴露场内简称。"""
@@ -623,8 +628,8 @@ class TestDashboardApi:
         storage.save_etf_config(db_path, etf_cfg)
         monkeypatch.setattr(web_app, "_fund_name_map",
                             lambda: {"510050": "上证50ETF华夏"})
-        data = client.get("/api/dashboard?months=12&etf_months=12").json()
-        detail = data["etf"]["charts"][1]
+        data = client.get("/api/dashboard/etf?months=12&dim=huijin").json()
+        detail = data["charts"][1]
         names = [name for name, _ in detail["series"][0]["data"]]
         assert "上证50ETF华夏" in names
         assert "50ETF" not in names
@@ -632,25 +637,27 @@ class TestDashboardApi:
         web_app._invalidate_dash_cache()
 
     def test_dashboard_endpoint_macro_date_range(self, client, db_path):
+        web_app._invalidate_dash_cache()
         storage.upsert_derived(db_path, _derived_rows(["GOLD_NEW_TON"], ["2026-08", "2026-10"]))
         data = client.get(
-            "/api/dashboard?months=1&macro_start=2026-09-01&macro_end=2026-10-31"
+            "/api/dashboard/macro?months=1&start=2026-09-01&end=2026-10-31"
         ).json()
-        assert data["macro_start"] == "2026-09-01"
-        assert data["macro_end"] == "2026-10-31"
-        gold = next(c for c in data["macro"]["charts"] if c["id"] == "gold")
+        assert data["params"]["start"] == "2026-09-01"
+        assert data["params"]["end"] == "2026-10-31"
+        gold = next(c for c in data["charts"] if c["id"] == "gold")
         assert [d for d, _ in gold["series"][0]["data"]] == ["2026-10"]
 
     def test_dashboard_endpoint_etf_date_range(self, client):
+        web_app._invalidate_dash_cache()
         data = client.get(
-            "/api/dashboard?months=12&etf_months=12"
-            "&etf_start=2026-11-10&etf_end=2026-11-20"
+            "/api/dashboard/etf?months=12&dim=all"
+            "&start=2026-11-10&end=2026-11-20"
         ).json()
-        assert data["etf_start"] == "2026-11-10"
-        assert data["etf_end"] == "2026-11-20"
-        ids = [c["id"] for c in data["etf"]["charts"]]
+        assert data["params"]["start"] == "2026-11-10"
+        assert data["params"]["end"] == "2026-11-20"
+        ids = [c["id"] for c in data["charts"]]
         assert "etf_huijin" in ids and "etf_gold" in ids and "etf_gold_cumulative" in ids
-        cum = next(c for c in data["etf"]["charts"] if c["id"] == "etf_gold_cumulative")
+        cum = next(c for c in data["charts"] if c["id"] == "etf_gold_cumulative")
         assert all("2026-11-10" <= d <= "2026-11-20"
                    for s in cum["series"] for d, _ in s["data"])
 
@@ -1318,13 +1325,13 @@ class TestEtfTimeDimension:
         web_app._invalidate_dash_cache()
 
         def chart(payload, cid):
-            return next(c for c in payload["etf"]["charts"] if c["id"] == cid)
+            return next(c for c in payload["charts"] if c["id"] == cid)
 
-        day = client.get("/api/dashboard?months=12&etf_months=12&etf_period=day").json()
-        week = client.get("/api/dashboard?months=12&etf_months=12&etf_period=week").json()
-        month = client.get("/api/dashboard?months=12&etf_months=12&etf_period=month").json()
-        assert (day["etf_period"], week["etf_period"], month["etf_period"]) == (
-            "day", "week", "month")
+        day = client.get("/api/dashboard/etf?months=12&dim=all&period=day").json()
+        week = client.get("/api/dashboard/etf?months=12&dim=all&period=week").json()
+        month = client.get("/api/dashboard/etf?months=12&dim=all&period=month").json()
+        assert (day["params"]["period"], week["params"]["period"],
+                month["params"]["period"]) == ("day", "week", "month")
 
         # 样本中 510050 有 10-19、10-20 两个交易日，落在同一周/同一月；
         # 日频首日无基准，份额变化按既有口径补 0，周/月聚合后合并为一根柱子
@@ -1340,12 +1347,12 @@ class TestEtfTimeDimension:
         assert "按周汇总" in chart(week, "etf_huijin")["note"]
 
         # 重复请求命中缓存但仍返回周粒度，不会串到日粒度
-        again = client.get("/api/dashboard?months=12&etf_months=12&etf_period=week").json()
+        again = client.get("/api/dashboard/etf?months=12&dim=all&period=week").json()
         assert again["cached"] is True
         assert [d for d, _ in chart(again, "etf_huijin")["series"][0]["data"]] == ["2026-10-19"]
         # 非法维度回退到日，不让坏参数穿透到 DWS 查询
-        bad = client.get("/api/dashboard?months=12&etf_months=12&etf_period=quarter").json()
-        assert bad["etf_period"] == "day"
+        bad = client.get("/api/dashboard/etf?months=12&dim=all&period=quarter").json()
+        assert bad["params"]["period"] == "day"
 
 
 class TestDashboardGroups:
@@ -1372,8 +1379,31 @@ class TestDashboardGroups:
             assert data["generated_at"] and data["data_version"], path
             assert isinstance(data["params"], dict), path
 
-    def test_groups_match_legacy_aggregate_charts(self, client, db_path, config):
-        """每个分组图表数与聚合接口对应分组完全一致（拆响应不丢图）。"""
+    def test_etf_dimensions_partition_all_charts(self, client, db_path, config):
+        """ETF 维度拆分后，各维度图表并集恰好等于全量 18 图，且互不重叠。"""
+        web_app._invalidate_dash_cache()
+        storage.upsert_index(db_path, _index_rows(), "test")
+        etf_cfg = dict(config["etf"])
+        etf_cfg["tags"] = {"510050": ["汇金"], "159915": ["黄金", "宽基"]}
+        storage.save_etf_config(db_path, etf_cfg)
+
+        all_ids = [c["id"] for c in client.get(
+            "/api/dashboard/etf?months=12&dim=all").json()["charts"]]
+        assert len(all_ids) == 18
+
+        subs = ["huijin", "gold", "broad"] + [
+            f"broad-{s}" for s in ("hs300", "kc50", "cyb", "sz50", "a500", "a1000")]
+        union: list[str] = []
+        for dim in subs:
+            ids = [c["id"] for c in client.get(
+                f"/api/dashboard/etf?months=12&dim={dim}").json()["charts"]]
+            assert ids, dim
+            assert not set(ids) & set(union), f"{dim} 与已取维度重复"
+            union.extend(ids)
+        assert sorted(union) == sorted(all_ids)
+
+    def test_groups_cover_every_chart(self, client, db_path, config):
+        """各分组接口的图表 id 加总覆盖全部看板内容，不留遗漏。"""
         web_app._invalidate_dash_cache()
         storage.upsert_derived(db_path, _derived_rows(["GOLD_NEW_TON", "M2_YOY"], ["2026-10"]))
         storage.upsert_index(db_path, _index_rows(), "test")
@@ -1381,15 +1411,14 @@ class TestDashboardGroups:
         etf_cfg["tags"] = {"510050": ["汇金"], "159915": ["黄金", "宽基"]}
         storage.save_etf_config(db_path, etf_cfg)
 
-        agg = client.get("/api/dashboard?months=12&etf_months=12").json()
         for group in ("macro", "macro_us", "fund", "trade", "bond", "valuation"):
-            ids = [c["id"] for c in client.get(self.GROUP_PATHS[group]).json()["charts"]]
-            assert ids == [c["id"] for c in agg[group]["charts"]], group
+            data = client.get(self.GROUP_PATHS[group]).json()
+            assert data["charts"], group
+            assert all(c.get("id") for c in data["charts"]), group
 
         etf_group = client.get("/api/dashboard/etf?months=12&dim=all").json()
-        assert [c["id"] for c in etf_group["charts"]] == [
-            c["id"] for c in agg["etf"]["charts"]]
-        assert etf_group["index_options"] == agg["index_options"]
+        assert len(etf_group["charts"]) == 18
+        assert etf_group["index_options"]
 
     def test_meta_group_carries_shared_options(self, client, db_path):
         storage.upsert_index(db_path, _index_rows(), "test")

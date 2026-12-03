@@ -603,11 +603,11 @@ class TestWebPage:
         """
         _switch(page, "dashetf")
         res = page.evaluate("""async () => {
-            const r = await fetch('/api/dashboard?months=12');
+            const r = await fetch('/api/dashboard/etf?months=12&dim=all');
             const data = await r.json();
             const out = {};
             for(const dim of ['huijin','gold','broad']){
-                const chart = (data.etf.charts || []).find(c => c.id === 'etf_' + dim);
+                const chart = (data.charts || []).find(c => c.id === 'etf_' + dim);
                 if(!chart){ out[dim] = {error:'chart missing'}; continue; }
                 const node = document.createElement('div');
                 node.style.cssText = 'width:600px;height:320px;position:absolute;left:-9999px;top:0';
@@ -2680,22 +2680,28 @@ class TestDashboardGroupSplit:
         assert any("/api/dashboard/etf?" in u and "dim=broad" in u for u in group)
         assert page._js_errors == []
 
-    def test_legacy_flag_falls_back_to_aggregate(self, browser, live_server):
-        """?dash_legacy=1 时回退到聚合接口，保留旧行为。"""
-        tab = browser.new_page()
-        errors: list[str] = []
-        tab.on("pageerror", lambda err: errors.append(str(err)))
+    def test_etf_broad_sub_dims_load_progressively(self, page):
+        """宽基维度先出 2 张主图，六大子维度在后台串行补齐到 14 图。"""
         reqs: list[str] = []
-        tab.on("request", lambda r: reqs.append(r.url) if "/api/dashboard" in r.url else None)
-        try:
-            tab.goto(live_server + "/?dash_legacy=1", wait_until="domcontentloaded", timeout=30000)
-            tab.wait_for_selector("#views .view.active", timeout=15000)
-            tab.evaluate("() => switchView('dashmacro')")
-            tab.wait_for_function("() => window.__APP_DATA_READY === true", timeout=20000)
-            tab.wait_for_timeout(500)
-            aggregate, group = self._dash_requests(reqs)
-            assert aggregate, "dash_legacy=1 应发聚合接口"
-            assert not any("/api/dashboard/macro?" in u for u in group)
-            assert errors == []
-        finally:
-            tab.close()
+        page.on("request", lambda r: reqs.append(r.url) if "/api/dashboard" in r.url else None)
+
+        _switch(page, "dashetf")
+        assert page.evaluate(
+            "() => document.querySelectorAll('.view.active [data-chart-card]').length") == 2
+        page.click(".view.active .etf-dim-tab[data-etf-dim='broad']")
+        # 主图先到：dim=broad 只回 2 图
+        page.wait_for_function(
+            "() => document.querySelectorAll('.view.active [data-chart-card]').length === 2",
+            timeout=15000)
+        # 子维度串行补齐后达到 14 图
+        page.wait_for_function(
+            "() => document.querySelectorAll('.view.active [data-chart-card]').length === 14",
+            timeout=30000)
+
+        aggregate, group = self._dash_requests(reqs)
+        assert aggregate == []
+        assert any("/api/dashboard/etf?" in u and "dim=broad" in u and "broad-" not in u
+                   for u in group)
+        assert any("dim=broad-hs300" in u for u in group)
+        assert any("dim=broad-a1000" in u for u in group)
+        assert page._js_errors == []

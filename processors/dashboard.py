@@ -17,6 +17,7 @@ ETF 图：按标签（汇金/黄金/宽基）汇总当日较上一交易日的�
 """
 from __future__ import annotations
 
+import calendar
 import math
 from datetime import date, timedelta
 
@@ -29,6 +30,9 @@ ETF_DASHBOARD_TAGS = ["汇金", "黄金", "宽基"]
 # 按天明细 / 四窗口资金流卡片支持的维度：前端 dim 参数 → ETF 标签名。
 # 三个维度共用同一套字段与聚合口径（份额变化、净流入=份额变化×净值），仅标的集合不同。
 ETF_DAILY_DIM_TAGS = {"huijin": "汇金", "gold": "黄金", "broad": "宽基"}
+
+# 宽基六大子维度短码：与 BROAD_INDEX_SPECS 的 slug 一致，供 dim=broad-<slug> 按需取数。
+ETF_BROAD_SUBDIMS = ("hs300", "kc50", "cyb", "sz50", "a500", "a1000")
 
 # 宽基维度：六大宽基标签 → (图表ID短码, 对应指数代码)。
 # 每类生成一组同构图：Top5 ETF 份额/申赎净流入排名 + 合计流通份额/申赎净流入
@@ -547,7 +551,15 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
     if period not in ("day", "week", "month"):
         period = "day"
     period_label = {"day": "交易日", "week": "周", "month": "月"}[period]
-    only_tag = ETF_DAILY_DIM_TAGS.get(str(dim or "").strip().lower())
+    dim_raw = str(dim or "").strip().lower()
+    only_tag = ETF_DAILY_DIM_TAGS.get(dim_raw)
+    # 宽基子维度 dim=broad-hs300/kc50/...：只回该子类的 stock + top5 两张图。
+    # 宽基总维度 dim=broad 只回主图与累计图。这样单次响应从 14 图 / 135KB 降到 2 图。
+    broad_only = None
+    if dim_raw.startswith("broad-"):
+        sub = dim_raw.split("-", 1)[1]
+        if sub in ETF_BROAD_SUBDIMS:
+            only_tag, broad_only = "宽基", sub
     etf_df, scope, low, high = _etf_window(etf_df, months, start, end)
     charts = []
 
@@ -758,6 +770,10 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
             #   Top5 ETF 份额变化/申赎净流入排名 + 合计流通份额/申赎净流入（叠自身指数）。
             # 同组两图使用同一 pair 键，由前端并作一排；科创50 图表 ID 保持不变。
             for idx_tag, slug, idx_code in BROAD_INDEX_SPECS:
+                if broad_only and slug != broad_only:
+                    continue  # 子维度只构建被选中的那一个宽基
+                if not broad_only and dim_raw == "broad":
+                    continue  # 宽基总维度不构建六个子类，改由 broad-<slug> 按需取
                 codes_k = {str(c).zfill(6) for c, tags in tag_map.items()
                            if idx_tag in (tags or [])}
                 kc_sub = pd.DataFrame()
@@ -852,6 +868,16 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
                 # 并排顺序：合计图在左、Top5 柱状排名图在右
                 charts.append(stock_chart)
                 charts.append(top5_chart)
+
+    # 宽基子维度：丢弃宽基总主图与总累计图，只留该子类的 stock + top5；
+    # 宽基总维度：只留主图与累计图，六大子类改由 broad-<slug> 按需取，避免一次传 14 图。
+    if broad_only:
+        keep = {f"etf_{broad_only}_stock", f"etf_{broad_only}_top5"}
+        charts = [c for c in charts if c.get("id") in keep]
+    elif dim_raw == "broad":
+        keep = {"etf_broad", "etf_broad_cumulative"}
+        charts = [c for c in charts if c.get("id") in keep]
+
     # 时间维度标注：日频为默认，不额外打扰；周/月在每张图的注释里点明口径，
     # 前端按 chart.period 展示当前选择，避免误把周/月累计读成逐日值。
     for chart in charts:
@@ -1041,16 +1067,51 @@ def build_etf_daily_detail(etf_df, tag_map, months: int = 12, date: str | None =
     }
 
 
-def build_overview_flow_windows(etf_df, tag_map: dict | None,
-                                dims: dict[str, str] | None = None) -> dict:
-    """总览卡片专用：一次读全量 ETF，按维度聚合「最近一个交易日 / 近一周」净流入。
+# 资金流卡片的窗口定义：key → (月份回推, 天回推)。0/0 表示「最近一个交易日」。
+# 顺序与前端 ETF_FLOW_WINDOWS 一致：由近及远。
+FLOW_WINDOW_SPECS = {
+    "day": (0, 0),
+    "week": (0, 6),
+    "month": (1, 0),
+    "half_year": (6, 0),
+}
+FLOW_WINDOWS_DEFAULT = ("day", "week")
 
-    与前端 buildEtfFlowWindows 口径一致：自然日历回推 6 天且含端点；份额折算日
-    （net 为空）跳过净流入求和但仍计交易日。这里只返回两个窗口的汇总，不构造
-    两千多行逐日明细，避免总览首屏为三张卡片下载三份 400KB+ 的全量 JSON。
+
+def _shift_ymd(ymd: str, months: int = 0, days: int = 0) -> str:
+    """日期加减，自然月回推（月末 clamp），与前端 shiftYmd 口径完全一致。"""
+    try:
+        dt = date.fromisoformat(str(ymd)[:10])
+    except ValueError:
+        return str(ymd)[:10]
+    if days:
+        dt = dt + timedelta(days=days)
+    if months:
+        # 先归到 1 号再改月份，避免 1/31 回推到 3/3；再按目标月天数 clamp
+        day = dt.day
+        year = dt.year + (dt.month - 1 + months) // 12
+        month = (dt.month - 1 + months) % 12 + 1
+        last = calendar.monthrange(year, month)[1]
+        dt = date(year, month, min(day, last))
+    return dt.isoformat()
+
+
+def build_overview_flow_windows(etf_df, tag_map: dict | None,
+                                dims: dict[str, str] | None = None,
+                                windows: tuple[str, ...] | list[str] | None = None) -> dict:
+    """资金流卡片专用聚合：一次读全量 ETF，按维度聚合若干窗口的份额变化与净流入。
+
+    总览页只用「最近一个交易日 / 近一周」两窗，ETF 看板四张卡片要用半年/月/周/日四窗，
+    两者口径必须一致，因此共用本函数、由 windows 决定窗口集合。
+
+    与前端 buildEtfFlowWindows 口径一致：自然日历回推且含端点；份额折算日
+    （net 为空）跳过净流入求和但仍计交易日。只返回窗口汇总，不构造两千多行逐日
+    明细——这正是把 435KB 全量 JSON 压到约 1KB 的关键。
     """
     dims = dims or ETF_DAILY_DIM_TAGS
     tag_map = tag_map or {}
+    keys = tuple(windows or FLOW_WINDOWS_DEFAULT)
+    keys = tuple(k for k in keys if k in FLOW_WINDOW_SPECS) or FLOW_WINDOWS_DEFAULT
     empty = {dim: {"windows": [], "latest": ""} for dim in dims}
     if etf_df is None or etf_df.empty:
         return empty
@@ -1079,7 +1140,6 @@ def build_overview_flow_windows(etf_df, tag_map: dict | None,
             out[dim] = {"windows": [], "latest": ""}
             continue
         latest = dates[-1]
-        week_from = (date.fromisoformat(latest) - timedelta(days=6)).isoformat()
 
         def summarize(key: str, low: str, high: str) -> dict:
             selected = [d for d in dates if low <= d <= high]
@@ -1100,11 +1160,16 @@ def build_overview_flow_windows(etf_df, tag_map: dict | None,
                 "last": selected[-1] if selected else "",
             }
 
-        out[dim] = {
-            "windows": [summarize("day", latest, latest),
-                        summarize("week", week_from, latest)],
-            "latest": latest,
-        }
+        cards = []
+        for key in keys:
+            months, days = FLOW_WINDOW_SPECS[key]
+            if not months and not days:
+                cards.append(summarize(key, latest, latest))
+                continue
+            low = _shift_ymd(latest, months=-months, days=-days)
+            cards.append(summarize(key, low, latest))
+
+        out[dim] = {"windows": cards, "latest": latest}
     return out
 
 

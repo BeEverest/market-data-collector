@@ -1027,23 +1027,6 @@ const ETF_FLOW_WINDOWS = [
 ];
 const ETF_FLOW_LABELS = {huijin:'汇金', gold:'黄金', broad:'宽基'};
 
-/* 日期字符串（YYYY-MM-DD）加减：用 UTC 避免本地时区把日期挪一天 */
-function shiftYmd(ymd, {months=0, days=0}={}){
-  const [y,m,d] = String(ymd).slice(0,10).split('-').map(Number);
-  if(!y || !m || !d) return ymd;
-  let dt = new Date(Date.UTC(y, m-1, d));
-  if(days) dt.setUTCDate(dt.getUTCDate() + days);
-  if(months){
-    const day = dt.getUTCDate();
-    dt.setUTCDate(1);
-    dt.setUTCMonth(dt.getUTCMonth() + months);
-    // 月末回退：1/31 减一个月得到 12/31 而非 3/3
-    const last = new Date(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth()+1, 0)).getUTCDate();
-    dt.setUTCDate(Math.min(day, last));
-  }
-  return dt.toISOString().slice(0,10);
-}
-
 /* 卡片内部布局：头部（图标 + 窗口名 + 口径徽标）→ 两行指标 → 底部（日期 + 交易日数）
  * 两个指标改为上下分行、标签靠左数值右对齐，卡片内不再有任何竖线（中部贯通线、
  * 底部交易日分隔线、左侧蓝色竖条全部去掉），避免深色卡面上出现突兀的「一条杠」。
@@ -1062,49 +1045,15 @@ function etfFlowCardsSkeleton(label){
     </div>`).join('');
 }
 
-/* 把一个窗口内各交易日的 change / net 累加。net 为 null 表示份额折算日，跳过不计入净流入。 */
-function etfSumFlow(rows){
-  let change = 0, net = 0, days = 0, netDays = 0;
-  let first = '', last = '';
-  for(const r of rows){
-    days += 1;
-    change += Number(r.change || 0);
-    if(r.net != null && r.net !== ''){ net += Number(r.net); netDays += 1; }
-    const d = String(r.date||'').slice(0,10);
-    if(d){ if(!first || d < first) first = d; if(!last || d > last) last = d; }
-  }
-  return {change, net, days, netDays, first, last};
-}
-
-/**
- * 由全量逐日行构造四个窗口的汇总。
- * rows 需为「按日期倒序」的每日汇总（后端 view=total 的返回顺序）。
- */
-function buildEtfFlowWindows(rows){
-  const sorted = (rows||[]).filter(r=>r && r.date)
-    .map(r=>({...r, date:String(r.date).slice(0,10)}))
-    .sort((a,b)=> a.date < b.date ? 1 : a.date > b.date ? -1 : 0);  // 倒序
-  if(!sorted.length) return {windows:[], latest:''};
-  const latest = sorted[0].date;
-  const out = ETF_FLOW_WINDOWS.map(w=>{
-    if(w.key === 'day'){
-      const today = sorted.filter(r=>r.date===latest);
-      const s = etfSumFlow(today);
-      return {...w, ...s, from:latest, to:latest};
-    }
-    const from = w.months ? shiftYmd(latest, {months:-w.months})
-                          : shiftYmd(latest, {days:-w.days});
-    // 起点当天也算在内：>= from 且 <= latest
-    const win = sorted.filter(r=> r.date >= from && r.date <= latest);
-    const s = etfSumFlow(win);
-    return {...w, ...s, from: s.first || from, to:latest};
-  });
-  return {windows:out, latest};
-}
-
+/* 窗口汇总由后端 /api/dashboard/etf-flow 直接给出（day/week/month/half_year），
+ * 前端不再持有逐日明细，也不再本地累加，避免每次拉 435KB 全量 JSON。 */
 function etfFlowCardsHtml(windows, label){
   const scope = `${label||'汇金'}合计`;
-  return windows.map(w=>{
+  return windows.map(raw=>{
+    // 后端只回汇总字段（key/from/to/net/change/days…），label 与 icon 在前端窗口定义里，
+    // 按 key 合并一份，保持卡片标题与图标不丢。
+    const spec = ETF_FLOW_WINDOWS.find(x=>x.key===raw.key) || {};
+    const w = {...spec, ...raw};
     const netNull = w.netDays === 0;
     const span = w.from === w.to ? w.from : `${w.from} ~ ${w.to}`;
     const netHtml = netNull
@@ -1127,22 +1076,22 @@ function etfFlowCardsHtml(windows, label){
   }).join('');
 }
 
-/* 四窗口卡片独立取数：需要覆盖近半年，且不受看板日期框筛选影响。
- * 全量历史约 2400 行 / 190KB，按维度各自加 2 分钟内存缓存，切维度或切回页面时不重复请求；
- * 点「刷新图表」时清空全部缓存强制重取（见 dash-refresh 处理）。 */
+/* 四窗口卡片取数：走后端聚合接口，只拿「半年/月/周/日」四个窗口的汇总。
+ * 原先拉 etf-daily?months=0 全量逐日（约 2400 行 / 435KB）再本地聚合，单次几秒、
+ * 切维度还要重拉一遍；现在响应约 2KB，聚合在服务端一次完成。
+ * 仍保留 2 分钟内存缓存，切维度或切回页面不重复请求；「刷新图表」时整体清空。 */
 let ETF_FLOW_SEQ = 0;
-const ETF_FLOW_CACHE = new Map();   // dim -> {at, rows}
+const ETF_FLOW_CACHE = new Map();   // dim -> {at, data}
 const ETF_FLOW_TTL = 120000;
-async function etfFlowRows(dim, force){
+async function etfFlowData(dim, force){
   const now = Date.now();
   const hit = ETF_FLOW_CACHE.get(dim);
-  if(!force && hit && now - hit.at < ETF_FLOW_TTL) return hit.rows;
-  const qs = new URLSearchParams({months:'0', view:'total', dim});
-  // 全量逐日约 435KB，解析比普通接口慢；放宽单次超时，避免误判为失败
-  const res = await apiRetry('/api/dashboard/etf-daily?'+qs.toString(), {}, 3, 15000);
-  const rows = res.rows||[];
-  ETF_FLOW_CACHE.set(dim, {at:now, rows});
-  return rows;
+  if(!force && hit && now - hit.at < ETF_FLOW_TTL) return hit.data;
+  const qs = new URLSearchParams({months:'6', dim});
+  const res = await apiRetry('/api/dashboard/etf-flow?'+qs.toString(), {}, 3, 15000);
+  const data = (res.dims||{})[dim] || {windows:[], latest:''};
+  ETF_FLOW_CACHE.set(dim, {at:now, data});
+  return data;
 }
 async function loadEtfFlowCards(box, force){
   if(!box || box.hidden) return;
@@ -1159,9 +1108,9 @@ async function loadEtfFlowCards(box, force){
     box.innerHTML = etfFlowCardsSkeleton(label);
   }
   try{
-    const rows = await etfFlowRows(dim, force);
+    const data = await etfFlowData(dim, force);
     if(seq !== ETF_FLOW_SEQ || !box.isConnected || box.hidden) return;
-    const {windows, latest} = buildEtfFlowWindows(rows);
+    const windows = data.windows||[], latest = data.latest||'';
     if(!windows.length){
       box.innerHTML = `<div class="hint">暂无${label}每日数据</div>`;
       return;
@@ -1342,7 +1291,6 @@ async function loadPreview(kind, opts={}){
   } catch(e){ console.warn('loadPreview '+kind, e); }
 }
 let dashLoadSeq = 0;
-let dashLastKey = '';   // 聚合接口参数签名（兼容回退）
 const DASH_GROUP_KEYS = {}; // group -> 参数签名，按分组复用本地数据
 const DASH_GROUP_BY_VIEW = {
   dashmacro:'macro', dashmacro_us:'macro_us', dashfund:'fund', dashetf:'etf',
@@ -1350,8 +1298,6 @@ const DASH_GROUP_BY_VIEW = {
 };
 // 前端分组标识与 URL 片段的映射：macro_us 在 REST 路径里用连字符
 const DASH_GROUP_PATH = {macro_us:'macro-us'};
-// 看板拆分接口默认开启；URL 带 ?dash_legacy=1 可临时回退到原聚合接口
-const DASH_SPLIT = !location.search.includes('dash_legacy=1');
 let DASH_META = null;
 
 function applyIndexOptions(options){
@@ -1405,38 +1351,74 @@ async function loadDashboardGroup(group, force){
     DB[group] = data;
     DASH_GROUP_KEYS[group] = key;
     renderDash();
+    // 宽基维度：主图与累计图先出，六大宽基各 2 图在后台串行补齐
+    if(group==='etf' && etfDim==='broad') loadEtfBroadSubDims(force);
   }catch(e){ console.warn('loadDashboardGroup ' + group, e); }
 }
-async function loadDashboard(force){
-  const group = DASH_SPLIT ? DASH_GROUP_BY_VIEW[curView] : '';
-  if(group){ await loadDashboardGroup(group, force); return; }
-  return loadDashboardLegacy(force);
-}
-async function loadDashboardLegacy(force){
+
+/* 宽基六大子维度：dim=broad 只回主图+累计图（2 图 / 30KB），此处在后台按序补 2 图/类。
+ * 串行而非并发——每类约 19KB，串行既避免同时打满后端实算闸门，也让主图先呈现。 */
+const ETF_BROAD_SUB_DIMS = ['broad-hs300','broad-kc50','broad-cyb',
+                            'broad-sz50','broad-a500','broad-a1000'];
+const ETF_SUB_CACHE = new Map();   // dim -> charts
+let ETF_SUB_SEQ = 0;
+function etfSubParams(dim){
   const view = activeView();
-  const months = readQuickMonths(view, 12);
   const range = chartRange(view);
-  const params = new URLSearchParams({months:String(months), etf_months:String(months), trade_months:String(months)});
-  if(range.start){ params.set('macro_start',range.start); params.set('etf_start',range.start); params.set('trade_start',range.start); params.set('val_start',range.start); }
-  if(range.end){ params.set('macro_end',range.end); params.set('etf_end',range.end); params.set('trade_end',range.end); params.set('val_end',range.end); }
-  const overlay = view?.querySelector('[data-act="overlay-index"]')?.value;
-  if(overlay) params.set('overlay_index',overlay);
-  if(view?.querySelector('[data-etf-period]')) params.set('etf_period',etfPeriod);
-  const key = params.toString();
-  if(!force && key === dashLastKey && DB.macro){ renderDash(); return; }
-  const seq = ++dashLoadSeq;
-  try {
-    const res = await api('/api/dashboard?' + key);
-    if(seq !== dashLoadSeq) return;
-    DB = { macro:res.macro||{charts:[]}, macro_us:res.macro_us||{charts:[]},
-           fund:res.fund||{charts:[]},
-           etf:res.etf||{charts:[]}, trade:res.trade||{charts:[]},
-           bond:res.bond||{charts:[],terms:[],default_terms:[]},
-           valuation:res.valuation||{charts:[],summary:{}} };
-    applyIndexOptions(res.index_options);
-    dashLastKey = key;
-    renderDash();
-  } catch(e){ console.warn('loadDashboard', e); }
+  const overlay = view?.querySelector('[data-act="overlay-index"]')?.value || '000001';
+  const q = new URLSearchParams({
+    months: String(readQuickMonths(view, 12)), period: etfPeriod,
+    overlay_index: overlay, dim,
+  });
+  if(range.start) q.set('start', range.start);
+  if(range.end) q.set('end', range.end);
+  return q.toString();
+}
+async function loadEtfBroadSubDims(force){
+  const seq = ++ETF_SUB_SEQ;
+  const view0 = curView, dim0 = etfDim;
+  for(const dim of ETF_BROAD_SUB_DIMS){
+    if(seq !== ETF_SUB_SEQ || curView!==view0 || etfDim!==dim0) return;  // 已切走，丢弃
+    let charts = ETF_SUB_CACHE.get(dim);
+    if(!charts || force){
+      try{
+        const res = await api('/api/dashboard/etf?' + etfSubParams(dim));
+        charts = res.charts||[];
+        ETF_SUB_CACHE.set(dim, charts);
+      }catch(e){ console.warn('etf sub ' + dim, e); continue; }
+    }
+    if(seq !== ETF_SUB_SEQ || curView!==view0 || etfDim!==dim0) return;
+    appendEtfSubCharts(charts);
+  }
+}
+function appendEtfSubCharts(charts){
+  const view = $('.view.active');
+  if(!view || curView!=='dashetf') return;
+  const box = view.querySelector('[data-dash-charts]'); if(!box) return;
+  const fresh = (charts||[]).filter(c=>c && c.id && !box.querySelector(`[data-chart-card="${c.id}"]`));
+  if(!fresh.length) return;
+  // 并入 DB，切走再切回时 renderDash 不会丢这些图
+  if(DB.etf && Array.isArray(DB.etf.charts)){
+    const ids = new Set(DB.etf.charts.map(c=>c.id));
+    fresh.forEach(c=>{ if(!ids.has(c.id)) DB.etf.charts.push(c); });
+  }
+  const html = (fresh.length===2 && fresh[0].pair && fresh[0].pair===fresh[1].pair)
+    ? `<div class="chart-row-pair">${fresh.map(dashCardHtml).join('')}</div>`
+    : fresh.map(dashCardHtml).join('');
+  box.insertAdjacentHTML('beforeend', html);
+  const months = readQuickMonths(view, 12);
+  setTimeout(()=>{ fresh.forEach(c=>paintEtfChart(box, c, months)); }, 30);
+  const meta = view.querySelector('[data-dash-meta]');
+  if(meta){
+    const dimLabel = ETF_DIMS.find(x=>x[0]===etfDim)?.[1]||'';
+    const periodLabel = ETF_PERIODS.find(x=>x[0]===etfPeriod)?.[1]||'日';
+    meta.textContent = `当前维度：${dimLabel} · 时间维度：${periodLabel} · 已渲染 ${box.querySelectorAll('[data-chart-card]').length} 图`;
+  }
+}
+async function loadDashboard(force){
+  const group = DASH_GROUP_BY_VIEW[curView];
+  if(!group) return;
+  await loadDashboardGroup(group, force);
 }
 async function loadAllBase(){
   // 监控报表单独按需加载：首屏只要 overview，完整报表留到进入运维页时再拉
@@ -3453,6 +3435,47 @@ async function etfRenderCalcDetailPage(date, tableBox, rangeParams, st, kind){
   }
 }
 
+/* 单张看板卡片的 HTML：ETF 宽基子维度按需追加时也要复用同一套模板，
+ * 因此从 renderDash 内部提为顶层函数（无闭包依赖）。 */
+function dashCardHtml(c){
+  // pair 图由外层 chart-row-pair 并排承载，自身不再跨整行
+  const wide = !!c.wide || (!c.pair && (c.layout==='etf_overlay' || c.layout==='etf_rank' || c.layout==='trade_margin_split' || c.layout==='trade_market_split' || c.layout==='trade_bond_yield'));
+  const tall = c.layout==='trade_margin_split' || c.layout==='trade_market_split' || c.layout==='etf_rank';
+  // 汇金专属明细卡片只挂在汇金主图，避免其他叠加指数图重复出现汇金明细
+  const extra = (c.id==='etf_huijin' && c.layout==='etf_overlay') ? `<div class="card extra-detail-card" data-extra="daily">
+      <div class="card-header"><h3 style="font-size:12.5px">汇金维度 · 按天流通份额 / 申赎净流入明细</h3><span class="hint" style="margin-left:auto">点击某天展开当日各 ETF 明细</span></div>
+      <div class="card-body"><div class="etf-daily-total" id="etfDailyTotal"></div><div class="table-wrap" id="etfDailyTable"><div class="hint">加载中…</div></div></div></div>
+    <div class="card extra-detail-card" data-extra="shares">
+      <div class="card-header"><h3 style="font-size:12.5px">汇金维度 · 每日总份额（含累计变化）</h3><span class="hint" style="margin-left:auto">柱子=每日份额存量，折线=累计变化，点击柱子展开当日 ETF 明细</span></div>
+      <div class="card-body"><div class="chart-box" id="etfSharesCumChart" style="height:300px"></div><div class="etf-daily-total" id="etfSharesTotal"></div><div class="table-wrap" id="etfSharesTable"><div class="hint">加载中…</div></div></div></div>` : '';
+  const rankDetail = c.layout==='etf_rank' ? `<div class="etf-daily-detail" data-detail-for="${esc(c.id)}" hidden></div>` : '';
+  return `<div class="card ${wide?'wide-card':''}" data-chart-card="${esc(c.id)}" data-pair="${esc(c.pair||'')}"><div class="card-header" style="padding:9px 13px"><h3 style="font-size:12.5px">${esc(c.title)}</h3>${c.note?`<i class="ti ti-info-circle" style="margin-left:auto;color:#8fa6c4" title="${esc(c.note)}"></i>`:''}</div>
+    <div class="card-body" style="padding:6px"><div class="chart-box ${tall?'tall':''} ${c.layout==='etf_overlay'?'overlay':''} ${c.layout==='trade_market_split'?'tm-tall':''}"></div>${rankDetail}</div></div>${extra}`;
+}
+
+/* 渲染单张 ETF 图（含排名图的柱子点击展开明细）。renderDash 与宽基子维度增量
+ * 追加共用，避免两处各写一遍点击绑定逻辑。 */
+function paintEtfChart(box, c, renderMonths){
+  const card = box.querySelector(`[data-chart-card="${c.id}"]`);
+  const target = card?.querySelector('.chart-box');
+  if(!target) return;
+  const ins = renderEtfChartNode(target, c, renderMonths);
+  if(c.layout==='etf_rank' && ins){
+    target.style.cursor='pointer';
+    target.title = c.dim==='broad'
+      ? '点击 ETF 柱子展开每日明细；再次点击柱子或点「收起」关闭'
+      : '点击任意 ETF 柱子，展开该 ETF 每日明细';
+    ins.off('click');
+    ins.on('click', p=>{
+      if(p.componentType!=='series'||p.dataIndex==null) return;
+      const m=(c.rank_meta||[])[p.dataIndex]; if(!m?.code) return;
+      if(c.dim==='broad') etfOpenBroadRankDetail(c,m);
+      else etfOpenRankDetail(c,m);
+    });
+  }
+  return ins;
+}
+
 function renderDash(){
   const grp = curView==='dashval' ? 'valuation'
             : curView==='dashmacro_us' ? 'macro_us'
@@ -3483,22 +3506,7 @@ function renderDash(){
   // 不再被「近 250 交易日」窗口截断；区间为空时才回落到近一年窗口。
   const explicitRange = !!(range.start || (range.end && range.end !== LAST));
   if(grp==='valuation') renderValuationSummary();
-  // ETF 图1（叠指数的汇金图）与图2 各自的明细卡片：按卡片类型占满一行
-  const cardHtml = (c)=>{
-    // pair 图由外层 chart-row-pair 并排承载，自身不再跨整行
-    const wide = !!c.wide || (!c.pair && (c.layout==='etf_overlay' || c.layout==='etf_rank' || c.layout==='trade_margin_split' || c.layout==='trade_market_split' || c.layout==='trade_bond_yield'));
-    const tall = c.layout==='trade_margin_split' || c.layout==='trade_market_split' || c.layout==='etf_rank';
-    // 汇金专属明细卡片只挂在汇金主图，避免其他叠加指数图重复出现汇金明细
-    const extra = (c.id==='etf_huijin' && c.layout==='etf_overlay') ? `<div class="card extra-detail-card" data-extra="daily">
-        <div class="card-header"><h3 style="font-size:12.5px">汇金维度 · 按天流通份额 / 申赎净流入明细</h3><span class="hint" style="margin-left:auto">点击某天展开当日各 ETF 明细</span></div>
-        <div class="card-body"><div class="etf-daily-total" id="etfDailyTotal"></div><div class="table-wrap" id="etfDailyTable"><div class="hint">加载中…</div></div></div></div>
-      <div class="card extra-detail-card" data-extra="shares">
-        <div class="card-header"><h3 style="font-size:12.5px">汇金维度 · 每日总份额（含累计变化）</h3><span class="hint" style="margin-left:auto">柱子=每日份额存量，折线=累计变化，点击柱子展开当日 ETF 明细</span></div>
-        <div class="card-body"><div class="chart-box" id="etfSharesCumChart" style="height:300px"></div><div class="etf-daily-total" id="etfSharesTotal"></div><div class="table-wrap" id="etfSharesTable"><div class="hint">加载中…</div></div></div></div>` : '';
-    const rankDetail = c.layout==='etf_rank' ? `<div class="etf-daily-detail" data-detail-for="${esc(c.id)}" hidden></div>` : '';
-    return `<div class="card ${wide?'wide-card':''}" data-chart-card="${esc(c.id)}" data-pair="${esc(c.pair||'')}"><div class="card-header" style="padding:9px 13px"><h3 style="font-size:12.5px">${esc(c.title)}</h3>${c.note?`<i class="ti ti-info-circle" style="margin-left:auto;color:#8fa6c4" title="${esc(c.note)}"></i>`:''}</div>
-      <div class="card-body" style="padding:6px"><div class="chart-box ${tall?'tall':''} ${c.layout==='etf_overlay'?'overlay':''} ${c.layout==='trade_market_split'?'tm-tall':''}"></div>${rankDetail}</div></div>${extra}`;
-  };
+  const cardHtml = dashCardHtml;
   // 相邻且同 pair 的两张图包进一个整行两列容器，实现「并作一排」
   let cardsHtml = '', openPair = '';
   list.forEach(c=>{
@@ -3531,29 +3539,16 @@ function renderDash(){
   if(grp==='macro'||grp==='macro_us'||grp==='fund') syncMacroDimTabs(view);
   setTimeout(()=>{
     list.forEach((c,idx)=>{
+      if(grp==='etf'){ paintEtfChart(box, c, renderMonths); return; }
       const card = box.querySelector(`[data-chart-card="${c.id}"]`);
       const target = card?.querySelector('.chart-box');
       if(!target) return;
       let ins;
-      if(grp==='etf') ins = renderEtfChartNode(target,c,renderMonths);
-      else if(c.layout==='valuation_band') ins = renderValuationBandNode(target,c,renderMonths);
+      if(c.layout==='valuation_band') ins = renderValuationBandNode(target,c,renderMonths);
       else if(c.layout==='valuation_percentile') ins = renderValuationPercentileNode(target,c,renderMonths);
       else if(c.layout==='trade_margin_split') ins = renderMarginSplitNode(target,c,renderMonths);
       else if(c.layout==='trade_market_split') ins = renderTradeMarketSplitNode(target,c,renderMonths);
       else ins = renderChartNode(target,c,renderMonths,{fullRange:explicitRange});
-      if(c.layout==='etf_rank' && ins){
-        target.style.cursor='pointer';
-        target.title = c.dim==='broad'
-          ? '点击 ETF 柱子展开每日明细；再次点击柱子或点「收起」关闭'
-          : '点击任意 ETF 柱子，展开该 ETF 每日明细';
-        ins.off('click');
-        ins.on('click', p=>{
-          if(p.componentType!=='series'||p.dataIndex==null) return;
-          const m=(c.rank_meta||[])[p.dataIndex]; if(!m?.code) return;
-          if(c.dim==='broad') etfOpenBroadRankDetail(c,m);
-          else etfOpenRankDetail(c,m);
-        });
-      }
     });
     // ETF 明细数据加载（防抖：快速切换/连续筛选时合并为一次，避免请求风暴）
     if(grp==='etf') scheduleEtfDetailLoad();

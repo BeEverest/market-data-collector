@@ -57,7 +57,8 @@ from collectors.index import catalog as index_catalog
 from collectors.trade_calendar import last_completed_trade_day, last_completed_trade_day_n
 from processors.derived import compute_derived
 from processors.dashboard import (
-    BOND_TERMS, DEFAULT_BOND_TERMS, build_bond_charts, build_etf_charts,
+    BOND_TERMS, DEFAULT_BOND_TERMS, ETF_DAILY_DIM_TAGS,
+    build_bond_charts, build_etf_charts,
     build_etf_daily_detail, build_fund_charts, build_macro_charts,
     build_overview_flow_windows, build_trade_charts, build_us_macro_charts,
     build_valuation_charts,
@@ -166,27 +167,28 @@ def _identity_bypass() -> dict:
     })
 
 
-# 看板分组接口：按展示内容拆分的只读接口集合，与聚合接口并存。
-DASH_GROUP_NAMES = ("meta", "macro", "macro_us", "fund", "etf",
+# 看板分组接口：按展示内容拆分的只读接口集合。
+DASH_GROUP_NAMES = ("meta", "macro", "macro_us", "fund", "etf", "etf_flow",
+                    "etf_daily", "etf_daily_day",
                     "trade", "bond", "valuation")
-# 分组接口的 ADS 快照结构版本；与聚合接口 DASH_PAYLOAD_REV 独立，避免互相失效。
-DASH_GROUP_REV = 1
+# ETF 宽基六大子维度：与 processors.dashboard.ETF_BROAD_SUBDIMS 对齐，
+# dim=broad 只回主图+累计图，子维度按需单独取这 2 图。
+ETF_BROAD_SUBDIMS = ("hs300", "kc50", "cyb", "sz50", "a500", "a1000")
+CRT_DIM_OPTIONS = ("all", "huijin", "gold", "broad") + tuple(
+    f"broad-{s}" for s in ETF_BROAD_SUBDIMS)
+# 只做内存缓存、不写 ADS 快照的分组：单日明细按日期无限增殖，落盘会让快照表膨胀。
+DASH_GROUPS_NO_PERSIST = ("etf_daily_day",)
+# 分组接口的 ADS 快照结构版本；结构性改动时 +1。
+DASH_GROUP_REV = 2
 
-# 看板接口耗时统计：聚合接口 + 分组接口 + 两个子接口，统一走 api_timing 表。
-DASH_TIMING_PATHS = ("/api/dashboard", "/api/dashboard/etf-daily",
+# 看板接口耗时统计：全部分组接口 + ETF 日明细 + 总览窗口聚合，统一走 api_timing 表。
+DASH_TIMING_PATHS = ("/api/dashboard/etf-daily", "/api/dashboard/etf-daily/day",
                      "/api/overview/flow-windows") + tuple(
     f"/api/dashboard/{name}" for name in DASH_GROUP_NAMES)
 
-# 看板快照（ads_dashboard_snapshot）的「图表结构版本」。
-# 快照 key 里只有查询参数与 data_version；当改动只涉及图表字段/口径、底层数据没变时，
-# data_version 不会自增，旧快照会被继续命中并返回缺字段的旧 payload。
-# 凡是改动 build_*_charts 的返回结构（新增/删除字段、改轴、改图 id）都要 +1。
-DASH_PAYLOAD_REV = 2
-
-
 
 # ---- 看板耗时异步批量落库 ---------------------------------------------------
-# 改造前：每个 /api/dashboard 请求同步做一次 INSERT + 一次「排序后 OFFSET 删除」，
+# 改造前：每个看板请求同步做一次 INSERT + 一次「排序后 OFFSET 删除」，
 # 两次写事务在高并发下互相争锁，TPS 越高越明显。
 # 现在：请求只把记录丢进内存队列，后台单线程每 2 秒或攒满 200 条批量写一次。
 # 队列满时丢弃并计数（监控数据可以丢，主请求不能慢）。
@@ -2390,196 +2392,6 @@ def _dashboard_index_options(index_df=None) -> list[dict]:
     return options
 
 
-@app.get("/api/dashboard")
-def api_dashboard(months: int = 12, etf_months: int = 12, days: int | None = None,
-                  macro_start: str | None = None, macro_end: str | None = None,
-                  etf_start: str | None = None, etf_end: str | None = None,
-                  overlay_index: str = "000001", trade_days: int | None = None,
-                  trade_months: int = 12, trade_start: str | None = None,
-                  trade_end: str | None = None,
-                  val_months: int = 12, val_start: str | None = None,
-                  val_end: str | None = None, etf_period: str = "day",
-                  response: Response = None, request: Request = None):
-    """数据看板：宏观/ETF/交易三组图，共用系统数据源。
-
-    months/etf_months/trade_months 均为月份范围（0=全部），默认近一年；
-    days 为兼容旧前端的别名（仅作用于 ETF）。
-    macro_start/macro_end、etf_start/etf_end、trade_start/trade_end 为 YYYY-MM-DD 精确日期区间，
-    分别优先于 months、etf_months、trade_months。宏观 / ETF / 交易 Tab 日期口径完全一致。
-    overlay_index 为汇金图上方叠加的指数代码，默认上证指数 000001。
-    etf_period 为 ETF 看板时间维度（day/week/month，默认 day）：周/月读 DWS 聚合表，
-    看板汇金/宽基的份额变化与申赎净流入按所选粒度展示。
-    """
-    cfg = _cfg()
-    db = _require_db(cfg)
-    months = max(0, min(int(months or 0), 240))
-    if days is not None:  # 兼容旧参数（原 days 表示交易日数，仅用于回退）
-        etf_months = int(days)
-    etf_months = max(0, min(int(etf_months or 0), 240))
-    trade_months = max(0, min(int(trade_months or 0), 240))
-    val_months = max(0, min(int(val_months or 0), 240))
-    etf_period = str(etf_period or "day").strip().lower()
-    if etf_period not in ("day", "week", "month"):
-        etf_period = "day"
-
-    # 缓存命中直接返回（参数一致且未过期时），省掉全量读表与逐图聚合
-    # etf_period 必须进缓存键：日/周/月三档数据粒度不同，串缓存会看到错误曲线。
-    cache_key = (months, etf_months, days, macro_start, macro_end, etf_start, etf_end,
-                 overlay_index, trade_days, trade_months, trade_start, trade_end,
-                 val_months, val_start, val_end, etf_period)
-    hit = _DASH_RESP_CACHE.get(cache_key)
-    if hit is not None:
-        return _dash_respond(request, response, hit, "memory")
-
-    # 实算合并（single-flight）：同参数并发时只让一个请求真正构建，
-    # 其余请求等它算完直接复用结果。实算约 450ms，若不合并，N 个并发会重复算 N 次，
-    # GIL 争用下每个都退化成数秒——这是缓存被打穿时服务雪崩的主因。
-    build_lock = _build_lock_for(cache_key)
-    if not build_lock.acquire(blocking=False):
-        # 已有请求在算：等它完成（超时视为对方异常，自己接管）
-        if build_lock.acquire(timeout=BUILD_WAIT_SEC):
-            build_lock.release()
-            hit = _DASH_RESP_CACHE.get(cache_key)
-            if hit is not None:
-                _bump_build_counter("shared")
-                return _dash_respond(request, response, hit, "shared")
-        build_lock.acquire()
-    # 闸门：限制同时实算的数量，保护 2 核机器不被 CPU 密集任务拖死
-    if not _BUILD_SLOTS.acquire(timeout=BUILD_SLOT_WAIT_SEC):
-        build_lock.release()
-        _bump_build_counter("shed")
-        logger.warning("实算闸门已满（上限 %d），返回 503 让客户端退避", MAX_CONCURRENT_BUILD)
-        return Response(
-            content=json.dumps({"detail": "服务繁忙，请稍后重试"}, ensure_ascii=False).encode(),
-            status_code=503,
-            media_type="application/json",
-            headers={"Retry-After": "3", "x-dash-cache": "shed"},
-        )
-    try:
-        return _dash_build_and_respond(
-            request, response, cfg, db, cache_key,
-            months, etf_months, days, macro_start, macro_end,
-            etf_start, etf_end, overlay_index, trade_days,
-            trade_months, trade_start, trade_end,
-            val_months, val_start, val_end, etf_period)
-    finally:
-        _BUILD_SLOTS.release()
-        build_lock.release()
-
-
-def _dash_build_and_respond(request, response, cfg, db, cache_key,
-                            months, etf_months, days, macro_start, macro_end,
-                            etf_start, etf_end, overlay_index, trade_days,
-                            trade_months, trade_start, trade_end,
-                            val_months, val_start, val_end, etf_period):
-    """真正的实算路径：读全量数据 → 逐图聚合 → 写缓存 → 返回。"""
-    # 拿到构建权后再查一次缓存：可能刚被别人构建好
-    hit = _DASH_RESP_CACHE.get(cache_key)
-    if hit is not None:
-        return _dash_respond(request, response, hit, "memory")
-
-    # ---- ADS 应用层：按「参数签名 + 数据版本」取成品结果 ----
-    # 数据一变 data_version 就自增，旧快照自动失效；进程重启也不丢，冷启动无需重算。
-    # 但 data_version 只反映底层数据，不反映图表结构本身：新增字段（如 zero_align）、
-    # 改轴口径时数据可能没变，旧快照仍会命中并返回缺字段的旧 payload。
-    # 因此 key 前缀带一个「图表结构版本」，结构性改动时手动 bump。
-    version = storage.data_version(db)
-    ads_key = f"r{DASH_PAYLOAD_REV}|" + "|".join(str(x) for x in cache_key)
-    snapshot = storage.read_dashboard_snapshot(db, ads_key, version)
-    if snapshot:
-        payload = dict(snapshot)
-        payload["generated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        payload["cached"] = True
-        cached = _DASH_RESP_CACHE.put(cache_key, payload)
-        return _dash_respond(request, response, cached, "ads")
-
-    # ---- DWS 汇总层：确保 ETF 环比宽表与源数据同水位（未变更时直接跳过）----
-    try:
-        from processors import dw as dw_etl
-
-        dw_etl.refresh_dws(db)
-    except Exception as exc:  # noqa: BLE001 - DWS 不可用时读取会回退到 pandas 计算
-        logger.warning("DWS 刷新失败，本次走 pandas 兜底：%s", exc)
-
-    started = time.perf_counter()
-    derived_df = storage.read_derived(db)
-    _, macro_df = storage.read_macro(db, limit=None)
-    # 指数与 ETF 都按展示窗口下推读取：宏观图5固定用上证指数，ETF 叠加指数由 overlay_index 指定。
-    # 取两者窗口的较大值，任一侧为「全部」时整体读全量，避免截断另一侧。
-    window_months = 0
-    if months > 0 and etf_months > 0:
-        window_months = max(months, etf_months)
-    _, index_df = storage.read_index(db, limit=None, window_months=window_months)
-    _, etf_df = storage.read_etf_period(db, etf_period, limit=None, window_months=etf_months)
-    etf_cfg = storage.get_etf_config(db, cfg.get("etf", {}))
-    overlay_index = str(overlay_index or "000001").strip().zfill(6)
-
-    # 可用叠加指数：直接从已读取的指数窗口里取，避免为了下拉再扫一遍全表
-    index_options = _dashboard_index_options(index_df)
-
-    payload = {
-        "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "months": months,
-        "macro_start": macro_start or "",
-        "macro_end": macro_end or "",
-        "etf_months": etf_months,
-        "etf_period": etf_period,
-        "etf_start": etf_start or "",
-        "etf_end": etf_end or "",
-        "trade_months": trade_months,
-        "trade_start": trade_start or "",
-        "trade_end": trade_end or "",
-        "overlay_index": overlay_index,
-        "index_options": index_options,
-        "macro": {"charts": build_macro_charts(derived_df, macro_df, index_df, months,
-                                               macro_start, macro_end)},
-        "macro_us": {"charts": build_us_macro_charts(macro_df, months,
-                                                     macro_start, macro_end)},
-        # 基金行业维度：AMAC 公募基金总量 + 分类净值，日期口径与宏观一致。
-        "fund": {"charts": build_fund_charts(macro_df, months, macro_start, macro_end)},
-        "etf": {"charts": build_etf_charts(etf_df, etf_cfg.get("tags", {}), etf_months,
-                                           etf_start, etf_end, index_df, overlay_index,
-                                           period=etf_period, name_map=_fund_name_map())},
-        "trade": {"charts": build_trade_charts(
-            storage.read_trade(db), days=trade_days,
-            months=trade_months, start=trade_start, end=trade_end)},
-        # 债券维度：国债收益率曲线从日交易迁出，日期口径与日交易完全一致。
-        # 后端一次返回全部 8 条序列与可选项，期限多选只影响前端显示。
-        "bond": {
-            "charts": build_bond_charts(
-                storage.read_trade(db), months=trade_months,
-                start=trade_start, end=trade_end),
-            "terms": [{"code": code, "name": name, "axis": axis}
-                      for code, name, _col, axis in BOND_TERMS],
-            "default_terms": list(DEFAULT_BOND_TERMS),
-        },
-        "valuation": build_valuation_charts(
-            storage.read_trade_raw(db, "risk_premium"), months=val_months,
-            start=val_start, end=val_end),
-    }
-
-
-    # 回写 ADS：失败不影响本次返回，下次仍可重算
-    try:
-        storage.write_dashboard_snapshot(
-            db, ads_key, version, payload,
-            build_ms=int((time.perf_counter() - started) * 1000),
-        )
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("看板快照写入失败：%s", exc)
-
-    build_ms = int((time.perf_counter() - started) * 1000)
-    payload = dict(payload)
-    payload["cached"] = False
-    # 实算结果直接进响应缓存，下一次请求即可零成本命中
-    cached = _DASH_RESP_CACHE.put(cache_key, payload)
-    resp = _dash_respond(request, response, cached, "miss")
-    resp.headers["x-dash-build-ms"] = str(build_ms)
-    if response is not None:
-        response.headers["x-dash-build-ms"] = str(build_ms)
-    return resp
-
-
 # ---- 按展示内容拆分的看板分组接口 -------------------------------------------
 class DashDataLoader:
     """一次分组构建内的读表记忆：同一 data_version 下只读一次，避免 trade 被重复读取。"""
@@ -2649,6 +2461,58 @@ def _dash_group_etf(loader, p, db, cfg):
     return {"charts": charts, "index_options": _dashboard_index_options(index_df)}
 
 
+def _dash_group_etf_flow(loader, p, db, cfg):
+    """ETF 资金流四窗口卡片：后端按维度聚合，前端不再下载全量逐日明细。
+
+    只返回每个维度的窗口汇总（半年/月/周/日各一条），响应约 2KB；替代原先
+    `etf-daily?months=0&view=total` 每次 435KB×维度的传输与解析。
+    """
+    dim = p.get("dim") or "all"
+    dims = ETF_DAILY_DIM_TAGS if dim == "all" else {dim: ETF_DAILY_DIM_TAGS[dim]}
+    # 窗口语义是「最近 N 个自然月（含本月）」，而半年卡片要从最新日回推 6 个自然月、
+    # 会横跨 7 个自然月，所以读取窗口必须比 months 多一个，否则半年窗口起点被截断。
+    months = max(7, int(p.get("months") or 0) + 1)
+    _, etf_df = storage.read_etf_with_changes(
+        db, limit=None, window_months=months)
+    tags = loader.etf_config().get("tags", {})
+    return {
+        "dims": build_overview_flow_windows(
+            etf_df, tags, dims=dims,
+            windows=("day", "week", "month", "half_year")),
+    }
+
+
+def _dash_group_etf_daily(loader, p, db, cfg):
+    """维度按日汇总（view=change 份额变化口径 / view=total 存量与累计口径）。
+
+    不带 date：返回每日汇总行 + 区间合计。走分组缓存与单飞后，同一参数的并发
+    请求只真正构建一次——原先这个接口没有缓存，24 个并发各算一遍，单请求退化到分钟级。
+    """
+    months = p["months"]
+    win = months if (not p.get("start") and not p.get("end")) else None
+    _, etf_df = storage.read_etf_with_changes(db, limit=None, window_months=win)
+    return build_etf_daily_detail(
+        etf_df, loader.etf_config().get("tags", {}), months, None,
+        p.get("start"), p.get("end"), view=p.get("view", "change"),
+        dim=p.get("dim", "huijin"))
+
+
+def _dash_group_etf_daily_day(loader, p, db, cfg):
+    """单日各 ETF 明细（date 必填，支持 page/page_size 服务端分页）。
+
+    与按日汇总分开后，展开某一天只取那一天的数据，不再随汇总一起传全量。
+    """
+    months = p["months"]
+    win = months if (not p.get("start") and not p.get("end")) else None
+    _, etf_df = storage.read_etf_with_changes(db, limit=None, window_months=win)
+    return build_etf_daily_detail(
+        etf_df, loader.etf_config().get("tags", {}), months, p.get("date"),
+        p.get("start"), p.get("end"), view=p.get("view", "change"),
+        dim=p.get("dim", "huijin"),
+        page=p.get("page", 1), page_size=p.get("page_size", 0),
+        name_map=loader.name_map())
+
+
 def _dash_group_trade(loader, p, db, cfg):
     return {"charts": build_trade_charts(loader.trade(), days=p.get("days"),
                                          months=p["months"],
@@ -2687,6 +2551,9 @@ DASH_GROUP_BUILDERS = {
     "macro_us": _dash_group_macro_us,
     "fund": _dash_group_fund,
     "etf": _dash_group_etf,
+    "etf_flow": _dash_group_etf_flow,
+    "etf_daily": _dash_group_etf_daily,
+    "etf_daily_day": _dash_group_etf_daily_day,
     "trade": _dash_group_trade,
     "bond": _dash_group_bond,
     "valuation": _dash_group_valuation,
@@ -2706,10 +2573,22 @@ def _normalize_dash_group_params(group: str, params: dict) -> dict:
             p["period"] = "day"
     if "dim" in p:
         p["dim"] = str(p["dim"] or "all").strip().lower()
-        if p["dim"] not in ("all", "huijin", "gold", "broad"):
-            raise HTTPException(status_code=400, detail="dim 仅支持 all / huijin / gold / broad")
+        if p["dim"] not in CRT_DIM_OPTIONS:
+            raise HTTPException(status_code=400,
+                                detail="dim 仅支持 " + " / ".join(CRT_DIM_OPTIONS))
     if "overlay_index" in p:
         p["overlay_index"] = str(p["overlay_index"] or "000001").strip().zfill(6)
+    if "view" in p:
+        p["view"] = str(p["view"] or "change").strip().lower()
+        if p["view"] not in ("change", "total"):
+            raise HTTPException(status_code=400, detail="view 仅支持 change / total")
+    if "date" in p:
+        raw = str(p["date"] or "").strip()[:10]
+        p["date"] = raw or None
+    if "page" in p:
+        p["page"] = max(1, int(p["page"] or 1))
+    if "page_size" in p:
+        p["page_size"] = max(0, min(int(p["page_size"] or 0), 1000))
     return p
 
 
@@ -2757,15 +2636,17 @@ def _dash_build_group(request, response, cfg, db, group, params, key):
         return _dash_respond(request, response, hit, "memory")
 
     version = storage.data_version(db)
+    persist = group not in DASH_GROUPS_NO_PERSIST
     ads_key = (f"rg{DASH_GROUP_REV}|{group}|{version}|"
                + "|".join(f"{k}={v}" for k, v in sorted(params.items())))
-    snapshot = storage.read_dashboard_snapshot(db, ads_key, version)
-    if snapshot:
-        payload = dict(snapshot)
-        payload["generated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        payload["cached"] = True
-        cached = _DASH_RESP_CACHE.put(key, payload)
-        return _dash_respond(request, response, cached, "ads")
+    if persist:
+        snapshot = storage.read_dashboard_snapshot(db, ads_key, version)
+        if snapshot:
+            payload = dict(snapshot)
+            payload["generated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            payload["cached"] = True
+            cached = _DASH_RESP_CACHE.put(key, payload)
+            return _dash_respond(request, response, cached, "ads")
 
     try:
         from processors import dw as dw_etl
@@ -2784,13 +2665,14 @@ def _dash_build_group(request, response, cfg, db, group, params, key):
         "params": params,
     })
 
-    try:
-        storage.write_dashboard_snapshot(
-            db, ads_key, version, payload,
-            build_ms=int((time.perf_counter() - started) * 1000),
-        )
-    except Exception as exc:  # noqa: BLE001 - 快照失败不影响本次返回
-        logger.warning("%s 分组看板快照写入失败：%s", group, exc)
+    if persist:
+        try:
+            storage.write_dashboard_snapshot(
+                db, ads_key, version, payload,
+                build_ms=int((time.perf_counter() - started) * 1000),
+            )
+        except Exception as exc:  # noqa: BLE001 - 快照失败不影响本次返回
+            logger.warning("%s 分组看板快照写入失败：%s", group, exc)
 
     build_ms = int((time.perf_counter() - started) * 1000)
     payload["cached"] = False
@@ -2839,6 +2721,14 @@ def api_dash_etf(months: int = 12, start: str | None = None, end: str | None = N
     }, request, response)
 
 
+@app.get("/api/dashboard/etf-flow")
+def api_dash_etf_flow(dim: str = "all", months: int = 6,
+                      response: Response = None, request: Request = None):
+    """ETF 四窗口资金流卡片：只回窗口汇总，不再让前端拉全量逐日明细。"""
+    return _dash_group_response("etf_flow", {"dim": dim, "months": months},
+                                request, response)
+
+
 @app.get("/api/dashboard/trade")
 def api_dash_trade(months: int = 12, days: int | None = None,
                    start: str | None = None, end: str | None = None,
@@ -2866,25 +2756,37 @@ def api_dash_valuation(months: int = 12, start: str | None = None, end: str | No
 def api_dashboard_etf_daily(months: int = 12, date: str | None = None,
                             start: str | None = None, end: str | None = None,
                             view: str = "change", dim: str = "huijin",
-                            page: int = 1, page_size: int = 0):
-    """汇金 / 黄金 / 宽基维度按天明细：不带 date 返回每日汇总+合计；带 date 返回当日各 ETF 明细。
-    dim=huijin（默认）/gold/broad；view=change 为份额变化/净流入口径，view=total 为存量与累计口径。
-    start/end 为 YYYY-MM-DD 精确日期区间，优先于 months；指定 date 时 page/page_size 对明细分页。
+                            page: int = 1, page_size: int = 0,
+                            response: Response = None, request: Request = None):
+    """维度按日汇总：不带 date 返回每日汇总+区间合计；带 date 转发到单日明细分组。
+
+    dim=huijin（默认）/gold/broad；view=change 为份额变化/净流入口径，total 为存量与累计。
+    start/end 为 YYYY-MM-DD 精确区间，优先于 months。
+    汇总与明细共用分组缓存与单飞：同参数并发只算一次，解决原先「无缓存 + 高并发」导致
+    单请求退化到分钟级的问题。
     """
-    cfg = _cfg()
-    db = _require_db(cfg)
-    months = max(0, min(int(months or 0), 240))
-    # 指定具体日期时要能取到窗口外的历史，其余情况按月份下推窗口
-    win = months if (not date and not start and not end) else None
-    _, etf_df = storage.read_etf_with_changes(db, limit=None, window_months=win)
-    etf_cfg = storage.get_etf_config(db, cfg.get("etf", {}))
-    # 只有「当日各 ETF 明细」才需要完整中文名；按日汇总与四窗口卡片完全用不到，
-    # 无谓调用会让每个汇总请求都去检查/触发 ETF 名称映射后台刷新。
-    name_map = _fund_name_map() if date else None
-    return build_etf_daily_detail(etf_df, etf_cfg.get("tags", {}), months, date,
-                                  start, end, view=view, dim=dim,
-                                  page=page, page_size=page_size,
-                                  name_map=name_map)
+    base = {"months": months, "start": start, "end": end, "view": view, "dim": dim}
+    day = str(date or "").strip()[:10]
+    if day:
+        base.update({"date": day, "page": page, "page_size": page_size})
+        return _dash_group_response("etf_daily_day", base, request, response)
+    return _dash_group_response("etf_daily", base, request, response)
+
+
+@app.get("/api/dashboard/etf-daily/day")
+def api_dashboard_etf_daily_day(date: str, months: int = 12,
+                                start: str | None = None, end: str | None = None,
+                                view: str = "change", dim: str = "huijin",
+                                page: int = 1, page_size: int = 0,
+                                response: Response = None, request: Request = None):
+    """单日各 ETF 明细（按净流入/份额降序，支持服务端分页）。
+
+    独立入口便于前端展开某一天时只取那一天，不必与汇总一起传输。
+    """
+    return _dash_group_response("etf_daily_day", {
+        "months": months, "start": start, "end": end, "view": view, "dim": dim,
+        "date": date, "page": page, "page_size": page_size,
+    }, request, response)
 
 
 @app.get("/api/files")

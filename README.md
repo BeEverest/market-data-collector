@@ -316,7 +316,11 @@ python3 web_app.py --port 9000     # 覆盖端口
 - **实时监控 · 实时日志**：常驻轮询 `/api/live-logs`（按 `after=序号` 增量拉取），把**定时调度、后台采集、手动任务、导入/重跑**等所有线程的日志统一显示在采集控制台右侧，每行时间戳为**日期 + 时间（`YYYY-MM-DD HH:MM:SS`）**，旧日志只有时分秒时按当天补齐显示；环形缓冲**保留最近 5000 行**（`LIVE_LOG_LIMIT`）；定时调度日志带「【定时调度】」前缀便于辨识。单行滚动条显示最新日志，点击可展开完整日志，保持自动滚动，可暂停或一键回到底部。日志 handler 只在 root 挂一次，不重复。
   - **逐步明细**：采集全程分步骤编号输出——调度器「步骤 1/5 触发 → 2/5 提交 → 3/5 采集 → 4/5 入库 → 5/5 完成」，并给出判定原因（未启用/未到点/冷却未结束/任务占用）；ETF 采集以树形展开每一环节：区间锚定 → 上市日期逐只解析（`├/│/└`）→ 交易日历 → 上交所逐交易日进度 → 深交所区间查询 → 天天基金净值逐只 → 合并统计（忽略上市前记录/净值缺失数）；入库再分 a 保存监控 / b 写业务表 / c 采集量统计。每一步都带标的数、日期、行数，便于实时掌握进度与定位卡点。
 - **总览窗口净流入卡片**：总览页「最近一个交易日 / 近一周」两张卡片走 `GET /api/overview/flow-windows`，服务端一次读全量 ETF 后按汇金/黄金/宽基聚合，只回六个窗口汇总（几 KB），并按 ETF 数据版本缓存；不再为三张卡片各下载一份 435KB 的 `/api/dashboard/etf-daily?months=0` 全量逐日数据再在浏览器里算，首屏不再长时间停在「加载中」。窗口口径与 ETF 四窗口卡片一致：自然日历回推含端点，`net==null` 的份额折算日跳过净流入求和但仍计交易日。
-- **数据看板接口按展示内容拆分**：默认走 8 个分组接口——`/api/dashboard/meta|macro|macro-us|fund|etf|trade|bond|valuation`，各视图只下载自己那一组图，缓存键、内存响应缓存与 ADS 快照按分组隔离，不再一次拼全量大响应；ETF 分组支持 `dim=huijin|gold|broad|all`，在构建前按标签过滤，切维度只取当前维度图表。`/api/dashboard` 聚合接口保留兼容，`?dash_legacy=1` 可让前端回退到旧聚合取数。前后端交互接口的**唯一权威清单**见 `技术方案.md#第五篇-前后端交互接口一览表`。
+- **数据看板接口按展示内容拆分**：只走分组接口——`/api/dashboard/meta|macro|macro-us|fund|etf|trade|bond|valuation`，各视图只下载自己那一组图，缓存键、内存响应缓存与 ADS 快照按分组隔离。**旧的 `/api/dashboard` 聚合接口已删除**，不再保留回退分支。
+- **ETF 维度再拆分**：`dim=all|huijin|gold` 各回 2 图；`dim=broad` 只回宽基主图 + 累计图 2 图（约 30KB），六大宽基各 2 图由 `dim=broad-hs300|kc50|cyb|sz50|a500|a1000` 提供，前端在宽基视图下后台串行补齐到 14 图，首屏不被 135KB 大响应阻塞。
+- **ETF 四窗口卡片走聚合接口**：`/api/dashboard/etf-flow?dim=` 由后端一次算好半年/月/周/日四个窗口，响应约 2KB；不再拉 `etf-daily?months=0` 全量逐日（约 435KB/维度）。
+- **ETF 日明细拆分并加缓存**：`/api/dashboard/etf-daily`（按日汇总）与 `/api/dashboard/etf-daily/day`（单日明细，`date` 必填 + 分页）分开，两者共用分组缓存与并发单飞——同参数并发只实算一次，解决过去无缓存导致的分钟级响应。
+- 前后端交互接口的**唯一权威清单**见 `技术方案.md#第五篇-前后端交互接口一览表`。
 - **ETF 展示名称口径**：`etf_name_map` 存完整中文名；采集数据页、ETF 标的配置页、ETF 计算当日明细与数据看板 ETF 排名图统一在展示层补全，不回写采集原数据。后台刷新改为**先置位再拉起线程**，失败后 5 分钟内不再重试，避免并发请求重复拉起十几个「16 页全量 ETF 列表」任务；`/api/dashboard/etf-daily` 仅在带 `date` 查当日明细时才取名称映射，按日汇总不再触发。宽基 Top5 柱状图 X 轴用完整中文名按 7 字换行显示，不再截断成 `50ETF…` / `HS300ETF…`；左右 Y 轴共享同一 0 点比例，左右 0 轴对齐在同一水平线；tooltip 按系列显示单位，`份额变化=亿份`、`申赎净流入=亿元`。
 - **单项采集保护**：SQLite 按业务主键 upsert；精确采集仅采单一类别/指标时，其它类别数据保持库中原样，不会被空 DataFrame 覆盖。
 - **全量采集日期范围**：控制台全量采集可指定起止日期（默认当天，支持一键重置），后端用该范围统一覆盖宏观、ETF、指数三类的配置日期；`POST /api/collect` 的 `start` / `end` 为可选字段，留空则沿用 `config.json` 各类别默认值。命令行对应 `python main.py --start ... --end ...`。
@@ -339,7 +343,7 @@ python3 web_app.py --port 9000     # 覆盖端口
 
 `GET /api/status`、`/api/catalog`、`/api/monitor/report`、`/api/monitor/failed`、`/api/monitor/api-timing`、`/api/security/status`、`/api/data/macro`、`/api/data/etf`、`/api/data/index`、`/api/derived`（`?month=YYYY-MM`）、`/api/derived/export`（`?month=YYYY-MM`）、`/api/dashboard`（`?months=12&etf_months=12&val_months=12`，宏观 8 图 + ETF 7 图含宽基 + 估值 2 图 + 交易 3 图）、`/api/etf/config`、`/api/index/config`、`/api/files`、`/api/download?name=...`、`/api/jobs`、`/api/jobs/{id}`、`/api/scheduler`、`/api/scheduled-tasks`、`/api/health`；
 `POST /api/collect`（支持 `index_only` + `start`/`end`）、`/api/collect/interface`（category 支持 `macro|etf|index`）、`/api/derived/recompute`（手动兜底重算）、`/api/clean/preview`（只读预览）、`/api/clean`（需 `confirm=true`）、`/api/monitor/clean/preview`（只读预览）、`/api/monitor/clean`（需 `confirm=true`）、`/api/retry`、`/api/scheduler`、`POST /api/scheduled-tasks`、`PUT/DELETE /api/scheduled-tasks/{id}`、`POST /api/scheduled-tasks/{id}/run`、`/api/etf/config`、`/api/index/config`；
-`POST /api/export/macro`、`/api/export/etf`、`/api/export/index`、`/api/export/monitor`、`/api/export/full`。交互式 API 文档见 `http://127.0.0.1:8000/docs`。点击看板上的导出按钮后，浏览器会自动下载对应的 ZIP 包（含数据 CSV、口径说明 CSV、Excel）。完整接口清单（含 8 个看板分组接口与 `dim` 参数）以 `技术方案.md#第五篇-前后端交互接口一览表` 为准，本篇 API 一览仅作速查。
+`POST /api/export/macro`、`/api/export/etf`、`/api/export/index`、`/api/export/monitor`、`/api/export/full`。交互式 API 文档见 `http://127.0.0.1:8000/docs`。点击看板上的导出按钮后，浏览器会自动下载对应的 ZIP 包（含数据 CSV、口径说明 CSV、Excel）。完整接口清单（含全部分组接口、ETF 维度与日明细拆分）以 `技术方案.md#第五篇-前后端交互接口一览表` 为准，本篇 API 一览仅作速查。
 
 ## 十、单元测试
 

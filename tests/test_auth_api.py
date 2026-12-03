@@ -42,7 +42,7 @@ class TestPreview:
         assert me["modules"] == ["dashboard"]
 
     def test_dashboard_readable(self, client):
-        assert client.get("/api/dashboard").status_code == 200
+        assert client.get("/api/dashboard/macro").status_code == 200
         assert client.get("/api/status").status_code == 200
 
     def test_non_whitelisted_denied(self, client):
@@ -77,7 +77,7 @@ class TestRoleIsolation:
     def test_normal_user(self, client):
         _create_and_login(client, "normal1", "normal")
         assert client.get("/api/etf/config").status_code == 200
-        assert client.get("/api/dashboard").status_code == 200
+        assert client.get("/api/dashboard/macro").status_code == 200
         assert client.get("/api/tasks").status_code == 403
         assert client.get("/api/users").status_code == 403
 
@@ -93,7 +93,7 @@ class TestRoleIsolation:
         assert _login(client).status_code == 200
         assert client.get("/api/users").status_code == 200
         assert client.get("/api/tasks").status_code == 200
-        assert client.get("/api/dashboard").status_code == 200
+        assert client.get("/api/dashboard/macro").status_code == 200
 
 
 class TestUserCrud:

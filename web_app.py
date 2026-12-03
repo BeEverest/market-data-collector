@@ -1954,6 +1954,23 @@ def api_monitor_api_timing(start: str | None = None, end: str | None = None,
     return {"summary": summary, **paged}
 
 
+@app.delete("/api/monitor/api-timing")
+def api_delete_monitor_api_timing(payload: dict):
+    """批量删除勾选的耗时记录；biz_key 来自明细行，只删监控表不动采集数据。"""
+    raw = payload.get("biz_keys") if isinstance(payload, dict) else None
+    if not isinstance(raw, list):
+        raise HTTPException(status_code=400, detail="biz_keys 必须是字符串数组")
+    keys = [str(k).strip() for k in raw if str(k or "").strip()]
+    if not keys:
+        raise HTTPException(status_code=400, detail="请至少选择一条记录")
+    if len(keys) > 5000:
+        raise HTTPException(status_code=400, detail="单次最多删除 5000 条记录")
+    db = _db_path(_cfg())
+    if not db:
+        raise HTTPException(status_code=400, detail="未启用 SQLite 存储")
+    return {"deleted": storage.delete_api_timing(db, keys), "requested": len(keys)}
+
+
 @app.get("/api/monitor/failed")
 def api_monitor_failed():
     cfg = _cfg()

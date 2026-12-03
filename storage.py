@@ -1598,6 +1598,25 @@ def read_api_timing(
         return pd.read_sql_query(sql, conn, params=args)
 
 
+def delete_api_timing(path: str | Path, biz_keys: list[str]) -> int:
+    """按 biz_key 批量删除看板接口耗时记录，返回实际删除条数。
+
+    只删本表的监控记录，绝不触碰采集原数据；biz_key 是主键，不会误删同秒请求。
+    分批执行避免超长 IN 列表触发 SQLite 参数上限。
+    """
+    keys = [str(k).strip() for k in (biz_keys or []) if str(k or "").strip()]
+    if not keys:
+        return 0
+    init_schema(path)
+    with connect(path) as conn:
+        before = conn.total_changes
+        for i in range(0, len(keys), 500):
+            chunk = keys[i:i + 500]
+            ph = ",".join("?" for _ in chunk)
+            conn.execute(f"DELETE FROM api_timing WHERE biz_key IN ({ph})", chunk)
+        return conn.total_changes - before
+
+
 API_TIMING_KEEP = 20000
 
 

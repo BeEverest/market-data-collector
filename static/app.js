@@ -100,6 +100,7 @@ async function apiRetry(url, opts={}, attempts=3, timeoutMs=6000){
   throw lastErr;
 }
 const postJSON = (url, payload) => api(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload||{})});
+const delJSON = (url, payload) => api(url, {method:'DELETE', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload||{})});
 
 /* 全局数据：从真实 API 加载后填充（视图函数读取这些变量） */
 let S = { last_run:{}, last_counts:{}, failed_total:0, today_calls:0, macro_rows:0, macro_indicators:0,
@@ -155,6 +156,8 @@ const MONITOR_STATE = Object.fromEntries(['overview','failures','health','detail
 let TIMING_SUMMARY = null;
 let TIMING_DATA = {rows:[],total:0,pages:1,page:1,page_size:25};
 const TIMING_STATE = {page:1,size:25,keyword:'',cache_status:'',start:'',end:''};
+// 批量删除：只存当前页可见的 biz_key，翻页/筛选后由 loadApiTiming 自动求交集清理
+const TIMING_SELECTED = new Set();
 const TIMING_DEFAULT_START = (()=>{const d=new Date(TODAY);d.setDate(d.getDate()-6);
   return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;})();
 const PREVIEW_STATE = Object.fromEntries(['macro','etf','index','trade','files'].map(k=>
@@ -742,6 +745,9 @@ async function loadApiTiming(){
     TIMING_SUMMARY=rep.summary||{};
     TIMING_DATA={rows:rep.rows||[],total:rep.total||0,pages:rep.pages||1,
                  page:rep.page||1,page_size:rep.page_size||st.size};
+    // 翻页 / 筛选后，选中项只保留仍在本页的，避免删掉看不见的记录
+    const visible=new Set(TIMING_DATA.rows.map(r=>String(r.biz_key)));
+    for(const k of [...TIMING_SELECTED]) if(!visible.has(k)) TIMING_SELECTED.delete(k);
   }catch(e){ console.warn('loadApiTiming', e); }
 }
 const TIMING_CACHE_LABEL={memory:'内存缓存',ads:'ADS 快照',miss:'实算',direct:'子接口直读',error:'错误'};
@@ -774,7 +780,8 @@ function timingView(){
         <div class="card-body">${byPath?`<div class="table-responsive"><table class="table table-hover"><thead><tr><th>接口</th><th>调用</th><th>平均</th><th>P95</th><th>最大</th></tr></thead><tbody>${byPath}</tbody></table></div>`:'<p class="hint">暂无数据</p>'}</div></div>
     </div>
     <div class="card"><div class="card-header"><h3><i class="ti ti-activity" style="color:var(--green)"></i> 调用明细</h3>
-      <button class="btn btn-sm" style="margin-left:auto" data-act="export" data-k="apitiming"><i class="ti ti-file-export"></i> 导出耗时</button></div>
+      <button class="btn btn-sm btn-danger" style="margin-left:auto" data-act="timing-delete" disabled title="删除勾选的耗时记录"><i class="ti ti-trash"></i> 删除选中<span data-tm-del-count></span></button>
+      <button class="btn btn-sm" data-act="export" data-k="apitiming"><i class="ti ti-file-export"></i> 导出耗时</button></div>
       <div class="card-body">
         <div class="ctl-params" style="margin-bottom:10px" data-timing-filter>
           <input class="prec-input" data-tm-keyword placeholder="接口 / 参数关键词" style="width:200px" value="${esc(TIMING_STATE.keyword)}">
@@ -787,6 +794,36 @@ function timingView(){
           <span class="hint">共 ${fmt(TIMING_DATA.total)} 行</span></div>
         <div data-timing-table></div><div data-timing-pager></div></div></div>`;
 }
+/* 勾选状态同步：不重建整页，避免筛选输入框被收起/清空 */
+function syncTimingSelection(){
+  const rows=[...document.querySelectorAll('[data-tm-key]')];
+  const all=document.querySelector('[data-tm-all]');
+  if(all){
+    const n=rows.filter(x=>x.checked).length;
+    all.checked=rows.length>0 && n===rows.length;
+    all.indeterminate=n>0 && n<rows.length;
+  }
+  const btn=document.querySelector('[data-act="timing-delete"]');
+  if(btn){
+    btn.disabled=TIMING_SELECTED.size===0;
+    const s=btn.querySelector('[data-tm-del-count]');
+    if(s) s.textContent=TIMING_SELECTED.size?` (${TIMING_SELECTED.size})`:'';
+  }
+}
+/* 批量删除勾选的耗时记录：删除后汇总卡片与明细一起刷新 */
+async function deleteSelectedTiming(){
+  const keys=[...TIMING_SELECTED];
+  if(!keys.length){ toast('请先勾选要删除的耗时记录','warn'); return; }
+  if(!window.confirm(`确认删除选中的 ${keys.length} 条耗时记录？删除后不可恢复。`)) return;
+  try{
+    const rep=await delJSON('/api/monitor/api-timing',{biz_keys:keys});
+    TIMING_SELECTED.clear();
+    toast(`已删除 ${rep.deleted} 条耗时记录`,'ok');
+    await loadApiTiming();
+    rerenderView('mon-timing');
+    renderTimingTable();
+  }catch(e){ toast('删除失败：'+e.message,'err'); }
+}
 function renderTimingTable(){
   const box=document.querySelector('[data-timing-table]'); if(!box) return;
   const rows=TIMING_DATA.rows||[];
@@ -798,7 +835,9 @@ function renderTimingTable(){
     const dur=Number(r.duration_ms||0);
     const slow=dur>=1000;
     const build=r.build_ms==null?'—':fmtMs(r.build_ms);
+    const key=String(r.biz_key||'');
     return `<tr class="${slow?'row-fail':''}">
+      <td><input type="checkbox" data-tm-key="${esc(key)}" style="width:auto" ${TIMING_SELECTED.has(key)?'checked':''} title="勾选删除"></td>
       <td><div class="cell-clip" title="${esc(r.req_time)}">${esc(r.req_time)}</div></td>
       <td>${esc(r.path)}</td>
       <td><span class="tag ${cls}">${label}</span></td>
@@ -808,9 +847,13 @@ function renderTimingTable(){
       <td>${r.status_code}</td>
       <td><div class="cell-clip" title="${esc(r.params||'')}">${esc(r.params||'—')}</div></td></tr>`;
   }).join('');
-  box.innerHTML=`<div class="table-responsive"><table class="table table-hover"><thead><tr><th>时间</th><th>接口</th><th>缓存</th><th>耗时</th><th>构建耗时</th><th>响应字节</th><th>状态</th><th>参数</th></tr></thead><tbody>${body}</tbody></table></div>`;
+  box.innerHTML=`<div class="table-responsive"><table class="table table-hover"><thead><tr>
+    <th style="width:36px"><input type="checkbox" data-tm-all style="width:auto" title="全选本页"></th>
+    <th>时间</th><th>接口</th><th>缓存</th><th>耗时</th><th>构建耗时</th><th>响应字节</th><th>状态</th><th>参数</th>
+  </tr></thead><tbody>${body}</tbody></table></div>`;
   const pager=document.querySelector('[data-timing-pager]');
   if(pager) pager.innerHTML=pagerBar(TIMING_DATA.total,TIMING_DATA.page,TIMING_DATA.pages,'timing',TIMING_DATA.page_size);
+  syncTimingSelection();
 }
 function timingGo(page,size){
   TIMING_STATE.page=Math.max(1,Number(page)||1);
@@ -4050,15 +4093,21 @@ function handleAction(act, btn, e){
       TIMING_STATE.end=bar.querySelector('[data-tm-end]')?.value||'';
       TIMING_STATE.size=Number(bar.querySelector('[data-tm-size]')?.value)||25;
       TIMING_STATE.page=1;
+      TIMING_SELECTED.clear();
       loadApiTiming().then(()=>{ renderTimingTable(); });
       toast('筛选条件已应用','ok');
       break;
     }
     case 'timing-reset': {
       Object.assign(TIMING_STATE,{page:1,size:25,keyword:'',cache_status:'',start:'',end:''});
+      TIMING_SELECTED.clear();
       rerenderView(curView);
       loadApiTiming().then(()=>{ renderTimingTable(); });
       toast('已重置筛选','info');
+      break;
+    }
+    case 'timing-delete': {
+      deleteSelectedTiming();
       break;
     }
     case 'export': {
@@ -4382,6 +4431,20 @@ function bindEvents(){
   });
   document.addEventListener('change', e=>{
     const t = e.target;
+    if(t.matches('[data-tm-all]')){
+      const boxes=[...document.querySelectorAll('[data-tm-key]')];
+      boxes.forEach(x=>{ x.checked=t.checked; });
+      TIMING_SELECTED.clear();
+      if(t.checked) boxes.forEach(x=>TIMING_SELECTED.add(x.dataset.tmKey));
+      syncTimingSelection();
+      return;
+    }
+    if(t.matches('[data-tm-key]')){
+      if(t.checked) TIMING_SELECTED.add(t.dataset.tmKey);
+      else TIMING_SELECTED.delete(t.dataset.tmKey);
+      syncTimingSelection();
+      return;
+    }
     if(t.matches('[data-bond-term]')){
       const code = t.dataset.bondTerm;
       if(t.checked){

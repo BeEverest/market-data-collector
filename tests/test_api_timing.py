@@ -69,6 +69,17 @@ class TestApiTimingStorage:
         s = storage.api_timing_stats(db_path, start="2026-12-03")
         assert s["total"] == 0
 
+    def test_delete_by_biz_keys(self, db_path):
+        storage.init_schema(db_path)
+        _seed(db_path, 6)
+        # 不存在的 key 不计入删除条数；空列表直接返回 0
+        assert storage.delete_api_timing(db_path, ["timing-1", "timing-3", "missing"]) == 2
+        left = set(storage.read_api_timing(db_path)["biz_key"])
+        assert len(left) == 4
+        assert "timing-1" not in left and "timing-3" not in left
+        assert storage.delete_api_timing(db_path, []) == 0
+        assert storage.delete_api_timing(db_path, ["timing-0", "timing-0"]) == 1
+
     def test_keep_cap(self, db_path):
         storage.init_schema(db_path)
         rows = [{
@@ -120,6 +131,26 @@ class TestApiTimingApi:
         assert rep["total"] == 2
         rep2 = client.get("/api/monitor/api-timing?start=2026-12-03").json()
         assert rep2["total"] == 0
+
+    def test_delete_endpoint(self, client, db_path):
+        storage.init_schema(db_path)
+        _seed(db_path, 6)
+        before = client.get("/api/monitor/api-timing").json()["total"]
+        r = client.request("DELETE", "/api/monitor/api-timing",
+                           json={"biz_keys": ["timing-0", "timing-2"]})
+        assert r.status_code == 200
+        assert r.json() == {"deleted": 2, "requested": 2}
+        after = client.get("/api/monitor/api-timing").json()
+        assert after["total"] == before - 2
+        assert after["summary"]["total"] == before - 2
+        # 删除不存在记录返回 0，不报错
+        assert client.request("DELETE", "/api/monitor/api-timing",
+                              json={"biz_keys": ["nope"]}).json()["deleted"] == 0
+
+    @pytest.mark.parametrize("payload", [{"biz_keys": []}, {"bad": 1}])
+    def test_delete_endpoint_rejects_invalid(self, client, db_path, payload):
+        r = client.request("DELETE", "/api/monitor/api-timing", json=payload)
+        assert r.status_code == 400
 
     def test_export(self, client, db_path):
         storage.init_schema(db_path)

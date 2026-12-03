@@ -1352,6 +1352,56 @@ class TestWebPage:
         page.wait_for_timeout(300)
         assert page._js_errors == []
 
+    def test_ops_api_timing_batch_delete(self, page, tmp_path):
+        """看板接口耗时：勾选/全选/批量删除可用，删除后汇总与明细同步刷新。"""
+        db = tmp_path / "output" / "market_data.db"
+        # 清掉页面加载时中间件异步落库的记录，只保留本用例种子数据
+        with storage.connect(db) as conn:
+            conn.execute("DELETE FROM api_timing")
+        day = time.strftime("%Y-%m-%d")
+        rows = [{
+            "biz_key": f"webui-{i}", "req_time": f"{day} 10:00:0{i}",
+            "path": "/api/dashboard/macro", "status_code": 200,
+            "duration_ms": 100 + i, "cache_status": "memory", "params": "{}",
+        } for i in range(5)]
+        storage.append_api_timing(db, rows)
+
+        page.locator('.mod[data-mod="ops"]').click()
+        page.locator('.fn[data-view="mon-timing"]').click()
+        page.wait_for_timeout(600)
+        view = page.locator("#v-mon-timing")
+        del_btn = view.locator('[data-act="timing-delete"]')
+        assert del_btn.is_disabled(), "未勾选时删除按钮应禁用"
+
+        first = view.locator('[data-tm-key="webui-0"]')
+        third = view.locator('[data-tm-key="webui-2"]')
+        assert first.count() == 1 and third.count() == 1
+        first.check()
+        third.check()
+        assert del_btn.is_enabled()
+        assert "(2)" in del_btn.inner_text()
+
+        # 表头全选 / 取消全选同步按钮计数
+        all_box = view.locator('[data-tm-all]')
+        all_box.check()
+        n = view.locator('[data-tm-key]').count()
+        assert f"({n})" in del_btn.inner_text()
+        all_box.uncheck()
+        assert del_btn.is_disabled()
+
+        # 勾选一条并确认删除
+        first.check()
+        page.on("dialog", lambda d: d.accept())
+        del_btn.click()
+        page.wait_for_function(
+            '''() => !document.querySelector('[data-tm-key="webui-0"]')''',
+            timeout=10000)
+        left = set(storage.read_api_timing(db)["biz_key"])
+        assert "webui-0" not in left
+        assert "webui-2" in left, "未勾选的记录不得被删除"
+        assert del_btn.is_disabled()
+        assert page._js_errors == []
+
 
 class TestDashboardNewViews:
     """估值导航页与 ETF 维度标签切换（空数据也应能渲染，无 JS 异常）。"""

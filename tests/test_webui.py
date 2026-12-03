@@ -398,7 +398,8 @@ class TestWebPage:
     def test_etf_dash_flow_cards_four_windows(self, page):
         """数据看板 · ETF 维度 · 汇金顶部四张卡片：近半年 / 近一个月 / 近一周 / 最近一个交易日。
 
-        每张给出「申赎净流入」「份额变化」并注明起止日期，「汇金合计」口径统一在右下角；天数必须严格递减。
+        每张给出「申赎净流入」「份额变化」并注明起止日期；「汇金合计」口径徽标在头部右侧，
+        交易日数角标在底部右侧；天数必须严格递减。
         """
         _switch(page, "dashetf")
         page.locator('#v-dashetf [data-etf-dim="huijin"]').click()
@@ -408,13 +409,16 @@ class TestWebPage:
             '#v-dashetf [data-etf-flow-cards] .flow-card')].map(c => ({
                 name: c.querySelector('.fc-name')?.innerText.trim(),
                 scope: c.querySelector('.fc-scope')?.innerText.trim(),
+                days: c.querySelector('.fc-days')?.innerText.trim(),
                 all: c.innerText.replace(/\\s+/g, ' ').trim(),
                 vals: [...c.querySelectorAll('.fc-v')].map(v => v.innerText.replace(/\\s+/g, ' ').trim())
             }))""")
         assert len(cards) == 4, cards
         assert [c["name"] for c in cards] == ["近半年", "近一个月", "近一周", "最近一个交易日"]
-        # 「汇金合计」口径只在右下角出现一次，两列标签不再带前缀
+        # 「汇金合计」口径只出现一次，两列标签不再带前缀
         assert [c["scope"] for c in cards] == ["汇金合计"] * 4, cards
+        # 交易日数角标与头部徽标位置互换后，内容也应互换
+        assert all("个交易日" in c["days"] for c in cards), cards
         for c in cards:
             assert "申赎净流入" in c["all"], c["all"]
             assert "份额变化" in c["all"], c["all"]
@@ -425,16 +429,25 @@ class TestWebPage:
             assert len(c["vals"]) == 2, c
             assert all(v and "—" not in v for v in c["vals"]), c["vals"]
 
-        # 口径署名必须在卡片右下角（右边缘对齐、位于底部行）
+        # 位置互换校验：口径徽标在头部右上角，交易日数在底部右下角
         pos = page.evaluate("""() => [...document.querySelectorAll(
             '#v-dashetf [data-etf-flow-cards] .flow-card')].map(c => {
                 const s = c.querySelector('.fc-scope').getBoundingClientRect();
+                const d = c.querySelector('.fc-days').getBoundingClientRect();
+                const h = c.querySelector('.fc-head').getBoundingClientRect();
                 const f = c.querySelector('.fc-foot').getBoundingClientRect();
                 const b = c.getBoundingClientRect();
-                return {right: Math.round(b.right - s.right), bottom: Math.round(b.bottom - s.bottom),
-                        inFoot: Math.abs(f.bottom - s.bottom) < 14};
+                return {
+                    scopeRight: Math.round(b.right - s.right),
+                    scopeInHead: Math.abs(h.bottom - s.bottom) < 14,
+                    scopeAboveName: s.top < c.querySelector('.fc-foot').getBoundingClientRect().top,
+                    daysRight: Math.round(b.right - d.right),
+                    daysInFoot: Math.abs(f.bottom - d.bottom) < 14,
+                };
             })""")
-        assert all(p["right"] <= 16 and p["inFoot"] for p in pos), pos
+        assert all(p["scopeRight"] <= 16 and p["scopeInHead"] and p["scopeAboveName"]
+                   for p in pos), pos
+        assert all(p["daysRight"] <= 16 and p["daysInFoot"] for p in pos), pos
 
         # 窗口天数：125/22/5/1 这类严格递减关系（历史足够时）
         spans = page.evaluate("""() => [...document.querySelectorAll(

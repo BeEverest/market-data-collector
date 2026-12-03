@@ -979,19 +979,21 @@ function shiftYmd(ymd, {months=0, days=0}={}){
   return dt.toISOString().slice(0,10);
 }
 
-/* 卡片内部布局：头部（图标 + 窗口名 + 交易日数）→ 两列指标 → 底部日期 + 口径角标
+/* 卡片内部布局：头部（图标 + 窗口名 + 「汇金合计」口径徽标）→ 两列指标
+ * → 底部（日期 + 交易日数角标）
  * 四个窗口并排，因此把「主值 / 份额变化」做成等权两列，便于横向对比；
- * 两列标签只留指标名，「汇金合计」统一收进右下角一次，避免每张卡重复出现两次。 */
+ * 两列标签只留指标名，「汇金合计」作为整组卡片的统一口径放在头部右侧一次，
+ * 交易日数随日期落在底部右下角。 */
 function etfFlowCardsSkeleton(){
   return ETF_FLOW_WINDOWS.map(w=>`<div class="flow-card">
       <div class="fc-head"><span class="fc-ic"><i class="ti ti-${w.icon}"></i></span>
-        <span class="fc-name">${w.label}</span><span class="fc-days">…</span></div>
+        <span class="fc-name">${w.label}</span><span class="fc-scope">汇金合计</span></div>
       <div class="fc-body">
         <div class="fc-kv"><div class="fc-k">申赎净流入</div><div class="fc-v muted-inline">—</div></div>
         <div class="fc-kv"><div class="fc-k">份额变化</div><div class="fc-v muted-inline">—</div></div>
       </div>
       <div class="fc-foot"><i class="ti ti-calendar"></i><span class="fc-period">计算中…</span>
-        <span class="fc-scope">汇金合计</span></div>
+        <span class="fc-days">…</span></div>
     </div>`).join('');
 }
 
@@ -1048,13 +1050,13 @@ function etfFlowCardsHtml(windows){
                             : signed(w.change, '亿份');
     return `<div class="flow-card" data-flow-window="${w.key}">
       <div class="fc-head"><span class="fc-ic"><i class="ti ti-${w.icon}"></i></span>
-        <span class="fc-name">${w.label}</span><span class="fc-days">${w.days} 个交易日</span></div>
+        <span class="fc-name">${w.label}</span><span class="fc-scope">汇金合计</span></div>
       <div class="fc-body">
         <div class="fc-kv"><div class="fc-k">申赎净流入</div><div class="fc-v">${netHtml}</div></div>
         <div class="fc-kv"><div class="fc-k">份额变化</div><div class="fc-v">${changeHtml}</div></div>
       </div>
       <div class="fc-foot"><i class="ti ti-calendar"></i><span class="fc-period">${esc(span)}</span>
-        <span class="fc-scope">汇金合计</span></div>
+        <span class="fc-days">${w.days} 个交易日</span></div>
     </div>`;
   }).join('');
 }

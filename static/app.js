@@ -106,7 +106,9 @@ let S = { last_run:{}, last_counts:{}, failed_total:0, today_calls:0, macro_rows
   etf_rows:0, etf_codes:0, index_rows:0, index_codes:0, trade_rows:0, trade_raw_rows:{},
   today_new:{}, scheduler:{enabled:false,time:'',run_type:'full',macro_lookback_months:2,next_run:'-',history:[]},
   running:false, server_time:'', last_trade_date:'' };
-let DB = { macro:{charts:[]}, macro_us:{charts:[]}, etf:{charts:[]}, trade:{charts:[]}, valuation:{charts:[],summary:{}} };
+let DB = { macro:{charts:[]}, macro_us:{charts:[]}, fund:{charts:[]}, etf:{charts:[]},
+           trade:{charts:[]}, bond:{charts:[],terms:[],default_terms:[]},
+           valuation:{charts:[],summary:{}} };
 /* 定时调度采集窗口：从后端按真实配置计算，前端不硬编码 */
 let SCHED_WINDOWS = {macro:{start:'',end:'',months:1}, etf:{start:'',end:'',days:1}, index:{start:'',end:''}, trade:{start:'',end:''}, last_trade_date:''};
 async function loadScheduleWindows(){
@@ -1340,42 +1342,98 @@ async function loadPreview(kind, opts={}){
   } catch(e){ console.warn('loadPreview '+kind, e); }
 }
 let dashLoadSeq = 0;
-let dashLastKey = '';   // 上次成功加载的参数签名，用于切页签时复用已取到的全量数据
+let dashLastKey = '';   // 聚合接口参数签名（兼容回退）
+const DASH_GROUP_KEYS = {}; // group -> 参数签名，按分组复用本地数据
+const DASH_GROUP_BY_VIEW = {
+  dashmacro:'macro', dashmacro_us:'macro_us', dashfund:'fund', dashetf:'etf',
+  dashtrade:'trade', dashbond:'bond', dashval:'valuation',
+};
+// 前端分组标识与 URL 片段的映射：macro_us 在 REST 路径里用连字符
+const DASH_GROUP_PATH = {macro_us:'macro-us'};
+// 看板拆分接口默认开启；URL 带 ?dash_legacy=1 可临时回退到原聚合接口
+const DASH_SPLIT = !location.search.includes('dash_legacy=1');
+let DASH_META = null;
+
+function applyIndexOptions(options){
+  if(!options || !options.length) return;
+  $$('[data-act="overlay-index"]').forEach(sel=>{
+    const cur = sel.value;
+    sel.innerHTML = options.map(o=>`<option value="${o.code}">${esc(o.name)}</option>`).join('');
+    if(cur) sel.value = cur;
+  });
+}
+async function loadDashboardMeta(force){
+  if(!force && DASH_META) return DASH_META;
+  try{
+    DASH_META = await api('/api/dashboard/meta');
+    applyIndexOptions(DASH_META.index_options);
+  }catch(e){ console.warn('loadDashboardMeta', e); }
+  return DASH_META;
+}
+function dashGroupParams(group){
+  const view = activeView();
+  const months = readQuickMonths(view, 12);
+  const range = chartRange(view);
+  const q = new URLSearchParams();
+  if(group==='etf'){
+    const overlay = view?.querySelector('[data-act="overlay-index"]')?.value || '000001';
+    const dim = ETF_DIMS.some(x=>x[0]===etfDim) ? etfDim : 'huijin';
+    q.set('months', String(months)); q.set('period', etfPeriod);
+    q.set('overlay_index', overlay); q.set('dim', dim);
+  }else{
+    q.set('months', String(months));
+    if(group==='trade' && view?.querySelector('[data-days]')) q.set('days', view.querySelector('[data-days]').value);
+  }
+  if(range.start) q.set('start', range.start);
+  if(range.end) q.set('end', range.end);
+  return q.toString();
+}
+async function loadDashboardGroup(group, force){
+  const key = dashGroupParams(group);
+  if(!force && DASH_GROUP_KEYS[group] === key && DB[group]){ renderDash(); return; }
+  const seq = ++dashLoadSeq;
+  try{
+    const path = DASH_GROUP_PATH[group] || group;
+    const res = await api('/api/dashboard/' + path + '?' + key);
+    if(seq !== dashLoadSeq) return;  // 过期请求：视图已切换，丢弃
+    if(res.index_options) applyIndexOptions(res.index_options);
+    const data = group==='bond'
+      ? {charts:res.charts||[], terms:res.terms||[], default_terms:res.default_terms||[]}
+      : group==='valuation'
+        ? {charts:res.charts||[], summary:res.summary||{}}
+        : {charts:res.charts||[]};
+    DB[group] = data;
+    DASH_GROUP_KEYS[group] = key;
+    renderDash();
+  }catch(e){ console.warn('loadDashboardGroup ' + group, e); }
+}
 async function loadDashboard(force){
+  const group = DASH_SPLIT ? DASH_GROUP_BY_VIEW[curView] : '';
+  if(group){ await loadDashboardGroup(group, force); return; }
+  return loadDashboardLegacy(force);
+}
+async function loadDashboardLegacy(force){
   const view = activeView();
   const months = readQuickMonths(view, 12);
   const range = chartRange(view);
   const params = new URLSearchParams({months:String(months), etf_months:String(months), trade_months:String(months)});
-  // 三组看板统一按当前日期区间取数：避免后端始终只返回默认近一年
   if(range.start){ params.set('macro_start',range.start); params.set('etf_start',range.start); params.set('trade_start',range.start); params.set('val_start',range.start); }
   if(range.end){ params.set('macro_end',range.end); params.set('etf_end',range.end); params.set('trade_end',range.end); params.set('val_end',range.end); }
   const overlay = view?.querySelector('[data-act="overlay-index"]')?.value;
   if(overlay) params.set('overlay_index',overlay);
-  // ETF 时间维度（日/周/月）随请求下发，后端按粒度取 DWS 聚合结果并隔离缓存
   if(view?.querySelector('[data-etf-period]')) params.set('etf_period',etfPeriod);
   const key = params.toString();
-  // 参数没变（典型场景：在宏观/ETF/交易/债券/估值之间切页签）：后端一次就返回了全部维度，
-  // 直接复用内存数据重绘即可，不必再拉一次几百 KB~数 MB 的全量看板。
-  if(!force && key === dashLastKey && DB.macro){
-    renderDash();
-    return;
-  }
+  if(!force && key === dashLastKey && DB.macro){ renderDash(); return; }
   const seq = ++dashLoadSeq;
   try {
     const res = await api('/api/dashboard?' + key);
-    if(seq !== dashLoadSeq) return;  // 过期请求：视图已切换，丢弃，避免重复重建 DOM
+    if(seq !== dashLoadSeq) return;
     DB = { macro:res.macro||{charts:[]}, macro_us:res.macro_us||{charts:[]},
            fund:res.fund||{charts:[]},
            etf:res.etf||{charts:[]}, trade:res.trade||{charts:[]},
            bond:res.bond||{charts:[],terms:[],default_terms:[]},
            valuation:res.valuation||{charts:[],summary:{}} };
-    if(res.index_options && res.index_options.length){
-      $$('[data-act="overlay-index"]').forEach(sel=>{
-        const cur = sel.value;
-        sel.innerHTML = res.index_options.map(o=>`<option value="${o.code}">${esc(o.name)}</option>`).join('');
-        if(cur) sel.value = cur;
-      });
-    }
+    applyIndexOptions(res.index_options);
     dashLastKey = key;
     renderDash();
   } catch(e){ console.warn('loadDashboard', e); }
@@ -1383,7 +1441,8 @@ async function loadDashboard(force){
 async function loadAllBase(){
   // 监控报表单独按需加载：首屏只要 overview，完整报表留到进入运维页时再拉
   await Promise.allSettled([loadStatus(), loadCatalog(), loadConfigs(), loadTradeLatest(),
-                            loadScheduleWindows(), loadScheduledTasks(), loadMonitor(['overview'])]);
+                            loadDashboardMeta(), loadScheduleWindows(), loadScheduledTasks(),
+                            loadMonitor(['overview'])]);
 }
 
 /* ---------------- 导航结构（覆盖原系统全部功能） ---------------- */
@@ -2465,7 +2524,7 @@ function renderViews(){
   replayLiveLogs();
   applyStatusToSummaryCards(S);
 }
-function switchView(id){
+function switchView(id, forceDash=false){
   if(!VIEWS[id]) return;
   // 预览身份只允许看板视图；导航隐藏之外的兜底，后端接口仍会独立鉴权。
   if(isPreview() && !id.startsWith('dash')) return;
@@ -2476,7 +2535,7 @@ function switchView(id){
   const navId = (id==='dashmacro_us'||id==='dashfund') ? 'dashmacro' : id;
   $$('.fn').forEach(x=>x.classList.toggle('active',x.dataset.view===navId));
   if(id==='dashmacro'||id==='dashmacro_us'||id==='dashfund') syncMacroDimTabs(byId('v-'+id));
-  if(id.startsWith('dash')) setTimeout(()=>{ loadDashboard(); }, 30);
+  if(id.startsWith('dash')) setTimeout(()=>{ loadDashboard(forceDash); }, 30);
   if(id==='ovCollect') setTimeout(()=>{ renderOverview(); loadOverviewFlow(); }, 60);
   // 进入采集控制台立即补最新状态并回放日志，不等 15s 定时周期
   if(id==='console'){ refreshSummaryCards(); replayLiveLogs(); }
@@ -2502,9 +2561,9 @@ function rerenderView(id){
 }
 async function refreshViewData(id){
   await loadAllBase();
-  await loadDashboard(true);
   renderViews();
-  switchView(id);
+  // 切到目标视图后再强制取当前分组，避免拆分接口按旧 curView 取错组
+  switchView(id, true);
 }
 function switchMod(mod){
   if(!NAV[mod] || !canMod(mod)) return;
@@ -4304,9 +4363,8 @@ function bindEvents(){
       if(next && next!==etfDim){
         etfDim = next;
         syncEtfDimTabs(dim.closest('.view'));
-        // 图表容器尚未填充时 renderDash 会安全返回；数据到达后会按新维度过滤
-        renderDash();
-        // 卡片只属于汇金维度，不依赖图表数据是否已就绪，单独同步一次
+        // 拆分接口按 dim 取数：切维度要重新加载当前维度图表；卡片仍走独立四窗口接口
+        loadDashboard();
         syncEtfFlowCards(dim.closest('.view'));
       }
       return;
@@ -4486,8 +4544,8 @@ function applyDefaultRanges(){
 /* 首屏之后的补充数据：目录、各类配置、交易快照、调度窗口、监控总览 */
 async function fillDeferredData(){
   await Promise.allSettled([loadCatalog(), loadConfigs(), loadTradeLatest(),
-                            loadScheduleWindows(), loadScheduledTasks(), loadMonitor(['overview']),
-                            loadOverviewSummary(14)]);
+                            loadDashboardMeta(), loadScheduleWindows(), loadScheduledTasks(),
+                            loadMonitor(['overview']), loadOverviewSummary(14)]);
   $('#hdDate').textContent = LAST ? ('交易日 ' + LAST) : '—';
   // 所有视图都要按补齐后的数据重渲染：首屏骨架渲染时目录/配置还是空的，
   // 只重渲染当前视图会让其它页停留在空表格上（切过去也不会自愈）。

@@ -519,7 +519,8 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
                      months: int = 12, start: str | None = None,
                      end: str | None = None, index_df: pd.DataFrame | None = None,
                      index_code: str = "000001", period: str = "day",
-                     name_map: dict | None = None) -> list[dict]:
+                     name_map: dict | None = None,
+                     dim: str | None = None) -> list[dict]:
     """按标签汇总 ETF 较上一交易日的份额变化/申赎净流入；months 控制展示最近 N 个月（0 为全部）。
 
     与宏观图保持一致的「近一年/近6个月/近3年/近5年/全部」口径。变化值已在
@@ -537,6 +538,8 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
     - 黄金：主图 + 累计份额变化 / 累计申赎净流入 / 总份额整行图。
     - 宽基：主图（可叠指数）+ 每日总份额 / 累计申赎净流入整行图 + 六大宽基指数各一组
       同构图（Top5 排名 + 合计流通份额 / 申赎净流入，叠自身指数），每组两图由前端并作一排。
+    dim 为可选维度过滤（huijin/gold/broad）：按维度拆分接口时在构建前跳过其它 tag，
+    同时省掉 groupby 计算与传输体积；None/未知值保持全量兼容。
     """
     tag_map = tag_map or {}
     months = max(0, int(months or 0))
@@ -544,6 +547,7 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
     if period not in ("day", "week", "month"):
         period = "day"
     period_label = {"day": "交易日", "week": "周", "month": "月"}[period]
+    only_tag = ETF_DAILY_DIM_TAGS.get(str(dim or "").strip().lower())
     etf_df, scope, low, high = _etf_window(etf_df, months, start, end)
     charts = []
 
@@ -565,6 +569,8 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
         chart["note"] += f"；上方叠加{idx_name}日线"
         return idx_name
     for tag in ETF_DASHBOARD_TAGS:
+        if only_tag and tag != only_tag:
+            continue
         codes = {str(c).zfill(6) for c, tags in tag_map.items()
                  if tag in (tags or [])}
         sub = pd.DataFrame()

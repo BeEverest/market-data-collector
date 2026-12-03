@@ -166,9 +166,16 @@ def _identity_bypass() -> dict:
     })
 
 
-# 看板接口耗时统计：只计这两个高频只读接口，不混入采集监控（interface_run 按 run_id 批次组织）。
+# 看板分组接口：按展示内容拆分的只读接口集合，与聚合接口并存。
+DASH_GROUP_NAMES = ("meta", "macro", "macro_us", "fund", "etf",
+                    "trade", "bond", "valuation")
+# 分组接口的 ADS 快照结构版本；与聚合接口 DASH_PAYLOAD_REV 独立，避免互相失效。
+DASH_GROUP_REV = 1
+
+# 看板接口耗时统计：聚合接口 + 分组接口 + 两个子接口，统一走 api_timing 表。
 DASH_TIMING_PATHS = ("/api/dashboard", "/api/dashboard/etf-daily",
-                     "/api/overview/flow-windows")
+                     "/api/overview/flow-windows") + tuple(
+    f"/api/dashboard/{name}" for name in DASH_GROUP_NAMES)
 
 # 看板快照（ads_dashboard_snapshot）的「图表结构版本」。
 # 快照 key 里只有查询参数与 data_version；当改动只涉及图表字段/口径、底层数据没变时，
@@ -2367,6 +2374,22 @@ def _dash_respond(request: Request, response: Response, cached: dash_cache.Cache
     return Response(content=body, media_type="application/json", headers=headers)
 
 
+def _dashboard_index_options(index_df=None) -> list[dict]:
+    """抽取叠加指数下拉项；已读 index_df 时直接复用，否则回退到全表代码清单。"""
+    options: list[dict] = []
+    if index_df is not None and not index_df.empty and "指数代码" in index_df.columns:
+        for code, grp in index_df.groupby("指数代码", sort=False):
+            code = str(code).strip().zfill(6)
+            name = str(grp["指数名称"].iloc[0]) if "指数名称" in grp.columns else code
+            options.append({"code": code, "name": name})
+    if not options:
+        options = storage.list_index_options(_db_path(_cfg()))
+    order = {"000001": 0, "000016": 1, "000300": 2, "000510": 3,
+             "000852": 4, "000688": 5, "399006": 6}
+    options.sort(key=lambda x: (order.get(x["code"], 99), x["code"]))
+    return options
+
+
 @app.get("/api/dashboard")
 def api_dashboard(months: int = 12, etf_months: int = 12, days: int | None = None,
                   macro_start: str | None = None, macro_end: str | None = None,
@@ -2492,17 +2515,7 @@ def _dash_build_and_respond(request, response, cfg, db, cache_key,
     overlay_index = str(overlay_index or "000001").strip().zfill(6)
 
     # 可用叠加指数：直接从已读取的指数窗口里取，避免为了下拉再扫一遍全表
-    index_options = []
-    if not index_df.empty and "指数代码" in index_df.columns:
-        for code, grp in index_df.groupby("指数代码", sort=False):
-            code = str(code).strip().zfill(6)
-            name = str(grp["指数名称"].iloc[0]) if "指数名称" in grp.columns else code
-            index_options.append({"code": code, "name": name})
-    if not index_options:  # 窗口内无数据时回退到全表取代码/名称
-        index_options = storage.list_index_options(db)
-    order = {"000001": 0, "000016": 1, "000300": 2, "000510": 3,
-             "000852": 4, "000688": 5, "399006": 6}
-    index_options.sort(key=lambda x: (order.get(x["code"], 99), x["code"]))
+    index_options = _dashboard_index_options(index_df)
 
     payload = {
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -2565,6 +2578,288 @@ def _dash_build_and_respond(request, response, cfg, db, cache_key,
     if response is not None:
         response.headers["x-dash-build-ms"] = str(build_ms)
     return resp
+
+
+# ---- 按展示内容拆分的看板分组接口 -------------------------------------------
+class DashDataLoader:
+    """一次分组构建内的读表记忆：同一 data_version 下只读一次，避免 trade 被重复读取。"""
+
+    def __init__(self, db, cfg, version: int):
+        self.db, self.cfg, self.version = db, cfg, version
+        self._cache: dict[tuple, object] = {}
+
+    def _get(self, key: tuple, fn):
+        if key not in self._cache:
+            self._cache[key] = fn()
+        return self._cache[key]
+
+    def derived(self):
+        return self._get(("derived",), lambda: storage.read_derived(self.db))
+
+    def macro(self):
+        return self._get(("macro",), lambda: storage.read_macro(self.db, limit=None)[1])
+
+    def index(self, months: int):
+        return self._get(("index", months), lambda: storage.read_index(
+            self.db, limit=None, window_months=months)[1])
+
+    def etf_config(self):
+        return self._get(("etf_cfg",), lambda: storage.get_etf_config(
+            self.db, self.cfg.get("etf", {})))
+
+    def name_map(self):
+        return self._get(("name_map",), lambda: _fund_name_map())
+
+    def trade(self):
+        return self._get(("trade",), lambda: storage.read_trade(self.db))
+
+    def risk_premium(self):
+        return self._get(("risk",), lambda: storage.read_trade_raw(self.db, "risk_premium"))
+
+    def etf_period(self, period: str, months: int):
+        return self._get(("etf", period, months), lambda: storage.read_etf_period(
+            self.db, period, limit=None, window_months=months)[1])
+
+
+def _dash_group_macro(loader, p, db, cfg):
+    return {"charts": build_macro_charts(loader.derived(), loader.macro(),
+                                         loader.index(p["months"]), p["months"],
+                                         p.get("start"), p.get("end"))}
+
+
+def _dash_group_macro_us(loader, p, db, cfg):
+    return {"charts": build_us_macro_charts(loader.macro(), p["months"],
+                                            p.get("start"), p.get("end"))}
+
+
+def _dash_group_fund(loader, p, db, cfg):
+    return {"charts": build_fund_charts(loader.macro(), p["months"],
+                                        p.get("start"), p.get("end"))}
+
+
+def _dash_group_etf(loader, p, db, cfg):
+    months, period = p["months"], p["period"]
+    index_df = loader.index(months)
+    charts = build_etf_charts(
+        loader.etf_period(period, months), loader.etf_config().get("tags", {}),
+        months, p.get("start"), p.get("end"), index_df, p["overlay_index"],
+        period=period, name_map=loader.name_map(),
+        dim=None if p["dim"] == "all" else p["dim"],
+    )
+    return {"charts": charts, "index_options": _dashboard_index_options(index_df)}
+
+
+def _dash_group_trade(loader, p, db, cfg):
+    return {"charts": build_trade_charts(loader.trade(), days=p.get("days"),
+                                         months=p["months"],
+                                         start=p.get("start"), end=p.get("end"))}
+
+
+def _dash_group_bond(loader, p, db, cfg):
+    return {
+        "charts": build_bond_charts(loader.trade(), months=p["months"],
+                                    start=p.get("start"), end=p.get("end")),
+        "terms": [{"code": code, "name": name, "axis": axis}
+                  for code, name, _col, axis in BOND_TERMS],
+        "default_terms": list(DEFAULT_BOND_TERMS),
+    }
+
+
+def _dash_group_valuation(loader, p, db, cfg):
+    return build_valuation_charts(loader.risk_premium(), months=p["months"],
+                                  start=p.get("start"), end=p.get("end"))
+
+
+def _dash_group_meta(loader, p, db, cfg):
+    return {
+        "index_options": _dashboard_index_options(),
+        "etf_periods": [{"value": k, "label": v} for k, v in
+                        (("day", "日"), ("week", "周"), ("month", "月"))],
+        "bond_terms": [{"code": code, "name": name, "axis": axis}
+                       for code, name, _col, axis in BOND_TERMS],
+        "bond_default_terms": list(DEFAULT_BOND_TERMS),
+    }
+
+
+DASH_GROUP_BUILDERS = {
+    "meta": _dash_group_meta,
+    "macro": _dash_group_macro,
+    "macro_us": _dash_group_macro_us,
+    "fund": _dash_group_fund,
+    "etf": _dash_group_etf,
+    "trade": _dash_group_trade,
+    "bond": _dash_group_bond,
+    "valuation": _dash_group_valuation,
+}
+
+
+def _normalize_dash_group_params(group: str, params: dict) -> dict:
+    p = dict(params or {})
+    for key in ("months", "trade_months", "val_months"):
+        if key in p:
+            p[key] = max(0, min(int(p[key] or 0), 240))
+    if p.get("days") is not None:
+        p["days"] = max(0, int(p["days"]))
+    if "period" in p:
+        p["period"] = str(p["period"] or "day").strip().lower()
+        if p["period"] not in ("day", "week", "month"):
+            p["period"] = "day"
+    if "dim" in p:
+        p["dim"] = str(p["dim"] or "all").strip().lower()
+        if p["dim"] not in ("all", "huijin", "gold", "broad"):
+            raise HTTPException(status_code=400, detail="dim 仅支持 all / huijin / gold / broad")
+    if "overlay_index" in p:
+        p["overlay_index"] = str(p["overlay_index"] or "000001").strip().zfill(6)
+    return p
+
+
+def _dash_group_key(group: str, params: dict) -> tuple:
+    return (group,) + tuple(sorted((str(k), str(v)) for k, v in params.items()))
+
+
+def _dash_group_response(group: str, params: dict, request, response):
+    cfg = _cfg()
+    db = _require_db(cfg)
+    params = _normalize_dash_group_params(group, params)
+    key = _dash_group_key(group, params)
+
+    hit = _DASH_RESP_CACHE.get(key)
+    if hit is not None:
+        return _dash_respond(request, response, hit, "memory")
+
+    build_lock = _build_lock_for(key)
+    if not build_lock.acquire(blocking=False):
+        if build_lock.acquire(timeout=BUILD_WAIT_SEC):
+            build_lock.release()
+            hit = _DASH_RESP_CACHE.get(key)
+            if hit is not None:
+                _bump_build_counter("shared")
+                return _dash_respond(request, response, hit, "shared")
+        build_lock.acquire()
+    if not _BUILD_SLOTS.acquire(timeout=BUILD_SLOT_WAIT_SEC):
+        build_lock.release()
+        _bump_build_counter("shed")
+        return Response(
+            content=json.dumps({"detail": "服务繁忙，请稍后重试"}, ensure_ascii=False).encode(),
+            status_code=503, media_type="application/json",
+            headers={"Retry-After": "3", "x-dash-cache": "shed"},
+        )
+    try:
+        return _dash_build_group(request, response, cfg, db, group, params, key)
+    finally:
+        _BUILD_SLOTS.release()
+        build_lock.release()
+
+
+def _dash_build_group(request, response, cfg, db, group, params, key):
+    hit = _DASH_RESP_CACHE.get(key)
+    if hit is not None:
+        return _dash_respond(request, response, hit, "memory")
+
+    version = storage.data_version(db)
+    ads_key = (f"rg{DASH_GROUP_REV}|{group}|{version}|"
+               + "|".join(f"{k}={v}" for k, v in sorted(params.items())))
+    snapshot = storage.read_dashboard_snapshot(db, ads_key, version)
+    if snapshot:
+        payload = dict(snapshot)
+        payload["generated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        payload["cached"] = True
+        cached = _DASH_RESP_CACHE.put(key, payload)
+        return _dash_respond(request, response, cached, "ads")
+
+    try:
+        from processors import dw as dw_etl
+        dw_etl.refresh_dws(db)
+    except Exception as exc:  # noqa: BLE001 - DWS 不可用时 read_etf_period 会回退 pandas
+        logger.warning("DWS 刷新失败，%s 分组走 pandas 兜底：%s", group, exc)
+
+    started = time.perf_counter()
+    loader = DashDataLoader(db, cfg, version)
+    payload = dict(DASH_GROUP_BUILDERS[group](loader, params, db, cfg))
+    payload.update({
+        "group": group,
+        "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "data_version": version,
+        "cached": False,
+        "params": params,
+    })
+
+    try:
+        storage.write_dashboard_snapshot(
+            db, ads_key, version, payload,
+            build_ms=int((time.perf_counter() - started) * 1000),
+        )
+    except Exception as exc:  # noqa: BLE001 - 快照失败不影响本次返回
+        logger.warning("%s 分组看板快照写入失败：%s", group, exc)
+
+    build_ms = int((time.perf_counter() - started) * 1000)
+    payload["cached"] = False
+    cached = _DASH_RESP_CACHE.put(key, payload)
+    resp = _dash_respond(request, response, cached, "miss")
+    resp.headers["x-dash-build-ms"] = str(build_ms)
+    if response is not None:
+        response.headers["x-dash-build-ms"] = str(build_ms)
+    return resp
+
+
+# 显式路由（不用动态 /{group}，避免与 /api/dashboard/etf-daily 冲突）
+@app.get("/api/dashboard/meta")
+def api_dash_meta(response: Response = None, request: Request = None):
+    return _dash_group_response("meta", {}, request, response)
+
+
+@app.get("/api/dashboard/macro")
+def api_dash_macro(months: int = 12, start: str | None = None, end: str | None = None,
+                   response: Response = None, request: Request = None):
+    return _dash_group_response("macro", {"months": months, "start": start, "end": end},
+                                request, response)
+
+
+@app.get("/api/dashboard/macro-us")
+def api_dash_macro_us(months: int = 12, start: str | None = None, end: str | None = None,
+                      response: Response = None, request: Request = None):
+    return _dash_group_response("macro_us", {"months": months, "start": start, "end": end},
+                                request, response)
+
+
+@app.get("/api/dashboard/fund")
+def api_dash_fund(months: int = 12, start: str | None = None, end: str | None = None,
+                  response: Response = None, request: Request = None):
+    return _dash_group_response("fund", {"months": months, "start": start, "end": end},
+                                request, response)
+
+
+@app.get("/api/dashboard/etf")
+def api_dash_etf(months: int = 12, start: str | None = None, end: str | None = None,
+                 period: str = "day", overlay_index: str = "000001", dim: str = "all",
+                 response: Response = None, request: Request = None):
+    return _dash_group_response("etf", {
+        "months": months, "start": start, "end": end,
+        "period": period, "overlay_index": overlay_index, "dim": dim,
+    }, request, response)
+
+
+@app.get("/api/dashboard/trade")
+def api_dash_trade(months: int = 12, days: int | None = None,
+                   start: str | None = None, end: str | None = None,
+                   response: Response = None, request: Request = None):
+    return _dash_group_response("trade", {
+        "months": months, "days": days, "start": start, "end": end,
+    }, request, response)
+
+
+@app.get("/api/dashboard/bond")
+def api_dash_bond(months: int = 12, start: str | None = None, end: str | None = None,
+                  response: Response = None, request: Request = None):
+    return _dash_group_response("bond", {"months": months, "start": start, "end": end},
+                                request, response)
+
+
+@app.get("/api/dashboard/valuation")
+def api_dash_valuation(months: int = 12, start: str | None = None, end: str | None = None,
+                       response: Response = None, request: Request = None):
+    return _dash_group_response("valuation", {"months": months, "start": start, "end": end},
+                                request, response)
 
 
 @app.get("/api/dashboard/etf-daily")

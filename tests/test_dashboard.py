@@ -1346,3 +1346,105 @@ class TestEtfTimeDimension:
         # 非法维度回退到日，不让坏参数穿透到 DWS 查询
         bad = client.get("/api/dashboard?months=12&etf_months=12&etf_period=quarter").json()
         assert bad["etf_period"] == "day"
+
+
+class TestDashboardGroups:
+    """看板按展示内容拆分后的分组接口：元信息、聚合一致性、ETF 维度过滤、非法参数。"""
+
+    GROUP_PATHS = {
+        "meta": "/api/dashboard/meta",
+        "macro": "/api/dashboard/macro",
+        "macro_us": "/api/dashboard/macro-us",
+        "fund": "/api/dashboard/fund",
+        "etf": "/api/dashboard/etf",
+        "trade": "/api/dashboard/trade",
+        "bond": "/api/dashboard/bond",
+        "valuation": "/api/dashboard/valuation",
+    }
+
+    def test_all_groups_share_metadata(self, client):
+        """八个分组接口都带统一元信息，且 group 标识与路径一致。"""
+        web_app._invalidate_dash_cache()
+        for group, path in self.GROUP_PATHS.items():
+            data = client.get(path).json()
+            assert data["group"] == group, path
+            assert isinstance(data["cached"], bool), path
+            assert data["generated_at"] and data["data_version"], path
+            assert isinstance(data["params"], dict), path
+
+    def test_groups_match_legacy_aggregate_charts(self, client, db_path, config):
+        """每个分组图表数与聚合接口对应分组完全一致（拆响应不丢图）。"""
+        web_app._invalidate_dash_cache()
+        storage.upsert_derived(db_path, _derived_rows(["GOLD_NEW_TON", "M2_YOY"], ["2026-10"]))
+        storage.upsert_index(db_path, _index_rows(), "test")
+        etf_cfg = dict(config["etf"])
+        etf_cfg["tags"] = {"510050": ["汇金"], "159915": ["黄金", "宽基"]}
+        storage.save_etf_config(db_path, etf_cfg)
+
+        agg = client.get("/api/dashboard?months=12&etf_months=12").json()
+        for group in ("macro", "macro_us", "fund", "trade", "bond", "valuation"):
+            ids = [c["id"] for c in client.get(self.GROUP_PATHS[group]).json()["charts"]]
+            assert ids == [c["id"] for c in agg[group]["charts"]], group
+
+        etf_group = client.get("/api/dashboard/etf?months=12&dim=all").json()
+        assert [c["id"] for c in etf_group["charts"]] == [
+            c["id"] for c in agg["etf"]["charts"]]
+        assert etf_group["index_options"] == agg["index_options"]
+
+    def test_meta_group_carries_shared_options(self, client, db_path):
+        storage.upsert_index(db_path, _index_rows(), "test")
+        meta = client.get("/api/dashboard/meta").json()
+        assert {"code": "000001", "name": "上证指数"} in meta["index_options"]
+        assert [p["value"] for p in meta["etf_periods"]] == ["day", "week", "month"]
+        assert meta["bond_default_terms"]
+
+    def test_etf_dim_filters_before_build(self, client, db_path, config):
+        """dim 在构建前过滤：各维度只返回本维度图表，all 保留全部。"""
+        web_app._invalidate_dash_cache()
+        storage.upsert_index(db_path, _index_rows(), "test")
+        etf_cfg = dict(config["etf"])
+        etf_cfg["tags"] = {"510050": ["汇金"], "159915": ["黄金", "宽基"]}
+        storage.save_etf_config(db_path, etf_cfg)
+
+        all_ids = [c["id"] for c in client.get(
+            "/api/dashboard/etf?months=12&dim=all").json()["charts"]]
+        hj = [c["id"] for c in client.get(
+            "/api/dashboard/etf?months=12&dim=huijin").json()["charts"]]
+        gold = [c["id"] for c in client.get(
+            "/api/dashboard/etf?months=12&dim=gold").json()["charts"]]
+        broad = [c["id"] for c in client.get(
+            "/api/dashboard/etf?months=12&dim=broad").json()["charts"]]
+
+        assert hj and all(i.startswith("etf_huijin") for i in hj)
+        assert gold and all("gold" in i for i in gold)
+        assert broad and not any("huijin" in i or "gold" in i for i in broad)
+        assert set(hj + gold + broad).issubset(set(all_ids))
+        assert len(hj) < len(all_ids) and len(gold) < len(all_ids)
+
+    def test_etf_group_period_and_overlay(self, client, db_path, config):
+        """ETF 分组接口按前端约定透传 period / overlay_index / dim。"""
+        web_app._invalidate_dash_cache()
+        storage.upsert_index(db_path, _index_rows(), "test")
+        etf_cfg = dict(config["etf"])
+        etf_cfg["tags"] = {"510050": ["汇金"]}
+        storage.save_etf_config(db_path, etf_cfg)
+
+        data = client.get(
+            "/api/dashboard/etf?months=12&period=week&overlay_index=000001&dim=huijin").json()
+        assert data["params"]["period"] == "week"
+        assert data["params"]["dim"] == "huijin"
+        assert data["charts"][0]["period"] == "week"
+
+    def test_illegal_dim_rejected(self, client):
+        """非法 dim 返回 400，不让坏参数穿透到构建层。"""
+        assert client.get("/api/dashboard/etf?dim=unknown").status_code == 400
+
+    def test_group_snapshot_isolated_by_revision(self, client):
+        """分组响应用独立结构版本前缀隔离，重复请求仍带 group / params 标识。"""
+        web_app._invalidate_dash_cache()
+        first = client.get("/api/dashboard/fund").json()
+        second = client.get("/api/dashboard/fund").json()
+        assert web_app.DASH_GROUP_REV >= 1
+        assert first["charts"] == second["charts"]
+        assert second["group"] == "fund" and second["params"]["months"] == 12
+        assert isinstance(second["cached"], bool)

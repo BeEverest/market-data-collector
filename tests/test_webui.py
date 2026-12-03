@@ -643,12 +643,16 @@ class TestWebPage:
         assert page._js_errors == []
 
     def test_dashboard_default_range_last_year_not_full_load(self, page):
-        """首屏补齐数据重渲染后，默认区间仍是近一年，并显式回传起始日期，不退化成全量加载。"""
+        """首屏补齐数据重渲染后，默认区间仍是近一年，并显式回传起始日期，不退化成全量加载。
+
+        分组切流后宏观走 /api/dashboard/macro，日期参数由 macro_start 改为 start。
+        """
         reqs: list[str] = []
-        page.on("request", lambda r: reqs.append(r.url) if "/api/dashboard?" in r.url else None)
+        page.on("request", lambda r: reqs.append(r.url)
+                if "/api/dashboard/macro?" in r.url else None)
         page.wait_for_function("() => window.__APP_DATA_READY === true", timeout=20000)
         page.locator('.mod[data-mod="dashboard"]').click()
-        with page.expect_response(lambda r: "/api/dashboard" in r.url, timeout=30000):
+        with page.expect_response(lambda r: "/api/dashboard/macro" in r.url, timeout=30000):
             page.locator('.fn[data-view="dashmacro"]').click()
         page.wait_for_timeout(300)
 
@@ -662,10 +666,10 @@ class TestWebPage:
         assert state["start"] == state["expectedStart"]
         assert state["end"] == state["last"]
         assert state["activeMonths"] == "12"
-        scoped_urls = [u for u in reqs if "macro_start=" in u]
-        assert scoped_urls
-        assert "months=12" in scoped_urls[-1]
-        assert "macro_start=" + state["start"] in scoped_urls[-1]
+        assert reqs
+        assert "months=12" in reqs[-1]
+        assert "start=" + state["start"] in reqs[-1]
+        assert "macro_start=" not in reqs[-1]
         assert page._js_errors == []
 
     def test_dashboard_date_range_filter_updates_chart1(self, page):
@@ -1743,10 +1747,13 @@ class TestDashboardNewViews:
         assert page._js_errors == []
 
     def test_etf_period_tabs_switch_time_dimension(self, page):
-        """ETF 看板日/周/月切换：控件存在、请求带 etf_period、元信息同步、其它看板不出现。"""
+        """ETF 看板日/周/月切换：控件存在、分组请求带 period、元信息同步、其它看板不出现。
+
+        分组切流后 ETF 走 /api/dashboard/etf，周期参数由 etf_period 改为 period。
+        """
         page.locator('.mod[data-mod="dashboard"]').click()
         reqs = []
-        page.on("request", lambda r: reqs.append(r.url) if "/api/dashboard?" in r.url else None)
+        page.on("request", lambda r: reqs.append(r.url) if "/api/dashboard/etf?" in r.url else None)
         _switch(page, "dashetf")
         view = page.locator("#v-dashetf")
         assert view.locator(".etf-period-tabs").count() == 1
@@ -1754,17 +1761,17 @@ class TestDashboardNewViews:
         assert "active" in (view.locator('[data-etf-period="day"]').get_attribute("class") or "")
         assert page.evaluate("etfPeriod") == "day"
 
-        with page.expect_response(lambda r: "/api/dashboard" in r.url, timeout=30000):
+        with page.expect_response(lambda r: "/api/dashboard/etf" in r.url, timeout=30000):
             view.locator('[data-etf-period="week"]').click()
         assert page.evaluate("etfPeriod") == "week"
         assert "active" in (view.locator('[data-etf-period="week"]').get_attribute("class") or "")
         assert "时间维度：周" in (view.locator("[data-dash-meta]").inner_text() or "")
-        assert any("etf_period=week" in u for u in reqs)
+        assert any("period=week" in u for u in reqs)
 
-        with page.expect_response(lambda r: "/api/dashboard" in r.url, timeout=30000):
+        with page.expect_response(lambda r: "/api/dashboard/etf" in r.url, timeout=30000):
             view.locator('[data-etf-period="month"]').click()
         assert page.evaluate("etfPeriod") == "month"
-        assert any("etf_period=month" in u for u in reqs)
+        assert any("period=month" in u for u in reqs)
         # 维度标签与时间维度互不干扰：切到宽基仍保留月粒度
         view.locator('[data-etf-dim="broad"]').click()
         page.wait_for_timeout(300)
@@ -1818,6 +1825,8 @@ class TestDashboardNewViews:
 
         回归：静态资源已更新但后端进程未重启时，顶部标签会出现却没有 macro_us 数据。
         必须从左侧导航真实点击进入，覆盖 switchView 程序化调用无法发现的部署时序问题。
+
+        分组切流后进入宏观页只加载 macro 分组，macro_us 切到美国标签时按需取数。
         """
         nav = page.evaluate("""() => NAV.dashboard.groups.flatMap(g => g.items)
           .map(x => ({id:x.id, name:x.name}))""")
@@ -1832,11 +1841,13 @@ class TestDashboardNewViews:
         page.locator('.fn[data-view="dashmacro"]').click()
         page.wait_for_function(
             "() => document.querySelector('.view.active')?.id === 'v-dashmacro'"
-            " && (DB.macro_us?.charts || []).length === 3", timeout=30000)
+            " && (DB.macro?.charts || []).length > 0", timeout=30000)
+        _click_tab_and_wait(page, '#v-dashmacro .macro-dim-tab[data-macro-dim="macro_us"]', "dashmacro_us")
+        # 切到美国标签后才按需加载 macro_us 分组
+        page.wait_for_function("() => (DB.macro_us?.charts || []).length === 3", timeout=30000)
         assert page.evaluate("() => DB.macro_us.charts.map(c => c.id)") == [
             "us_gdp", "us_prices", "us_rates"
         ]
-        _click_tab_and_wait(page, '#v-dashmacro .macro-dim-tab[data-macro-dim="macro_us"]', "dashmacro_us")
         assert page.evaluate("document.querySelector('.view.active')?.id") == "v-dashmacro_us"
         # 切到美国后左侧导航仍统一高亮「宏观指标」
         assert page.evaluate("document.querySelector('.fn.active')?.dataset.view") == "dashmacro"
@@ -2558,3 +2569,79 @@ class TestAuthWebUI:
         assert page._js_errors == []
 
 
+
+
+class TestDashboardGroupSplit:
+    """看板按展示内容拆接口后，前端默认走分组接口，不再拉聚合大响应。"""
+
+    @staticmethod
+    def _dash_requests(reqs: list[str]) -> tuple[list[str], list[str]]:
+        aggregate = [u for u in reqs if "/api/dashboard?" in u
+                     or u.rstrip("/").endswith("/api/dashboard")]
+        group = [u for u in reqs if "/api/dashboard/" in u]
+        return aggregate, group
+
+    def test_switch_views_uses_group_endpoints(self, page):
+        """切各看板视图只发分组接口，不发聚合接口，且图表数量正确。"""
+        reqs: list[str] = []
+        page.on("request", lambda r: reqs.append(r.url) if "/api/dashboard" in r.url else None)
+
+        expected = {
+            "dashmacro": 8, "dashmacro_us": 3, "dashfund": 2,
+            "dashtrade": 2, "dashbond": 1, "dashval": 2,
+        }
+        for view, count in expected.items():
+            _switch(page, view)
+            got = page.evaluate(
+                "() => document.querySelectorAll('.view.active [data-chart-card]').length")
+            assert got == count, f"{view}: {got} != {count}"
+
+        aggregate, group = self._dash_requests(reqs)
+        assert aggregate == [], f"不应再请求聚合接口：{aggregate}"
+        assert any("/api/dashboard/macro?" in u for u in group)
+        assert any("/api/dashboard/macro-us?" in u for u in group)
+        assert any("/api/dashboard/fund?" in u for u in group)
+        assert any("/api/dashboard/bond?" in u for u in group)
+        assert any("/api/dashboard/valuation?" in u for u in group)
+        assert page._js_errors == []
+
+    def test_etf_dim_switch_requests_dim_scoped_group(self, page):
+        """ETF 维度切换带 dim 参数请求分组接口，各维度图表数正确。"""
+        reqs: list[str] = []
+        page.on("request", lambda r: reqs.append(r.url) if "/api/dashboard" in r.url else None)
+
+        _switch(page, "dashetf")
+        assert page.evaluate(
+            "() => document.querySelectorAll('.view.active [data-chart-card]').length") == 2
+        for dim, count in (("gold", 2), ("broad", 14)):
+            page.click(f".view.active .etf-dim-tab[data-etf-dim='{dim}']")
+            page.wait_for_function(
+                "n => document.querySelectorAll('.view.active [data-chart-card]').length === n",
+                arg=count, timeout=15000,
+            )
+
+        aggregate, group = self._dash_requests(reqs)
+        assert aggregate == []
+        assert any("/api/dashboard/etf?" in u and "dim=gold" in u for u in group)
+        assert any("/api/dashboard/etf?" in u and "dim=broad" in u for u in group)
+        assert page._js_errors == []
+
+    def test_legacy_flag_falls_back_to_aggregate(self, browser, live_server):
+        """?dash_legacy=1 时回退到聚合接口，保留旧行为。"""
+        tab = browser.new_page()
+        errors: list[str] = []
+        tab.on("pageerror", lambda err: errors.append(str(err)))
+        reqs: list[str] = []
+        tab.on("request", lambda r: reqs.append(r.url) if "/api/dashboard" in r.url else None)
+        try:
+            tab.goto(live_server + "/?dash_legacy=1", wait_until="domcontentloaded", timeout=30000)
+            tab.wait_for_selector("#views .view.active", timeout=15000)
+            tab.evaluate("() => switchView('dashmacro')")
+            tab.wait_for_function("() => window.__APP_DATA_READY === true", timeout=20000)
+            tab.wait_for_timeout(500)
+            aggregate, group = self._dash_requests(reqs)
+            assert aggregate, "dash_legacy=1 应发聚合接口"
+            assert not any("/api/dashboard/macro?" in u for u in group)
+            assert errors == []
+        finally:
+            tab.close()

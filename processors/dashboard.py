@@ -18,6 +18,7 @@ ETF 图：按标签（汇金/黄金/宽基）汇总当日较上一交易日的�
 from __future__ import annotations
 
 import math
+from datetime import date, timedelta
 
 import pandas as pd
 
@@ -1032,6 +1033,73 @@ def build_etf_daily_detail(etf_df, tag_map, months: int = 12, date: str | None =
         "range": scope,
         "dim": dim,
     }
+
+
+def build_overview_flow_windows(etf_df, tag_map: dict | None,
+                                dims: dict[str, str] | None = None) -> dict:
+    """总览卡片专用：一次读全量 ETF，按维度聚合「最近一个交易日 / 近一周」净流入。
+
+    与前端 buildEtfFlowWindows 口径一致：自然日历回推 6 天且含端点；份额折算日
+    （net 为空）跳过净流入求和但仍计交易日。这里只返回两个窗口的汇总，不构造
+    两千多行逐日明细，避免总览首屏为三张卡片下载三份 400KB+ 的全量 JSON。
+    """
+    dims = dims or ETF_DAILY_DIM_TAGS
+    tag_map = tag_map or {}
+    empty = {dim: {"windows": [], "latest": ""} for dim in dims}
+    if etf_df is None or etf_df.empty:
+        return empty
+
+    df = etf_df.copy()
+    df["基金代码"] = df["基金代码"].astype(str).str.zfill(6)
+    df["交易日期"] = df["交易日期"].astype(str).str[:10]
+    change_col = "份额变化(亿份)" if "份额变化(亿份)" in df.columns else None
+    net_col = _net_col(df)
+
+    out: dict[str, dict] = {}
+    for dim, tag_name in dims.items():
+        codes = {str(c).zfill(6) for c, tags in tag_map.items()
+                 if tag_name in (tags or [])}
+        sub = df[df["基金代码"].isin(codes)] if codes else df.iloc[0:0]
+        if sub.empty:
+            out[dim] = {"windows": [], "latest": ""}
+            continue
+
+        grouped = sub.groupby("交易日期", sort=True)
+        change_series = grouped[change_col].sum(min_count=1) if change_col else None
+        net_series = grouped[net_col].sum(min_count=1) if net_col else None
+        index = change_series.index if change_series is not None else net_series.index
+        dates = sorted(str(d)[:10] for d in index)
+        if not dates:
+            out[dim] = {"windows": [], "latest": ""}
+            continue
+        latest = dates[-1]
+        week_from = (date.fromisoformat(latest) - timedelta(days=6)).isoformat()
+
+        def summarize(key: str, low: str, high: str) -> dict:
+            selected = [d for d in dates if low <= d <= high]
+            changes = ([_clean_number(change_series.get(d)) for d in selected]
+                       if change_series is not None else [])
+            nets = ([_clean_number(net_series.get(d)) for d in selected]
+                    if net_series is not None else [])
+            valid_net = [v for v in nets if v is not None]
+            return {
+                "key": key,
+                "from": selected[0] if selected else low,
+                "to": high,
+                "change": round(sum(v for v in changes if v is not None), 4),
+                "net": round(sum(valid_net), 4) if valid_net else 0.0,
+                "days": len(selected),
+                "netDays": len(valid_net),
+                "first": selected[0] if selected else "",
+                "last": selected[-1] if selected else "",
+            }
+
+        out[dim] = {
+            "windows": [summarize("day", latest, latest),
+                        summarize("week", week_from, latest)],
+            "latest": latest,
+        }
+    return out
 
 
 # ---------------- 交易看板（2 图；风险溢价率已迁至「估值」维度、国债收益率已迁至「债券」维度） ----------------

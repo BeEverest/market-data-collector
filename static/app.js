@@ -855,16 +855,18 @@ function ovProgress(cat){
   const a=cat.actual||0, e=cat.expected||0, pct=e?Math.min(100,Math.round(a/e*100)):0;
   return `<div class="ov-pbar"><i class="${pct>=100?'ok':pct>=60?'warn':'bad'}" style="width:${pct}%"></i></div>`;
 }
-/* 总览净流入卡片：与 ETF 维度四窗口卡片共用逐日数据与窗口口径（etfFlowRows /
- * buildEtfFlowWindows），这里只取「最近一个交易日 / 近一周」两个窗口，
- * 按汇金、黄金、宽基三个维度展示合计申赎净流入；切页复用内存缓存，不额外打后端。 */
+/* 总览净流入卡片：走服务端专用聚合接口 /api/overview/flow-windows，
+ * 一次拿回「最近一个交易日 / 近一周 × 汇金 / 黄金 / 宽基」六个汇总值。
+ * 旧实现为每张卡各拉一份 435KB 全量逐日明细再在浏览器里算，首屏经常停在
+ * 「加载中…」；新响应只有几 KB，服务端按 ETF 数据版本缓存，口径保持不变。 */
 const OV_FLOW_DIMS = [['huijin','汇金'],['gold','黄金'],['broad','宽基']];
 function ovFlowSkeleton(){
   return OV_FLOW_DIMS.map(([dim,label])=>`<div class="ov-flow-row" data-ov-flow-dim="${dim}">
-    <span class="ov-flow-nm">${label}合计</span><span class="ov-flow-v muted-inline">—</span><span class="ov-flow-date">…</span></div>`).join('');
+    <span class="ov-flow-nm">${label}</span><span class="ov-flow-v muted-inline">—</span><span class="ov-flow-date">…</span></div>`).join('');
 }
 let OV_FLOW_SEQ = 0;
 let OV_FLOW_DATA = null;   // 最近一次成功取到的窗口数据，供 DOM 重建后即时回填
+let OV_FLOW_PROMISE = null; // 并发去重：多个渲染钩子只发一次请求
 /* 把数据写进当前 DOM：渲染时重新查节点，不持有 await 之前的引用。
  * 这样无论初始化 60ms 钩子、fillDeferredData 末尾补跑，还是切页回来，
  * 只要拿到数据就能落到当下的节点上，不受 renderViews 重建影响。 */
@@ -877,33 +879,35 @@ function paintOverviewFlow(data){
     const sub = view.querySelector(`[data-ov-flow-sub="${key}"]`);
     if(sub) sub.textContent = ref ? (key==='day' ? ref.to : `${ref.from} ~ ${ref.to}`) : '—';
     box.innerHTML = items.map(({label,w})=>{
-      if(!w) return `<div class="ov-flow-row"><span class="ov-flow-nm">${label}合计</span><span class="ov-flow-v muted-inline">—</span><span class="ov-flow-date">暂无数据</span></div>`;
+      if(!w) return `<div class="ov-flow-row"><span class="ov-flow-nm">${label}</span><span class="ov-flow-v muted-inline">—</span><span class="ov-flow-date">暂无数据</span></div>`;
       const net = w.netDays ? signed(w.net,'亿元') : '<span class="muted-inline">无有效净值</span>';
       const span = w.from===w.to ? w.from : `${w.from} ~ ${w.to}`;
-      return `<div class="ov-flow-row"><span class="ov-flow-nm">${label}合计</span><span class="ov-flow-v">${net}</span><span class="ov-flow-date">${esc(span)} · ${w.days}日</span></div>`;
+      return `<div class="ov-flow-row"><span class="ov-flow-nm">${label}</span><span class="ov-flow-v">${net}</span><span class="ov-flow-date">${esc(span)} · ${w.days}日</span></div>`;
     }).join('');
   });
 }
 async function loadOverviewFlow(force){
-  // 命中缓存直接回填（DOM 刚被重建时用得上），不重复打接口
-  if(!force && OV_FLOW_DATA){ paintOverviewFlow(OV_FLOW_DATA); return; }
+  // 有缓存先落旧值再决定是否刷新；DOM 刚被重建时也能立刻看到数字
+  if(OV_FLOW_DATA) paintOverviewFlow(OV_FLOW_DATA);
+  if(!force && OV_FLOW_DATA) return;
+  if(!force && OV_FLOW_PROMISE) return OV_FLOW_PROMISE;
   const seq = ++OV_FLOW_SEQ;
-  const data = {};
-  try{
-    // 串行取数：三个维度都是 435KB 全量，并发会拖慢解析并可能触发限流；
-    // 每个维度结果按 dim 缓存，切页/重建后第二次直接命中缓存。
-    for(const [dim] of OV_FLOW_DIMS){
-      data[dim] = buildEtfFlowWindows(await etfFlowRows(dim));
+  OV_FLOW_PROMISE = (async()=>{
+    try{
+      const res = await apiRetry('/api/overview/flow-windows', {}, 3, 15000);
+      if(seq !== OV_FLOW_SEQ) return;
+      OV_FLOW_DATA = res.dims || {};
+      paintOverviewFlow(OV_FLOW_DATA);
+    }catch(e){
+      if(seq !== OV_FLOW_SEQ) return;
+      const view = byId('v-ovCollect'); if(!view) return;
+      $$('[data-ov-flow]',view).forEach(box=>box.innerHTML=`<div class="hint">资金流卡片加载失败：${esc(e.message||e)}</div>`);
+      $$('[data-ov-flow-sub]',view).forEach(sub=>sub.textContent='加载失败');
+    }finally{
+      OV_FLOW_PROMISE = null;
     }
-  }catch(e){
-    if(seq !== OV_FLOW_SEQ) return;
-    const view = byId('v-ovCollect'); if(!view) return;
-    $$('[data-ov-flow]',view).forEach(box=>box.innerHTML=`<div class="hint">资金流卡片加载失败：${esc(e.message||e)}</div>`);
-    return;
-  }
-  if(seq !== OV_FLOW_SEQ) return;
-  OV_FLOW_DATA = data;
-  paintOverviewFlow(data);
+  })();
+  return OV_FLOW_PROMISE;
 }
 function ovTodayCards(){
   const cats=OV_SUMMARY?.categories||[];

@@ -49,6 +49,7 @@ PATH_ROLES = {
     "/api/dashboard": None,
     "/api/catalog": None,
     "/api/overview/summary": ("admin", "normal", "ops"),
+    "/api/overview/flow-windows": ("admin", "normal", "ops"),
     "/api/dw/status": ("admin", "normal", "ops"),
     "/api/monitor/": ("admin", "ops"),
     "/api/tasks": ("admin", "ops"),

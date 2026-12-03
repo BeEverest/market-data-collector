@@ -58,8 +58,9 @@ from collectors.trade_calendar import last_completed_trade_day, last_completed_t
 from processors.derived import compute_derived
 from processors.dashboard import (
     BOND_TERMS, DEFAULT_BOND_TERMS, build_bond_charts, build_etf_charts,
-    build_etf_daily_detail, build_fund_charts, build_macro_charts, build_trade_charts,
-    build_us_macro_charts, build_valuation_charts,
+    build_etf_daily_detail, build_fund_charts, build_macro_charts,
+    build_overview_flow_windows, build_trade_charts, build_us_macro_charts,
+    build_valuation_charts,
 )
 from processors.overview import build_overview_summary
 from processors.etf_change import compute_etf_changes
@@ -166,7 +167,8 @@ def _identity_bypass() -> dict:
 
 
 # 看板接口耗时统计：只计这两个高频只读接口，不混入采集监控（interface_run 按 run_id 批次组织）。
-DASH_TIMING_PATHS = ("/api/dashboard", "/api/dashboard/etf-daily")
+DASH_TIMING_PATHS = ("/api/dashboard", "/api/dashboard/etf-daily",
+                     "/api/overview/flow-windows")
 
 # 看板快照（ads_dashboard_snapshot）的「图表结构版本」。
 # 快照 key 里只有查询参数与 data_version；当改动只涉及图表字段/口径、底层数据没变时，
@@ -629,7 +631,8 @@ def _save_config(cfg: dict) -> None:
 
 _NAME_MAP_TTL = 600           # 内存缓存 10 分钟
 _NAME_MAP_REFRESH_SEC = 6 * 3600   # 落库快照超过 6 小时则后台刷新
-_name_map_state: dict = {"at": 0.0, "map": None, "refreshing": False}
+_NAME_MAP_RETRY_SEC = 300     # 刷新失败后 5 分钟内不再重试，防止并发请求把外网拉爆
+_name_map_state: dict = {"at": 0.0, "map": None, "refreshing": False, "failed_at": 0.0}
 
 
 def _fund_name_map() -> dict[str, str]:
@@ -661,7 +664,11 @@ def _fund_name_map() -> dict[str, str]:
 
     _name_map_state["map"] = stored
     _name_map_state["at"] = now
-    if stale and not _name_map_state["refreshing"]:
+    retry_ok = (now - float(_name_map_state.get("failed_at") or 0)) > _NAME_MAP_RETRY_SEC
+    if stale and not _name_map_state["refreshing"] and retry_ok:
+        # 必须在启动线程前置位：并发请求同时进入时，若等到线程体里才置位，
+        # 会重复拉起十几个「16 页全量 ETF 列表」任务，把服务线程和外网都拖死。
+        _name_map_state["refreshing"] = True
         _refresh_fund_name_map(db)
     return stored
 
@@ -670,7 +677,6 @@ def _refresh_fund_name_map(db) -> None:
     """后台线程刷新名称快照；失败不影响任何请求，下次访问再试。"""
 
     def _work():
-        _name_map_state["refreshing"] = True
         try:
             mapping = get_fund_name_map()
             if mapping:
@@ -680,8 +686,10 @@ def _refresh_fund_name_map(db) -> None:
                     storage.set_meta(db, "etf_name_map_at", str(time.time()))
                 _name_map_state["map"] = mapping
                 _name_map_state["at"] = time.time()
+                _name_map_state["failed_at"] = 0.0
                 logger.info("ETF 名称映射已刷新：%d 条", len(mapping))
         except Exception as exc:  # noqa: BLE001
+            _name_map_state["failed_at"] = time.time()
             logger.debug("ETF 名称映射后台刷新失败：%s", exc)
         finally:
             _name_map_state["refreshing"] = False
@@ -1837,6 +1845,42 @@ def api_overview_summary(days: int = 14):
     return build_overview_summary(db_path, cfg, days=days, recent_tasks=recent)
 
 
+# 总览窗口净流入卡片专用聚合缓存：一次读全量 ETF，只回两个窗口的汇总。
+_OVERVIEW_FLOW_CACHE: dict = {"key": None, "data": None}
+_OVERVIEW_FLOW_LOCK = threading.Lock()
+
+
+def _overview_flow_payload(db) -> dict:
+    """按数据版本缓存总览卡片数据，避免每次切页都重算三份全量逐日明细。"""
+    cfg = _cfg()
+    etf_cfg = storage.get_etf_config(db, cfg.get("etf", {}))
+    tags = etf_cfg.get("tags", {}) or {}
+    key = (
+        storage.data_version(db),
+        storage.etf_data_version(db),
+        json.dumps(tags, sort_keys=True, ensure_ascii=False, default=str),
+    )
+    with _OVERVIEW_FLOW_LOCK:
+        cached = _OVERVIEW_FLOW_CACHE
+        if cached["key"] == key and cached["data"] is not None:
+            return cached["data"]
+        _, etf_df = storage.read_etf_with_changes(db, limit=None, window_months=0)
+        dims = build_overview_flow_windows(etf_df, tags)
+        payload = {
+            "dims": dims,
+            "latest": next((v.get("latest") for v in dims.values() if v.get("latest")), ""),
+        }
+        _OVERVIEW_FLOW_CACHE.update({"key": key, "data": payload})
+        return payload
+
+
+@app.get("/api/overview/flow-windows")
+def api_overview_flow_windows():
+    """总览「最近一个交易日 / 近一周」三维度申赎净流入聚合（小响应、服务端缓存）。"""
+    db = _require_db(_cfg())
+    return _overview_flow_payload(db)
+
+
 @app.get("/api/dw/status")
 def api_dw_status():
     """数据仓库分层状态：DWS 宽表行数/覆盖区间、数据版本、ADS 快照数量。"""
@@ -2539,10 +2583,13 @@ def api_dashboard_etf_daily(months: int = 12, date: str | None = None,
     win = months if (not date and not start and not end) else None
     _, etf_df = storage.read_etf_with_changes(db, limit=None, window_months=win)
     etf_cfg = storage.get_etf_config(db, cfg.get("etf", {}))
+    # 只有「当日各 ETF 明细」才需要完整中文名；按日汇总与四窗口卡片完全用不到，
+    # 无谓调用会让每个汇总请求都去检查/触发 ETF 名称映射后台刷新。
+    name_map = _fund_name_map() if date else None
     return build_etf_daily_detail(etf_df, etf_cfg.get("tags", {}), months, date,
                                   start, end, view=view, dim=dim,
                                   page=page, page_size=page_size,
-                                  name_map=_fund_name_map())
+                                  name_map=name_map)
 
 
 @app.get("/api/files")

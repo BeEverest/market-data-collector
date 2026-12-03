@@ -2332,7 +2332,7 @@ class TestSchedulerOrchestrationPage:
 
 
 class TestOverviewFlowCards:
-    """总览两张窗口卡片：最近一个交易日 / 近一周 × 汇金 / 黄金 / 宽基合计申赎净流入。"""
+    """总览两张窗口卡片：最近一个交易日 / 近一周 × 汇金 / 黄金 / 宽基申赎净流入（标签不带「合计」，数字居中、日期居右）。"""
 
     def test_two_cards_cover_three_dimensions(self, page, live_server):
         _switch(page, "ovCollect")
@@ -2340,10 +2340,51 @@ class TestOverviewFlowCards:
             "() => document.querySelectorAll('#v-ovCollect [data-ov-flow=\"day\"] .ov-flow-row').length === 3",
             timeout=10000)
         txt = page.locator("#v-ovCollect").inner_text()
-        for label in ("最近一个交易日", "近一周", "合计申赎净流入", "汇金合计", "黄金合计", "宽基合计"):
+        for label in ("最近一个交易日", "近一周", "合计申赎净流入", "汇金", "黄金", "宽基"):
             assert label in txt, label
+        # 维度标签只写「汇金 / 黄金 / 宽基」，不再重复「合计」二字
+        for label in ("汇金合计", "黄金合计", "宽基合计"):
+            assert label not in txt, label
         assert page.locator('[data-ov-flow="day"] .ov-flow-row').count() == 3
         assert page.locator('[data-ov-flow="week"] .ov-flow-row').count() == 3
+
+        # 新聚合接口：小响应、无逐日 rows，且六个窗口值一次到位
+        payload = page.evaluate(
+            "async () => await fetch('/api/overview/flow-windows').then(r => r.json())")
+        assert "rows" not in payload, payload
+        assert set(payload["dims"]) == {"huijin", "gold", "broad"}
+        for dim in ("huijin", "gold", "broad"):
+            wins = payload["dims"][dim]["windows"]
+            assert [w["key"] for w in wins] == ["day", "week"], wins
+
+        # 首行日期靠右、数字整行精确居中、维度标签靠左
+        geo = page.evaluate("""() => [...document.querySelectorAll(
+            '#v-ovCollect .ov-flow-grid .card')].map(card => {
+              const headRect = card.querySelector('.card-header').getBoundingClientRect();
+              const subRect = card.querySelector('.card-header .sub').getBoundingClientRect();
+              return {
+                headerDateRightGap: +(headRect.right - subRect.right).toFixed(1),
+                rows: [...card.querySelectorAll('.ov-flow-row')].map(row => {
+                  const r = row.getBoundingClientRect();
+                  const n = row.querySelector('.ov-flow-nm').getBoundingClientRect();
+                  const v = row.querySelector('.ov-flow-v').getBoundingClientRect();
+                  const d = row.querySelector('.ov-flow-date').getBoundingClientRect();
+                  return {
+                    nameLeftGap: +(n.left - r.left).toFixed(1),
+                    numCenterOffset: +((v.left + v.width / 2) - (r.left + r.width / 2)).toFixed(1),
+                    dateRightGap: +(r.right - d.right).toFixed(1),
+                  };
+                }),
+              };
+            })""")
+        assert len(geo) == 2, geo
+        for card in geo:
+            # .card-header 自身右侧 padding 为 15px，日期贴着内容区右边缘即视为居右
+            assert abs(card["headerDateRightGap"]) <= 16, card
+            for row in card["rows"]:
+                assert abs(row["numCenterOffset"]) <= 2, row
+                assert abs(row["dateRightGap"]) <= 2, row
+                assert abs(row["nameLeftGap"]) <= 2, row
         assert page._js_errors == []
 
 

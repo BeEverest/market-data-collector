@@ -80,6 +80,7 @@ market_data_collector/
 ├── docs/                    # 技术文档、变更说明、导入说明与性能验证
 │   ├── 技术方案.md          # 架构、口径、接口一览的权威文档
 │   ├── 变更说明-2026-11-29.md
+│   ├── 变更说明-2026-12-04-代码结构重构.md
 │   └── perf-verify/         # 性能验证记录
 ├── requirements.txt         # 运行依赖（pyproject.toml 为同一套依赖的规范来源）
 ├── Dockerfile               # 生产镜像（Python 3.11 slim + 时区 + 健康检查）

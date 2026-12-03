@@ -179,11 +179,65 @@ def _seed_data(root: Path) -> tuple[Path, dict]:
     return cfg_path, cfg
 
 
-@pytest.fixture(scope="module")
-def live_server(tmp_path_factory):
-    """启动内存外的真实 FastAPI 服务（临时库），供浏览器访问。"""
-    root = tmp_path_factory.mktemp("webui")
-    cfg_path, _ = _seed_data(root)
+def _reset_server_singletons():
+    """复位进程内与 app 共享的可变单例，消除 WebUI 用例间的状态累积。
+
+    live_server 已改为 function 级（每例独立 DB/config/server），但 web_app 只被
+    import 一次，路由引用的全局单例仍跨用例共享：限流令牌桶、登录爆破锁定、任务
+    队列/取消集合、调度触发记忆、名称映射与各类缓存。conftest 的 autouse fixture
+    只清了 catalog/dash/cfg，这里补齐其余，使每个用例都从干净状态起步。
+    """
+    from task_center import TaskCenter
+
+    # 安全门面：重建令牌桶 / 登录爆破锁定 / 审计缓冲；stamp 置空令下次请求重新按
+    # 当前 config 的 security 段 configure，避免沿用上一例被锁定的登录状态。
+    web_app._SEC_GUARD.configure(None)
+    web_app._SEC_CFG_STAMP["stamp"] = None
+
+    # 任务中心：先等在跑的任务收尾，再清空队列/规格/取消集合/运行标记，
+    # 防止上一例的异步任务写入下一例的新库。
+    tc = web_app.TASK_CENTER
+    if tc.running.is_set():
+        tc.running.wait(timeout=15)
+    while True:
+        try:
+            tc._queue.get_nowait()
+        except Exception:
+            break
+    with tc._lock:
+        tc._specs.clear()
+        tc._running_id = None
+    tc.running.clear()
+    TaskCenter._cancelled.clear()
+
+    # 调度器触发记忆
+    sched = web_app.scheduler
+    sched._task_last_at.clear()
+    sched._last_triggered = None
+    sched._last_triggered_at = None
+
+    # 名称映射 / 总览窗口缓存 / 看板与目录缓存 / 配置缓存
+    web_app._name_map_state.update({"at": 0.0, "map": None, "refreshing": False, "failed_at": 0.0})
+    web_app._OVERVIEW_FLOW_CACHE.update({"key": None, "data": None})
+    web_app._DASH_RESP_CACHE.clear()
+    web_app._CATALOG_CACHE.update({"at": 0.0, "data": None})
+    web_app._cfg_invalidate()
+
+    # 看板耗时队列与并发计数
+    web_app._TIMING_QUEUE.clear()
+    web_app._BUILD_COUNTERS.update({"shared": 0, "shed": 0})
+
+
+@pytest.fixture
+def live_server(tmp_path):
+    """每个用例启动独立的 FastAPI 服务（独立临时库/配置），彻底隔离状态。
+
+    旧版为 module 级：所有用例共享一个库与 config.json，创建用户/任务、改配置、
+    调度种子等写操作在用例间累积，导致全量跑时顺序相关的 flaky（单跑都通过）。
+    改为 function 级后每例独立 seed，写操作不再串扰；代价是每例启停一次服务。
+    """
+    cfg_path, _ = _seed_data(tmp_path)
+    _reset_server_singletons()
     patch = pytest.MonkeyPatch()
     patch.setattr(web_app, "CONFIG_PATH", cfg_path)
     patch.setattr(web_app, "get_fund_name_map", lambda: {})
@@ -212,7 +266,7 @@ def live_server(tmp_path_factory):
 
 
 @pytest.fixture(scope="module")
-def browser(live_server):
+def browser():
     executable = (shutil.which("chromium") or shutil.which("chromium-browser")
                   or shutil.which("google-chrome"))
     if not executable:

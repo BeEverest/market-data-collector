@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "market-data-collector"
+version = "1.0.0"
+description = "投研大盘数据采集系统：宏观 / ETF / 指数 / 交易数据采集与 Web 看板"
+requires-python = ">=3.10"
+dependencies = [
+    "akshare>=1.18.0",
+    "pandas>=2.0",
+    "openpyxl>=3.1",
+    "lxml>=4.9",
+    "requests>=2.28",
+    "fastapi>=0.100",
+    "uvicorn>=0.22",
+    "python-multipart>=0.0.9",
+    "beautifulsoup4>=4.12",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "playwright>=1.40",
+]
+
+[project.scripts]
+market-data = "market_data.entrypoints.cli:main"
+market-data-web = "market_data.entrypoints.web:main"
+
+[tool.setuptools]
+# 主包按目录自动发现；根目录的兼容门面模块作为 py-module 一并安装，
+# 保证 `import storage` / `import web_app` 在安装后依然可用。
+packages = { find = { include = ["market_data*"] } }
+py-modules = ["storage", "web_app", "main", "task_center", "monitor",
+              "security", "auth", "dash_cache", "exporter", "importer"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+addopts = "-q --strict-markers"
+markers = [
+    "webui: 基于真实浏览器的前端 Web 页面测试（需要 Playwright + Chromium）",
+]

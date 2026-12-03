@@ -158,8 +158,8 @@ let TIMING_DATA = {rows:[],total:0,pages:1,page:1,page_size:25};
 const TIMING_STATE = {page:1,size:25,keyword:'',cache_status:'',start:'',end:''};
 // 批量删除：只存当前页可见的 biz_key，翻页/筛选后由 loadApiTiming 自动求交集清理
 const TIMING_SELECTED = new Set();
-const TIMING_DEFAULT_START = (()=>{const d=new Date(TODAY);d.setDate(d.getDate()-6);
-  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;})();
+// 调用明细默认查最近 3 天（含今天）；与 shiftDate / 后端 req_date 口径一致
+const TIMING_DEFAULT_START = shiftDate(TODAY, -2);
 const PREVIEW_STATE = Object.fromEntries(['macro','etf','index','trade','files'].map(k=>
   [k,{page:1,size:25,pages:1,total:0,code:'',start:'',end:'',order:'desc'}]));
 let DATA_TABS = {macro:[['日期','指标代码','指标名称','数值','单位','数据源','采集时间'],[]],
@@ -736,7 +736,8 @@ async function loadMonitor(sections){
 async function loadApiTiming(){
   const st=TIMING_STATE;
   const qs=new URLSearchParams({page:st.page,page_size:st.size});
-  if(st.start) qs.set('start',st.start);
+  // 默认口径真正参与查询：日期框为空时也按最近 3 天取数，而不是拉全表
+  qs.set('start', st.start || TIMING_DEFAULT_START);
   if(st.end) qs.set('end',st.end);
   if(st.cache_status) qs.set('cache_status',st.cache_status);
   if(st.keyword) qs.set('keyword',st.keyword);
@@ -4119,7 +4120,8 @@ function handleAction(act, btn, e){
       if(url.includes('derived/export')) req = api(url);
       else if(btn.dataset.k==='apitiming'){
         const qs=new URLSearchParams();
-        if(TIMING_STATE.start) qs.set('start',TIMING_STATE.start);
+        const s=TIMING_STATE.start||TIMING_DEFAULT_START;
+        if(s) qs.set('start',s);
         if(TIMING_STATE.end) qs.set('end',TIMING_STATE.end);
         req = postJSON(url+(qs.toString()?'?'+qs.toString():''), {});
       } else req = postJSON(url, {});

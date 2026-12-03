@@ -80,6 +80,36 @@ class TestApiTimingStorage:
         assert storage.delete_api_timing(db_path, []) == 0
         assert storage.delete_api_timing(db_path, ["timing-0", "timing-0"]) == 1
 
+    def test_delete_before_keeps_latest_days(self, db_path):
+        storage.init_schema(db_path)
+        rows = [{
+            "biz_key": f"d{i}", "req_date": f"2026-11-{20 + i:02d}",
+            "req_time": f"2026-11-{20 + i:02d} 10:00:00", "path": "/api/dashboard",
+            "status_code": 200, "duration_ms": 10, "cache_status": "memory",
+            "params": "{}",
+        } for i in range(10)]
+        storage.append_api_timing(db_path, rows)
+        got = storage.delete_api_timing_before(db_path, 7)
+        assert got == {"deleted": 3, "latest": "2026-11-29",
+                       "cutoff": "2026-11-23", "keep_days": 7}
+        left = storage.read_api_timing(db_path)
+        assert len(left) == 7
+        assert set(left["req_date"]) == {f"2026-11-{d:02d}" for d in range(23, 30)}
+        # 即便收到 1 天，也只保留最新那一天，绝不整表清空
+        assert storage.delete_api_timing_before(db_path, 1)["deleted"] == 6
+        assert len(storage.read_api_timing(db_path)) == 1
+
+    @pytest.mark.parametrize("bad", [0, -1, 99999, "x", None])
+    def test_delete_before_rejects_bad_keep_days(self, db_path, bad):
+        storage.init_schema(db_path)
+        with pytest.raises(ValueError, match="keep_days"):
+            storage.delete_api_timing_before(db_path, bad)
+
+    def test_delete_before_empty_table(self, db_path):
+        storage.init_schema(db_path)
+        got = storage.delete_api_timing_before(db_path, 7)
+        assert got["deleted"] == 0 and got["latest"] == ""
+
     def test_keep_cap(self, db_path):
         storage.init_schema(db_path)
         rows = [{

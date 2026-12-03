@@ -21,12 +21,15 @@ def client(base, config_file, monkeypatch):
 
 class TestScheduledTaskStorage:
     def test_seed_is_idempotent_and_keeps_user_edits(self, db_path):
-        assert storage.seed_scheduled_tasks(db_path) == 1
+        assert storage.seed_scheduled_tasks(db_path) == 2
         assert storage.seed_scheduled_tasks(db_path) == 0
         seed = storage.get_scheduled_task(db_path, "margin_daily")
         assert seed["name"] == "两融账户采集"
         assert seed["kind"] == "collect_trade"
         assert seed["params"]["sources"] == ["margin"]
+        cleanup = storage.get_scheduled_task(db_path, "api_timing_cleanup")
+        assert cleanup["params"] == {"keep_days": 3}
+        assert cleanup["time"] == "03:30" and cleanup["enabled"] is True
 
         storage.update_scheduled_task(db_path, "margin_daily",
                                       {"enabled": True, "time": "11:30"})
@@ -113,6 +116,44 @@ class TestScheduledTaskApi:
         assert any(t["id"] == "margin_daily" for t in data["tasks"])
         kinds = {k["key"] for k in data["kinds"]}
         assert "collect_trade" in kinds and "dw_rebuild" in kinds
+
+    def test_cleanup_kind_catalog_and_keep_days_validation(self, client, db_path):
+        storage.seed_scheduled_tasks(db_path)
+        data = client.get("/api/scheduled-tasks").json()
+        kinds = {k["key"]: k for k in data["kinds"]}
+        assert "api_timing_cleanup" in kinds
+        cleanup = next(t for t in data["tasks"] if t["id"] == "api_timing_cleanup")
+        assert cleanup["kind_name"] == "看板接口耗时清理"
+        assert cleanup["window_desc"] == "—", "清理任务不该显示采集窗口口径"
+        assert cleanup["params"] == {"keep_days": 3}
+
+        payload = {"name": "耗时清理", "kind": "api_timing_cleanup",
+                   "time": "03:30", "params": {"keep_days": 0}}
+        assert client.post("/api/scheduled-tasks", json=payload).status_code == 400
+        payload["params"] = {"keep_days": "3"}
+        r = client.post("/api/scheduled-tasks", json=payload)
+        assert r.status_code == 200
+        assert r.json()["task"]["params"]["keep_days"] == 3
+        task_id = r.json()["task"]["id"]
+        # 部分更新只改 params 时也要按存量 kind 校验
+        r = client.put(f"/api/scheduled-tasks/{task_id}", json={"params": {"keep_days": -1}})
+        assert r.status_code == 400
+
+    def test_cleanup_runner_keeps_recent_days(self, client, db_path):
+        storage.seed_scheduled_tasks(db_path)
+        rows = [{
+            "biz_key": f"c{i}", "req_date": f"2026-11-{20 + i:02d}",
+            "req_time": f"2026-11-{20 + i:02d} 10:00:00", "path": "/api/dashboard",
+            "status_code": 200, "duration_ms": 10, "cache_status": "memory",
+            "params": "{}",
+        } for i in range(10)]
+        storage.append_api_timing(db_path, rows)
+        runner, name, _params = web_app._build_task_runner(
+            "api_timing_cleanup", {"keep_days": 3})
+        assert name == "看板接口耗时清理"
+        msg = runner()
+        assert "清理 7 条" in msg
+        assert len(storage.read_api_timing(db_path)) == 3
 
     def test_create_update_delete(self, client):
         r = client.post("/api/scheduled-tasks", json={

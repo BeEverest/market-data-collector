@@ -1402,6 +1402,28 @@ class TestWebPage:
         assert del_btn.is_disabled()
         assert page._js_errors == []
 
+    def test_ops_api_timing_defaults_to_last_three_days(self, page, tmp_path):
+        """调用明细默认查询最近 3 天（含今天），日期框与请求参数必须一致。"""
+        from datetime import date, timedelta
+
+        db = tmp_path / "output" / "market_data.db"
+        storage.append_api_timing(db, [{
+            "biz_key": "timing-default-3d", "req_time": f"{time.strftime('%Y-%m-%d')} 10:00:00",
+            "path": "/api/dashboard/macro", "status_code": 200,
+            "duration_ms": 100, "cache_status": "memory", "params": "{}",
+        }])
+        reqs: list[str] = []
+        page.on("request", lambda r: reqs.append(r.url) if "/api/monitor/api-timing?" in r.url else None)
+        page.locator('.mod[data-mod="ops"]').click()
+        page.locator('.fn[data-view="mon-timing"]').click()
+        page.wait_for_function(
+            "() => document.querySelectorAll('[data-tm-key]').length > 0", timeout=15000)
+        expected = (date.today() - timedelta(days=2)).isoformat()
+        view = page.locator("#v-mon-timing")
+        assert view.locator('[data-tm-start]').input_value() == expected
+        assert any(f"start={expected}" in u for u in reqs), reqs[:3]
+        assert page._js_errors == []
+
 
 class TestDashboardNewViews:
     """估值导航页与 ETF 维度标签切换（空数据也应能渲染，无 JS 异常）。"""

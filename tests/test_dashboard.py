@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 import storage
 import web_app
+from collectors.trade import catalog as trade_catalog
 from processors.dashboard import (
     build_etf_charts, build_etf_daily_detail, build_fund_charts, build_macro_charts,
     build_trade_charts, build_us_macro_charts, build_valuation_charts,
@@ -1249,7 +1250,8 @@ class TestOverviewSummary:
         # 预期来自配置，不硬编码：指数 8 个标的
         assert cats["index"]["expected"] == 3  # 来自 index_config，不硬编码 8
         assert cats["etf"]["expected"] == 2
-        assert any(s["name"] == "交易所概况" for s in cats["trade"]["subs"])
+        _trade_names = {str(it["code"]): str(it["name"]) for it in trade_catalog()}
+        assert any(s["name"] == _trade_names["exchange"] for s in cats["trade"]["subs"])
         assert all(c["sub_total"] >= 1 for c in cats.values())
         assert data["as_of"] == "2026-11-27"
         assert [d["date"] for d in data["daily"]] == ["2026-11-27", "2026-11-26"]
@@ -1258,19 +1260,25 @@ class TestOverviewSummary:
         assert data["daily"][0]["categories"]["macro"]["actual"] == 1
 
     def test_trade_expected_follows_config_source_of_truth(self, db_path, config):
-        """交易应收源来自 config.trade.sources，不硬编码；risk_premium 纳入后预期为 6。"""
+        """交易应收源来自 config.trade.sources，数量/名称全部动态，不硬编码。"""
+        names = {str(it["code"]): str(it["name"]) for it in trade_catalog()}
         cfg = dict(config)
         cfg["trade"] = {"sources": ["exchange", "breadth", "risk_premium"]}
         out = build_overview_summary(db_path, cfg, days=3)
         trade = next(c for c in out["categories"] if c["key"] == "trade")
-        assert trade["expected"] == 3
-        # 资产表里有但配置未列的源归入「其他」，保持分布总量守恒
+        assert trade["expected"] == len(cfg["trade"]["sources"])
+        assert trade["sub_total"] == len(cfg["trade"]["sources"])
+        # 资产表里有但配置未列的源归入「其他」，保持分布总量守恒，但不计入完成度分母
         assert {"exchange", "breadth", "risk_premium"} <= {s["key"] for s in trade["subs"]}
+        assert any(s["key"] == "其他" and s["expected"] == 0 for s in trade["subs"])
+        # 细分名称来自采集器目录，不是总览模块内的硬编码表
+        assert next(s["name"] for s in trade["subs"] if s["key"] == "exchange") == names["exchange"]
         # 配置为空时回退目录全集，不再出现预期 0 的退化口径
         cfg["trade"] = {"sources": []}
         out2 = build_overview_summary(db_path, cfg, days=3)
         trade2 = next(c for c in out2["categories"] if c["key"] == "trade")
-        assert trade2["expected"] == 6
+        assert trade2["expected"] == len(names)
+        assert {s["key"] for s in trade2["subs"]} == set(names)
 
     def test_summary_keeps_recent_tasks(self, db_path, config):
         tasks = [{"id": "t1", "name": "全量采集", "status": "success"}]

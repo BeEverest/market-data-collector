@@ -2,9 +2,11 @@
 
 口径原则：
 - 资产分布取业务观测表的存量行数，按「细分口径」拆开（宏观按采集接口、
-  ETF 按配置标签、指数按标的、交易按 6 张原始表）。
+  ETF 按配置标签、指数按标的、交易按配置中的原始数据源）。
 - 当日采集数量取 collection_stat 的「去重标的数」（真正采集到多少个指标/标的），
-  预期数取配置/目录中的应收数量；两者都不是写入行数，避免重复采集放大完成度。
+  预期数取配置中的应收数量；两者都不是写入行数，避免重复采集放大完成度。
+- 交易源数量/名称完全动态：清单来自 config.trade.sources（空则回退采集器 catalog()），
+  名称来自采集器目录，表名按 trade_{code}_raw 推导，不在本模块硬编码数量或映射。
 - 每日采集情况同样按 collection_stat 的 run_date + 标的去重统计。
 """
 from __future__ import annotations
@@ -15,21 +17,36 @@ from datetime import date, datetime, timedelta
 import storage
 from collectors.macro import IFACE_NAMES, catalog as macro_catalog
 from collectors.index import catalog as index_catalog
+from collectors.trade import catalog as trade_catalog
 
 CAT_KEYS = {"宏观": "macro", "ETF": "etf", "指数": "index", "交易": "trade"}
 CAT_NAMES = {"macro": "宏观指标", "etf": "ETF", "index": "指数", "trade": "交易指标"}
 
-TRADE_SOURCES = [
-    ("exchange", "交易所概况"), ("margin", "两融账户"),
-    ("snapshot", "个股快照"), ("breadth", "涨跌家数"),
-    ("congestion", "成交集中度"), ("risk_premium", "风险溢价率"),
-]
-TRADE_LABELS = {code: name for code, name in TRADE_SOURCES}
-TRADE_TABLES = {
-    "exchange": "trade_exchange_raw", "margin": "trade_margin_raw",
-    "snapshot": "trade_snapshot_raw", "breadth": "trade_breadth_raw",
-    "congestion": "trade_congestion_raw", "risk_premium": "trade_risk_premium_raw",
-}
+# 交易源元数据完全来自采集器目录（权威源），本模块不硬编码任何源清单/数量/名称。
+# 采集器新增或下线交易源时，这里自动同步，无需改动总览代码。
+_TRADE_NAMES = {str(it["code"]): str(it["name"]) for it in trade_catalog()}
+
+
+_TRADE_TABLE_PREFIX = "trade_"
+_TRADE_TABLE_SUFFIX = "_raw"
+
+
+def _trade_tables(conn) -> list[tuple[str, str]]:
+    """从数据库动态发现交易原始表，返回 (源 code, 表名)。
+
+    表名遵循 trade_{code}_raw 约定；storage 新增交易源表后自动纳入资产分布统计，
+    本模块不维护任何表名清单，也不依赖配置顺序。
+    """
+    found = []
+    for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'"):
+        name = str(row[0])
+        if name.startswith(_TRADE_TABLE_PREFIX) and name.endswith(_TRADE_TABLE_SUFFIX):
+            code = name[len(_TRADE_TABLE_PREFIX):-len(_TRADE_TABLE_SUFFIX)]
+            if code:
+                found.append((code, name))
+    return found
+
+
 ETF_SUB_PRIORITY = ("汇金", "黄金", "宽基")
 
 
@@ -45,19 +62,20 @@ def _etf_group(code: str, tags: dict) -> str:
 
 
 def _trade_sources(config: dict) -> list[str]:
-    """交易应收源来自配置真相源 config.json 的 trade.sources（保序去重）。
+    """交易应收源来自配置真相源 config.trade.sources（保序去重），数量随配置动态变化。
 
-    配置为空时回退到目录全集，避免预期口径为 0 导致完成度恒为 100%。
+    有效源范围取自采集器目录 _TRADE_NAMES（权威、动态），配置为空时回退目录全集，
+    避免预期口径为 0 导致完成度恒为 100%。采集器新增源后自动纳入，无需改这里。
     """
     raw = (config or {}).get("trade", {}).get("sources") or []
-    valid = {code for code, _ in TRADE_SOURCES}
+    valid = set(_TRADE_NAMES)
     seen, sources = set(), []
     for s in raw:
         s = str(s).strip()
         if s in valid and s not in seen:
             seen.add(s)
             sources.append(s)
-    return sources or [code for code, _ in TRADE_SOURCES]
+    return sources or list(_TRADE_NAMES)
 
 
 def build_overview_summary(db_path, config: dict, days: int = 14,
@@ -105,7 +123,7 @@ def build_overview_summary(db_path, config: dict, days: int = 14,
         "macro": {g: g for g in expected["macro"]},
         "etf": {g: g for g in expected["etf"]},
         "index": {c: index_names.get(c, c) for c in expected["index"]},
-        "trade": {s: TRADE_LABELS.get(s, s) for s in expected["trade"]},
+        "trade": {s: _TRADE_NAMES.get(s, s) for s in expected["trade"]},
     }
 
     asset_rows = {"macro": defaultdict(int), "etf": defaultdict(int),
@@ -123,9 +141,9 @@ def build_overview_summary(db_path, config: dict, days: int = 14,
             for code, n in conn.execute(
                     "SELECT code, COUNT(*) AS n FROM index_observation GROUP BY code"):
                 asset_rows["index"][_zfill(code)] += int(n or 0)
-            for source, table in TRADE_TABLES.items():
+            for source, table in _trade_tables(conn):
                 asset_rows["trade"][source] = int(conn.execute(
-                    f"SELECT COUNT(*) AS n FROM {table}").fetchone()["n"] or 0)
+                    f'SELECT COUNT(*) AS n FROM "{table}"').fetchone()["n"] or 0)
             dates = [str(r[0]) for r in conn.execute(
                 "SELECT DISTINCT run_date FROM collection_stat "
                 "WHERE run_date IS NOT NULL ORDER BY run_date DESC LIMIT ?", (days,))]
@@ -177,8 +195,9 @@ def build_overview_summary(db_path, config: dict, days: int = 14,
             "rows": int(sum(asset_rows[cat].values())),
             "actual": int(len(all_codes)),
             "expected": int(sum(exp for exp in expected[cat].values())),
-            "sub_done": int(len([s for s in subs if s["actual"]])),
-            "sub_total": int(len(subs)),
+            # 「其他」仅为存量守恒分组、没有应收任务，不参与完成度分母
+            "sub_done": int(len([s for s in subs if s["actual"] and s["expected"] > 0])),
+            "sub_total": int(len([s for s in subs if s["expected"] > 0])),
             "subs": subs,
         })
 

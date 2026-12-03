@@ -21,6 +21,7 @@ import uvicorn
 
 import storage
 import web_app
+from collectors.trade import catalog as trade_catalog
 
 pytest.importorskip("playwright.sync_api")
 from playwright.sync_api import sync_playwright  # noqa: E402
@@ -346,6 +347,14 @@ class TestWebPage:
         view = page.locator("#v-ovCollect")
         assert "当日采集完成度" in view.inner_text()
         assert view.locator("[data-ov-today] .stat-card").count() == 4
+        # 交易指标数量/名称完全来自配置与采集器目录，不在测试里硬编码统计数字
+        expect_trade = len(trade_catalog())
+        trade = page.evaluate("""() => {
+            const c = (OV_SUMMARY?.categories||[]).find(x => x.key==='trade');
+            return c ? {expected:c.expected, subs:(c.subs||[]).map(s=>s.key)} : null;
+        }""")
+        assert trade and trade["expected"] == expect_trade, trade
+        assert {str(it["code"]) for it in trade_catalog()} == set(trade["subs"]), trade
         assert view.locator("#ovAssetChart").count() == 1
         assert view.locator("[data-recent-runs]").count() == 1
         rows = view.locator(".ov-daily-row")

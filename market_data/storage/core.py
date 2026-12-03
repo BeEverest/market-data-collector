@@ -9,6 +9,7 @@ import functools
 import json
 import logging
 import sqlite3
+import sys
 import threading
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -74,7 +75,6 @@ def _ensure_column(conn: sqlite3.Connection, table: str, column: str, definition
 # schema 幂等缓存：路径 -> 初始化时的 inode。见 init_schema 说明。
 
 _schema_guard = threading.Lock()
-_schema_ready: dict[str, int] = {}
 _schema_ready: dict[str, int] = {}
 
 def _inode_of(path: Path) -> int:
@@ -730,6 +730,8 @@ def _bumps_version(fn):
     """写库函数装饰器：执行成功后推进数据版本，供 DWS/ADS 判断是否失效。
 
     版本推进失败不影响主流程（写数据本身已经成功），只记录 debug 日志。
+    同时通过 web 层的 ``_note_db_write`` 推进「进程内写库代次」——响应缓存与配置
+    缓存都用它换键，从而不必依赖调用方记得显式失效。用延迟导入避免 storage ← web 的环。
     """
     @functools.wraps(fn)
     def wrapper(path, *args, **kwargs):
@@ -738,8 +740,28 @@ def _bumps_version(fn):
             touch_data_version(path)
         except Exception as exc:  # noqa: BLE001 - 版本计数失败不该阻断写入
             logger.debug("数据版本推进失败（不影响写入）：%s", exc)
+        _notify_db_write(path)
         return result
     return wrapper
+
+
+def _notify_db_write(path) -> None:
+    """通知 web 层「该库刚被写过」，供响应/配置缓存换键。
+
+    用 ``sys.modules`` 查表而不是 ``import``：写库是采集热路径，每次 import 都要走
+    一次查找与锁；CLI 环境下 web 层根本不存在，try-import 还会反复抛异常。
+    查表零开销，且不会把「暂时没加载」错误地缓存成永久不可用。
+    """
+    mod = sys.modules.get("market_data.api.runtime")
+    if mod is None:
+        return
+    hook = getattr(mod, "_note_db_write", None)
+    if hook is None:
+        return
+    try:
+        hook(path)
+    except Exception as exc:  # noqa: BLE001 - 缓存换键失败只影响时效性，不影响写入
+        logger.debug("通知写库代次失败（不影响写入）：%s", exc)
 
 
 # ---------- ADS 结果快照 ----------

@@ -11,7 +11,9 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
-from .core import _bumps_version, connect, init_schema
+from .core import _bumps_version, _notify_db_write, connect, init_schema, touch_data_version
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_ETF_CONFIG = {
     "codes": [], "names": {}, "listing_dates": {}, "start_date": "",
@@ -45,8 +47,6 @@ def save_etf_config(path: str | Path, cfg: dict) -> dict:
         )
     return cfg
 
-
-# ---------- 指数配置 ----------
 
 DEFAULT_INDEX_CONFIG = {
     "codes": [], "start_date": "", "end_date": "", "lookback_days": 1,
@@ -163,3 +163,58 @@ DEFAULT_SCHEDULED_TASKS: list[dict] = [
         "repeat_minutes": 0,
     },
 ]
+
+
+# ---------- 旧版默认值迁移（单字段、原子） ------------------------------------
+# 历史实现是「读整份配置 → 改一个字段 → 整体回写」。这只是读路径上的顺带迁移，
+# 却会与真正的写入方（保存标签/代码）形成「读-改-写」竞态：
+#   线程 A 读出不含 tags 的旧快照 → 线程 B 写入带 tags 的新配置 → A 把旧快照整体回写，
+#   B 刚写的 tags 被静默覆盖（表现为「标签保存了但看板/接口读不到」，且只在有并发请求时出现）。
+# 因此这里改成读取后**只 UPDATE 单个字段**，不触碰其余键，从根上消除覆盖。
+
+def _migrate_one_field(path: str | Path, table: str, field: str,
+                       legacy_values: set, default_value) -> bool:
+    """把配置表里的某个旧版遗留默认值就地改成新默认；返回是否发生迁移。
+
+    实现要点：**全程在 SQL 层做字段级替换**（``json_set``），既不读整份 JSON、
+    也不回写整份 JSON，因此与并发写入（保存标签/代码）在数据库层面天然互斥。
+    早先的「SELECT 整份 → 改一个键 → INSERT OR REPLACE 整份」即便只改一个字段，
+    仍是用「读到的旧快照」覆盖整行，并发下会静默抹掉别人刚写的 tags/names。
+    ``WHERE`` 里的 ``json_extract`` 条件保证只命中真正的旧版遗留值，
+    用户显式配置（如 5、10）一律不动；行不存在时 ``rowcount=0``，不建行、不写库。
+    """
+    init_schema(path)
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    legacy = sorted({int(v) for v in legacy_values})
+    marks = ",".join("?" * len(legacy))
+    sql = (
+        f"UPDATE {table} "  # 表名为本模块内部常量，不接受外部输入
+        "SET value = json_set(value, ?, ?), updated_at = ? "
+        "WHERE key='main' AND json_valid(value) "
+        f"AND json_extract(value, ?) IN ({marks})"
+    )
+    params = [f"$.{field}", default_value, now, f"$.{field}", *legacy]
+    with connect(path) as conn:
+        changed = conn.execute(sql, params).rowcount > 0
+    if changed:
+        # 与 save_*_config 保持一致：配置变了就推进数据版本 + 写库代次
+        try:
+            touch_data_version(path)
+        except Exception as exc:  # noqa: BLE001 - 版本推进失败不影响迁移结果
+            logger.debug("迁移后推进数据版本失败（不影响迁移）：%s", exc)
+        _notify_db_write(path)
+    return changed
+
+def migrate_etf_legacy_days(path: str | Path) -> bool:
+    """ETF：把旧版 ``default_trade_days`` 的 20/365 归一到 1（SQL 层原子迁移）。"""
+    return _migrate_one_field(
+        path, "etf_config", "default_trade_days", {20, 365},
+        DEFAULT_ETF_CONFIG["default_trade_days"],
+    )
+
+def migrate_index_legacy_days(path: str | Path) -> bool:
+    """指数：把旧版 ``lookback_days`` 的 20/365 归一到 1（SQL 层原子迁移）。"""
+    return _migrate_one_field(
+        path, "index_config", "lookback_days", {20, 365},
+        DEFAULT_INDEX_CONFIG["lookback_days"],
+    )

@@ -37,7 +37,7 @@ from .timing import (  # noqa: F401
     append_interface_runs, append_api_timing, read_api_timing, delete_api_timing, delete_api_timing_before, API_TIMING_KEEP, api_timing_stats, append_collection_stats, read_collection_stats, read_interface_runs, scheduled_run_history, macro_stats, etf_stats, index_stats, status_counts
 )
 from .config import (  # noqa: F401
-    DEFAULT_ETF_CONFIG, get_etf_config, save_etf_config, DEFAULT_INDEX_CONFIG, get_index_config, save_index_config, DEFAULT_SCHEDULER_CONFIG, get_scheduler_config, save_scheduler_config
+    DEFAULT_ETF_CONFIG, get_etf_config, save_etf_config, DEFAULT_INDEX_CONFIG, get_index_config, save_index_config, DEFAULT_SCHEDULER_CONFIG, get_scheduler_config, save_scheduler_config, migrate_etf_legacy_days, migrate_index_legacy_days
 )
 from .scheduled import (  # noqa: F401
     _SCHEDULED_FIELDS, _scheduled_row, seed_scheduled_tasks, list_scheduled_tasks, get_scheduled_task, create_scheduled_task, update_scheduled_task, delete_scheduled_task, log_export, DEFAULT_SCHEDULED_TASKS
@@ -141,6 +141,8 @@ __all__ = [
     "DEFAULT_ETF_CONFIG",
     "get_etf_config",
     "save_etf_config",
+    "migrate_etf_legacy_days",
+    "migrate_index_legacy_days",
     "DEFAULT_INDEX_CONFIG",
     "get_index_config",
     "save_index_config",

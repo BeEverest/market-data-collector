@@ -1,0 +1,758 @@
+"""任务执行体：采集 / 派生计算 / 交易计算 / 编排 / 重试，以及任务类型目录与参数校验。
+
+由根目录 web_app.py 的对应部分演进而来。路由通过 ``router`` 挂到主应用；
+``web_app`` 门面保留同名符号，测试与外部引用不受影响。
+"""
+from __future__ import annotations
+
+import itertools
+import json
+import logging
+import mimetypes
+import os
+import shutil
+import tempfile
+import threading
+import time
+import uuid
+from collections import deque
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pandas as pd
+from fastapi import APIRouter, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
+
+# 业务层依赖（单向，不反向引用上层）
+from main import (  # 采集层入口：任务执行体与配置加载直接复用 CLI 实现
+    BASE_DIR as MAIN_BASE, _collect, _finish, _merge_patch,
+    collect_interface, load_config, collect_trade_raw, _finish_trade,
+)
+from starlette.middleware.gzip import GZipMiddleware
+import storage
+import dash_cache
+import security as security_lib
+from auth import *  # noqa: F401,F403  账号库：会话解析等
+import auth
+from task_center import (
+    CATEGORY_COLLECT, CATEGORY_PROCESS, TaskCancelled, TaskCenter, TaskSpec,
+)
+from processors import trade as trade_calc
+from exporter import export_etf, export_full, export_index, export_macro, export_monitor
+from monitor import Monitor, format_failure_detail
+from collectors.macro import catalog as macro_catalog
+from collectors.etf import get_fund_name_map
+from collectors.index import catalog as index_catalog
+from collectors.trade_calendar import last_completed_trade_day, last_completed_trade_day_n
+from processors.derived import compute_derived
+from processors.dashboard import (
+    BOND_TERMS, DEFAULT_BOND_TERMS, ETF_DAILY_DIM_TAGS,
+    build_bond_charts, build_etf_charts, build_etf_daily_detail,
+    build_fund_charts, build_macro_charts, build_overview_flow_windows,
+    build_trade_charts, build_us_macro_charts, build_valuation_charts,
+)
+from processors.overview import build_overview_summary
+from processors.etf_change import compute_etf_changes
+
+router = APIRouter()
+
+from .state import (  # noqa: F401
+    FLOW_STAGES, ON_ERROR_VALUES, PIPELINE_PRESETS, logger
+)
+from .dataio import (  # noqa: F401
+    _require_db
+)
+
+def _post_task_hooks() -> None:
+    """任务结束后的统一收尾：看板缓存失效 + DWS 补齐水位（未变更时是空操作）。"""
+    _invalidate_dash_cache()
+    try:
+        from processors import dw as dw_etl
+
+        dw_path = _db_path(_cfg())
+        if dw_path:
+            dw_etl.refresh_dws(dw_path)
+    except Exception as exc:  # noqa: BLE001 - ETL 失败不影响任务结果，读取侧会回退
+        logger.warning("任务结束后刷新 DWS 失败：%s", exc)
+
+def _submit(kind: str, func, *, name: str = "", params: dict | None = None,
+            trigger: str = "manual") -> str:
+    """提交一个任务并立即返回任务 ID（排队执行，不再因忙直接拒绝）。"""
+
+    def runner(_handle):
+        try:
+            return func()
+        finally:
+            _post_task_hooks()
+
+    spec = TaskSpec(kind=kind, params=dict(params or {}), trigger=trigger,
+                    name=name, runner=runner)
+    task_id = TASK_CENTER.submit(spec)
+    logger.info("已提交任务 %s：%s（触发=%s）", task_id, spec.display_name, trigger)
+    return task_id
+
+def _submit_runner(kind: str, runner, *, name: str = "", params: dict | None = None,
+                   trigger: str = "manual") -> str:
+    """提交需要感知取消/进度的任务（runner 接收 TaskHandle）。"""
+
+    def wrapped(handle):
+        try:
+            return runner(handle)
+        finally:
+            _post_task_hooks()
+
+    spec = TaskSpec(kind=kind, params=dict(params or {}), trigger=trigger,
+                    name=name, runner=wrapped)
+    task_id = TASK_CENTER.submit(spec)
+    logger.info("已提交任务 %s：%s（触发=%s）", task_id, spec.display_name, trigger)
+    return task_id
+
+def _recompute_derived(config: dict, trigger: str = "手动",
+                       month: str | None = None, code: str | None = None,
+                       run_id: str | None = None) -> int:
+    """按现有宏观观测重算宏观指标并写入 SQLite。
+
+    三种模式（优先级从高到低）：
+      - run_id 给定（定时调度步骤 6/6）：增量模式。只读取本次采集写入的宏观
+        变更范围，推导受影响的派生 (指标, 月份)，仅计算这些行并按 biz_key 幂等
+        upsert，不删全表、不对全量历史重复计算。派生表为空（首次）时回退全量。
+      - month/code 指定（手动兜底）：局部重算，仅计算目标子集按 biz_key 覆盖。
+      - 两者皆空（手动全量）：全量重算并整表替换，清理陈旧口径行。
+    """
+    from processors.derived import incremental_targets
+
+    db = _db_path(config)
+    if not db:
+        logger.warning("【数据处理】未配置 SQLite，跳过宏观指标重算")
+        return 0
+
+    # ---- 增量模式：定时调度随采集触发 ----
+    if run_id:
+        changed_codes, changed_months = storage.read_macro_changes_by_run(db, run_id)
+        if not changed_codes or not changed_months:
+            logger.info("【数据处理】%s派生增量重算：本次 run_id=%s 无宏观数据写入，跳过",
+                        trigger, run_id)
+            return 0
+        target_codes, target_months = incremental_targets(changed_codes, changed_months)
+        if not target_codes or not target_months:
+            logger.info("【数据处理】%s派生增量重算：无受影响宏观指标，跳过", trigger)
+            return 0
+        # 派生表为空（如首次部署）时需全量建立基线，否则增量会留下历史空洞
+        existing = storage.read_derived(db)
+        if existing.empty:
+            logger.info("【数据处理】%s派生表为空，增量重算回退为全量建立基线", trigger)
+            _, macro_df = storage.read_macro(db, limit=None)
+            result = compute_derived(macro_df)
+            n = storage.replace_derived(db, result)
+            logger.info("【数据处理】%s触发宏观指标全量重算（基线）：%d 行", trigger, n)
+            return n
+        _, macro_df = storage.read_macro(db, limit=None)
+        result = compute_derived(macro_df, target_codes=target_codes,
+                                 target_months=target_months)
+        n = storage.upsert_derived(db, result)
+        logger.info(
+            "【数据处理】%s触发宏观指标【增量】重算：本次变更 %d 个原始指标/%d 个月份，"
+            "映射为 %d 项宏观指标/%d 个目标月份，写入 %d 行（按业务键覆盖，未删全表）",
+            trigger, len(changed_codes), len(changed_months),
+            len(target_codes), len(target_months), n,
+        )
+        return n
+
+    # ---- 手动模式：局部 / 全量（保持原逻辑）----
+    _, macro_df = storage.read_macro(db, limit=None)
+    partial = bool(month or code)
+    result = compute_derived(macro_df, month=month, only_code=code)
+    if partial:
+        n = storage.upsert_derived(db, result)
+        scope = f"月份={month or '全部'}/指标={code or '全部'}"
+        logger.info("【数据处理】%s触发宏观指标局部重算（%s）：%d 行（按业务键覆盖）", trigger, scope, n)
+    else:
+        n = storage.replace_derived(db, result)
+        logger.info("【数据处理】%s触发宏观指标重算：%d 行（全量替换，已清理陈旧口径行）", trigger, n)
+    return n
+
+def _recompute_trade(config: dict, trigger: str = "手动", run_id: str | None = None,
+                     trade_date: str | None = None, full: bool = False) -> int:
+    """从交易原始表重算 11 指标写入 trade_observation。
+
+    - run_id 给定（定时调度）：增量重算本次写入的交易日
+    - trade_date 指定（手动按日）：只重算该交易日（upsert 覆盖）
+    - 全参省略：全量重算并替换整表
+    """
+    db = _db_path(config)
+    if not db:
+        logger.warning("【交易计算】未配置 SQLite，跳过")
+        return 0
+    if trade_date:
+        from datetime import datetime as _dt
+        ex = storage.read_trade_raw(db, "exchange", trade_date, trade_date)
+        mg = storage.read_trade_raw(db, "margin", trade_date, trade_date)
+        snap = storage.read_trade_raw(db, "snapshot", trade_date, trade_date)
+        br = storage.read_trade_raw(db, "breadth", trade_date, trade_date)
+        cg = storage.read_trade_raw(db, "congestion", trade_date, trade_date)
+        rp = storage.read_trade_raw(db, "risk_premium", trade_date, trade_date)
+        rec = trade_calc.compute_trade(
+            ex.iloc[0].to_dict() if not ex.empty else None,
+            mg.iloc[0].to_dict() if not mg.empty else None,
+            snap, trade_calc._load_policy(config), trade_date,
+            br.iloc[0].to_dict() if not br.empty else None,
+            cg.iloc[0].to_dict() if not cg.empty else None,
+            rp.iloc[0].to_dict() if not rp.empty else None,
+        )
+        rec["computed_at"] = _dt.now().strftime("%Y-%m-%d %H:%M:%S")
+        n = storage.upsert_trade(db, pd.DataFrame([rec]), "")
+        logger.info("【交易计算】%s按日重算 %s：%d 行", trigger, trade_date, n)
+        return n
+    n = trade_calc.recompute_trade(db, config=config, run_id=run_id, full=full)
+    logger.info("【交易计算】%s重算完成：%d 个交易日", trigger, n)
+    return n
+
+def _do_collect(macro_only: bool = False, etf_only: bool = False,
+                index_only: bool = False, start: str | None = None,
+                end: str | None = None, trigger: str = "Web") -> str:
+    config = _cfg()
+    db_path = _db_path(config)
+    monitor = Monitor(MAIN_BASE, run_type="full", history_path=_history_path(config),
+                      db_path=db_path)
+    tag = f"【{trigger}】"
+    label = "仅宏观" if macro_only else ("仅 ETF" if etf_only else ("仅指数" if index_only else "全量"))
+    if start or end:
+        label += f"（{start or '起始默认'} ~ {end or '结束默认'}）"
+    logger.info("%s步骤 3/5 开始采集：%s | 本次 run_id=%s | 存储=%s",
+                tag, label, monitor.run_id, db_path or "文件模式（已弃用）")
+    macro_df, etf_df, index_df = _collect(
+        config, monitor, macro_only=macro_only, etf_only=etf_only, index_only=index_only,
+        start_date=start, end_date=end,
+        # 定时调度下宏观固定只更新当月一期；手动/接口采集保持原有区间语义
+        macro_current_month=(trigger == "定时调度"),
+    )
+    # SQLite 按业务键 upsert；空 DataFrame 不会覆盖库中已有数据
+    logger.info("%s步骤 4/5 写入存储：宏观 %d 行 / ETF %d 行 / 指数 %d 行（按业务键幂等 upsert）",
+                tag, len(macro_df), len(etf_df), len(index_df))
+    _finish(monitor, macro_df, etf_df, config, monitor.run_id, index_df)
+    failed = sum(1 for r in monitor.records if r["status"] == "failed")
+    if db_path:
+        counts = storage.status_counts(db_path)
+        summary = (f"SQLite 已更新：宏观 {counts['macro_rows']} 行 / ETF {counts['etf_rows']} 行 / "
+                   f"指数 {counts['index_rows']} 行，接口失败 {failed} 次")
+    else:
+        summary = (f"宏观 {len(macro_df)} 行 / ETF {len(etf_df)} 行 / "
+                   f"指数 {len(index_df)} 行，接口失败 {failed} 次")
+    logger.info("%s步骤 5/5 采集完成：%s", tag, summary)
+    if trigger == "定时调度":
+        # 宏观指标随定时任务完成后重算；改为增量模式：只重算本次采集写入数据
+        # 所影响的宏观指标与月份，不再每次都全量重算并替换整表。
+        try:
+            n = _recompute_derived(config, trigger="定时调度", run_id=monitor.run_id)
+            logger.info("%s步骤 6/6 宏观指标定时增量重算完成：%d 行", tag, n)
+        except Exception as exc:
+            logger.warning("%s宏观指标定时增量重算失败：%s", tag, exc)
+        # 交易原始数据随定时任务采集并重算（仅全量触发时；四类数据并行接入）
+        if not (macro_only or etf_only or index_only):
+            try:
+                tmon = Monitor(MAIN_BASE, run_type="scheduled", history_path=_history_path(config),
+                               db_path=db_path)
+                traw = collect_trade_raw(config, tmon)
+                _finish_trade(tmon, traw, config)
+                tn = _recompute_trade(config, trigger="定时调度", run_id=tmon.run_id, full=True)
+                logger.info("%s步骤 6/6 交易原始采集+计算完成：%d 个交易日", tag, tn)
+            except Exception as exc:
+                logger.warning("%s交易采集/计算失败：%s", tag, exc)
+    return summary
+
+def _do_collect_trade(sources: list[str] | None = None, start: str | None = None,
+                      end: str | None = None, trigger: str = "Web",
+                      run_type: str = "interface") -> str:
+    """采集交易原始数据（只落库），供 Web 后台任务与定时编排调用。"""
+    config = _cfg()
+    db_path = _db_path(config)
+    monitor = Monitor(MAIN_BASE, run_type=run_type, history_path=_history_path(config),
+                      db_path=db_path)
+    tag = f"【{trigger}】"
+    logger.info("%s交易原始采集开始：源=%s | 区间=%s~%s", tag,
+                sources or "全部", start or "默认", end or "默认")
+    raw = collect_trade_raw(config, monitor, start_date=start, end_date=end, sources=sources)
+    written = _finish_trade(monitor, raw, config)
+    failed = sum(1 for r in monitor.records if r["status"] == "failed")
+    summary = (f"交易原始落库：交易所 {written.get('exchange', 0)} / 两融 {written.get('margin', 0)} / "
+               f"快照 {written.get('snapshot', 0)} / 涨跌家数 {written.get('breadth', 0)} / "
+               f"成交集中度 {written.get('congestion', 0)} / 风险溢价 {written.get('risk_premium', 0)} 行，"
+               f"接口失败 {failed} 次。请到数据处理·交易 Tab 计算。")
+    logger.info("%s交易采集完成：%s", tag, summary)
+    return summary
+
+def _do_process_batch(handle=None) -> str:
+    """数据处理批任务：宏观指标全量重算 → 交易指标全量重算 → 数仓分层重建。
+
+    供定时调度 pipeline=process_only 使用，也可在任务中心手动执行，用于「数据修好但
+    派生/汇总层没跟上」的兜底修复。全部按业务键幂等覆盖，不删除任何采集原数据。
+    """
+    if handle:
+        handle.check()
+    logger.info("【数据处理任务】步骤 1/3 开始：宏观指标全量重算")
+    derived_rows = _recompute_derived(_cfg(), trigger="数据处理任务")
+    logger.info("【数据处理任务】步骤 1/3 完成：宏观指标 %d 行", derived_rows)
+
+    if handle:
+        handle.check()
+    logger.info("【数据处理任务】步骤 2/3 开始：交易指标全量重算")
+    trade_rows = _recompute_trade(_cfg(), trigger="数据处理任务", full=True)
+    logger.info("【数据处理任务】步骤 2/3 完成：交易指标 %d 行", trade_rows)
+
+    from processors import dw as dw_etl
+
+    if handle:
+        handle.check()
+    logger.info("【数据处理任务】步骤 3/3 开始：数仓分层重建")
+    result = dw_etl.rebuild_all(_require_db(_cfg()))
+    logger.info("【数据处理任务】步骤 3/3 完成：DWS %d 行，快照清理 %d 份",
+                result["dws"]["rows"], result["ads_cleared"])
+    return (f"宏观指标 {derived_rows} 行 / 交易指标 {trade_rows} 行 / "
+            f"DWS {result['dws']['rows']} 行")
+
+def _normalize_flow(raw) -> list[dict]:
+    """校验并归一化自定义编排步骤：去重、去非法、补默认失败策略。
+
+    步骤重复没有意义（同一阶段跑两遍只会重复计算），这里按首次出现保留，
+    顺序即用户配置的顺序。
+    """
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("flow 应为步骤数组")
+    out, seen = [], set()
+    for item in raw:
+        if isinstance(item, str):
+            stage, on_error, params = item, "stop", {}
+        elif isinstance(item, dict):
+            stage = str(item.get("stage") or "")
+            on_error = str(item.get("on_error") or "stop")
+            params = item.get("params") if isinstance(item.get("params"), dict) else {}
+        else:
+            raise ValueError("flow 的每个步骤应为 {stage, on_error} 或步骤名")
+        if stage not in FLOW_STAGES:
+            raise ValueError(f"未知编排步骤：{stage}（可选 {', '.join(FLOW_STAGES)}）")
+        if on_error not in ON_ERROR_VALUES:
+            raise ValueError(f"on_error 应为 stop / continue：{stage}")
+        if stage in seen:
+            continue
+        seen.add(stage)
+        out.append({"stage": stage, "on_error": on_error, "params": params})
+    return out
+
+def _resolve_flow(cfg: dict | None = None) -> list[dict]:
+    """把配置解析成实际要执行的步骤列表；配置不可用时回退默认模板。"""
+    cfg = cfg if cfg is not None else _scheduler_cfg()
+    pipeline = cfg.get("pipeline") or "collect_process"
+    if pipeline == "custom":
+        try:
+            steps = _normalize_flow(cfg.get("flow") or [])
+        except ValueError:
+            steps = []
+    else:
+        steps = [{"stage": s, "on_error": "stop", "params": {}}
+                 for s in PIPELINE_PRESETS.get(pipeline, [])]
+    if not steps:
+        steps = [{"stage": s, "on_error": "stop", "params": {}}
+                 for s in PIPELINE_PRESETS["collect_process"]]
+    return steps
+
+def _flow_runners() -> dict:
+    """阶段名 -> 执行函数；params 为该步的参数，handle 用于取消检查与进度。"""
+
+    def _collect_stage(params: dict, handle) -> str:
+        # 数据采集一步涵盖宏观 / ETF / 指数 + 交易原始采集。
+        # 采集范围：full=四类全采；trade=仅交易；macro/etf/index=只采对应一类、不采交易。
+        # 手动编排任务（params 未带 run_type）按四类全采，保持合并前「collect + collect_trade」的等效行为。
+        run_type = str(params.get("run_type") or _scheduler_cfg().get("run_type", "full"))
+        scheduled = "run_type" in params
+        parts = []
+        if not (scheduled and run_type == "trade"):
+            parts.append(_do_collect(
+                macro_only=(run_type == "macro"), etf_only=(run_type == "etf"),
+                index_only=(run_type == "index"), trigger="定时编排",
+            ))
+        else:
+            parts.append("采集范围=仅交易，跳过宏观/ETF/指数")
+        if not (scheduled and run_type in ("macro", "etf", "index")):
+            parts.append(_do_collect_trade(
+                sources=params.get("sources") or None, trigger="定时编排", run_type="scheduled"))
+        else:
+            parts.append(f"采集范围={run_type}，本次不采交易")
+        return "；".join(parts)
+
+    def _derived_stage(params: dict, handle) -> str:
+        n = _recompute_derived(_cfg(), trigger="定时编排")
+        return f"宏观指标 {n} 行"
+
+    def _trade_stage(params: dict, handle) -> str:
+        n = _recompute_trade(_cfg(), trigger="定时编排", full=True)
+        return f"交易指标 {n} 行"
+
+    def _dw_stage(params: dict, handle) -> str:
+        from processors import dw as dw_etl
+
+        result = dw_etl.rebuild_all(_require_db(_cfg()))
+        return f"DWS {result['dws']['rows']} 行 / 清理快照 {result['ads_cleared']} 份"
+
+    return {"collect": _collect_stage, "derived": _derived_stage,
+            "trade": _trade_stage, "dw": _dw_stage}
+
+def _do_orchestration(handle) -> str:
+    """编排任务执行体：按顺序跑步骤，逐步落库状态，按 on_error 决定是否中断。"""
+    run_type = handle.params.get("run_type")
+    steps = [dict(s) for s in (handle.params.get("steps") or _resolve_flow())]
+    if run_type:
+        # 采集范围由任务级参数下发，单步显式配置优先
+        for s in steps:
+            s["params"] = {"run_type": run_type, **(s.get("params") or {})}
+    runners = _flow_runners()
+    state = [{
+        "stage": s["stage"],
+        "name": FLOW_STAGES.get(s["stage"], {}).get("name", s["stage"]),
+        "on_error": s.get("on_error", "stop"),
+        "status": "pending", "start_at": "", "end_at": "",
+        "duration_ms": None, "result": "", "error": "",
+    } for s in steps]
+    handle.set_steps(state)
+
+    total = len(steps)
+    for idx, step in enumerate(steps):
+        stage = step["stage"]
+        runner = runners.get(stage)
+        if runner is None:
+            state[idx]["status"] = "skipped"
+            state[idx]["error"] = "未知步骤，已跳过"
+            handle.set_steps(state)
+            continue
+        handle.check()
+        state[idx]["status"] = "running"
+        state[idx]["start_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        handle.set_steps(state)
+        started = time.perf_counter()
+        logger.info("【任务编排】第 %d/%d 步「%s」开始", idx + 1, total, state[idx]["name"])
+        try:
+            text = runner(step.get("params") or {}, handle)
+            state[idx]["status"] = "success"
+            state[idx]["result"] = text or ""
+            logger.info("【任务编排】第 %d/%d 步「%s」完成：%s",
+                        idx + 1, total, state[idx]["name"], text)
+        except TaskCancelled:
+            state[idx]["status"] = "cancelled"
+            state[idx]["end_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            handle.set_steps(state)
+            raise
+        except Exception as exc:  # noqa: BLE001 - 单步失败要留痕，再按策略决定是否继续
+            state[idx]["status"] = "failed"
+            state[idx]["error"] = f"{type(exc).__name__}: {exc}"
+            logger.warning("【任务编排】第 %d/%d 步「%s」失败：%s",
+                           idx + 1, total, state[idx]["name"], state[idx]["error"])
+            state[idx]["end_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            state[idx]["duration_ms"] = int((time.perf_counter() - started) * 1000)
+            if step.get("on_error", "stop") != "continue":
+                for rest in state[idx + 1:]:
+                    rest["status"] = "skipped"
+                    rest["error"] = "前序步骤失败，已中止"
+                handle.set_steps(state)
+                raise
+            handle.set_steps(state)
+            continue
+        state[idx]["end_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        state[idx]["duration_ms"] = int((time.perf_counter() - started) * 1000)
+        handle.set_steps(state)
+
+    done = sum(1 for s in state if s["status"] == "success")
+    failed = [s["name"] for s in state if s["status"] == "failed"]
+    summary = f"编排 {total} 步：成功 {done} 步"
+    if failed:
+        summary += f"，失败 {len(failed)} 步（{'、'.join(failed)}）"
+    return summary
+
+def _do_retry() -> str:
+    from main import _retry_failed
+    config = _cfg()
+    logger.info("Web 触发失败接口重跑")
+    code = _retry_failed(config, config.get("monitor", {}))
+    return "重跑完成" if code == 0 else "重跑后仍有失败接口"
+
+def _do_retry_task(task_id: str) -> str:
+    """按任务ID重跑单条失败任务（来自监控失败明细）。"""
+    from main import _retry_failed
+    config = _cfg()
+    db_path = _db_path(config)
+    monitor = Monitor(MAIN_BASE, run_type="retry", history_path=_history_path(config),
+                      db_path=db_path)
+    history = Monitor.load(_history_path(config), db_path)
+    task = monitor.find_failed_task(task_id, history)
+    if not task:
+        return f"未找到任务ID={task_id} 的失败记录，可能已被清理或已重跑成功"
+    logger.info("Web 触发单条失败重跑：%s / %s（%s，%s）",
+                task_id, task["interface_name"], task["failed_date"],
+                format_failure_detail(task))
+    code = _retry_failed(config, config.get("monitor", {}), tasks=[task])
+    return "单条重跑完成" if code == 0 else "单条重跑后仍有失败接口"
+
+def _do_collect_interface(category: str, codes: list[str],
+                          start: str | None, end: str | None) -> str:
+    config = _cfg()
+    return collect_interface(config, category, codes, start, end)
+
+
+
+# ---------------- 任务中心 API ----------------
+def _build_task_runner(kind: str, params: dict):
+    """按任务类型重建可执行函数（任务中心「立即执行 / 重试」共用）。
+
+    返回 (runner, 展示名, 归一化参数)；未知或不可重放的类型抛 ValueError。
+    """
+    params = dict(params or {})
+    # 定时任务可能带采集窗口（window=t1/t2/custom），先解析成具体 start/end；
+    # 任务中心「立即执行 / 重试」复用同一执行体，也自动支持窗口口径。
+    if any(k in params for k in ("window", "start", "end")):
+        params = _resolve_task_window(params)
+
+    def _collect(handle=None):
+        return _do_collect(
+            bool(params.get("macro_only")), bool(params.get("etf_only")),
+            bool(params.get("index_only")),
+            (params.get("start") or None), (params.get("end") or None),
+            trigger="任务中心",
+        )
+
+    def _collect_trade(handle=None):
+        return _do_collect_trade(params.get("sources") or None,
+                                 params.get("start") or None,
+                                 params.get("end") or None, trigger="任务中心")
+
+    def _collect_partial(handle=None):
+        category = str(params.get("category") or "")
+        codes = params.get("codes") or []
+        if not category or not codes:
+            raise ValueError("精确采集需要 category 与 codes")
+        return _do_collect_interface(category, list(codes),
+                                     params.get("start") or None,
+                                     params.get("end") or None)
+
+    def _derived(handle=None):
+        n = _recompute_derived(_cfg(), trigger="任务中心",
+                               month=params.get("month") or None,
+                               code=params.get("code") or None)
+        return f"重算 {n} 行"
+
+    def _trade(handle=None):
+        n = _recompute_trade(_cfg(), trigger="任务中心",
+                             trade_date=params.get("trade_date") or None,
+                             full=bool(params.get("full")))
+        return f"重算 {n} 行"
+
+    def _dw(handle=None):
+        from processors import dw as dw_etl
+
+        result = dw_etl.rebuild_all(_require_db(_cfg()))
+        return f"DWS {result['dws']['rows']} 行，清理快照 {result['ads_cleared']} 份"
+
+    def _orchestration(handle=None):
+        # 编排必须拿到真实句柄（用于逐步骤落库状态与取消检查），参数里带着步骤定义
+        if handle is None:
+            raise ValueError("编排任务需要任务句柄")
+        return _do_orchestration(handle)
+
+    def _api_timing_cleanup(handle=None):
+        db = _db_path(_cfg())
+        if not db:
+            raise ValueError("数据库不可用")
+        result = storage.delete_api_timing_before(db, params.get("keep_days", 7))
+        return (f"保留最近 {result['keep_days']} 天（{result['cutoff'] or '无数据'} 起），"
+                f"清理 {result['deleted']} 条")
+
+    table = {
+        "process_batch": (_do_process_batch, "数据处理批任务"),
+        "collect_full": (_collect, "全量采集"),
+        "collect_partial": (_collect_partial, "精确采集"),
+        "collect_trade": (_collect_trade, "交易数据采集"),
+        "derived_recompute": (_derived, "宏观指标重算"),
+        "trade_recompute": (_trade, "交易指标重算"),
+        "dw_rebuild": (_dw, "数仓分层重建"),
+        "orchestration": (_orchestration, "任务编排"),
+        "api_timing_cleanup": (_api_timing_cleanup, "看板接口耗时清理"),
+    }
+    if kind not in table:
+        raise ValueError(f"该任务类型不支持再次执行：{kind}")
+    runner, name = table[kind]
+    return runner, name, params
+
+
+
+# ---------------- 可管理的定时任务 ----------------
+# 每条定时任务复用任务中心的执行体（_build_task_runner），因此这里只登记
+# 允许被定时触发的类型与默认参数，不重复实现采集逻辑。
+SCHED_TASK_KINDS: dict[str, dict] = {
+    "collect_trade": {
+        "name": "交易数据采集", "category": "collect",
+        "params_hint": "sources: 交易源代码数组，如 ['margin']；为空采全部；window: t1/t2/custom（t2=最近第2个交易日=T-2），custom 需配 start/end",
+        "default_params": {"sources": []},
+    },
+    "collect_full": {
+        "name": "全量采集", "category": "collect",
+        "params_hint": "无需参数（macro_only/etf_only/index_only 可按需设 true）",
+        "default_params": {},
+    },
+    "collect_partial": {
+        "name": "精确采集", "category": "collect",
+        "params_hint": "category: 类别；codes: 标的代码数组；start/end: 可选日期",
+        "default_params": {"category": "", "codes": []},
+    },
+    "derived_recompute": {
+        "name": "宏观指标重算", "category": "process", "params_hint": "无需参数",
+        "default_params": {},
+    },
+    "trade_recompute": {
+        "name": "交易指标重算", "category": "process",
+        "params_hint": "full: true 全量；trade_date: 指定单日",
+        "default_params": {"full": True},
+    },
+    "dw_rebuild": {
+        "name": "数仓分层重建", "category": "process", "params_hint": "无需参数",
+        "default_params": {},
+    },
+    "process_batch": {
+        "name": "数据处理批任务", "category": "process", "params_hint": "无需参数",
+        "default_params": {},
+    },
+    "api_timing_cleanup": {
+        "name": "看板接口耗时清理", "category": "process",
+        "params_hint": "keep_days: 保留天数（1~3650，默认 3）。按数据最新日回推，只删更早记录，不会清空最近 N 天数据",
+        "default_params": {"keep_days": 3},
+    },
+}
+
+def _resolve_task_window(params: dict) -> dict:
+    """把定时任务的采集窗口配置解析成 start/end（显式日期始终最高优先）。
+
+    window:
+      - 缺省 / 'default'：沿用采集层默认（最近一个已结束交易日，即 T-1）；
+      - 't1' / 't2' / 't3'…：解析为对应已结束交易日的单日区间，t2 = T-2；
+      - 'custom'：使用 params 中显式填写的 start / end（YYYY-MM-DD）。
+    """
+    out = dict(params or {})
+    mode = str(out.get("window") or "default").strip().lower()
+    if mode in ("", "default", "auto"):
+        out.pop("window", None)
+        return out
+    if mode == "custom":
+        start = str(out.get("start") or "").strip()
+        end = str(out.get("end") or "").strip()
+        if not start or not end:
+            raise ValueError("自定义采集窗口需要填写 start 与 end（YYYY-MM-DD）")
+        out["start"], out["end"] = start, end
+        out["window"] = mode
+        return out
+    if mode.startswith("t") and mode[1:].isdigit():
+        day = last_completed_trade_day_n(int(mode[1:]))
+        out["start"] = out["end"] = day
+        out["window"] = mode
+        return out
+    raise ValueError(f"未知采集窗口：{mode}（可用 default / t1 / t2 / custom）")
+
+def _window_desc(params: dict) -> str:
+    """任务清单里展示的采集窗口口径（只做文案解析，不触发交易日历查询）。"""
+    mode = str((params or {}).get("window") or "default").strip().lower()
+    if mode == "custom":
+        start = str((params or {}).get("start") or "—")
+        end = str((params or {}).get("end") or "—")
+        return f"自定义 {start} ~ {end}"
+    if mode.startswith("t") and mode[1:].isdigit():
+        return f"T-{mode[1:]} 交易日"
+    return "默认 T-1"
+
+def _validate_scheduled_task(payload: dict, *, partial: bool = False,
+                             kind_hint: str = "") -> dict:
+    """校验定时任务字段，返回归一化后的可写字段；部分更新只含出现的字段。"""
+    target_kind = str(payload.get("kind") or kind_hint or "").strip()
+    out: dict = {}
+    if not partial or "name" in payload:
+        name = str(payload.get("name") or "").strip()
+        if not name:
+            raise ValueError("任务名称不能为空")
+        out["name"] = name
+    if not partial or "kind" in payload:
+        kind = str(payload.get("kind") or "").strip()
+        if kind not in SCHED_TASK_KINDS:
+            raise ValueError(f"任务类型应为 {' / '.join(SCHED_TASK_KINDS)}")
+        out["kind"] = kind
+    if not partial or "params" in payload:
+        params = payload.get("params") or {}
+        if not isinstance(params, dict):
+            raise ValueError("params 应为对象")
+        # 保存前预解析一次，非法窗口（如 t0 / custom 缺日期）在写入前就报错
+        if "window" in params:
+            _resolve_task_window(params)
+        # 耗时清理的保留天数必须在保存时就卡住：0 或负数会变成「清空全部」
+        if target_kind == "api_timing_cleanup":
+            try:
+                days = int(params.get("keep_days", 7))
+            except (ValueError, TypeError):
+                raise ValueError("keep_days 应为 1~3650 的整数")
+            if not 1 <= days <= 3650:
+                raise ValueError("keep_days 应为 1~3650 的整数")
+            params["keep_days"] = days
+        out["params"] = params
+    if not partial or "time" in payload:
+        tm = str(payload.get("time") or "").strip()
+        try:
+            datetime.strptime(tm, "%H:%M")
+        except (ValueError, TypeError):
+            raise ValueError("time 应为 HH:MM（24 小时制）")
+        out["time"] = tm
+    if not partial or "enabled" in payload:
+        out["enabled"] = bool(payload.get("enabled", True))
+    for field in ("catch_up_minutes", "repeat_minutes"):
+        if not partial or field in payload:
+            try:
+                value = int(payload.get(field, 30 if field == "catch_up_minutes" else 0))
+            except (ValueError, TypeError):
+                raise ValueError(f"{field} 应为 0~720 的整数")
+            if not 0 <= value <= 720:
+                raise ValueError(f"{field} 应为 0~720 的整数")
+            out[field] = value
+    return out
+
+def _scheduled_task_catalog() -> dict:
+    db = _db_path(_cfg())
+    tasks = storage.list_scheduled_tasks(db) if db else []
+    now = datetime.now()
+    view = []
+    for t in tasks:
+        try:
+            due = datetime.combine(now.date(), datetime.strptime(t["time"], "%H:%M").time())
+            next_run = due.strftime("%Y-%m-%d %H:%M") if due > now else (
+                (due + timedelta(days=1)).strftime("%Y-%m-%d %H:%M"))
+        except (ValueError, TypeError):
+            next_run = "-"
+        last = TASK_CENTER.last_scheduled_at(now.strftime("%Y-%m-%d"), name=t["name"])
+        # 「采集窗口」列只对采集类任务有意义；清理/重算类显示 —，避免误导成 T-1
+        collect_kinds = ("collect_full", "collect_partial", "collect_trade")
+        view.append({**t, "next_run": next_run, "last_trigger": last,
+                     "window_desc": (_window_desc(t.get("params"))
+                                     if t["kind"] in collect_kinds else "—"),
+                     "kind_name": SCHED_TASK_KINDS.get(t["kind"], {}).get("name", t["kind"])})
+    return {
+        "tasks": view,
+        "kinds": [{"key": k, **v} for k, v in SCHED_TASK_KINDS.items()],
+    }
+
+# 跨层成环的名字：由包 __init__ 在全部模块导入后调用 _bind() 注入到本模块命名空间。
+_LAZY_RUNTIME = ['TASK_CENTER', '_cfg', '_db_path', '_history_path', '_invalidate_dash_cache', '_scheduler_cfg']
+
+
+def _bind(**modules) -> None:
+    """把跨层成环的名字注入本模块（由包 __init__ 在全部模块导入后调用）。"""
+    stores = {"runtime": _LAZY_RUNTIME}
+    for _mod, _names in stores.items():
+        src = modules.get(_mod)
+        if src is None:
+            continue
+        for _name in _names:
+            globals()[_name] = getattr(src, _name)

@@ -65,14 +65,12 @@ def load_config(path: str) -> dict:
         index_cfg = storage.get_index_config(db_path, config.get("index", {}))
         # 迁移旧版硬编码默认值：历史上 _save_listing_dates 会把 default_trade_days=20 /
         # lookback_days=365 写回 SQLite 权威源，导致「默认最近一个交易日」失效。
-        # 仅当仍是旧版遗留值时，归一到 storage 的集中默认（1），不覆盖用户显式配置。
-        legacy_days = {20, 365}
-        if etf_cfg.get("default_trade_days") in legacy_days:
-            etf_cfg["default_trade_days"] = storage.DEFAULT_ETF_CONFIG["default_trade_days"]
-            storage.save_etf_config(db_path, etf_cfg)
-        if index_cfg.get("lookback_days") in legacy_days:
-            index_cfg["lookback_days"] = storage.DEFAULT_INDEX_CONFIG["lookback_days"]
-            storage.save_index_config(db_path, index_cfg)
+        # 只用单字段原子迁移，不再「读整份 → 改 → 整体回写」：后者是并发下
+        # tags/codes 等真实写入被旧快照覆盖的根因（详见 storage.migrate_*_legacy_days）。
+        if storage.migrate_etf_legacy_days(db_path):
+            etf_cfg = storage.get_etf_config(db_path, config.get("etf", {}))
+        if storage.migrate_index_legacy_days(db_path):
+            index_cfg = storage.get_index_config(db_path, config.get("index", {}))
         config["etf"] = etf_cfg
         config["index"] = index_cfg
     return config

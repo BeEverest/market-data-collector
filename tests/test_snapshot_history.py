@@ -1,0 +1,74 @@
+"""历史交易日快照补数：代码迁移、K线解析与按日构建。"""
+from __future__ import annotations
+
+import pandas as pd
+
+from collectors import snapshot_history as sh
+
+
+def test_to_mcp_code_migrates_beijing_legacy_codes():
+    assert sh.to_mcp_code("bj430017") == "920017.BJ"
+    assert sh.to_mcp_code("sh600000") == "600000.SH"
+    assert sh.to_mcp_code("sz000001") == "000001.SZ"
+    assert sh.to_mcp_code("600000") == "600000.SH"
+
+
+def test_parse_kline_row_converts_lots_to_shares():
+    line = "2026-12-02,10.0,10.26,10.3,10.1,728977,749426325.0,0,0.0,10.2,10.4,100"
+    got = sh.parse_kline_row(line, "2026-12-02")
+    assert got == {
+        "last_price": 10.26,
+        "volume": 72897700,
+        "amount": 749426325.0,
+        "pct_change": 0.0,
+    }
+    assert sh.parse_kline_row(line, "2026-12-01") is None
+
+
+def test_workdays_skips_weekend():
+    days = sh._workdays("2026-11-26", "2026-12-02")
+    assert days == ["2026-11-26", "2026-11-27", "2026-11-30",
+                    "2026-12-01", "2026-12-02"]
+
+
+def test_collect_snapshot_history_requires_db_and_codes(monkeypatch):
+    assert sh.collect_snapshot_history("", "2026-11-26", "2026-11-26").empty
+
+    class _Conn:
+        def execute(self, sql):
+            return []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(sh.storage, "connect", lambda path: _Conn())
+    assert sh.collect_snapshot_history("/tmp/x.db", "2026-11-26", "2026-11-26").empty
+
+
+def test_collect_snapshot_history_builds_rows(monkeypatch):
+    class _Conn:
+        def execute(self, sql):
+            if "name" in sql:
+                return [{"code": "600000", "name": "浦发银行"}]
+            return [("600000",), ("000001",)]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(sh.storage, "connect", lambda path: _Conn())
+    monkeypatch.setattr(sh, "fetch_history", lambda code, day, retries=3: {
+        "last_price": 10.26, "volume": 100000, "amount": 1026000.0, "pct_change": 0.5,
+    })
+
+    out = sh.collect_snapshot_history("/tmp/x.db", "2026-11-26", "2026-11-26")
+    assert len(out) == 2
+    assert set(out["code"]) == {"600000", "000001"}
+    assert set(out["trade_date"]) == {"2026-11-26"}
+    assert out.iloc[0]["source"] == sh.SOURCE_HIST
+    assert out.iloc[0]["name"] == "浦发银行"

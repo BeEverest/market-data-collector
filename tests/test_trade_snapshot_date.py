@@ -37,13 +37,14 @@ class _FakeMonitor:
 
 
 def test_collect_snapshot_skips_before_close_without_failure(monkeypatch):
-    """盘中不调用快照接口，也不产出失败监控；避免错标到上一交易日。"""
+    """盘中（当日）不调用快照接口，也不产出失败监控；避免错标到上一交易日。"""
     monkeypatch.setattr(trade_collector, "_snapshot_market_closed", lambda now=None: False)
     mon = _FakeMonitor()
+    today = datetime.now().date().isoformat()
 
     out = trade_collector._collect_snapshot(
-        "2026-11-26", "2026-11-26", retries=1, retry_interval=0,
-        monitor=mon, collected_at="2026-11-26 12:54:21",
+        today, today, retries=1, retry_interval=0,
+        monitor=mon, collected_at=f"{today} 12:54:21",
     )
 
     assert out.empty
@@ -51,3 +52,34 @@ def test_collect_snapshot_skips_before_close_without_failure(monkeypatch):
     assert mon.records[0]["status"] == "success"
     assert mon.records[0]["params"]["skipped"] is True
     assert "不回退" in mon.records[0]["params"]["reason"]
+
+
+def test_collect_snapshot_history_bypasses_close_guard(monkeypatch):
+    """明确指定的历史交易日走补数路径，不受收盘保护拦截，也不调用实时接口。"""
+    import collectors.snapshot_history as snapshot_history
+
+    called: dict = {}
+    fake = pd.DataFrame([{
+        "trade_date": "2026-11-26", "code": "600000", "name": "浦发银行",
+        "pct_change": 0.0, "volume": 100, "amount": 1000.0,
+        "last_price": 10.2, "source": "hist", "collected_at": "2026-12-03 11:00:00",
+    }])
+
+    def _fake_history(db_path, start, end, *, collected_at=None):
+        called.update(db_path=db_path, start=start, end=end, collected_at=collected_at)
+        return fake
+
+    monkeypatch.setattr(snapshot_history, "collect_snapshot_history", _fake_history)
+    monkeypatch.setattr(trade_collector, "_snapshot_market_closed", lambda now=None: False)
+    mon = _FakeMonitor()
+
+    out = trade_collector._collect_snapshot(
+        "2026-11-26", "2026-12-02", retries=1, retry_interval=0,
+        monitor=mon, collected_at="2026-12-03 11:00:00", db_path="/tmp/test.db",
+    )
+
+    assert len(out) == 1
+    assert called["start"] == "2026-11-26" and called["end"] == "2026-12-02"
+    assert called["db_path"] == "/tmp/test.db"
+    assert mon.records[0]["params"]["mode"] == "history"
+    assert mon.records[0]["rows"] == 1

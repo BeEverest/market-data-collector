@@ -256,11 +256,31 @@ def _snapshot_trade_date(df: pd.DataFrame, now: datetime | None = None) -> str:
 
 
 def _collect_snapshot(start_date: str, end_date: str, *, retries: int,
-                      retry_interval: float, monitor, collected_at: str) -> pd.DataFrame:
-    """采集全A个股快照原始字段（仅当日，锚定快照实际交易日）。"""
+                      retry_interval: float, monitor, collected_at: str,
+                      db_path=None) -> pd.DataFrame:
+    """采集全A个股快照原始字段。
+
+    两类口径严格分开：
+    - 明确指定的历史交易日（end_date 早于今天）：走东财历史行情接口逐股补数，
+      不消耗实时快照接口、不触发收盘保护（实时接口本就无法回溯历史）；
+    - 当日/默认区间：仍走实时快照接口，且必须在收盘后才落库，避免盘中值错标交易日。
+    """
     import akshare as ak
 
     started = time.time()
+    today = datetime.now().date().isoformat()
+    if end_date and end_date < today:
+        from collectors.snapshot_history import collect_snapshot_history
+        hist = collect_snapshot_history(db_path, start_date, end_date,
+                                         collected_at=collected_at)
+        _report(monitor, key="trade.stock_snapshot", name="全A个股快照",
+                status="success",
+                params={"mode": "history", "start": start_date, "end": end_date,
+                        "skipped": hist.empty},
+                started=started, attempts=0, rows=len(hist))
+        logger.info("[交易·快照] 历史补数 %d 行（%s ~ %s）", len(hist), start_date, end_date)
+        return hist
+
     if not _snapshot_market_closed():
         # 盘中/周末的实时快照不稳定且不含日期；直接跳过，避免无效请求和错标交易日。
         reason = "未收盘或周末，跳过实时快照；不回退错标到上一交易日"
@@ -693,7 +713,7 @@ def collect_trade(codes: list[str] | None = None, start_date: str | None = None,
     if "snapshot" in selected:
         result["snapshot"] = _collect_snapshot(start_date, end_date, retries=retries,
                                                retry_interval=retry_interval, monitor=monitor,
-                                               collected_at=collected_at)
+                                               collected_at=collected_at, db_path=db_path)
     if "breadth" in selected:
         result["breadth"] = _collect_breadth(start_date, end_date, monitor=monitor,
                                              collected_at=collected_at, db_path=db_path)

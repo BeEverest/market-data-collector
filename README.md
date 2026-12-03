@@ -40,7 +40,7 @@
 ```
 market_data_collector/
 ├── config.json              # 配置文件（ETF 代码、日期区间、重试参数等）
-├── main.py                  # 命令行入口（采集编排）
+├── main.py                  # 命令行入口（薄门面 → market_data/pipeline）
 ├── web_app.py               # 兼容门面 → market_data/api
 ├── storage.py               # 兼容门面 → market_data/storage
 ├── auth.py                  # 兼容门面 → market_data/security/accounts
@@ -50,9 +50,9 @@ market_data_collector/
 ├── dash_cache.py            # 兼容门面 → market_data/dash_cache
 ├── exporter.py              # 兼容门面 → market_data/transfer/exporter
 ├── importer.py              # 兼容门面 → market_data/transfer/importer
-├── migrate_to_sqlite.py     # 一次性迁移 CSV/JSONL/config 到 SQLite（幂等）
 ├── market_data/             # 主包：唯一实现所在，按职责分层，依赖单向
 │   ├── storage/             # 存储层：连接建表/观测数据/交易/监控/配置/定时任务/运维
+│   ├── pipeline.py          # 采集编排：配置加载、分类采集、落库、重跑与变更摘要
 │   ├── api/                 # HTTP 路由层：state → runtime → security/dataio → tasks → 各业务域
 │   ├── security/            # 安全领域：accounts（账号·角色·会话）、guard（限流·防爆破·审计）
 │   ├── transfer/            # 导入导出：exporter、importer
@@ -75,7 +75,8 @@ market_data_collector/
 ├── scripts/                 # 运维与补数脚本（按用途分类）
 │   ├── backfill/            # 历史补数：逐类回填原始表，幂等 upsert，可重跑
 │   ├── bench/               # 压测：看板接口 TPS / 分位数统计
-│   └── ops/                 # 运维：建索引、重建数仓、导出库、图标子集、容器守护
+│   └── ops/                 # 运维：建索引、重建数仓、导出库、图标子集、容器守护、
+│                            #       旧版 CSV/JSONL → SQLite 一次性迁移
 ├── docs/                    # 技术文档、变更说明、导入说明与性能验证
 │   ├── 技术方案.md          # 架构、口径、接口一览的权威文档
 │   ├── 变更说明-2026-11-29.md
@@ -109,7 +110,7 @@ market_data_collector/
 pip3 install -r requirements.txt
 
 # 首次从旧版 CSV/JSONL 迁移到 SQLite（幂等，可重复执行）
-python3 migrate_to_sqlite.py
+python3 scripts/ops/migrate_to_sqlite.py
 
 # 采集全部数据（宏观 + ETF 日频 + 指数近一年日线），写入 SQLite
 python3 main.py

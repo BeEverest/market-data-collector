@@ -32,14 +32,18 @@ if str(BASE_DIR) not in sys.path:
 
 import uvicorn  # noqa: E402
 
+from market_data import pipeline as _pipeline_mod  # noqa: E402
 from market_data.api import MODULES, api_router  # noqa: E402
 from market_data.api import (  # noqa: E402
     auth, collect, dashboard, data, dataio, export, monitor, overview,
     runtime, security, settings, state, system, taskapi, tasks,
 )
 
+# pipeline 也纳入：api 层通过 `_pipeline.xxx` 调用采集编排，
+# 测试里的 web_app._collect / web_app.load_config 等补丁必须能落到 pipeline 上。
 _SUBMODULES = (state, runtime, security, dataio, tasks, auth, system, overview,
-               monitor, data, dashboard, export, taskapi, collect, settings)
+               monitor, data, dashboard, export, taskapi, collect, settings,
+               _pipeline_mod)
 
 # 主应用实例：与拆分前完全一致，子包里的路由都挂到它上面。
 app = state.app
@@ -61,8 +65,11 @@ for _m in _SUBMODULES:
 # web_app._submit = fake 这类写法。子包内各模块用裸名引用这些符号，
 # 只改门面局部变量不会生效，因此赋值时要把新值广播给所有持有该名字的子模块，
 # 保证整个进程只存在一份有效值——这也是 80+ 处既有测试零改动的前提。
+# pipeline 也纳入：api 层通过 `_pipeline.xxx` 调用采集编排，
+# 测试里的 web_app._collect / web_app.load_config 等补丁必须能落到 pipeline 上。
 _SUBMODULES = (state, runtime, security, dataio, tasks, auth, system, overview,
-               monitor, data, dashboard, export, taskapi, collect, settings)
+               monitor, data, dashboard, export, taskapi, collect, settings,
+               _pipeline_mod)
 # 导入时快照每个名字的首个归属模块，用于区分「门面自有名字」与「子包共享名字」。
 _HOME: dict[str, object] = {}
 for _m in _SUBMODULES:

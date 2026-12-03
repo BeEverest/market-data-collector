@@ -26,6 +26,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 # 业务层依赖（单向，不反向引用上层）
+from .. import pipeline as _pipeline
 import storage
 import dash_cache
 import security as security_lib
@@ -68,8 +69,7 @@ def _read_csv(kind: str) -> pd.DataFrame:
     config = _cfg()
     db_path = _db_path(config)
     if not db_path:
-        from main import _latest_csv
-        path = _latest_csv(kind, config)
+        path = _pipeline._latest_csv(kind, config)
         if not path:
             return pd.DataFrame()
         try:

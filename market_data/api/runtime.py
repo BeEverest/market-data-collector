@@ -26,11 +26,8 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 # 业务层依赖（单向，不反向引用上层）
-from main import (  # 采集层入口：任务执行体与配置加载直接复用 CLI 实现
-    BASE_DIR as MAIN_BASE, _collect, _finish, _merge_patch,
-    collect_interface, load_config, collect_trade_raw, _finish_trade,
-)
 from starlette.middleware.gzip import GZipMiddleware
+from .. import pipeline as _pipeline
 import storage
 import dash_cache
 import security as security_lib
@@ -78,7 +75,7 @@ def _cfg() -> dict:
         file_stamp = (st.st_mtime_ns, st.st_size)
     except OSError:
         # 配置文件缺失或不可读：退回原始实现，让上层拿到一致的报错
-        return load_config(str(CONFIG_PATH))
+        return _pipeline.load_config(str(CONFIG_PATH))
 
     stamp = file_stamp + (_cfg_db_gen(),)
 
@@ -90,7 +87,7 @@ def _cfg() -> dict:
         # 双重检查：并发首次加载时只真正读一次
         if _CFG_CACHE["data"] is not None and _CFG_CACHE["mtime"] == stamp:
             return _CFG_CACHE["data"]  # type: ignore[return-value]
-        data = load_config(str(CONFIG_PATH))
+        data = _pipeline.load_config(str(CONFIG_PATH))
         _CFG_CACHE.update({"mtime": stamp, "size": st.st_size, "data": data})
         return data
 

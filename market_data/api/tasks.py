@@ -26,11 +26,8 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 # 业务层依赖（单向，不反向引用上层）
-from main import (  # 采集层入口：任务执行体与配置加载直接复用 CLI 实现
-    BASE_DIR as MAIN_BASE, _collect, _finish, _merge_patch,
-    collect_interface, load_config, collect_trade_raw, _finish_trade,
-)
 from starlette.middleware.gzip import GZipMiddleware
+from .. import pipeline as _pipeline
 import storage
 import dash_cache
 import security as security_lib
@@ -214,7 +211,7 @@ def _do_collect(macro_only: bool = False, etf_only: bool = False,
                 end: str | None = None, trigger: str = "Web") -> str:
     config = _cfg()
     db_path = _db_path(config)
-    monitor = Monitor(MAIN_BASE, run_type="full", history_path=_history_path(config),
+    monitor = Monitor(_pipeline.BASE_DIR, run_type="full", history_path=_history_path(config),
                       db_path=db_path)
     tag = f"【{trigger}】"
     label = "仅宏观" if macro_only else ("仅 ETF" if etf_only else ("仅指数" if index_only else "全量"))
@@ -222,7 +219,7 @@ def _do_collect(macro_only: bool = False, etf_only: bool = False,
         label += f"（{start or '起始默认'} ~ {end or '结束默认'}）"
     logger.info("%s步骤 3/5 开始采集：%s | 本次 run_id=%s | 存储=%s",
                 tag, label, monitor.run_id, db_path or "文件模式（已弃用）")
-    macro_df, etf_df, index_df = _collect(
+    macro_df, etf_df, index_df = _pipeline._collect(
         config, monitor, macro_only=macro_only, etf_only=etf_only, index_only=index_only,
         start_date=start, end_date=end,
         # 定时调度下宏观固定只更新当月一期；手动/接口采集保持原有区间语义
@@ -231,7 +228,7 @@ def _do_collect(macro_only: bool = False, etf_only: bool = False,
     # SQLite 按业务键 upsert；空 DataFrame 不会覆盖库中已有数据
     logger.info("%s步骤 4/5 写入存储：宏观 %d 行 / ETF %d 行 / 指数 %d 行（按业务键幂等 upsert）",
                 tag, len(macro_df), len(etf_df), len(index_df))
-    _finish(monitor, macro_df, etf_df, config, monitor.run_id, index_df)
+    _pipeline._finish(monitor, macro_df, etf_df, config, monitor.run_id, index_df)
     failed = sum(1 for r in monitor.records if r["status"] == "failed")
     if db_path:
         counts = storage.status_counts(db_path)
@@ -252,10 +249,10 @@ def _do_collect(macro_only: bool = False, etf_only: bool = False,
         # 交易原始数据随定时任务采集并重算（仅全量触发时；四类数据并行接入）
         if not (macro_only or etf_only or index_only):
             try:
-                tmon = Monitor(MAIN_BASE, run_type="scheduled", history_path=_history_path(config),
+                tmon = Monitor(_pipeline.BASE_DIR, run_type="scheduled", history_path=_history_path(config),
                                db_path=db_path)
-                traw = collect_trade_raw(config, tmon)
-                _finish_trade(tmon, traw, config)
+                traw = _pipeline.collect_trade_raw(config, tmon)
+                _pipeline._finish_trade(tmon, traw, config)
                 tn = _recompute_trade(config, trigger="定时调度", run_id=tmon.run_id, full=True)
                 logger.info("%s步骤 6/6 交易原始采集+计算完成：%d 个交易日", tag, tn)
             except Exception as exc:
@@ -268,13 +265,13 @@ def _do_collect_trade(sources: list[str] | None = None, start: str | None = None
     """采集交易原始数据（只落库），供 Web 后台任务与定时编排调用。"""
     config = _cfg()
     db_path = _db_path(config)
-    monitor = Monitor(MAIN_BASE, run_type=run_type, history_path=_history_path(config),
+    monitor = Monitor(_pipeline.BASE_DIR, run_type=run_type, history_path=_history_path(config),
                       db_path=db_path)
     tag = f"【{trigger}】"
     logger.info("%s交易原始采集开始：源=%s | 区间=%s~%s", tag,
                 sources or "全部", start or "默认", end or "默认")
-    raw = collect_trade_raw(config, monitor, start_date=start, end_date=end, sources=sources)
-    written = _finish_trade(monitor, raw, config)
+    raw = _pipeline.collect_trade_raw(config, monitor, start_date=start, end_date=end, sources=sources)
+    written = _pipeline._finish_trade(monitor, raw, config)
     failed = sum(1 for r in monitor.records if r["status"] == "failed")
     summary = (f"交易原始落库：交易所 {written.get('exchange', 0)} / 两融 {written.get('margin', 0)} / "
                f"快照 {written.get('snapshot', 0)} / 涨跌家数 {written.get('breadth', 0)} / "
@@ -471,18 +468,16 @@ def _do_orchestration(handle) -> str:
     return summary
 
 def _do_retry() -> str:
-    from main import _retry_failed
     config = _cfg()
     logger.info("Web 触发失败接口重跑")
-    code = _retry_failed(config, config.get("monitor", {}))
+    code = _pipeline._retry_failed(config, config.get("monitor", {}))
     return "重跑完成" if code == 0 else "重跑后仍有失败接口"
 
 def _do_retry_task(task_id: str) -> str:
     """按任务ID重跑单条失败任务（来自监控失败明细）。"""
-    from main import _retry_failed
     config = _cfg()
     db_path = _db_path(config)
-    monitor = Monitor(MAIN_BASE, run_type="retry", history_path=_history_path(config),
+    monitor = Monitor(_pipeline.BASE_DIR, run_type="retry", history_path=_history_path(config),
                       db_path=db_path)
     history = Monitor.load(_history_path(config), db_path)
     task = monitor.find_failed_task(task_id, history)
@@ -491,13 +486,13 @@ def _do_retry_task(task_id: str) -> str:
     logger.info("Web 触发单条失败重跑：%s / %s（%s，%s）",
                 task_id, task["interface_name"], task["failed_date"],
                 format_failure_detail(task))
-    code = _retry_failed(config, config.get("monitor", {}), tasks=[task])
+    code = _pipeline._retry_failed(config, config.get("monitor", {}), tasks=[task])
     return "单条重跑完成" if code == 0 else "单条重跑后仍有失败接口"
 
 def _do_collect_interface(category: str, codes: list[str],
                           start: str | None, end: str | None) -> str:
     config = _cfg()
-    return collect_interface(config, category, codes, start, end)
+    return _pipeline.collect_interface(config, category, codes, start, end)
 
 
 

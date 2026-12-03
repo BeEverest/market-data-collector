@@ -160,10 +160,7 @@ logger = logging.getLogger("market_data.web")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s",
                     datefmt="%H:%M:%S")
 
-# 采集层（main.py）认定的项目根目录，与上面 BASE_DIR 同源，
-# 供监控报告 / ETF 导入等复用采集层相对路径逻辑的代码使用。
-from main import BASE_DIR as MAIN_BASE  # noqa: E402
-
+MAIN_BASE = BASE_DIR  # 采集编排侧沿用的同一根目录（历史名，供监控/采集接口复用）
 CONFIG_PATH = BASE_DIR / "config.json"
 
 
@@ -301,7 +298,7 @@ RUN_TYPES = ("full", "macro", "etf", "index", "trade")
 # 这里让 state 模块在属性被重新赋值时，把新值广播给所有已导入该名字的模块，
 # 保证整个进程里只有一份有效值，且无需改动任何测试代码。
 _REBINDABLE = frozenset({
-    "CONFIG_PATH", "BASE_DIR", "LIVE_LOG_FILE", "LIVE_LOG_MAX_BYTES", "LIVE_LOG_LIMIT",
+    "CONFIG_PATH", "BASE_DIR", "MAIN_BASE", "LIVE_LOG_FILE", "LIVE_LOG_MAX_BYTES", "LIVE_LOG_LIMIT",
     "_live_logs", "_live_file_lines", "_live_loaded", "_live_seq",
     "_CFG_CACHE", "_CFG_LOCK",
 })

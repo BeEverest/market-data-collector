@@ -855,6 +855,56 @@ function ovProgress(cat){
   const a=cat.actual||0, e=cat.expected||0, pct=e?Math.min(100,Math.round(a/e*100)):0;
   return `<div class="ov-pbar"><i class="${pct>=100?'ok':pct>=60?'warn':'bad'}" style="width:${pct}%"></i></div>`;
 }
+/* 总览净流入卡片：与 ETF 维度四窗口卡片共用逐日数据与窗口口径（etfFlowRows /
+ * buildEtfFlowWindows），这里只取「最近一个交易日 / 近一周」两个窗口，
+ * 按汇金、黄金、宽基三个维度展示合计净流入；切页复用内存缓存，不额外打后端。 */
+const OV_FLOW_DIMS = [['huijin','汇金'],['gold','黄金'],['broad','宽基']];
+function ovFlowSkeleton(){
+  return OV_FLOW_DIMS.map(([dim,label])=>`<div class="ov-flow-row" data-ov-flow-dim="${dim}">
+    <span class="ov-flow-nm">${label}合计</span><span class="ov-flow-v muted-inline">—</span><span class="ov-flow-date">…</span></div>`).join('');
+}
+let OV_FLOW_SEQ = 0;
+let OV_FLOW_DATA = null;   // 最近一次成功取到的窗口数据，供 DOM 重建后即时回填
+/* 把数据写进当前 DOM：渲染时重新查节点，不持有 await 之前的引用。
+ * 这样无论初始化 60ms 钩子、fillDeferredData 末尾补跑，还是切页回来，
+ * 只要拿到数据就能落到当下的节点上，不受 renderViews 重建影响。 */
+function paintOverviewFlow(data){
+  const view = byId('v-ovCollect'); if(!view || !data) return;
+  ['day','week'].forEach(key=>{
+    const box = view.querySelector(`[data-ov-flow="${key}"]`); if(!box) return;
+    const items = OV_FLOW_DIMS.map(([dim,label])=>({label, w:(data[dim]?.windows||[]).find(x=>x.key===key)}));
+    const ref = items[0]?.w;
+    const sub = view.querySelector(`[data-ov-flow-sub="${key}"]`);
+    if(sub) sub.textContent = ref ? (key==='day' ? ref.to : `${ref.from} ~ ${ref.to}`) : '—';
+    box.innerHTML = items.map(({label,w})=>{
+      if(!w) return `<div class="ov-flow-row"><span class="ov-flow-nm">${label}合计</span><span class="ov-flow-v muted-inline">—</span><span class="ov-flow-date">暂无数据</span></div>`;
+      const net = w.netDays ? signed(w.net,'亿元') : '<span class="muted-inline">无有效净值</span>';
+      const span = w.from===w.to ? w.from : `${w.from} ~ ${w.to}`;
+      return `<div class="ov-flow-row"><span class="ov-flow-nm">${label}合计</span><span class="ov-flow-v">${net}</span><span class="ov-flow-date">${esc(span)} · ${w.days}日</span></div>`;
+    }).join('');
+  });
+}
+async function loadOverviewFlow(force){
+  // 命中缓存直接回填（DOM 刚被重建时用得上），不重复打接口
+  if(!force && OV_FLOW_DATA){ paintOverviewFlow(OV_FLOW_DATA); return; }
+  const seq = ++OV_FLOW_SEQ;
+  const data = {};
+  try{
+    // 串行取数：三个维度都是 435KB 全量，并发会拖慢解析并可能触发限流；
+    // 每个维度结果按 dim 缓存，切页/重建后第二次直接命中缓存。
+    for(const [dim] of OV_FLOW_DIMS){
+      data[dim] = buildEtfFlowWindows(await etfFlowRows(dim));
+    }
+  }catch(e){
+    if(seq !== OV_FLOW_SEQ) return;
+    const view = byId('v-ovCollect'); if(!view) return;
+    $$('[data-ov-flow]',view).forEach(box=>box.innerHTML=`<div class="hint">资金流卡片加载失败：${esc(e.message||e)}</div>`);
+    return;
+  }
+  if(seq !== OV_FLOW_SEQ) return;
+  OV_FLOW_DATA = data;
+  paintOverviewFlow(data);
+}
 function ovTodayCards(){
   const cats=OV_SUMMARY?.categories||[];
   if(!cats.length) return '<p class="hint">汇总数据加载中…</p>';
@@ -1082,7 +1132,8 @@ async function etfFlowRows(dim, force){
   const hit = ETF_FLOW_CACHE.get(dim);
   if(!force && hit && now - hit.at < ETF_FLOW_TTL) return hit.rows;
   const qs = new URLSearchParams({months:'0', view:'total', dim});
-  const res = await apiRetry('/api/dashboard/etf-daily?'+qs.toString());
+  // 全量逐日约 435KB，解析比普通接口慢；放宽单次超时，避免误判为失败
+  const res = await apiRetry('/api/dashboard/etf-daily?'+qs.toString(), {}, 3, 15000);
   const rows = res.rows||[];
   ETF_FLOW_CACHE.set(dim, {at:now, rows});
   return rows;
@@ -1877,6 +1928,7 @@ function scheduledTaskTable(){
     return [
       esc(t.name), esc(kindName(t.kind)), esc(t.time),
       `<span class="tag ${t.enabled?'success':'failed'}">${t.enabled?'启用':'停用'}</span>`,
+      `<span class="tag">${esc(t.window_desc||'默认 T-1')}</span>`,
       esc(params), esc(t.next_run||'—'), esc((t.last_trigger||'').slice(5) || '—'),
       `<button class="btn btn-sm" data-act="schedtask-edit" data-id="${esc(t.id)}">编辑</button>
        <button class="btn btn-sm" data-act="schedtask-toggle" data-id="${esc(t.id)}">${t.enabled?'停用':'启用'}</button>
@@ -1885,7 +1937,7 @@ function scheduledTaskTable(){
     ];
   });
   return `<div class="hint" style="margin-bottom:8px">每条任务按自己的时刻/参数独立触发，与主调度并行；重复间隔 0=每天仅一次，补跑窗口内可触发。改动即时生效。</div>`
-    + tbl(['任务名称','类型','触发时刻','状态','参数','下次运行','最近触发','操作'], rows);
+    + tbl(['任务名称','类型','触发时刻','状态','采集窗口','参数','下次运行','最近触发','操作'], rows);
 }
 function openSchedTaskModal(task){
   const isEdit = !!task;
@@ -1893,8 +1945,11 @@ function openSchedTaskModal(task){
   const curKind = task?.kind || kinds[0]?.key || 'collect_trade';
   const hint = kinds.find(k=>k.key===curKind)?.params_hint || 'JSON 对象，如 {"sources":["margin"]}';
   // modal-ok 会先清空 DOM 再调回调，所以表单值必须实时同步到草稿对象
+  const p0 = task?.params||{};
+  const winMode = p0.window||'default';
   const draft = {name:task?.name||'', kind:curKind, time:task?.time||'09:00',
     params:JSON.stringify(task?.params||{},null,2),
+    winMode, winStart:p0.start||'', winEnd:p0.end||'',
     catch_up_minutes:Number(task?.catch_up_minutes??30),
     repeat_minutes:Number(task?.repeat_minutes??0), enabled:task?.enabled!==false};
   const body = `
@@ -1905,6 +1960,17 @@ function openSchedTaskModal(task){
       `<option value="${esc(k.key)}" ${k.key===curKind?'selected':''}>${esc(k.name)}（${esc(k.key)}）</option>`).join('')}</select>
     <label class="prec-field" style="margin-top:8px">触发时刻</label>
     <input class="prec-input" type="time" id="stTime" value="${esc(draft.time)}" style="width:120px">
+    <label class="prec-field" style="margin-top:8px">采集窗口</label>
+    <select class="form-select" id="stWindow" style="width:200px">
+      ${[['default','默认（T-1 最近交易日）'],['t1','T-1 最近一个交易日'],['t2','T-2 最近第二个交易日'],['t3','T-3 最近第三个交易日'],['custom','自定义日期区间']]
+        .map(([v,l])=>`<option value="${v}" ${v===winMode?'selected':''}>${l}</option>`).join('')}
+    </select>
+    <span id="stCustomWin" style="display:${winMode==='custom'?'inline':'none'}">
+      <input class="prec-input" type="date" id="stWinStart" value="${esc(draft.winStart)}" style="width:135px">
+      <span class="hint">~</span>
+      <input class="prec-input" type="date" id="stWinEnd" value="${esc(draft.winEnd)}" style="width:135px">
+    </span>
+    <div class="hint">采集类任务生效；T-2 = 最近第 2 个已结束交易日（两融默认）。自定义需填完整起止日期。</div>
     <label class="prec-field" style="margin-top:8px">参数（JSON）</label>
     <textarea class="prec-input" id="stParams" rows="3" style="width:100%;font-family:monospace">${esc(draft.params)}</textarea>
     <div class="hint" id="stHint">${esc(hint)}</div>
@@ -1920,6 +1986,24 @@ function openSchedTaskModal(task){
     draft.catch_up_minutes = Number(byId('stCatchUp')?.value||0);
     draft.repeat_minutes = Number(byId('stRepeat')?.value||0);
     draft.enabled = byId('stEnabled')?.checked ?? true;
+  };
+  // 窗口控件变化时把口径写回 params（textarea 手动编辑时不反向覆盖，避免光标跳动）
+  const syncWindow = ()=>{
+    sync();
+    const mode = byId('stWindow')?.value||'default';
+    draft.winMode = mode;
+    draft.winStart = byId('stWinStart')?.value||'';
+    draft.winEnd = byId('stWinEnd')?.value||'';
+    const custom = byId('stCustomWin');
+    if(custom) custom.style.display = mode==='custom'?'inline':'none';
+    let obj = {};
+    try { obj = JSON.parse(draft.params||'{}')||{}; } catch(e){ obj = {}; }
+    if(typeof obj!=='object' || Array.isArray(obj)) obj = {};
+    if(mode==='custom'){ obj.window='custom'; obj.start=draft.winStart; obj.end=draft.winEnd; }
+    else if(mode==='default'){ delete obj.window; }
+    else { obj.window=mode; delete obj.start; delete obj.end; }
+    draft.params = JSON.stringify(obj,null,2);
+    const ta = byId('stParams'); if(ta) ta.value = draft.params;
   };
   modal(isEdit?'编辑定时任务':'新建定时任务', body, ()=>{
     if(!draft.name.trim()){ toast('请填写任务名称','err'); return; }
@@ -1940,6 +2024,9 @@ function openSchedTaskModal(task){
   ['stName','stTime','stParams','stCatchUp','stRepeat','stEnabled'].forEach(id=>{
     const el=byId(id); if(el){ el.addEventListener('input',sync); el.addEventListener('change',sync); }
   });
+  ['stWindow','stWinStart','stWinEnd'].forEach(id=>{
+    const el=byId(id); if(el){ el.addEventListener('input',syncWindow); el.addEventListener('change',syncWindow); }
+  });
   // 类型切换时同步草稿并更新参数提示
   const kindSel = byId('stKind');
   if(kindSel) kindSel.addEventListener('change', ()=>{
@@ -1956,6 +2043,10 @@ const VIEWS = {
     statCard('coins','ic-green',fmt(S.etf_rows),'ETF 日频',fmt(S.etf_codes)+' 标的','t-blue')+
     statCard('chart-line','ic-purple',fmt(S.index_rows),'指数日线',fmt(S.index_codes)+' 指数','t-blue')+
     statCard('scale','ic-orange',fmt(S.trade_rows),'交易观测','7 张原始表','t-green'))
+    +`<div class="grid-2 ov-flow-grid">
+      <div class="card"><div class="card-header"><h3><i class="ti ti-calendar-event" style="color:var(--blue)"></i> 最近一个交易日 · 合计净流入</h3><span class="sub" data-ov-flow-sub="day">加载中…</span></div><div class="card-body" data-ov-flow="day">${ovFlowSkeleton()}</div></div>
+      <div class="card"><div class="card-header"><h3><i class="ti ti-calendar-week" style="color:var(--ok)"></i> 近一周 · 合计净流入</h3><span class="sub" data-ov-flow-sub="week">加载中…</span></div><div class="card-body" data-ov-flow="week">${ovFlowSkeleton()}</div></div>
+    </div>`
     +`<div class="card"><div class="card-header"><h3><i class="ti ti-target" style="color:var(--blue)"></i> 当日采集完成度</h3><span class="sub">基准日 ${esc(OV_SUMMARY?.as_of||LAST||'—')} · 实际/预期按去重标的数统计</span></div><div class="card-body" data-ov-today>${ovTodayCards()}</div></div>
     <div class="grid-2"><div class="card"><div class="card-header"><h3><i class="ti ti-chart-area" style="color:var(--blue)"></i> 数据资产分布 · 细分口径</h3><span class="sub">按观测表存量行数</span></div><div class="card-body"><div id="ovAssetChart" style="height:430px"></div></div></div>
       <div class="card"><div class="card-header"><h3><i class="ti ti-clock" style="color:var(--ok)"></i> 最近运行</h3><span class="sub">任务中心最近 8 条</span></div><div class="card-body" data-recent-runs>${recentRunsTable()}</div></div></div>
@@ -2022,7 +2113,7 @@ const VIEWS = {
       + `<div class="card"><div class="card-header"><h3><i class="ti ti-list-check" style="color:var(--blue)"></i> 交易源目录（参考）</h3><span class="sub">采集层原始数据源 · 计算层据此派生 11 项交易指标</span></div><div class="card-body">
         <div class="table-responsive">${tbl(['代码','数据源名称','接口','单位','粒度','字段说明','来源'],
           cat.map(x=>[esc(x.code), esc(x.name), esc(x.iface), esc(x.unit), esc(x.granularity), esc(x.fields||'—'), esc(x.source||'—')]))}</div>
-        <div class="formula-note" style="margin-top:10px">交易原始表（exchange / margin / snapshot / breadth / congestion / risk_premium / bond_yield）为权威数据，**永不清理**；派生指标由计算层从原始表重算。</div>
+        <div class="formula-note" style="margin-top:10px">交易原始表（exchange / margin / snapshot / breadth / congestion / risk_premium / bond_yield）为权威数据，**永不清理**；宏观指标由计算层从原始表重算。</div>
       </div></div>`;
   },
 
@@ -2205,7 +2296,7 @@ const VIEWS = {
       <li><b>触发条件</b>：进入触发时刻后 <b>补跑窗口</b>（默认 30 分钟）内，按<b>重复间隔</b>（冷却分钟数）触发；间隔为 0 时保持每天仅一次，大于 0 时冷却结束即可再次触发（本次配置 ${rp} 分钟）。判定顺序：未启用 → 未到点 → 超过补跑窗口（放弃本轮）→ 冷却未结束（内存时刻 + 当天调度留痕，重启也不会立刻重复）→ 已有任务运行中则<b>排队等待</b>而不是丢弃。每一步的取舍都会写进实时日志。</li>
       <li><b>任务编排</b>：一次触发提交<b>一个编排任务</b>，按所选模板的步骤顺序串行执行，每个步骤的开始/结束时间、耗时、结果单独落库，任务详情里能直接看出卡在哪一步。下拉框各预设含义：${presetNotes || '采集 + 处理（collect_process）= 数据采集 → 宏观指标重算 → 交易指标重算 → 数仓重建；仅采集（collect_only）= 数据采集；仅数据处理（process_only）= 宏观指标重算 → 交易指标重算 → 数仓重建'}。选「自定义编排」（custom）可自行勾选参与步骤。</li>
       <li><b>采集范围</b>：${rangeNotes}。<b>全量 full</b> 是默认的完整范围，含交易采集；仅交易以外的单项范围不采交易。交易原始采集已包含在「数据采集」步骤内：范围为 full/trade 时该步骤一并采集交易，其余范围只采对应类别；交易指标重算（trade 步骤）始终基于已落库交易数据执行。</li>
-      <li><b>失败策略</b>：默认「前序失败即中止」，后续步骤标记为「已跳过」；也可让某一步失败后继续跑后面的步骤（例如采集部分接口失败，仍先把已有数据的派生指标算出来）。</li>
+      <li><b>失败策略</b>：默认「前序失败即中止」，后续步骤标记为「已跳过」；也可让某一步失败后继续跑后面的步骤（例如采集部分接口失败，仍先把已有数据的宏观指标算出来）。</li>
       <li><b>宏观指标增量重算</b>：读取写入 <code>macro_observation</code> 的原始 <code>(指标, 月份)</code>，经依赖映射推导受影响的派生行，<b>只重算这些目标行</b>并按 <code>biz_key</code> 幂等 upsert。</li>
       <li><b>手动重算（兜底）</b>：「全部」全量重算并整表替换；「按月」「按指标」按业务键幂等覆盖只影响目标子集，在「数据处理」模块操作。</li>
       <li><b>宏观滚动窗口</b>：定时调度宏观采集 <code>${mw.start} ~ ${mw.end}</code>（当前月 + 前 ${lb} 月，可通过上方「宏观回溯月数」调整）。宏观月度数据多在次月发布，只采当月会漏掉刚发布的上月数据；窗口内按业务键幂等 upsert，重复采集不产生冗余。</li>
@@ -2382,7 +2473,7 @@ function switchView(id){
   $$('.fn').forEach(x=>x.classList.toggle('active',x.dataset.view===navId));
   if(id==='dashmacro'||id==='dashmacro_us'||id==='dashfund') syncMacroDimTabs(byId('v-'+id));
   if(id.startsWith('dash')) setTimeout(()=>{ loadDashboard(); }, 30);
-  if(id==='ovCollect') setTimeout(renderOverview, 60);
+  if(id==='ovCollect') setTimeout(()=>{ renderOverview(); loadOverviewFlow(); }, 60);
   // 进入采集控制台立即补最新状态并回放日志，不等 15s 定时周期
   if(id==='console'){ refreshSummaryCards(); replayLiveLogs(); }
   if(id==='macrocalc') setTimeout(()=>loadDerived(DERIVED_MONTH||CURRENT_MONTH), 30);
@@ -3415,6 +3506,8 @@ function scheduleEtfDetailLoad(){
   }, 180);
 }
 function renderOverview(){
+  // DOM 重建后若已有窗口数据，立即回填卡片（取数由 loadOverviewFlow 独立负责）
+  if(OV_FLOW_DATA) paintOverviewFlow(OV_FLOW_DATA);
   const node=byId('ovAssetChart'); if(!node) return;
   const cats=OV_SUMMARY?.categories||[], rows=[];
   cats.forEach(c=>(c.subs||[]).forEach(s=>rows.push({
@@ -4408,6 +4501,10 @@ async function fillDeferredData(){
     if(curView==='ovCollect') renderOverview();
   }
   if(curView && curView.startsWith('dash')) renderDash();   // 重建 DOM 后重画图表
+  // 总览净流入卡片：renderViews() 重建了骨架，且 catalog 等慢接口可能耗时数十秒，
+  // 期间 60ms 的 switchView 钩子早已结束。这里在 DOM 重建后无条件补跑一次取数，
+  // 否则卡片会一直停在「加载中…」。内置序号作废机制保证重复调用不串数据。
+  if(curView==='ovCollect') loadOverviewFlow();
   // 供自动化测试与「数据是否就绪」判断使用：补齐并重渲染后才置 true
   window.__APP_DATA_READY = true;
 }

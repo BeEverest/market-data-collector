@@ -46,6 +46,23 @@ class TestLastCompletedTradeDay:
         assert tc.resolve_default_end(None, date(2026, 11, 23)) == "2026-11-20"
 
 
+class TestLastCompletedTradeDayN:
+    def test_t2_is_second_latest_trade_day(self, monkeypatch):
+        monkeypatch.setattr(
+            tc, "_calendar_dates",
+            lambda: ["2026-11-18", "2026-11-19", "2026-11-20", "2026-11-23"],
+        )
+        ref = date(2026, 11, 23)
+        assert tc.last_completed_trade_day_n(1, ref) == "2026-11-20"
+        assert tc.last_completed_trade_day_n(2, ref) == "2026-11-19"
+
+    def test_fallback_skips_weekend(self, monkeypatch):
+        monkeypatch.setattr(tc, "_calendar_dates", lambda: [])
+        ref = date(2026, 11, 23)  # 周一
+        assert tc.last_completed_trade_day_n(1, ref) == "2026-11-20"
+        assert tc.last_completed_trade_day_n(2, ref) == "2026-11-19"
+
+
 class TestEtfUsesAnchor:
     def test_collect_etf_resolves_end_via_anchor(self, monkeypatch):
         """ETF 采集器显式 end 仍优先，空 end 走 T-1 锚点。"""

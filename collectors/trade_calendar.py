@@ -151,6 +151,29 @@ def last_completed_trade_day(reference: date | None = None) -> str:
     return fallback.isoformat()
 
 
+def last_completed_trade_day_n(n: int = 1, reference: date | None = None) -> str:
+    """返回严格早于 reference 的第 n 个已结束交易日（n=1 → T-1，n=2 → T-2）。
+
+    与 last_completed_trade_day 共用同一份交易日历与周末回退降级策略，
+    供定时任务的「采集窗口」把 tN 模式解析成具体单日。
+    """
+    n = max(1, int(n))
+    today = reference or date.today()
+    cal = _calendar_dates()
+    if cal:
+        earlier = sorted(d for d in cal if d < today.isoformat())
+        if len(earlier) >= n:
+            return earlier[-n]
+    fallback = today - timedelta(days=1)
+    seen = 0
+    while True:
+        if fallback.weekday() < 5:  # 跳过周末
+            seen += 1
+            if seen == n:
+                return fallback.isoformat()
+        fallback -= timedelta(days=1)
+
+
 def resolve_default_end(end_date: str | None, reference: date | None = None) -> str:
     """解析采集结束日：显式 end_date 优先，否则取最近一个已结束交易日。"""
     return (end_date or "").strip() or last_completed_trade_day(reference)

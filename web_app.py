@@ -54,7 +54,7 @@ from monitor import Monitor, format_failure_detail
 from collectors.macro import catalog as macro_catalog
 from collectors.etf import get_fund_name_map
 from collectors.index import catalog as index_catalog
-from collectors.trade_calendar import last_completed_trade_day
+from collectors.trade_calendar import last_completed_trade_day, last_completed_trade_day_n
 from processors.derived import compute_derived
 from processors.dashboard import (
     BOND_TERMS, DEFAULT_BOND_TERMS, build_bond_charts, build_etf_charts,
@@ -849,7 +849,7 @@ def _submit_runner(kind: str, runner, *, name: str = "", params: dict | None = N
 def _recompute_derived(config: dict, trigger: str = "手动",
                        month: str | None = None, code: str | None = None,
                        run_id: str | None = None) -> int:
-    """按现有宏观观测重算派生指标并写入 SQLite。
+    """按现有宏观观测重算宏观指标并写入 SQLite。
 
     三种模式（优先级从高到低）：
       - run_id 给定（定时调度步骤 6/6）：增量模式。只读取本次采集写入的宏观
@@ -862,7 +862,7 @@ def _recompute_derived(config: dict, trigger: str = "手动",
 
     db = _db_path(config)
     if not db:
-        logger.warning("【数据处理】未配置 SQLite，跳过派生指标重算")
+        logger.warning("【数据处理】未配置 SQLite，跳过宏观指标重算")
         return 0
 
     # ---- 增量模式：定时调度随采集触发 ----
@@ -874,7 +874,7 @@ def _recompute_derived(config: dict, trigger: str = "手动",
             return 0
         target_codes, target_months = incremental_targets(changed_codes, changed_months)
         if not target_codes or not target_months:
-            logger.info("【数据处理】%s派生增量重算：无受影响派生指标，跳过", trigger)
+            logger.info("【数据处理】%s派生增量重算：无受影响宏观指标，跳过", trigger)
             return 0
         # 派生表为空（如首次部署）时需全量建立基线，否则增量会留下历史空洞
         existing = storage.read_derived(db)
@@ -883,15 +883,15 @@ def _recompute_derived(config: dict, trigger: str = "手动",
             _, macro_df = storage.read_macro(db, limit=None)
             result = compute_derived(macro_df)
             n = storage.replace_derived(db, result)
-            logger.info("【数据处理】%s触发派生指标全量重算（基线）：%d 行", trigger, n)
+            logger.info("【数据处理】%s触发宏观指标全量重算（基线）：%d 行", trigger, n)
             return n
         _, macro_df = storage.read_macro(db, limit=None)
         result = compute_derived(macro_df, target_codes=target_codes,
                                  target_months=target_months)
         n = storage.upsert_derived(db, result)
         logger.info(
-            "【数据处理】%s触发派生指标【增量】重算：本次变更 %d 个原始指标/%d 个月份，"
-            "映射为 %d 项派生指标/%d 个目标月份，写入 %d 行（按业务键覆盖，未删全表）",
+            "【数据处理】%s触发宏观指标【增量】重算：本次变更 %d 个原始指标/%d 个月份，"
+            "映射为 %d 项宏观指标/%d 个目标月份，写入 %d 行（按业务键覆盖，未删全表）",
             trigger, len(changed_codes), len(changed_months),
             len(target_codes), len(target_months), n,
         )
@@ -904,10 +904,10 @@ def _recompute_derived(config: dict, trigger: str = "手动",
     if partial:
         n = storage.upsert_derived(db, result)
         scope = f"月份={month or '全部'}/指标={code or '全部'}"
-        logger.info("【数据处理】%s触发派生指标局部重算（%s）：%d 行（按业务键覆盖）", trigger, scope, n)
+        logger.info("【数据处理】%s触发宏观指标局部重算（%s）：%d 行（按业务键覆盖）", trigger, scope, n)
     else:
         n = storage.replace_derived(db, result)
-        logger.info("【数据处理】%s触发派生指标重算：%d 行（全量替换，已清理陈旧口径行）", trigger, n)
+        logger.info("【数据处理】%s触发宏观指标重算：%d 行（全量替换，已清理陈旧口径行）", trigger, n)
     return n
 
 
@@ -981,13 +981,13 @@ def _do_collect(macro_only: bool = False, etf_only: bool = False,
                    f"指数 {len(index_df)} 行，接口失败 {failed} 次")
     logger.info("%s步骤 5/5 采集完成：%s", tag, summary)
     if trigger == "定时调度":
-        # 派生指标随定时任务完成后重算；改为增量模式：只重算本次采集写入数据
-        # 所影响的派生指标与月份，不再每次都全量重算并替换整表。
+        # 宏观指标随定时任务完成后重算；改为增量模式：只重算本次采集写入数据
+        # 所影响的宏观指标与月份，不再每次都全量重算并替换整表。
         try:
             n = _recompute_derived(config, trigger="定时调度", run_id=monitor.run_id)
-            logger.info("%s步骤 6/6 派生指标定时增量重算完成：%d 行", tag, n)
+            logger.info("%s步骤 6/6 宏观指标定时增量重算完成：%d 行", tag, n)
         except Exception as exc:
-            logger.warning("%s派生指标定时增量重算失败：%s", tag, exc)
+            logger.warning("%s宏观指标定时增量重算失败：%s", tag, exc)
         # 交易原始数据随定时任务采集并重算（仅全量触发时；四类数据并行接入）
         if not (macro_only or etf_only or index_only):
             try:
@@ -1025,16 +1025,16 @@ def _do_collect_trade(sources: list[str] | None = None, start: str | None = None
 
 
 def _do_process_batch(handle=None) -> str:
-    """数据处理批任务：派生指标全量重算 → 交易指标全量重算 → 数仓分层重建。
+    """数据处理批任务：宏观指标全量重算 → 交易指标全量重算 → 数仓分层重建。
 
     供定时调度 pipeline=process_only 使用，也可在任务中心手动执行，用于「数据修好但
     派生/汇总层没跟上」的兜底修复。全部按业务键幂等覆盖，不删除任何采集原数据。
     """
     if handle:
         handle.check()
-    logger.info("【数据处理任务】步骤 1/3 开始：派生指标全量重算")
+    logger.info("【数据处理任务】步骤 1/3 开始：宏观指标全量重算")
     derived_rows = _recompute_derived(_cfg(), trigger="数据处理任务")
-    logger.info("【数据处理任务】步骤 1/3 完成：派生指标 %d 行", derived_rows)
+    logger.info("【数据处理任务】步骤 1/3 完成：宏观指标 %d 行", derived_rows)
 
     if handle:
         handle.check()
@@ -1050,7 +1050,7 @@ def _do_process_batch(handle=None) -> str:
     result = dw_etl.rebuild_all(_require_db(_cfg()))
     logger.info("【数据处理任务】步骤 3/3 完成：DWS %d 行，快照清理 %d 份",
                 result["dws"]["rows"], result["ads_cleared"])
-    return (f"派生指标 {derived_rows} 行 / 交易指标 {trade_rows} 行 / "
+    return (f"宏观指标 {derived_rows} 行 / 交易指标 {trade_rows} 行 / "
             f"DWS {result['dws']['rows']} 行")
 
 
@@ -1065,7 +1065,7 @@ FLOW_STAGES: dict[str, dict] = {
     },
     "derived": {
         "name": "宏观指标重算", "category": CATEGORY_PROCESS,
-        "desc": "由原始宏观观测推导派生指标（依赖采集结果）",
+        "desc": "由原始宏观观测推导宏观指标（依赖采集结果）",
     },
     "trade": {
         "name": "交易指标重算", "category": CATEGORY_PROCESS,
@@ -2077,7 +2077,7 @@ def api_data_trade(code: str | None = None, start: str | None = None,
 
 @app.get("/api/derived")
 def api_derived(month: str | None = None):
-    """数据处理模块：返回指定月份的派生指标与可选月份列表。"""
+    """数据处理模块：返回指定月份的宏观指标与可选月份列表。"""
     db = _require_db(_cfg())
     months = storage.derived_months(db)
     target = month or (months[0] if months else "")
@@ -2129,7 +2129,7 @@ def api_derived_recompute(payload: dict | None = None):
         task_id = _submit(
             "derived_recompute",
             lambda: _recompute_derived(_cfg(), trigger=trigger, month=month, code=code),
-            name=f"派生指标重算（{'/'.join(scope) if scope else '全部'}）",
+            name=f"宏观指标重算（{'/'.join(scope) if scope else '全部'}）",
             params={"month": month, "code": code},
             trigger="api",
         )
@@ -2137,7 +2137,7 @@ def api_derived_recompute(payload: dict | None = None):
                 "month": month, "code": code}
 
     n = _recompute_derived(_cfg(), trigger=trigger, month=month, code=code)
-    _invalidate_dash_cache()  # 派生指标变化直接影响宏观图，看板缓存失效
+    _invalidate_dash_cache()  # 宏观指标变化直接影响宏观图，看板缓存失效
     return {"ok": True, "rows": n, "month": month, "code": code}
 
 
@@ -2727,6 +2727,10 @@ def _build_task_runner(kind: str, params: dict):
     返回 (runner, 展示名, 归一化参数)；未知或不可重放的类型抛 ValueError。
     """
     params = dict(params or {})
+    # 定时任务可能带采集窗口（window=t1/t2/custom），先解析成具体 start/end；
+    # 任务中心「立即执行 / 重试」复用同一执行体，也自动支持窗口口径。
+    if any(k in params for k in ("window", "start", "end")):
+        params = _resolve_task_window(params)
 
     def _collect(handle=None):
         return _do_collect(
@@ -2779,7 +2783,7 @@ def _build_task_runner(kind: str, params: dict):
         "collect_full": (_collect, "全量采集"),
         "collect_partial": (_collect_partial, "精确采集"),
         "collect_trade": (_collect_trade, "交易数据采集"),
-        "derived_recompute": (_derived, "派生指标重算"),
+        "derived_recompute": (_derived, "宏观指标重算"),
         "trade_recompute": (_trade, "交易指标重算"),
         "dw_rebuild": (_dw, "数仓分层重建"),
         "orchestration": (_orchestration, "任务编排"),
@@ -2796,7 +2800,7 @@ def _build_task_runner(kind: str, params: dict):
 SCHED_TASK_KINDS: dict[str, dict] = {
     "collect_trade": {
         "name": "交易数据采集", "category": "collect",
-        "params_hint": "sources: 交易源代码数组，如 ['margin']；为空采全部",
+        "params_hint": "sources: 交易源代码数组，如 ['margin']；为空采全部；window: t1/t2/custom（t2=最近第2个交易日=T-2），custom 需配 start/end",
         "default_params": {"sources": []},
     },
     "collect_full": {
@@ -2810,7 +2814,7 @@ SCHED_TASK_KINDS: dict[str, dict] = {
         "default_params": {"category": "", "codes": []},
     },
     "derived_recompute": {
-        "name": "派生指标重算", "category": "process", "params_hint": "无需参数",
+        "name": "宏观指标重算", "category": "process", "params_hint": "无需参数",
         "default_params": {},
     },
     "trade_recompute": {
@@ -2827,6 +2831,47 @@ SCHED_TASK_KINDS: dict[str, dict] = {
         "default_params": {},
     },
 }
+
+
+def _resolve_task_window(params: dict) -> dict:
+    """把定时任务的采集窗口配置解析成 start/end（显式日期始终最高优先）。
+
+    window:
+      - 缺省 / 'default'：沿用采集层默认（最近一个已结束交易日，即 T-1）；
+      - 't1' / 't2' / 't3'…：解析为对应已结束交易日的单日区间，t2 = T-2；
+      - 'custom'：使用 params 中显式填写的 start / end（YYYY-MM-DD）。
+    """
+    out = dict(params or {})
+    mode = str(out.get("window") or "default").strip().lower()
+    if mode in ("", "default", "auto"):
+        out.pop("window", None)
+        return out
+    if mode == "custom":
+        start = str(out.get("start") or "").strip()
+        end = str(out.get("end") or "").strip()
+        if not start or not end:
+            raise ValueError("自定义采集窗口需要填写 start 与 end（YYYY-MM-DD）")
+        out["start"], out["end"] = start, end
+        out["window"] = mode
+        return out
+    if mode.startswith("t") and mode[1:].isdigit():
+        day = last_completed_trade_day_n(int(mode[1:]))
+        out["start"] = out["end"] = day
+        out["window"] = mode
+        return out
+    raise ValueError(f"未知采集窗口：{mode}（可用 default / t1 / t2 / custom）")
+
+
+def _window_desc(params: dict) -> str:
+    """任务清单里展示的采集窗口口径（只做文案解析，不触发交易日历查询）。"""
+    mode = str((params or {}).get("window") or "default").strip().lower()
+    if mode == "custom":
+        start = str((params or {}).get("start") or "—")
+        end = str((params or {}).get("end") or "—")
+        return f"自定义 {start} ~ {end}"
+    if mode.startswith("t") and mode[1:].isdigit():
+        return f"T-{mode[1:]} 交易日"
+    return "默认 T-1"
 
 
 def _validate_scheduled_task(payload: dict, *, partial: bool = False) -> dict:
@@ -2846,6 +2891,9 @@ def _validate_scheduled_task(payload: dict, *, partial: bool = False) -> dict:
         params = payload.get("params") or {}
         if not isinstance(params, dict):
             raise ValueError("params 应为对象")
+        # 保存前预解析一次，非法窗口（如 t0 / custom 缺日期）在写入前就报错
+        if "window" in params:
+            _resolve_task_window(params)
         out["params"] = params
     if not partial or "time" in payload:
         tm = str(payload.get("time") or "").strip()
@@ -2882,6 +2930,7 @@ def _scheduled_task_catalog() -> dict:
             next_run = "-"
         last = TASK_CENTER.last_scheduled_at(now.strftime("%Y-%m-%d"), name=t["name"])
         view.append({**t, "next_run": next_run, "last_trigger": last,
+                     "window_desc": _window_desc(t.get("params")),
                      "kind_name": SCHED_TASK_KINDS.get(t["kind"], {}).get("name", t["kind"])})
     return {
         "tasks": view,

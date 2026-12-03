@@ -373,6 +373,16 @@ body,.app-shell,.layout,.main,#views{background:var(--bg)!important;color:var(--
 @media(max-width:1280px){.etf-flow-cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:680px){.etf-flow-cards{grid-template-columns:1fr}}
 
+/* 总览 · 窗口合计净流入卡片（汇金 / 黄金 / 宽基，复用 ETF 窗口口径） */
+.ov-flow-grid{margin-top:2px}
+.ov-flow-row{display:flex;align-items:baseline;gap:12px;padding:9px 2px;
+  border-bottom:1px dashed rgba(155,176,204,.22)}
+.ov-flow-row:last-child{border-bottom:0}
+.ov-flow-nm{flex:0 0 74px;font-size:12px;font-weight:600;color:var(--ink)}
+.ov-flow-v{flex:1;font-size:18px;font-weight:700;color:var(--ink);font-variant-numeric:tabular-nums}
+.ov-flow-date{flex:0 0 auto;font-size:10.5px;color:var(--muted);white-space:nowrap}
+@media(max-width:680px){.ov-flow-row{flex-wrap:wrap;gap:2px 8px}.ov-flow-date{flex-basis:100%}}
+
 
 /* 采集控制台分类汇总卡片（采集数量汇总 / 当日采集数据汇总） */
 .summary-card{min-height:0;padding:11px 14px!important}

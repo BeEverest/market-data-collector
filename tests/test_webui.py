@@ -2088,7 +2088,7 @@ class TestTaskCenterPage:
     """任务中心页：列表渲染、详情弹窗、筛选与状态刷新。"""
 
     def _create_quick_task(self, page) -> str:
-        """通过页面同源的 API 提交一个轻量任务（派生指标重算），避免跑真实采集。"""
+        """通过页面同源的 API 提交一个轻量任务（宏观指标重算），避免跑真实采集。"""
         return page.evaluate("""async () => {
           const r = await fetch('/api/tasks', {
             method:'POST', headers:{'Content-Type':'application/json'},
@@ -2155,7 +2155,7 @@ class TestTaskCenterPage:
             conn.execute(
                 "INSERT INTO task_run(id, kind, category, name, trigger_type, params, "
                 "status, queued_at, start_at, end_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                (old_id, "derived_recompute", "process", "派生指标重算", "manual",
+                (old_id, "derived_recompute", "process", "宏观指标重算", "manual",
                  "{}", "success", ts, ts, ts),
             )
         page.evaluate("() => { TASK_STATE.pageSize = 100; return loadTasks(); }")
@@ -2331,6 +2331,22 @@ class TestSchedulerOrchestrationPage:
         assert page._js_errors == []
 
 
+class TestOverviewFlowCards:
+    """总览两张窗口卡片：最近一个交易日 / 近一周 × 汇金 / 黄金 / 宽基合计净流入。"""
+
+    def test_two_cards_cover_three_dimensions(self, page, live_server):
+        _switch(page, "ovCollect")
+        page.wait_for_function(
+            "() => document.querySelectorAll('#v-ovCollect [data-ov-flow=\"day\"] .ov-flow-row').length === 3",
+            timeout=10000)
+        txt = page.locator("#v-ovCollect").inner_text()
+        for label in ("最近一个交易日", "近一周", "汇金合计", "黄金合计", "宽基合计"):
+            assert label in txt, label
+        assert page.locator('[data-ov-flow="day"] .ov-flow-row').count() == 3
+        assert page.locator('[data-ov-flow="week"] .ov-flow-row').count() == 3
+        assert page._js_errors == []
+
+
 class TestScheduledTasksPage:
     """任务调度页的定时任务清单：查询、创建、编辑、启停、删除都能在浏览器完成。"""
 
@@ -2356,8 +2372,13 @@ class TestScheduledTasksPage:
         }""")
         assert row and "交易数据采集" in row and "12:00" in row, row
         assert '"sources":["margin"]' in row, row
+        assert "T-2 交易日" in row, row
         assert page.locator('[data-act="schedtask-add"]').count() == 1
         assert page.locator('[data-act="schedtask-del"]').count() >= 1
+        # 新建弹窗提供采集窗口选择（默认 / T-1 / T-2 / T-3 / 自定义）
+        page.click('[data-act="schedtask-add"]')
+        assert page.locator('#stWindow').count() == 1
+        assert any("T-2" in o for o in page.locator('#stWindow option').all_text_contents())
         assert page._js_errors == []
 
     def test_create_and_delete_task_via_api_state(self, page):

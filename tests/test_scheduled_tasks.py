@@ -54,6 +54,58 @@ class TestScheduledTaskStorage:
         assert storage.delete_scheduled_task(db_path, "bond_daily") is False
 
 
+class TestScheduledTaskWindow:
+    def test_seed_defaults_to_t2(self, db_path):
+        storage.seed_scheduled_tasks(db_path)
+        params = storage.get_scheduled_task(db_path, "margin_daily")["params"]
+        assert params == {"sources": ["margin"], "window": "t2"}
+
+    def test_seed_migrates_old_params_but_keeps_user_edits(self, db_path):
+        storage.create_scheduled_task(db_path, {
+            "id": "margin_daily", "name": "两融账户采集", "kind": "collect_trade",
+            "params": {"sources": ["margin"]}, "enabled": True,
+            "time": "12:00", "catch_up_minutes": 180, "repeat_minutes": 30,
+        })
+        storage.seed_scheduled_tasks(db_path)
+        assert storage.get_scheduled_task(db_path, "margin_daily")["params"]["window"] == "t2"
+
+        custom = {"sources": ["margin"], "window": "custom",
+                  "start": "2026-12-01", "end": "2026-12-02"}
+        storage.update_scheduled_task(db_path, "margin_daily", {"params": custom})
+        storage.seed_scheduled_tasks(db_path)
+        assert storage.get_scheduled_task(db_path, "margin_daily")["params"] == custom
+
+    def test_resolve_t2_to_concrete_day(self, monkeypatch):
+        monkeypatch.setattr(
+            web_app, "last_completed_trade_day_n",
+            lambda n: "2026-12-01" if n == 2 else "2026-12-02")
+        got = web_app._resolve_task_window({"sources": ["margin"], "window": "t2"})
+        assert got["start"] == got["end"] == "2026-12-01"
+        assert got["window"] == "t2"
+
+    def test_resolve_custom_and_default(self, monkeypatch):
+        custom = web_app._resolve_task_window(
+            {"window": "custom", "start": "2026-12-01", "end": "2026-12-02"})
+        assert custom["start"] == "2026-12-01" and custom["end"] == "2026-12-02"
+        default = web_app._resolve_task_window(
+            {"window": "default", "start": "2026-11-30"})
+        assert "window" not in default and default["start"] == "2026-11-30"
+
+    def test_catalog_exposes_window_desc(self, client, db_path):
+        storage.seed_scheduled_tasks(db_path)
+        data = client.get("/api/scheduled-tasks").json()
+        margin = next(t for t in data["tasks"] if t["id"] == "margin_daily")
+        assert margin["window_desc"] == "T-2 交易日"
+
+    def test_invalid_window_rejected_by_api(self, client):
+        r = client.post("/api/scheduled-tasks", json={
+            "name": "非法窗口", "kind": "collect_trade", "time": "09:00",
+            "params": {"window": "custom"},
+        })
+        assert r.status_code == 400
+        assert "窗口" in r.json()["detail"]
+
+
 class TestScheduledTaskApi:
     def test_list_contains_seed_and_kind_catalog(self, client, db_path):
         storage.seed_scheduled_tasks(db_path)

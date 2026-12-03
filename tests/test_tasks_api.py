@@ -121,7 +121,7 @@ class TestTaskDelete:
             conn.execute(
                 "INSERT INTO task_run(id, kind, category, name, trigger_type, params, "
                 "status, queued_at, start_at, end_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                (task_id, "derived_recompute", "process", "派生指标重算", "manual",
+                (task_id, "derived_recompute", "process", "宏观指标重算", "manual",
                  "{}", "success", ts, ts, ts),
             )
 

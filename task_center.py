@@ -13,7 +13,7 @@
 | 概念 | 说明 |
 |---|---|
 | 采集任务 `collect` | 全量采集 / 按类别精确采集 / 交易原始数据采集 / 文件导入 |
-| 数据处理任务 `process` | 派生指标重算 / 交易 11 指标重算 / 数仓分层重建 |
+| 数据处理任务 `process` | 宏观指标重算 / 交易 11 指标重算 / 数仓分层重建 |
 
 ## 执行模型
 
@@ -53,7 +53,7 @@ TASK_KINDS: dict[str, dict] = {
     "collect_partial": {"name": "精确采集", "category": CATEGORY_COLLECT},
     "collect_trade": {"name": "交易数据采集", "category": CATEGORY_COLLECT},
     "retry_failed": {"name": "失败接口重跑", "category": CATEGORY_COLLECT},
-    "derived_recompute": {"name": "派生指标重算", "category": CATEGORY_PROCESS},
+    "derived_recompute": {"name": "宏观指标重算", "category": CATEGORY_PROCESS},
     "trade_recompute": {"name": "交易指标重算", "category": CATEGORY_PROCESS},
     "dw_rebuild": {"name": "数仓分层重建", "category": CATEGORY_PROCESS},
     "process_batch": {"name": "数据处理批任务", "category": CATEGORY_PROCESS},

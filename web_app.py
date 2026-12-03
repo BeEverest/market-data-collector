@@ -168,6 +168,12 @@ def _identity_bypass() -> dict:
 # 看板接口耗时统计：只计这两个高频只读接口，不混入采集监控（interface_run 按 run_id 批次组织）。
 DASH_TIMING_PATHS = ("/api/dashboard", "/api/dashboard/etf-daily")
 
+# 看板快照（ads_dashboard_snapshot）的「图表结构版本」。
+# 快照 key 里只有查询参数与 data_version；当改动只涉及图表字段/口径、底层数据没变时，
+# data_version 不会自增，旧快照会被继续命中并返回缺字段的旧 payload。
+# 凡是改动 build_*_charts 的返回结构（新增/删除字段、改轴、改图 id）都要 +1。
+DASH_PAYLOAD_REV = 2
+
 
 
 # ---- 看板耗时异步批量落库 ---------------------------------------------------
@@ -2332,8 +2338,11 @@ def _dash_build_and_respond(request, response, cfg, db, cache_key,
 
     # ---- ADS 应用层：按「参数签名 + 数据版本」取成品结果 ----
     # 数据一变 data_version 就自增，旧快照自动失效；进程重启也不丢，冷启动无需重算。
+    # 但 data_version 只反映底层数据，不反映图表结构本身：新增字段（如 zero_align）、
+    # 改轴口径时数据可能没变，旧快照仍会命中并返回缺字段的旧 payload。
+    # 因此 key 前缀带一个「图表结构版本」，结构性改动时手动 bump。
     version = storage.data_version(db)
-    ads_key = "|".join(str(x) for x in cache_key)
+    ads_key = f"r{DASH_PAYLOAD_REV}|" + "|".join(str(x) for x in cache_key)
     snapshot = storage.read_dashboard_snapshot(db, ads_key, version)
     if snapshot:
         payload = dict(snapshot)
@@ -2444,8 +2453,8 @@ def api_dashboard_etf_daily(months: int = 12, date: str | None = None,
                             start: str | None = None, end: str | None = None,
                             view: str = "change", dim: str = "huijin",
                             page: int = 1, page_size: int = 0):
-    """汇金 / 宽基维度按天明细：不带 date 返回每日汇总+合计；带 date 返回当日各 ETF 明细。
-    dim=huijin（默认）/broad；view=change 为份额变化/净流入口径，view=total 为存量与累计口径。
+    """汇金 / 黄金 / 宽基维度按天明细：不带 date 返回每日汇总+合计；带 date 返回当日各 ETF 明细。
+    dim=huijin（默认）/gold/broad；view=change 为份额变化/净流入口径，view=total 为存量与累计口径。
     start/end 为 YYYY-MM-DD 精确日期区间，优先于 months；指定 date 时 page/page_size 对明细分页。
     """
     cfg = _cfg()
@@ -3497,12 +3506,8 @@ def _schedule_windows() -> dict:
     except Exception:
         etf_start = f"最近{etf_days}个交易日（起）"
 
-    # 指数窗口：显式配置优先，否则最近一个已结束交易日
-    idx = storage.get_index_config(db_path, cfg.get("index", {})) if db_path else cfg.get("index", {})
-    idx_start = (idx.get("start_date") or "").strip()
-    idx_end = (idx.get("end_date") or "").strip()
-    if not idx_start and not idx_end:
-        idx_start = idx_end = last_day
+    # 指数窗口：与 ETF / 交易一致，始终锚定最近一个已结束交易日；不读取持久化 start_date/end_date
+    idx_start = idx_end = last_day
 
     return {
         "macro": {"start": start_month, "end": end_month, "months": lb + 1},

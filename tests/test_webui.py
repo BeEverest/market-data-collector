@@ -40,8 +40,8 @@ def _seed_data(root: Path) -> tuple[Path, dict]:
         "output": {"dir": str(output / "exports"), "formats": ["csv", "excel"],
                    "filename_prefix": "market_data", "keep_snapshots": 3},
         "etf": {
-            "codes": ["510050", "159915"],
-            "listing_dates": {"510050": "2004-12-30", "159915": "2011-09-20"},
+            "codes": ["510050", "159915", "510300"],
+            "listing_dates": {"510050": "2004-12-30", "159915": "2011-09-20", "510300": "2012-05-28"},
             "start_date": "", "end_date": "", "default_trade_days": 20,
         },
         "index": {"codes": ["000001"], "start_date": "", "end_date": "", "lookback_days": 365},
@@ -106,6 +106,8 @@ def _seed_data(root: Path) -> tuple[Path, dict]:
     for date, base in [("2026-10-23", 100.0), ("2026-10-26", 102.0)]:
         for code, name, nav, tag in [
             ("510050", "50ETF", 3.5, "汇金"), ("159915", "创业板ETF", 2.4, "黄金"),
+            # 宽基维度也要有样本，否则四窗口卡片只能测到空态
+            ("510300", "沪深300ETF", 4.0, "宽基"),
         ]:
             etf_rows.append({
                 "基金代码": code, "基金简称": name, "交易市场": "SH", "交易日期": date,
@@ -114,10 +116,10 @@ def _seed_data(root: Path) -> tuple[Path, dict]:
             })
     storage.upsert_etf(db_path, pd.DataFrame(etf_rows), "webui_test")
     storage.save_etf_config(db_path, {
-        "codes": ["510050", "159915"],
-        "listing_dates": {"510050": "2004-12-30", "159915": "2011-09-20"},
+        "codes": ["510050", "159915", "510300"],
+        "listing_dates": {"510050": "2004-12-30", "159915": "2011-09-20", "510300": "2012-05-28"},
         "start_date": "", "end_date": "", "default_trade_days": 20,
-        "tags": {"510050": ["汇金"], "159915": ["黄金"]},
+        "tags": {"510050": ["汇金"], "159915": ["黄金"], "510300": ["宽基"]},
     })
     storage.save_index_config(db_path, cfg["index"])
     # 总览「每日采集情况」按 collection_stat 取数，种子里补两日真实采集记录
@@ -396,10 +398,10 @@ class TestWebPage:
         assert page._js_errors == []
 
     def test_etf_dash_flow_cards_four_windows(self, page):
-        """数据看板 · ETF 维度 · 汇金顶部四张卡片：近半年 / 近一个月 / 近一周 / 最近一个交易日。
+        """数据看板 · ETF 维度 · 汇金顶部四张卡片：最近一个交易日 / 近一周 / 近一个月 / 近半年。
 
-        每张给出「申赎净流入」「份额变化」并注明起止日期；「汇金合计」口径徽标在头部右侧，
-        交易日数角标在底部右侧；天数必须严格递减。
+        从左到右时间由近及远（第一张即单日）；每张给出「申赎净流入」「份额变化」并注明
+        起止日期；「汇金合计」口径徽标在头部右侧，交易日数角标在底部右侧；天数必须严格递增。
         """
         _switch(page, "dashetf")
         page.locator('#v-dashetf [data-etf-dim="huijin"]').click()
@@ -414,7 +416,7 @@ class TestWebPage:
                 vals: [...c.querySelectorAll('.fc-v')].map(v => v.innerText.replace(/\\s+/g, ' ').trim())
             }))""")
         assert len(cards) == 4, cards
-        assert [c["name"] for c in cards] == ["近半年", "近一个月", "近一周", "最近一个交易日"]
+        assert [c["name"] for c in cards] == ["最近一个交易日", "近一周", "近一个月", "近半年"]
         # 「汇金合计」口径只出现一次，两列标签不再带前缀
         assert [c["scope"] for c in cards] == ["汇金合计"] * 4, cards
         # 交易日数角标与头部徽标位置互换后，内容也应互换
@@ -449,30 +451,122 @@ class TestWebPage:
                    for p in pos), pos
         assert all(p["daysRight"] <= 16 and p["daysInFoot"] for p in pos), pos
 
-        # 窗口天数：125/22/5/1 这类严格递减关系（历史足够时）
+        # 窗口天数：1/5/22/125 这类严格递增关系（时间由近及远，历史足够时）
         spans = page.evaluate("""() => [...document.querySelectorAll(
             '#v-dashetf [data-etf-flow-cards] .flow-card')].map(c => {
                 const t = c.innerText.match(/(\\d+)\\s*个交易日/);
                 return t ? Number(t[1]) : null;
             })""")
         assert all(s is not None for s in spans), spans
-        assert spans == sorted(spans, reverse=True), f"窗口天数未递减：{spans}"
-        assert spans[-1] == 1, f"最近一个交易日应为 1 天：{spans}"
+        assert spans == sorted(spans), f"窗口天数未递增：{spans}"
+        assert spans[0] == 1, f"第一张（最近一个交易日）应为 1 天：{spans}"
+
+        # D 布局：两个指标上下分行、标签靠左数值右对齐，卡内不再有任何竖线
+        layout = page.evaluate("""() => [...document.querySelectorAll(
+            '#v-dashetf [data-etf-flow-cards] .flow-card')].map(c => {
+                const rows = [...c.querySelectorAll('.fc-row')];
+                const a = rows[0].getBoundingClientRect(), b = rows[1].getBoundingClientRect();
+                const k = rows[0].querySelector('.fc-k').getBoundingClientRect();
+                const v = rows[0].querySelector('.fc-v').getBoundingClientRect();
+                const bodyAfter = getComputedStyle(c.querySelector('.fc-body'), '::after').content;
+                const daysBorder = getComputedStyle(c.querySelector('.fc-days')).borderLeftWidth;
+                const cardBefore = getComputedStyle(c, '::before').content;
+                return {
+                    stacked: b.top >= a.bottom - 1,          // 第二行在第一行下方
+                    labelLeft: k.left < v.left,              // 标签在左、数值在右
+                    noBodyLine: bodyAfter === 'none' || bodyAfter === 'normal',
+                    noDaysLine: parseFloat(daysBorder || 0) === 0,
+                    noSideBar: cardBefore === 'none' || cardBefore === 'normal',
+                };
+            })""")
+        assert len(layout) == 4, layout
+        assert all(p["stacked"] and p["labelLeft"] for p in layout), layout
+        assert all(p["noBodyLine"] and p["noDaysLine"] and p["noSideBar"] for p in layout), layout
         assert page._js_errors == []
 
-    def test_etf_dash_flow_cards_hidden_on_other_dims(self, page):
-        """其它维度（黄金/宽基）不得显示汇金资金流卡片，避免数字串维度。"""
+    def test_etf_dash_flow_cards_follow_dim(self, page):
+        """切到黄金/宽基时卡片保留，但口径署名与数据必须跟着维度走，不能串数。"""
         _switch(page, "dashetf")
-        page.locator('#v-dashetf [data-etf-dim="huijin"]').click()
-        page.wait_for_selector("#v-dashetf [data-etf-flow-cards] .flow-card", timeout=20000)
-        page.locator('#v-dashetf [data-etf-dim="broad"]').click()
-        page.wait_for_function(
-            """() => { const b = document.querySelector('#v-dashetf [data-etf-flow-cards]');
-                       return !b || b.hidden || !b.offsetParent; }""", timeout=10000)
-        page.locator('#v-dashetf [data-etf-dim="huijin"]').click()
-        page.wait_for_selector("#v-dashetf [data-etf-flow-cards] .flow-card", timeout=20000)
-        assert page.evaluate(
-            "() => document.querySelector('[data-etf-flow-cards]').querySelectorAll('.flow-card').length") == 4
+
+        def cards_of(dim, label):
+            page.locator(f'#v-dashetf [data-etf-dim="{dim}"]').click()
+            # 骨架也用正确署名渲染，故必须等到指标位不再是占位符「—」才算数据到位
+            page.wait_for_function(
+                """(arg) => {
+                    const b = document.querySelector('#v-dashetf [data-etf-flow-cards]');
+                    if(!b || b.hidden) return false;
+                    const cards = [...b.querySelectorAll('.flow-card')];
+                    if(cards.length !== 4) return false;
+                    if((b.querySelector('.fc-scope')?.innerText || '').trim() !== arg.scope) return false;
+                    const vals = [...b.querySelectorAll('.fc-v')];
+                    return vals.length === 8 && vals.every(v => v.innerText.trim() !== '—');
+                }""", arg={"scope": f"{label}合计"}, timeout=20000)
+            return page.evaluate("""() => {
+                const b = document.querySelector('#v-dashetf [data-etf-flow-cards]');
+                return {scope: b.querySelector('.fc-scope').innerText.trim(),
+                        cards: [...b.querySelectorAll('.flow-card')].map(c => c.innerText.replace(/\\s+/g, ' ').trim())};
+            }""")
+
+        for dim, label in (("huijin", "汇金"), ("gold", "黄金"), ("broad", "宽基")):
+            got = cards_of(dim, label)
+            assert got["scope"] == f"{label}合计", got
+            assert len(got["cards"]) == 4, got
+            assert all(f"{label}合计" in t for t in got["cards"]), got["cards"]
+            # 单日卡必须等于该维度接口的最新交易日数值（黄金 3 只、宽基 27 只，量级与汇金完全不同）
+            rows = page.evaluate("""async (dim) => {
+                const r = await fetch('/api/dashboard/etf-daily?months=0&view=total&dim=' + dim);
+                return (await r.json()).rows || [];
+            }""", dim)
+            assert rows, f"{dim} 接口无逐日数据"
+            latest = max(rows, key=lambda r: str(r["date"]))
+            # 顺序已改为由近及远，单日卡在第一张
+            day = got["cards"][0].replace(",", "").replace("+", "")
+            assert str(latest["date"])[:10] in got["cards"][0], f"{dim} 单日卡日期不符"
+            if latest.get("net") is not None:
+                s = f"{float(latest['net']):,.2f}".replace(",", "")
+                assert any(x in day for x in (s, s.rstrip("0").rstrip("."))), \
+                    f"{dim} 单日净流入不一致：接口={latest['net']} 卡={got['cards'][0]}"
+
+        # 切回汇金仍完整（不因来回切换而丢卡片或残留黄金数字）
+        back = cards_of("huijin", "汇金")
+        assert back["scope"] == "汇金合计" and len(back["cards"]) == 4
+        assert page._js_errors == []
+
+    def test_etf_main_charts_zero_axis_aligned(self, page):
+        """汇金 / 黄金 / 宽基三张主图的左右轴 0 点必须落在同一水平线。
+
+        左轴是份额变化（亿份）、右轴是申赎净流入（亿元），量纲不同但同为「正流入/负流出」。
+        若两轴各自自适应，一张图会出现两条 0 线，正负无法目测对比。
+        """
+        _switch(page, "dashetf")
+        res = page.evaluate("""async () => {
+            const r = await fetch('/api/dashboard?months=12');
+            const data = await r.json();
+            const out = {};
+            for(const dim of ['huijin','gold','broad']){
+                const chart = (data.etf.charts || []).find(c => c.id === 'etf_' + dim);
+                if(!chart){ out[dim] = {error:'chart missing'}; continue; }
+                const node = document.createElement('div');
+                node.style.cssText = 'width:600px;height:320px;position:absolute;left:-9999px;top:0';
+                document.body.appendChild(node);
+                const ins = renderEtfChartNode(node, chart, 12);
+                const axes = ins.getOption().yAxis
+                    .filter(a => a.min !== undefined && a.min !== null && Number.isFinite(Number(a.min)))
+                    .map(a => ({min:Number(a.min), max:Number(a.max)}));
+                out[dim] = {zero_align: chart.zero_align === true, axes};
+                ins.dispose(); node.remove();
+            }
+            return out;
+        }""")
+        for dim in ("huijin", "gold", "broad"):
+            got = res[dim]
+            assert "error" not in got, f"{dim}: {got}"
+            assert got["zero_align"] is True, f"{dim} 缺少 zero_align 标记"
+            axes = got["axes"]
+            assert len(axes) == 2, f"{dim} 应有两条数值轴：{axes}"
+            fractions = [-a["min"] / (a["max"] - a["min"]) for a in axes]
+            assert abs(fractions[0] - fractions[1]) < 1e-6, f"{dim} 两轴 0 点不重合：{fractions}"
+            assert all(0 < f < 1 for f in fractions), f"{dim} 0 点不在轴内：{fractions}"
         assert page._js_errors == []
 
     def test_etf_dash_flow_cards_icons_render(self, page):
@@ -664,9 +758,10 @@ class TestWebPage:
         _switch(page, "etfcfg")
         # 旧的重复 chips 行已删除
         assert page.locator('#v-etfcfg [data-chips="etf"]').count() == 0
-        # 每行都有「配置标签」入口
+        # 每行都有「配置标签」入口（行数随种子标的数变化，这里按表格行数对齐）
         edit_btns = page.locator('#v-etfcfg [data-act="etf-tag-edit"]')
-        assert edit_btns.count() == 2
+        rows_n = page.locator('#v-etfcfg tbody tr').count()
+        assert rows_n >= 3 and edit_btns.count() == rows_n
 
         edit_btns.first.click()
         page.wait_for_selector('#modalRoot .etf-tag-picker input[type="checkbox"]')
@@ -2193,6 +2288,27 @@ class TestSchedulerOrchestrationPage:
         page.wait_for_function("() => S.scheduler && S.scheduler.repeat_minutes === 15", timeout=15000)
         assert page._js_errors == []
 
+    def test_index_window_shows_last_trade_day_not_config(self, page):
+        """「各指标默认采集时间」指数行：显示最近交易日，说明不含「显式配置」。"""
+        _switch(page, "tasksched")
+        page.wait_for_function("() => typeof SCHED_WINDOWS !== 'undefined' && SCHED_WINDOWS.index && SCHED_WINDOWS.index.end", timeout=10000)
+        # 表格中「指数日线（全部）」所在行的四列
+        row = page.evaluate("""() => {
+            const tr = [...document.querySelectorAll('#v-tasksched tbody tr')]
+              .find(r => r.innerText.includes('指数日线（全部）'));
+            return tr ? [...tr.querySelectorAll('td')].map(td => td.innerText.trim()) : null;
+        }""")
+        assert row and len(row) == 4, row
+        w = page.evaluate("() => SCHED_WINDOWS.index")
+        # 采集窗口 = 最近已结束交易日（start=end），不再显示配置里的显式区间
+        assert row[2] == f"{w['start']} ~ {w['end']}", row
+        assert w["start"] == w["end"] == page.evaluate("() => SCHED_WINDOWS.last_trade_date")
+        # 说明去掉「显式配置优先」字样，与 ETF / 交易口径一致
+        assert "最近一个已结束交易日" in row[3], row
+        assert "配置" not in row[3], row
+        assert "2026-11-27" not in page.locator("#v-tasksched").inner_text()
+        assert page._js_errors == []
+
     def test_recent_schedule_history_follows_config_card(self, page):
         """最近调度记录紧跟定时调度卡之后，说明与时间窗口卡留在后面。"""
         _switch(page, "tasksched")
@@ -2307,4 +2423,5 @@ class TestAuthWebUI:
         assert set(self._visible_mods(page)) == {"overview", "dashboard", "ops"}
         assert page.evaluate("() => canMod('collect')") is False
         assert page._js_errors == []
+
 

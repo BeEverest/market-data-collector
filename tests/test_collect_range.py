@@ -51,12 +51,12 @@ class TestCollectDateOverride:
     def test_falls_back_to_config_when_no_override(self, monkeypatch, range_config):
         captured = _capture_collectors(monkeypatch)
         main._collect(range_config, Mock())
-        # 宏观/指数仍回退配置；ETF 已改为最近交易日，不再读取持久化 start/end。
-        for name in ("collect_macro", "collect_index"):
-            assert captured[name]["start_date"] == "2020-01-01"
-            assert captured[name]["end_date"] == "2020-12-31"
-        assert captured["collect_etf"]["start_date"] is None
-        assert captured["collect_etf"]["end_date"] is None
+        # 仅宏观回退配置；ETF/指数均已改为最近交易日，不再读取持久化 start/end。
+        assert captured["collect_macro"]["start_date"] == "2020-01-01"
+        assert captured["collect_macro"]["end_date"] == "2020-12-31"
+        for name in ("collect_etf", "collect_index"):
+            assert captured[name]["start_date"] is None
+            assert captured[name]["end_date"] is None
 
     def test_partial_override_only_replaces_given_side(self, monkeypatch, range_config):
         captured = _capture_collectors(monkeypatch)
@@ -83,6 +83,24 @@ class TestCollectDateOverride:
         main.collect_interface(range_config, "etf", [], start=None, end=None)
         assert captured["collect_etf"]["start_date"] is None
         assert captured["collect_etf"]["end_date"] is None
+
+    def test_exact_index_uses_form_range_not_persisted_config(self, monkeypatch, range_config):
+        """精确采集指数：表单日期优先，配置里的持久化日期不再兜底（与 ETF 一致）。"""
+        captured = _capture_collectors(monkeypatch)
+        monkeypatch.setattr(main, "_read_base", lambda category, cfg: pd.DataFrame())
+        monkeypatch.setattr(main, "_finish", lambda *a, **k: None)
+        monkeypatch.setattr(main, "_merge_patch", lambda base, patch, keys: patch)
+
+        main.collect_interface(
+            range_config, "index", [], start="2024-03-01", end="2024-03-05"
+        )
+        assert captured["collect_index"]["start_date"] == "2024-03-01"
+        assert captured["collect_index"]["end_date"] == "2024-03-05"
+
+        captured.clear()
+        main.collect_interface(range_config, "index", [], start=None, end=None)
+        assert captured["collect_index"]["start_date"] is None
+        assert captured["collect_index"]["end_date"] is None
 
     def test_trade_default_ignores_persisted_config_range(self, monkeypatch, range_config):
         """交易默认采集同样不读取持久化日期，只认调用方显式参数。"""

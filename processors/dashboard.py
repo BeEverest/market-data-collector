@@ -25,6 +25,10 @@ from processors.derived import _shift_month
 
 ETF_DASHBOARD_TAGS = ["汇金", "黄金", "宽基"]
 
+# 按天明细 / 四窗口资金流卡片支持的维度：前端 dim 参数 → ETF 标签名。
+# 三个维度共用同一套字段与聚合口径（份额变化、净流入=份额变化×净值），仅标的集合不同。
+ETF_DAILY_DIM_TAGS = {"huijin": "汇金", "gold": "黄金", "broad": "宽基"}
+
 # 宽基维度：六大宽基标签 → (图表ID短码, 对应指数代码)。
 # 每类生成一组同构图：Top5 ETF 份额/申赎净流入排名 + 合计流通份额/申赎净流入
 # （上格固定叠加该宽基指数自身日线；库中暂无该指数数据时退化为普通双轴图）。
@@ -594,6 +598,9 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
             "note": f"按标签「{tag}」汇总 {len(codes)} 只 ETF 较上一交易日的份额变化与申赎净流入；{scope}",
             "etf_count": len(codes),
             "codes": sorted(codes),
+            # 左轴份额变化、右轴申赎净流入量纲不同，但同为「正流入/负流出」，
+            # 两轴必须共享同一 0 点像素高度，否则一张图出现两条 0 线、正负无法目测对比。
+            "zero_align": True,
             "y_axes": [
                 {"name": "份额变化 (亿份)", "position": "left"},
                 {"name": "申赎净流入 (亿元)", "position": "right"},
@@ -865,7 +872,8 @@ def build_etf_daily_detail(etf_df, tag_map, months: int = 12, date: str | None =
                            name_map: dict | None = None) -> dict:
     """汇金 / 宽基维度按天明细。
 
-    dim='huijin'（默认，兼容原口径）取「汇金」标签；dim='broad' 取「宽基」标签。
+    dim='huijin'（默认，兼容原口径）取「汇金」标签；dim='broad' 取「宽基」标签；
+    dim='gold' 取「黄金」标签。三者共用同一套字段与口径，仅标签集合不同。
     view='change'（默认，兼容原口径）：份额变化/申赎净流入明细。
       - date 为空：按交易日倒序返回每日汇总与区间合计。
       - date 给定：该交易日各 ETF 的份额变化/申赎净流入，按净流入降序。
@@ -880,8 +888,10 @@ def build_etf_daily_detail(etf_df, tag_map, months: int = 12, date: str | None =
     """
     tag_map = tag_map or {}
     months = max(0, int(months or 0))
-    dim = "broad" if str(dim or "").lower() == "broad" else "huijin"
-    tag_name = "宽基" if dim == "broad" else "汇金"
+    dim = str(dim or "").strip().lower()
+    if dim not in ETF_DAILY_DIM_TAGS:
+        dim = "huijin"
+    tag_name = ETF_DAILY_DIM_TAGS[dim]
     codes = {str(c).zfill(6) for c, tags in tag_map.items() if tag_name in (tags or [])}
     etf_df, scope, low, high = _etf_window(etf_df, months, start, end)
 

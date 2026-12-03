@@ -150,9 +150,9 @@ class TestSchedulerCooldownDecision:
 
 class TestScheduleWindows:
     def test_windows_follow_real_config(self, client, base, config_file, monkeypatch, db_path):
-        """采集窗口必须来自真实配置：宏观回溯月数、指数显式区间、交易日历锚点。"""
+        """采集窗口来自真实配置：宏观回溯月数、指数/交易锚定最近交易日。"""
         import storage
-        # 写真实配置：宏观回溯 3 月、指数显式区间、ETF 结束日
+        # 写真实配置：宏观回溯 3 月、指数显式区间（应被忽略）、ETF 结束日
         storage.save_scheduler_config(db_path, {
             "enabled": True, "time": "09:00", "run_type": "full", "macro_lookback_months": 3,
         })
@@ -160,14 +160,16 @@ class TestScheduleWindows:
         idx_cfg["start_date"] = "2020-01-02"
         idx_cfg["end_date"] = "2020-12-31"
         storage.save_index_config(db_path, idx_cfg)
+        last = "2026-11-25"
+        monkeypatch.setattr(web_app, "last_completed_trade_day", lambda: last)
 
         data = client.get("/api/schedule-windows").json()
         # 宏观：当前月起往前 3 个月 = 4 期
         assert data["macro"]["months"] == 4
         assert data["macro"]["end"] == web_app.datetime.now().strftime("%Y-%m")
-        # 指数显式区间原样返回
-        assert data["index"]["start"] == "2020-01-02"
-        assert data["index"]["end"] == "2020-12-31"
+        # 指数与 ETF / 交易一致：锚定最近交易日，不读持久化显式区间
+        assert data["index"]["start"] == last
+        assert data["index"]["end"] == last
         # 交易/最后交易日非空
         assert data["trade"]["start"] and data["last_trade_date"]
 

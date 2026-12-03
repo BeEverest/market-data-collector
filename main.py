@@ -385,8 +385,10 @@ def _collect(config: dict, monitor: Monitor, *, macro_only=False, etf_only=False
         if not index_codes:
             logger.warning("[指数] 配置中未填写指数代码（index.codes），将不采集指数数据")
         else:
-            idx_start = start_date or index_cfg.get("start_date") or None
-            idx_end = end_date or index_cfg.get("end_date") or None
+            # 指数默认锚定最近一个已结束交易日；持久化 start_date/end_date 不参与默认采集。
+            # 仅显式传入的日期范围生效（精确采集另有入口）。
+            idx_start = start_date or None
+            idx_end = end_date or None
             logger.info("[指数] 开始采集：%d 个标的 | 日期 %s ~ %s | 回看天数=%d",
                         len(index_codes), idx_start or "默认（最近1个交易日）",
                         idx_end or "默认（最近已结束交易日）",
@@ -710,10 +712,11 @@ def _retry_failed(config: dict, monitor_cfg: dict,
     if index_codes:
         logger.info("重跑指数接口：%s", sorted(index_codes))
         index_cfg = config.get("index", {})
+        # 失败重跑同样按最近已结束交易日锚点，不读取持久化 start_date/end_date
         index_patch = collect_index(
             codes=sorted(index_codes),
-            start_date=index_cfg.get("start_date") or None,
-            end_date=index_cfg.get("end_date") or None,
+            start_date=None,
+            end_date=None,
             lookback_days=index_cfg.get("lookback_days", _INDEX_DEFAULT_DAYS),
             retries=retries, retry_interval=retry_interval, monitor=retry_monitor,
         )
@@ -840,8 +843,9 @@ def collect_interface(
     elif category == "index":
         index_cfg = config.get("index", {})
         target_codes = [str(c).strip().zfill(6) for c in codes] if codes else list(index_cfg.get("codes", []))
-        s_date = start or index_cfg.get("start_date") or None
-        e_date = end or index_cfg.get("end_date") or None
+        # 与 ETF / 交易一致：只用表单显式日期，持久化 start_date/end_date 不再兜底
+        s_date = start or None
+        e_date = end or None
         patch = collect_index(
             codes=target_codes, start_date=s_date, end_date=e_date,
             lookback_days=index_cfg.get("lookback_days", _INDEX_DEFAULT_DAYS),

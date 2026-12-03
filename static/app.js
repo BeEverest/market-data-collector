@@ -943,9 +943,11 @@ function etfCalcParams(view){
   return {months:String(months), start:range.start, end:range.end};
 }
 
-/* ---------------- 汇金资金流四窗口卡片 ----------------
+/* ---------------- 汇金 / 黄金 / 宽基 资金流四窗口卡片 ----------------
  * 顶部四张卡片：近半年 / 近一个月 / 近一周 / 最近一个交易日，
- * 每张给出「申赎净流入」与「份额变化」，并标注实际起止日期；「汇金合计」口径署名统一放右下角。
+ * 每张给出「申赎净流入」与「份额变化」，并标注实际起止日期；口径署名（如「汇金合计」）在头部右侧。
+ *
+ * 三个维度共用同一套卡片与口径，只有标的集合与署名不同；切换维度时按 dim 分别取数并缓存。
  *
  * 口径说明（与明细表、看板图完全一致，避免同一页面出现两套数字）：
  *  - 份额变化 = 当日份额 − 上一交易日份额，来自后端「份额变化(亿份)」列；
@@ -956,11 +958,13 @@ function etfCalcParams(view){
  * 注意 end 当天是包含的，故回推天数用 6 天（一周）与自然月偏移一致地处理。
  */
 const ETF_FLOW_WINDOWS = [
-  {key:'half_year', label:'近半年',   months:6, days:0,  icon:'calendar-stats'},
-  {key:'month',     label:'近一个月', months:1, days:0,  icon:'calendar-month'},
-  {key:'week',      label:'近一周',   months:0, days:6,  icon:'calendar-week'},
+  // 从左到右按时间由近及远排列，第一张即最近一个交易日
   {key:'day',       label:'最近一个交易日', months:0, days:0, icon:'calendar-event'},
+  {key:'week',      label:'近一周',   months:0, days:6,  icon:'calendar-week'},
+  {key:'month',     label:'近一个月', months:1, days:0,  icon:'calendar-month'},
+  {key:'half_year', label:'近半年',   months:6, days:0,  icon:'calendar-stats'},
 ];
+const ETF_FLOW_LABELS = {huijin:'汇金', gold:'黄金', broad:'宽基'};
 
 /* 日期字符串（YYYY-MM-DD）加减：用 UTC 避免本地时区把日期挪一天 */
 function shiftYmd(ymd, {months=0, days=0}={}){
@@ -979,18 +983,18 @@ function shiftYmd(ymd, {months=0, days=0}={}){
   return dt.toISOString().slice(0,10);
 }
 
-/* 卡片内部布局：头部（图标 + 窗口名 + 「汇金合计」口径徽标）→ 两列指标
- * → 底部（日期 + 交易日数角标）
- * 四个窗口并排，因此把「主值 / 份额变化」做成等权两列，便于横向对比；
- * 两列标签只留指标名，「汇金合计」作为整组卡片的统一口径放在头部右侧一次，
- * 交易日数随日期落在底部右下角。 */
-function etfFlowCardsSkeleton(){
+/* 卡片内部布局：头部（图标 + 窗口名 + 口径徽标）→ 两行指标 → 底部（日期 + 交易日数）
+ * 两个指标改为上下分行、标签靠左数值右对齐，卡片内不再有任何竖线（中部贯通线、
+ * 底部交易日分隔线、左侧蓝色竖条全部去掉），避免深色卡面上出现突兀的「一条杠」。
+ * 「XX合计」作为整组卡片的统一口径放在头部右侧一次，交易日数随日期落在底部右下角。 */
+function etfFlowCardsSkeleton(label){
+  const scope = `${label||'汇金'}合计`;
   return ETF_FLOW_WINDOWS.map(w=>`<div class="flow-card">
       <div class="fc-head"><span class="fc-ic"><i class="ti ti-${w.icon}"></i></span>
-        <span class="fc-name">${w.label}</span><span class="fc-scope">汇金合计</span></div>
+        <span class="fc-name">${w.label}</span><span class="fc-scope">${scope}</span></div>
       <div class="fc-body">
-        <div class="fc-kv"><div class="fc-k">申赎净流入</div><div class="fc-v muted-inline">—</div></div>
-        <div class="fc-kv"><div class="fc-k">份额变化</div><div class="fc-v muted-inline">—</div></div>
+        <div class="fc-row"><span class="fc-k">申赎净流入</span><span class="fc-v muted-inline">—</span></div>
+        <div class="fc-row"><span class="fc-k">份额变化</span><span class="fc-v muted-inline">—</span></div>
       </div>
       <div class="fc-foot"><i class="ti ti-calendar"></i><span class="fc-period">计算中…</span>
         <span class="fc-days">…</span></div>
@@ -1037,7 +1041,8 @@ function buildEtfFlowWindows(rows){
   return {windows:out, latest};
 }
 
-function etfFlowCardsHtml(windows){
+function etfFlowCardsHtml(windows, label){
+  const scope = `${label||'汇金'}合计`;
   return windows.map(w=>{
     const netNull = w.netDays === 0;
     const span = w.from === w.to ? w.from : `${w.from} ~ ${w.to}`;
@@ -1050,10 +1055,10 @@ function etfFlowCardsHtml(windows){
                             : signed(w.change, '亿份');
     return `<div class="flow-card" data-flow-window="${w.key}">
       <div class="fc-head"><span class="fc-ic"><i class="ti ti-${w.icon}"></i></span>
-        <span class="fc-name">${w.label}</span><span class="fc-scope">汇金合计</span></div>
+        <span class="fc-name">${w.label}</span><span class="fc-scope">${scope}</span></div>
       <div class="fc-body">
-        <div class="fc-kv"><div class="fc-k">申赎净流入</div><div class="fc-v">${netHtml}</div></div>
-        <div class="fc-kv"><div class="fc-k">份额变化</div><div class="fc-v">${changeHtml}</div></div>
+        <div class="fc-row"><span class="fc-k">申赎净流入</span><span class="fc-v">${netHtml}</span></div>
+        <div class="fc-row"><span class="fc-k">份额变化</span><span class="fc-v">${changeHtml}</span></div>
       </div>
       <div class="fc-foot"><i class="ti ti-calendar"></i><span class="fc-period">${esc(span)}</span>
         <span class="fc-days">${w.days} 个交易日</span></div>
@@ -1062,49 +1067,58 @@ function etfFlowCardsHtml(windows){
 }
 
 /* 四窗口卡片独立取数：需要覆盖近半年，且不受看板日期框筛选影响。
- * 全量历史约 2400 行 / 190KB，加 2 分钟内存缓存，切维度或切回页面时不重复请求；
- * 点「刷新图表」时强制重取（见 dash-refresh 处理）。 */
+ * 全量历史约 2400 行 / 190KB，按维度各自加 2 分钟内存缓存，切维度或切回页面时不重复请求；
+ * 点「刷新图表」时清空全部缓存强制重取（见 dash-refresh 处理）。 */
 let ETF_FLOW_SEQ = 0;
-const ETF_FLOW_CACHE = {at:0, rows:null};
+const ETF_FLOW_CACHE = new Map();   // dim -> {at, rows}
 const ETF_FLOW_TTL = 120000;
-async function etfFlowRows(force){
+async function etfFlowRows(dim, force){
   const now = Date.now();
-  if(!force && ETF_FLOW_CACHE.rows && now - ETF_FLOW_CACHE.at < ETF_FLOW_TTL)
-    return ETF_FLOW_CACHE.rows;
-  const qs = new URLSearchParams({months:'0', view:'total', dim:'huijin'});
+  const hit = ETF_FLOW_CACHE.get(dim);
+  if(!force && hit && now - hit.at < ETF_FLOW_TTL) return hit.rows;
+  const qs = new URLSearchParams({months:'0', view:'total', dim});
   const res = await apiRetry('/api/dashboard/etf-daily?'+qs.toString());
-  ETF_FLOW_CACHE.at = now;
-  ETF_FLOW_CACHE.rows = res.rows||[];
-  return ETF_FLOW_CACHE.rows;
+  const rows = res.rows||[];
+  ETF_FLOW_CACHE.set(dim, {at:now, rows});
+  return rows;
 }
 async function loadEtfFlowCards(box, force){
   if(!box || box.hidden) return;
+  // 维度在此刻快照：await 期间用户可能切维度，回调里不能再读 etfDim
+  const dim = etfDim in ETF_FLOW_LABELS ? etfDim : 'huijin';
+  const label = ETF_FLOW_LABELS[dim];
   const seq = ++ETF_FLOW_SEQ;
-  if(!box.children.length) box.innerHTML = etfFlowCardsSkeleton();
+  // 维度变了就换骨架与署名（四张卡的窗口名不变，只有口径徽标与单位口径跟着维度）
+  if(box.dataset.dim !== dim){
+    box.dataset.dim = dim;
+    box.dataset.sig = '';
+    box.innerHTML = etfFlowCardsSkeleton(label);
+  }else if(!box.children.length){
+    box.innerHTML = etfFlowCardsSkeleton(label);
+  }
   try{
-    const rows = await etfFlowRows(force);
+    const rows = await etfFlowRows(dim, force);
     if(seq !== ETF_FLOW_SEQ || !box.isConnected || box.hidden) return;
     const {windows, latest} = buildEtfFlowWindows(rows);
     if(!windows.length){
-      box.innerHTML = '<div class="hint">暂无汇金每日数据</div>';
+      box.innerHTML = `<div class="hint">暂无${label}每日数据</div>`;
       return;
     }
-    // 内容签名：日/周/月切换会重新走 renderDash，数据没变就不重绘，避免闪烁
-    const sig = latest + '|' + windows.map(w=>
+    // 内容签名带维度：日/周/月切换会重新走 renderDash，数据没变就不重绘，避免闪烁
+    const sig = dim + '|' + latest + '|' + windows.map(w=>
       `${w.key}:${w.days}:${(Number(w.net)||0).toFixed(4)}:${(Number(w.change)||0).toFixed(4)}`).join(',');
     if(box.dataset.sig === sig) return;
     box.dataset.sig = sig;
-    box.innerHTML = etfFlowCardsHtml(windows);
+    box.innerHTML = etfFlowCardsHtml(windows, label);
   }catch(e){
     if(seq !== ETF_FLOW_SEQ) return;
-    if(box.isConnected) box.innerHTML = `<div class="hint">资金流卡片加载失败：${esc(e.message||e)}</div>`;
+    if(box.isConnected) box.innerHTML = `<div class="hint">${label}资金流卡片加载失败：${esc(e.message||e)}</div>`;
   }
 }
-/* 只有「汇金」维度展示；黄金/宽基隐藏，避免把汇金的数按到别的维度上 */
+/* 汇金 / 黄金 / 宽基三个维度都展示，各自按 dim 取数；切换时旧请求由序号作废 */
 function syncEtfFlowCards(view, force){
   const box = (view||activeView())?.querySelector('[data-etf-flow-cards]');
   if(!box) return;
-  if(etfDim !== 'huijin'){ box.hidden = true; return; }
   box.hidden = false;
   loadEtfFlowCards(box, force);
 }
@@ -1829,7 +1843,7 @@ function dashShell(grp){
   // 估值当前摘要卡片（数据到达后由 renderDash 填充）
   const valSummary = grp==='valuation'
     ? `<div class="row row-cards" data-val-summary style="margin-bottom:12px"></div>` : '';
-  // ETF 维度 · 汇金：四窗口资金流卡片（仅汇金维度显示，数据到达后由 renderDash 填充）
+  // ETF 维度：四窗口资金流卡片（汇金/黄金/宽基各自取数，数据到达后由 renderDash 填充）
   const flowCards = grp==='etf' ? `<div class="etf-flow-cards" data-etf-flow-cards hidden></div>` : '';
   const hintText = grp==='macro' ? '数据来源：宏观指标 / 宏观观测 / 上交所日线'
     : grp==='macro_us' ? '数据来源：FRED（美联储 / BLS / BEA）'
@@ -2062,7 +2076,7 @@ const VIEWS = {
     const timeRows = [
       ['宏观指标（全部）', `月度 · 次月发布`, win(mw.start,mw.end), `当前月往前 ${lb} 个月（共 ${lb+1} 期），幂等 upsert；覆盖刚发布的上月数据`],
       ['ETF 基金（全部）', `日频 · 每交易日`, win(W.etf?.start,W.etf?.end), `按 etf.default_trade_days=${W.etf?.days??'—'}，最近已结束交易日`],
-      ['指数日线（全部）', `日频 · 每交易日`, win(W.index?.start,W.index?.end), `显式配置优先，否则取最近已结束交易日`],
+      ['指数日线（全部）', `日频 · 每交易日`, win(W.index?.start,W.index?.end), `最近一个已结束交易日（start=end）`],
       ['交易原始数据（全部）', `日频 · 每交易日`, win(W.trade?.start,W.trade?.end), `交易所 / 两融 / 快照；快照仅当日不可回溯`],
     ];
     (CATALOG.macro||[]).slice(0,12).forEach(x=>timeRows.push([
@@ -2804,11 +2818,13 @@ function renderEtfChartNode(node, chart, months){
   const categories = isRank ? allCats : allCats.sort();
   const dataOf = s => { const m=new Map(s.data||[]); return categories.map(c=>m.has(c)?m.get(c):null); };
   const hasBar = (chart.series||[]).some(s=>s.type==='bar');
-  // 宽基 Top5 双轴柱状图：左右轴必须共享同一「0 点高度」，否则一条图出现两条 0 线。
-  // 做法：先按各轴自身正负幅度求最佳 0 点比例，再取平均值作为两轴共同比例，
-  // 最后按该比例反推每轴 min/max，保证所有数据都在轴内且 0 值像素位置一致。
-  const broadRankRanges = (() => {
-    if(!isBroadRank) return [];
+  // 双轴柱状图（宽基 Top5 排名图 + 汇金/黄金/宽基主图）：左右轴量纲不同，但同为「正流入/负流出」，
+  // 必须共享同一「0 点高度」，否则一条图出现两条 0 线，正负无法目测对比。
+  // 做法：把纵轴切成 N 格，按各轴正负幅度算出 0 点该落在第几格（占格取整，两轴共用同一格位），
+  // 再让每轴的刻度间隔取「整齐值」。这样 0 线像素位置一致，刻度标签也不会出现 12 位小数。
+  const zeroRanges = (() => {
+    if(!(isBroadRank || chart.zero_align === true)) return [];
+    if((chart.y_axes||[]).length < 2) return [];
     const axisStats = (chart.y_axes||[]).map((_,axisIndex)=>{
       const vals = (chart.series||[])
         .filter(s=>(s.y_axis_index||0)===axisIndex)
@@ -2822,17 +2838,28 @@ function renderEtfChartNode(node, chart, months){
     });
     const valid = axisStats.filter(Boolean);
     if(!valid.length) return axisStats.map(()=>({}));
+    const N = 5;   // 每轴 5 格
     const ratios = valid.map(s => (s.pos+s.neg)>0 ? s.neg/(s.pos+s.neg) : 0.5);
-    const zeroRatio = Math.min(0.9, Math.max(0.1,
-      ratios.reduce((a,b)=>a+b,0)/ratios.length));
+    const avg = Math.min(0.9, Math.max(0.1, ratios.reduce((a,b)=>a+b,0)/ratios.length));
+    // 0 点所在格位：两轴必须一致，否则 0 线又错开
+    const slot = Math.min(N-1, Math.max(1, Math.round(avg*N)));
+    // 向上取到 1/2/2.5/5/10×10^k，保证标签是整数倍、位数可控
+    const niceCeil = v => {
+      if(!(v>0)) return 0;
+      const exp = Math.floor(Math.log10(v));
+      const base = Math.pow(10, exp);
+      const n = v/base;
+      const step = n<=1?1 : n<=2?2 : n<=2.5?2.5 : n<=5?5 : 10;
+      return step*base;
+    };
     return axisStats.map(s=>{
       if(!s) return {};
-      const span = Math.max(
-        s.pos/Math.max(1-zeroRatio,0.05),
-        s.neg/Math.max(zeroRatio,0.05),
-        1,
+      let step = Math.max(
+        niceCeil(s.pos/Math.max(N-slot,1)),
+        niceCeil(s.neg/Math.max(slot,1)),
       );
-      return {min:-zeroRatio*span, max:(1-zeroRatio)*span};
+      if(!(step>0)) step = 1;   // 该轴全 0 时给个兜底刻度，避免 min/max 退化成 1e-9
+      return {min:-step*slot, max:step*(N-slot), interval:step};
     });
   })();
 
@@ -2842,6 +2869,8 @@ function renderEtfChartNode(node, chart, months){
     const idxValues = categories.map(c=>idxLookup.has(c)?idxLookup.get(c):null);
     const lowerAxes = (chart.y_axes||[]).map((a,i)=>({
       type:'value', name:a.name||'', position:a.position||'left', offset:a.offset||0, gridIndex:1,
+      ...(zeroRanges[i]||{}),
+      nameGap:zeroRanges[i]?26:undefined,
       nameTextStyle:{fontSize:9,padding:[0,0,0,a.offset?32:0]}, axisLabel:{fontSize:9},
       splitLine:{show:true,lineStyle:{color:i===0?'#e6eaf0':'#eef1f6',type:i===0?'solid':'dashed'}},
     }));
@@ -2879,10 +2908,12 @@ function renderEtfChartNode(node, chart, months){
         formatter:isBroadRank?wrapEtfAxisLabel:undefined}},
     yAxis:(chart.y_axes||[{name:''}]).map((a,i)=>({
       type:'value',name:a.name||'',position:a.position||'left',
-      ...(broadRankRanges[i]||{}),
+      ...(zeroRanges[i]||{}),
       axisLabel:{fontSize:9,margin:isBroadRank?8:undefined,
         formatter:isBroadRank?(v)=>Number(v).toLocaleString('zh-CN',{maximumFractionDigits:0}):undefined},
-      nameGap:isBroadRank?10:undefined,
+      // 0 轴对齐的图 min/max 贴到 grid 顶端，轴名会与最上面的刻度标签重叠，
+      // 用更大的 nameGap 把轴名提到 grid 之外
+      nameGap:isBroadRank?10:(zeroRanges[i]?26:undefined),
       nameTextStyle:isBroadRank
         ? {fontSize:9,align:a.position==='right'?'right':'left',padding:a.position==='right'?[0,2,0,0]:[0,0,0,2]}
         : {fontSize:9},
@@ -3845,7 +3876,7 @@ function handleAction(act, btn, e){
       break;
     }
     case 'range': applyQuickRange(btn); break;
-    case 'dash-refresh': ETF_FLOW_CACHE.at = 0; loadDashboard(true).then(()=>toast('图表已刷新','ok')); break;
+    case 'dash-refresh': ETF_FLOW_CACHE.clear(); loadDashboard(true).then(()=>toast('图表已刷新','ok')); break;
     /* 宏观指标 / 交易计算 */
     case 'derived-month-step': case 'derived-month-now': {
       const inp = view?.querySelector('[data-derived-view-month]');

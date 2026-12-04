@@ -24,7 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-import storage  # noqa: E402
+import market_data.storage as storage
 
 
 def _resolve_source(config_path: Path | None) -> Path:

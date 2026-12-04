@@ -25,7 +25,7 @@ import pandas as pd
 import requests
 
 from . import ak_compat
-from monitor import describe_failure, describe_http_failure
+from market_data.monitoring import describe_failure, describe_http_failure
 
 logger = logging.getLogger(__name__)
 
@@ -500,7 +500,7 @@ def collect_macro(
             "受影响标的": "公募基金数量/规模/管理人、分类净值/份额/数量",
         }
         try:
-            from collectors import macro_amac_fund as amac
+            from market_data.collectors import macro_amac_fund as amac
 
             before = len(rows)
             if amac_fund_map is not None:

@@ -21,11 +21,11 @@ from pathlib import Path
 
 import pandas as pd
 
-import storage
+import market_data.storage as storage
 
 BASE_DIR = Path(__file__).resolve().parents[1]
 
-from collectors import collect_etf, collect_index, collect_macro
+from market_data.collectors import collect_etf, collect_index, collect_macro
 from collectors.trade import collect_trade
 from collectors.etf import fetch_nav, get_trade_dates
 from collectors.index import INDEX_CATALOG
@@ -35,8 +35,8 @@ from collectors.rate_limit import (
     configure_szse as configure_szse_rate_limit,
 )
 from collectors.trade_calendar import resolve_default_end
-from exporter import export_results, prune_snapshots
-from monitor import Monitor, format_failure_detail
+from market_data.transfer.exporter import export_results, prune_snapshots
+from market_data.monitoring import Monitor, format_failure_detail
 
 # 采集范围的兜底默认值集中取自 storage 的唯一定义；运行时实际值来自 SQLite 配置的权威源。
 _ETF_DEFAULT_DAYS = storage.DEFAULT_ETF_CONFIG["default_trade_days"]
@@ -918,7 +918,7 @@ def main(argv: list[str] | None = None) -> int:
         return _retry_failed(config, monitor_cfg)
 
     if args.import_files:
-        from importer import import_choice_paths
+        from market_data.transfer.importer import import_choice_paths
         if not db_path:
             logger.error("导入需要 SQLite 存储，请在 config 中启用 storage.backend=sqlite")
             return 2

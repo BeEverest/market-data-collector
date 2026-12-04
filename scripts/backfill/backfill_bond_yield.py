@@ -21,8 +21,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-import storage  # noqa: E402
-from collectors import trade as trade_collector  # noqa: E402
+import market_data.storage as storage
+from market_data.collectors import trade as trade_collector
 from processors.trade import recompute_trade  # noqa: E402
 
 

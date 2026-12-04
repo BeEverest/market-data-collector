@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts" / "backfill"))
 
-import storage  # noqa: E402
+import market_data.storage as storage
 from backfill_trade_eastmoney import mcp_call  # noqa: E402
 from processors.trade import recompute_trade  # noqa: E402
 

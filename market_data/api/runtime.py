@@ -20,9 +20,9 @@ from fastapi import APIRouter, HTTPException, Request
 
 # 业务层依赖（单向，不反向引用上层）
 from .. import pipeline as _pipeline
-import storage
-import dash_cache
-from task_center import TaskCenter
+import market_data.storage as storage
+import market_data.dash_cache as dash_cache
+from market_data.task_center import TaskCenter
 from ..collectors.etf import get_fund_name_map
 from ..collectors.index import catalog as index_catalog
 

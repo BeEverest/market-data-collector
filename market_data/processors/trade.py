@@ -21,7 +21,7 @@ from datetime import datetime
 
 import pandas as pd
 
-import storage
+import market_data.storage as storage
 
 logger = logging.getLogger(__name__)
 

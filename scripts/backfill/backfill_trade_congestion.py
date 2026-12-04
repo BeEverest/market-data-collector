@@ -32,7 +32,7 @@ from bs4 import BeautifulSoup
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-import storage  # noqa: E402
+import market_data.storage as storage
 from processors.trade import recompute_trade  # noqa: E402
 
 logger = logging.getLogger("backfill_congestion")

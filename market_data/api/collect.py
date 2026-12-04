@@ -14,8 +14,8 @@ from pathlib import Path
 from fastapi import APIRouter, File, HTTPException, UploadFile
 
 # 业务层依赖（单向，不反向引用上层）
-import storage
-from monitor import Monitor
+import market_data.storage as storage
+from market_data.monitoring import Monitor
 from ..collectors.macro import catalog as macro_catalog
 
 router = APIRouter()
@@ -151,7 +151,7 @@ def _build_catalog():
 @router.post("/api/import/etf")
 async def api_import_etf(files: list[UploadFile] = File(...)):
     """导入 Choice「份额与规模_<代码>.xlsx」文件，作为 ETF 采集数据写入 SQLite。"""
-    from importer import check_file_limit, code_from_filename, import_choice_file
+    from market_data.transfer.importer import check_file_limit, code_from_filename, import_choice_file
 
     try:
         check_file_limit(files)

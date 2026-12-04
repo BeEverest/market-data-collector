@@ -36,7 +36,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-import storage
+import market_data.storage as storage
 from .etf_change import SPLIT_NAV_CHANGE_THRESHOLD
 
 logger = logging.getLogger(__name__)

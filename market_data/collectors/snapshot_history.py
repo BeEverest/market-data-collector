@@ -22,7 +22,7 @@ from datetime import date, datetime, timedelta
 import pandas as pd
 import requests
 
-import storage
+import market_data.storage as storage
 
 logger = logging.getLogger(__name__)
 

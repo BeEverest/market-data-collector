@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import datetime
 
-import storage
+import market_data.storage as storage
 from ..collectors.macro import IFACE_NAMES, catalog as macro_catalog
 from ..collectors.index import catalog as index_catalog
 from ..collectors.trade import catalog as trade_catalog

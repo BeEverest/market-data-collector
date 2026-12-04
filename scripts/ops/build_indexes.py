@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import storage  # noqa: E402
+import market_data.storage as storage
 
 # 供 --explain 使用的典型查询，覆盖列表分页、时间窗计数、监控筛选三条主路径
 EXPLAIN_QUERIES = {

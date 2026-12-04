@@ -13,8 +13,8 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 
 # 业务层依赖（单向，不反向引用上层）
-import storage
-import dash_cache
+import market_data.storage as storage
+import market_data.dash_cache as dash_cache
 from ..processors.dashboard import (
     BOND_TERMS, DEFAULT_BOND_TERMS, ETF_DAILY_DIM_TAGS,
     build_bond_charts, build_etf_charts, build_etf_daily_detail,
@@ -324,7 +324,7 @@ def _dash_build_group(request, response, cfg, db, group, params, key):
             return _dash_respond(request, response, cached, "ads")
 
     try:
-        from processors import dw as dw_etl
+        from market_data.processors import dw as dw_etl
         dw_etl.refresh_dws(db)
     except Exception as exc:  # noqa: BLE001 - DWS 不可用时 read_etf_period 会回退 pandas
         logger.warning("DWS 刷新失败，%s 分组走 pandas 兜底：%s", group, exc)

@@ -15,7 +15,7 @@ from starlette.concurrency import run_in_threadpool
 
 # 业务层依赖（单向，不反向引用上层）
 from ..security import guard as security_lib  # 安全领域包（与本模块同名，必须用别名）
-import auth
+import market_data.security.accounts as auth
 
 # 本模块既承载路由层鉴权中间件，也承担「安全库入口」的角色：
 # 拆分前 `web_app.security` 指的就是安全库本身，测试与外部脚本会用它构造

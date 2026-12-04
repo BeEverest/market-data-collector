@@ -11,7 +11,7 @@ from datetime import datetime
 from fastapi import APIRouter, HTTPException
 
 # 业务层依赖（单向，不反向引用上层）
-import storage
+import market_data.storage as storage
 from ..collectors.index import catalog as index_catalog
 from ..collectors.trade_calendar import last_completed_trade_day
 

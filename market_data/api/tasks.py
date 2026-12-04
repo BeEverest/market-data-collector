@@ -13,10 +13,10 @@ from fastapi import APIRouter
 
 # 业务层依赖（单向，不反向引用上层）
 from .. import pipeline as _pipeline
-import storage
-from task_center import TaskCancelled, TaskSpec
+import market_data.storage as storage
+from market_data.task_center import TaskCancelled, TaskSpec
 from ..processors import trade as trade_calc
-from monitor import Monitor, format_failure_detail
+from market_data.monitoring import Monitor, format_failure_detail
 from ..collectors.trade_calendar import last_completed_trade_day_n
 from ..processors.derived import compute_derived
 
@@ -29,7 +29,7 @@ def _post_task_hooks() -> None:
     """任务结束后的统一收尾：看板缓存失效 + DWS 补齐水位（未变更时是空操作）。"""
     _invalidate_dash_cache()
     try:
-        from processors import dw as dw_etl
+        from market_data.processors import dw as dw_etl
 
         dw_path = _db_path(_cfg())
         if dw_path:
@@ -261,7 +261,7 @@ def _do_process_batch(handle=None) -> str:
     trade_rows = _recompute_trade(_cfg(), trigger="数据处理任务", full=True)
     logger.info("【数据处理任务】步骤 2/3 完成：交易指标 %d 行", trade_rows)
 
-    from processors import dw as dw_etl
+    from market_data.processors import dw as dw_etl
 
     if handle:
         handle.check()
@@ -352,7 +352,7 @@ def _flow_runners() -> dict:
         return f"交易指标 {n} 行"
 
     def _dw_stage(params: dict, handle) -> str:
-        from processors import dw as dw_etl
+        from market_data.processors import dw as dw_etl
 
         result = dw_etl.rebuild_all(dataio._require_db(_cfg()))
         return f"DWS {result['dws']['rows']} 行 / 清理快照 {result['ads_cleared']} 份"
@@ -506,7 +506,7 @@ def _build_task_runner(kind: str, params: dict):
         return f"重算 {n} 行"
 
     def _dw(handle=None):
-        from processors import dw as dw_etl
+        from market_data.processors import dw as dw_etl
 
         result = dw_etl.rebuild_all(dataio._require_db(_cfg()))
         return f"DWS {result['dws']['rows']} 行，清理快照 {result['ads_cleared']} 份"

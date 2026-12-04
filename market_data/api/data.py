@@ -12,7 +12,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
 
 # 业务层依赖（单向，不反向引用上层）
-import storage
+import market_data.storage as storage
 from ..processors import trade as trade_calc
 from ..processors.etf_change import compute_etf_changes
 

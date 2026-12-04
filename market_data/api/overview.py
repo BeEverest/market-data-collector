@@ -11,7 +11,7 @@ import threading
 from fastapi import APIRouter
 
 # 业务层依赖（单向，不反向引用上层）
-import storage
+import market_data.storage as storage
 from ..processors.dashboard import build_overview_flow_windows
 from ..processors.overview import build_overview_summary
 
@@ -68,7 +68,7 @@ def api_overview_flow_windows():
 @router.get("/api/dw/status")
 def api_dw_status():
     """数据仓库分层状态：DWS 宽表行数/覆盖区间、数据版本、ADS 快照数量。"""
-    from processors import dw as dw_etl
+    from market_data.processors import dw as dw_etl
 
     db = dataio._require_db(_cfg())
     return dw_etl.dws_status(db)
@@ -76,7 +76,7 @@ def api_dw_status():
 @router.post("/api/dw/rebuild")
 def api_dw_rebuild():
     """强制重建 DWS 并清空 ADS 快照（口径调整或排障时使用）。"""
-    from processors import dw as dw_etl
+    from market_data.processors import dw as dw_etl
 
     db = dataio._require_db(_cfg())
     result = dw_etl.rebuild_all(db)

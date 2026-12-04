@@ -29,8 +29,8 @@ import requests
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-import storage  # noqa: E402
-from collectors import ak_compat
+import market_data.storage as storage
+from market_data.collectors import ak_compat
 from collectors.trade_calendar import last_completed_trade_day  # noqa: E402
 from processors.trade import recompute_trade  # noqa: E402
 

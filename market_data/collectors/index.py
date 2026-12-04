@@ -25,7 +25,7 @@ import pandas as pd
 from .ak_compat import index_daily, index_daily_name
 from .trade_calendar import last_completed_trade_day
 
-from monitor import describe_failure
+from market_data.monitoring import describe_failure
 
 logger = logging.getLogger(__name__)
 

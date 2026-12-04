@@ -20,8 +20,8 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import storage  # noqa: E402
-from processors import dw  # noqa: E402
+import market_data.storage as storage
+from market_data.processors import dw
 
 
 def _default_db() -> str:

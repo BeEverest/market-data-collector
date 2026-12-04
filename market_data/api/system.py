@@ -13,8 +13,8 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 # 业务层依赖（单向，不反向引用上层）
-import storage
-from monitor import Monitor
+import market_data.storage as storage
+from market_data.monitoring import Monitor
 from ..collectors.trade_calendar import last_completed_trade_day
 
 router = APIRouter()

@@ -24,9 +24,9 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-import storage  # noqa: E402
-from collectors import macro as macro_collector  # noqa: E402
-from collectors import macro_amac_fund as amac  # noqa: E402
+import market_data.storage as storage
+from market_data.collectors import macro as macro_collector
+from market_data.collectors import macro_amac_fund as amac
 
 
 def _default_db(root: Path) -> str:

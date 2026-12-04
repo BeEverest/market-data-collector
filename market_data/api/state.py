@@ -17,8 +17,8 @@ from pathlib import Path
 from fastapi import APIRouter, FastAPI
 
 # 业务层依赖（单向，不反向引用上层）
-import security as security_lib
-from task_center import CATEGORY_COLLECT, CATEGORY_PROCESS
+import market_data.security.guard as security_lib
+from market_data.task_center import CATEGORY_COLLECT, CATEGORY_PROCESS
 
 router = APIRouter()
 

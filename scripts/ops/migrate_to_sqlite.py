@@ -16,9 +16,9 @@ import pandas as pd
 BASE_DIR = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(BASE_DIR))
 
-import storage  # noqa: E402
+import market_data.storage as storage
 from main import _latest_csv  # noqa: E402
-from monitor import Monitor  # noqa: E402
+from market_data.monitoring import Monitor
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("migrate")

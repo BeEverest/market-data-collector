@@ -12,7 +12,7 @@ from fastapi import APIRouter, HTTPException
 
 # 业务层依赖（单向，不反向引用上层）
 from .. import pipeline as _pipeline
-import storage
+import market_data.storage as storage
 
 router = APIRouter()
 

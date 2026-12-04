@@ -161,17 +161,20 @@ def compute_trade(exchange_row: dict | None, margin_row: dict | None,
     if sse_amt is not None and szse_amt is not None:
         total_amount = round(sse_amt + szse_amt / 1e8, 4)
 
-    # 指标2 成交集中度前5%（快照日派生；历史日取乐咕原始值）
+    # 指标2 成交集中度前5%：优先乐咕大盘拥挤度原始值，缺失时才从快照派生。
+    # 原始值是专门采集的权威口径，快照派生只是近似值，不能反过来覆盖它。
     concentration5 = None
-    if not snap.empty and "amount" in snap.columns:
+    cg_value = num(cg.get("concentration5")) if cg else None
+    snap_used = False
+    if cg_value is not None:
+        concentration5 = cg_value
+    elif not snap.empty and "amount" in snap.columns:
         amounts = pd.to_numeric(snap["amount"], errors="coerce").dropna()
         amounts = amounts[amounts > 0].sort_values(ascending=False)
         if len(amounts) > 0 and amounts.sum() > 0:
             n5 = max(1, int(len(amounts) * 0.05))
             concentration5 = round(amounts.head(n5).sum() / amounts.sum() * 100, 4)
-    elif cg:
-        # 历史快照不可回溯，用乐咕大盘拥挤度原始值兜底（单位：%）
-        concentration5 = num(cg.get("concentration5"))
+            snap_used = True
 
     # 指标11 沪深300风险溢价率：数据源直采，不在计算层二次派生
     risk_premium = num(rp.get("risk_premium"))
@@ -205,28 +208,31 @@ def compute_trade(exchange_row: dict | None, margin_row: dict | None,
     if financing_buy is not None and total_amount is not None and total_amount > 0:
         financing_buy_pct = round(financing_buy / total_amount * 100, 4)
 
-    # 涨跌家数
+    # 涨跌家数：优先东财市场宽度原始值，缺失时才从快照派生
     up = down = flat = None
-    if not snap.empty and "pct_change" in snap.columns:
+    br_up = num(br.get("up_count")) if br else None
+    br_used = False
+    if br_up is not None:
+        br_down, br_flat = num(br.get("down_count")), num(br.get("flat_count"))
+        up = int(br_up)
+        down = int(br_down) if br_down is not None else None
+        flat = int(br_flat) if br_flat is not None else None
+        br_used = True
+    elif not snap.empty and "pct_change" in snap.columns:
         pct = pd.to_numeric(snap["pct_change"], errors="coerce").dropna()
         up, down, flat = int((pct > 0).sum()), int((pct < 0).sum()), int((pct == 0).sum())
-    elif br:
-        # 历史快照不可回溯，用东方财富 MCP 市场宽度原始数据兜底
-        up, down, flat = num(br.get("up_count")), num(br.get("down_count")), num(br.get("flat_count"))
-        up = int(up) if up is not None else None
-        down = int(down) if down is not None else None
-        flat = int(flat) if flat is not None else None
+        snap_used = True
 
     sources = []
     if ex:
         sources.append("exchange")
     if mg:
         sources.append("margin")
-    if not snap.empty:
+    if snap_used:
         sources.append("snapshot")
-    if br and snap.empty:
+    if br_used:
         sources.append("breadth")
-    if cg and snap.empty:
+    if cg_value is not None:
         sources.append("congestion")
     if rp:
         sources.append("risk_premium")

@@ -109,6 +109,20 @@ class TestComputeTrade:
         assert r["up_count"] == 40 and r["down_count"] == 50 and r["flat_count"] == 10
         assert set(r["source_set"].split("+")) == {"exchange", "margin", "snapshot"}
 
+    def test_source_values_take_priority_over_snapshot(self):
+        """乐咕/东财原始值有效时直接取，快照派生不得覆盖。"""
+        # 快照全是上涨、成交额巨大，派生值会与原始值明显不同
+        snap = _snapshot(100).assign(amount=1e12, pct_change=1.0)
+        r = compute_trade(None, None, snap, None, "2026-12-02",
+                          congestion_row={"concentration5": 47.71},
+                          breadth_row={"up_count": 3803, "down_count": 1598,
+                                       "flat_count": 60})
+        assert r["concentration5"] == pytest.approx(47.71)
+        assert (r["up_count"], r["down_count"], r["flat_count"]) == (3803, 1598, 60)
+        sources = set(r["source_set"].split("+"))
+        assert "congestion" in sources and "breadth" in sources
+        assert "snapshot" not in sources
+
     def test_missing_sources_yield_none(self):
         r = compute_trade(None, None, None, None, "2026-11-24")
         assert r["total_amount"] is None

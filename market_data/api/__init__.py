@@ -19,23 +19,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
-from . import (  # noqa: F401  — 顺序即依赖顺序，不可调整
-    state,
-    runtime,
-    security,
-    dataio,
-    tasks,
-    auth,
-    system,
-    overview,
-    monitor,
-    data,
-    dashboard,
-    export,
-    taskapi,
-    collect,
-    settings,
-)
+from . import state, runtime, dataio, tasks, auth, system, overview, monitor, data, dashboard, export, taskapi, collect, settings  # noqa: F401  — 顺序即依赖顺序，不可调整
 
 # 打破 runtime <-> tasks 的导入环：全部模块导入完成后一次性注入跨层名字。
 runtime._bind(tasks=tasks, state=state)

@@ -5,57 +5,26 @@
 """
 from __future__ import annotations
 
-import itertools
 import json
-import logging
-import mimetypes
-import os
-import shutil
-import tempfile
-import threading
 import time
-import uuid
-from collections import deque
-from datetime import datetime, timedelta
-from pathlib import Path
+from datetime import datetime
 
-import pandas as pd
-from fastapi import APIRouter, FastAPI, File, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
-from fastapi.staticfiles import StaticFiles
-from starlette.concurrency import run_in_threadpool
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import Response
 
 # 业务层依赖（单向，不反向引用上层）
 import storage
 import dash_cache
-import security as security_lib
-from auth import *  # noqa: F401,F403  账号库：会话解析等
-import auth
-from task_center import (
-    CATEGORY_COLLECT, CATEGORY_PROCESS, TaskCancelled, TaskCenter, TaskSpec,
-)
-from ..processors import trade as trade_calc
-from exporter import export_etf, export_full, export_index, export_macro, export_monitor
-from monitor import Monitor, format_failure_detail
-from ..collectors.macro import catalog as macro_catalog
-from ..collectors.etf import get_fund_name_map
-from ..collectors.index import catalog as index_catalog
-from ..collectors.trade_calendar import last_completed_trade_day, last_completed_trade_day_n
-from ..processors.derived import compute_derived
 from ..processors.dashboard import (
     BOND_TERMS, DEFAULT_BOND_TERMS, ETF_DAILY_DIM_TAGS,
     build_bond_charts, build_etf_charts, build_etf_daily_detail,
     build_fund_charts, build_macro_charts, build_overview_flow_windows,
     build_trade_charts, build_us_macro_charts, build_valuation_charts,
 )
-from ..processors.overview import build_overview_summary
-from ..processors.etf_change import compute_etf_changes
 
 router = APIRouter()
 
-from .state import (  # noqa: F401
-    CRT_DIM_OPTIONS, DASH_GROUPS_NO_PERSIST, DASH_GROUP_REV, app, logger
-)
+from .state import CRT_DIM_OPTIONS, DASH_GROUPS_NO_PERSIST, DASH_GROUP_REV, logger  # noqa: F401
 from .runtime import (  # noqa: F401
     BUILD_SLOT_WAIT_SEC, BUILD_WAIT_SEC, _BUILD_SLOTS, _DASH_RESP_CACHE, _build_lock_for, _bump_build_counter, _cfg, _db_path, _db_write_gen, _fund_name_map
 )

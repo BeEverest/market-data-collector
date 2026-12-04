@@ -938,7 +938,11 @@ class TestWebPage:
         # 关键字查询：510050
         page.locator('#v-etfcfg [data-etfcfg-kw]').fill("510050")
         page.locator('#v-etfcfg [data-act="etfcfg-filter"]').click()
-        page.wait_for_timeout(200)
+        # 筛选是异步重绘，固定等 200ms 在 CI runner 上不够（读到旧的 3 行）。
+        # 轮询到 1 行再断言，既不改变断言强度也不靠猜睡眠时长。
+        page.wait_for_function(
+            "() => document.querySelectorAll('#v-etfcfg [data-etfcfg-table] tbody tr').length === 1",
+            timeout=15000)
         rows = page.locator('#v-etfcfg [data-etfcfg-table] tbody tr')
         assert rows.count() == 1
         assert "510050" in rows.first.inner_text()
@@ -946,7 +950,9 @@ class TestWebPage:
         page.locator('#v-etfcfg [data-act="etfcfg-reset"]').click()
         page.locator('#v-etfcfg [data-etfcfg-tag]').select_option("黄金")
         page.locator('#v-etfcfg [data-act="etfcfg-filter"]').click()
-        page.wait_for_timeout(200)
+        page.wait_for_function(
+            "() => document.querySelectorAll('#v-etfcfg [data-etfcfg-table] tbody tr').length === 1",
+            timeout=15000)
         rows = page.locator('#v-etfcfg [data-etfcfg-table] tbody tr')
         assert rows.count() == 1
         assert "159915" in rows.first.inner_text()

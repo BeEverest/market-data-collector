@@ -56,6 +56,65 @@ class TestPrepareRuntimeOrder:
         assert order.index("install_http_timeout") < order.index("warm_up_async")
 
 
+class TestInitAuth:
+    """init_auth 吞异常，必须靠副作用断言——否则名字写错也只是打一行 WARNING。
+
+    历史事故：清理 api 层 ``from auth import *`` 后，``from . import auth`` 拿到的
+    是 api.auth 模块（不再有 accounts 的符号），``ensure_default_admin`` 直接
+    AttributeError 并被 except 吞掉，启动日志只有一行 WARNING，默认管理员从此不建。
+    """
+
+    def test_creates_default_admin_in_empty_db(self, tmp_path, monkeypatch):
+        import market_data.api.security as api_security
+        import market_data.api.startup as startup
+        from market_data.security import accounts
+
+        db = tmp_path / "auth.db"
+        monkeypatch.setattr(api_security, "_auth_enabled", lambda: True)
+        monkeypatch.setattr(startup, "_db_path", lambda cfg: str(db))
+        monkeypatch.setattr(startup, "_cfg", lambda: {})
+
+        startup.init_auth()
+
+        users = accounts.list_users(db)
+        assert [u["username"] for u in users] == ["admin"]
+        assert users[0]["role"] == "admin"
+
+    def test_calls_accounts_not_api_auth_module(self, tmp_path, monkeypatch):
+        """直接盯调用目标：必须落到 market_data.security.accounts 上。"""
+        import market_data.api.security as api_security
+        import market_data.api.startup as startup
+        from market_data.security import accounts
+
+        calls: list[str] = []
+        monkeypatch.setattr(api_security, "_auth_enabled", lambda: True)
+        monkeypatch.setattr(startup, "_db_path", lambda cfg: str(tmp_path / "x.db"))
+        monkeypatch.setattr(startup, "_cfg", lambda: {})
+        monkeypatch.setattr(accounts, "ensure_default_admin",
+                            lambda p: calls.append(f"ensure:{p}"))
+        monkeypatch.setattr(accounts, "purge_expired", lambda p: calls.append("purge"))
+
+        startup.init_auth()
+
+        assert calls[0].startswith("ensure:")
+        assert calls[-1] == "purge"
+
+    def test_skips_when_auth_disabled(self, tmp_path, monkeypatch):
+        import market_data.api.security as api_security
+        import market_data.api.startup as startup
+        from market_data.security import accounts
+
+        calls: list[str] = []
+        monkeypatch.setattr(api_security, "_auth_enabled", lambda: False)
+        monkeypatch.setattr(startup, "_db_path", lambda cfg: str(tmp_path / "x.db"))
+        monkeypatch.setattr(startup, "_cfg", lambda: {})
+        monkeypatch.setattr(accounts, "ensure_default_admin", lambda p: calls.append("ensure"))
+
+        startup.init_auth()
+
+        assert calls == []
+
+
 class TestStepsAreFaultTolerant:
     """启动步骤失败不得阻断服务：每个步骤自身吞异常。"""
 

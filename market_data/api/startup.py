@@ -33,12 +33,13 @@ def init_auth() -> None:
     只在确实缺失时写入，绝不覆盖已有账号与密码。
     """
     try:
-        from . import auth
+        from ..security import accounts
+        from .security import _auth_enabled
 
         auth_db = _db_path(_cfg())
-        if auth_db and auth._auth_enabled():
-            auth.ensure_default_admin(auth_db)
-            auth.purge_expired(auth_db)
+        if auth_db and _auth_enabled():
+            accounts.ensure_default_admin(auth_db)
+            accounts.purge_expired(auth_db)
     except Exception as exc:  # noqa: BLE001
         logger.warning("权限初始化失败：%s", exc)
 

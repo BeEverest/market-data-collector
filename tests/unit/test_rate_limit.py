@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 
-from collectors import rate_limit
+from market_data.collectors import rate_limit
 from collectors.rate_limit import RateLimiter
 
 

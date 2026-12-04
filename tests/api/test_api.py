@@ -6,7 +6,7 @@ import zipfile
 import pytest
 from fastapi.testclient import TestClient
 
-import storage
+import market_data.storage as storage
 import web_app
 
 
@@ -342,7 +342,7 @@ class TestRetryTaskApi:
 
     def test_retry_task_looks_up_single_failure_and_runs(self, client, monkeypatch):
         import main as main_mod
-        from monitor import failure_task_id
+        from market_data.monitoring import failure_task_id
 
         captured = {}
 

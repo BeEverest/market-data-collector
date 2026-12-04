@@ -2,7 +2,7 @@
 import pandas as pd
 import pytest
 
-from collectors import macro, macro_sfr_stock as mss
+from market_data.collectors import macro, macro_sfr_stock as mss
 
 
 SAMPLE_HTML = """

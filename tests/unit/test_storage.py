@@ -7,7 +7,7 @@ from datetime import datetime
 import numpy as np
 import pandas as pd
 
-import storage
+import market_data.storage as storage
 
 
 class TestBizKeys:

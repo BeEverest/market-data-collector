@@ -6,8 +6,8 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-import importer
-import storage
+import market_data.transfer.importer as importer
+import market_data.storage as storage
 
 
 def _make_choice_file(path: Path, rows: list[list], footnote: str = "数据来源：妙想Choice") -> Path:

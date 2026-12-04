@@ -8,7 +8,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-import storage
+import market_data.storage as storage
 import web_app
 
 

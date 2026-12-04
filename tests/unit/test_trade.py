@@ -12,10 +12,10 @@ if str(_SCRIPTS_BACKFILL) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_BACKFILL))
 
 import main
-import storage
-from collectors import ak_compat
-from collectors import trade as trade_collector
-from monitor import Monitor
+import market_data.storage as storage
+from market_data.collectors import ak_compat
+from market_data.collectors import trade as trade_collector
+from market_data.monitoring import Monitor
 from processors.dashboard import build_bond_charts, build_trade_charts
 from processors.trade import (
     INDICATORS, compute_trade, latest_snapshot, margin_policy_for, recompute_trade,

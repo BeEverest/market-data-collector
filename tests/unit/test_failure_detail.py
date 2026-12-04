@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import requests
 
-from collectors import etf
+from market_data.collectors import etf
 
 
 def _http_error(message: str, status: int, body: str) -> requests.RequestException:

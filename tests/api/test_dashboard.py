@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
-import storage
+import market_data.storage as storage
 import web_app
 from collectors.trade import catalog as trade_catalog
 from processors.dashboard import (

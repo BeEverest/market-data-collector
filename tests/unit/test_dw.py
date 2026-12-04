@@ -13,8 +13,8 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
-import storage
-from processors import dw
+import market_data.storage as storage
+from market_data.processors import dw
 from processors.etf_change import compute_etf_changes
 
 

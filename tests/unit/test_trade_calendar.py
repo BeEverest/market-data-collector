@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import date
 
 
-from collectors import trade_calendar as tc
+from market_data.collectors import trade_calendar as tc
 
 
 class TestLastCompletedTradeDay:
@@ -65,7 +65,7 @@ class TestLastCompletedTradeDayN:
 class TestEtfUsesAnchor:
     def test_collect_etf_resolves_end_via_anchor(self, monkeypatch):
         """ETF 采集器显式 end 仍优先，空 end 走 T-1 锚点。"""
-        from collectors import etf as etf_mod
+        from market_data.collectors import etf as etf_mod
 
         seen = {}
 
@@ -94,7 +94,7 @@ class TestEtfUsesAnchor:
 class TestListingDateCache:
     def test_known_cache_avoids_network(self, monkeypatch):
         """持久化缓存中的成立日期应直接命中，不再联网请求档案页。"""
-        from collectors import etf as etf_mod
+        from market_data.collectors import etf as etf_mod
 
         called = []
 
@@ -114,7 +114,7 @@ class TestListingDateCache:
 
     def test_only_missing_codes_hit_network(self, monkeypatch):
         """仅缺失的代码联网，已缓存代码直接返回。"""
-        from collectors import etf as etf_mod
+        from market_data.collectors import etf as etf_mod
 
         called = []
 

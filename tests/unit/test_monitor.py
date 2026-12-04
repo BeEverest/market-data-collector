@@ -5,9 +5,7 @@ import json
 
 import pandas as pd
 
-from monitor import (
-    RUN_FIELDS, Monitor, describe_failure, failure_task_id, format_failure_detail,
-)
+from market_data.monitoring import RUN_FIELDS, Monitor, describe_failure, failure_task_id, format_failure_detail
 
 
 def _frame(records: list[dict]) -> pd.DataFrame:

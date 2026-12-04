@@ -11,8 +11,8 @@ import time
 
 import pytest
 
-import dash_cache
-from dash_cache import CachedResponse, DashboardCache, accepts_gzip, etag_matches
+import market_data.dash_cache as dash_cache
+from market_data.dash_cache import CachedResponse, DashboardCache, accepts_gzip, etag_matches
 
 
 def _payload(**extra):

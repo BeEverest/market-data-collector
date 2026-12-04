@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import pandas as pd
 
-from collectors import macro
+from market_data.collectors import macro
 
 
 class TestNormalizeMonth:

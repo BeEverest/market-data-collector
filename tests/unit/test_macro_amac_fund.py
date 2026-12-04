@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 
-from collectors import macro as macro_collector
-from collectors import macro_amac_fund as amac
+from market_data.collectors import macro as macro_collector
+from market_data.collectors import macro_amac_fund as amac
 
 
 class TestParseAssetStatics:

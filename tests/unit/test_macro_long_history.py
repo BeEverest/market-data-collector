@@ -4,7 +4,7 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
-from collectors import macro as m
+from market_data.collectors import macro as m
 from collectors.macro_long_history import (
     build_long_hh_deposit, build_long_loan_balance, build_retail_jan_feb,
 )

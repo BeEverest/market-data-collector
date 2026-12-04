@@ -4,7 +4,7 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
-import storage
+import market_data.storage as storage
 from processors.derived import compute_derived, incremental_targets
 
 

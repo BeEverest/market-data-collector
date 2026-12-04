@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 
-from collectors import snapshot_history as sh
+from market_data.collectors import snapshot_history as sh
 
 
 def test_to_mcp_code_migrates_beijing_legacy_codes():

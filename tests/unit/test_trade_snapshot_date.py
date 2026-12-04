@@ -5,7 +5,7 @@ from datetime import datetime
 
 import pandas as pd
 
-from collectors import trade as trade_collector
+from market_data.collectors import trade as trade_collector
 from collectors.trade import _snapshot_trade_date
 
 
@@ -56,7 +56,7 @@ def test_collect_snapshot_skips_before_close_without_failure(monkeypatch):
 
 def test_collect_snapshot_history_bypasses_close_guard(monkeypatch):
     """明确指定的历史交易日走补数路径，不受收盘保护拦截，也不调用实时接口。"""
-    import collectors.snapshot_history as snapshot_history
+    import market_data.collectors.snapshot_history as snapshot_history
 
     called: dict = {}
     fake = pd.DataFrame([{

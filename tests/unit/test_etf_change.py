@@ -4,7 +4,7 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
-import storage
+import market_data.storage as storage
 from processors.etf_change import compute_etf_changes
 
 

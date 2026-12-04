@@ -6,7 +6,7 @@ import json
 import pytest
 
 import main
-import storage
+import market_data.storage as storage
 
 
 @pytest.fixture

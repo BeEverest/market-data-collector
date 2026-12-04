@@ -14,7 +14,7 @@ from __future__ import annotations
 import requests
 from requests.adapters import HTTPAdapter
 
-from collectors import ak_compat
+from market_data.collectors import ak_compat
 
 
 def _prepare():

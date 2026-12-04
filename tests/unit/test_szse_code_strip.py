@@ -12,7 +12,7 @@ from unittest.mock import Mock
 import pandas as pd
 import requests
 
-from collectors import etf
+from market_data.collectors import etf
 
 
 def _xlsx_response(rows: list[dict]) -> Mock:

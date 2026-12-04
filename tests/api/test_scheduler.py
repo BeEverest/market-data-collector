@@ -26,7 +26,7 @@ class TestSchedulerRunType:
         assert r.status_code == 200
         assert r.json()["config"]["run_type"] == run_type
         # 唯一真相源：SQLite scheduler_config
-        import storage
+        import market_data.storage as storage
         assert storage.get_scheduler_config(db_path)["run_type"] == run_type
         # config.json 仅作镜像
         cfg = json.loads(web_app.CONFIG_PATH.read_text(encoding="utf-8"))
@@ -39,7 +39,7 @@ class TestSchedulerRunType:
 
     def test_repeat_minutes_roundtrip_and_validation(self, client, db_path):
         """重复触发冷却间隔走 SQLite 真相源，镜像回写 config.json。"""
-        import storage
+        import market_data.storage as storage
 
         r = client.post("/api/scheduler", json={"repeat_minutes": 15})
         assert r.status_code == 200
@@ -61,7 +61,7 @@ class TestSchedulerRunType:
         data = client.get("/api/scheduler").json()
         assert data["enabled"] is True and data["time"] == "09:15" and data["run_type"] == "index"
         # 改写 config.json 镜像为其他值，读取仍以 SQLite 为准（证明无硬编码/无镜像依赖）
-        import storage
+        import market_data.storage as storage
         assert storage.get_scheduler_config(db_path)["time"] == "09:15"
         mirror = json.loads(web_app.CONFIG_PATH.read_text(encoding="utf-8"))
         mirror["scheduler"]["time"] = "23:59"
@@ -70,7 +70,7 @@ class TestSchedulerRunType:
 
     def test_sqlite_is_source_of_truth_on_startup(self, client, db_path):
         """预置 SQLite 配置，即使 config.json 是旧值，读取也应以 SQLite 为准。"""
-        import storage
+        import market_data.storage as storage
         storage.save_scheduler_config(db_path, {
             "enabled": True, "time": "06:45", "run_type": "macro", "macro_lookback_months": 3,
         })
@@ -167,7 +167,7 @@ class TestSchedulerCooldownDecision:
 class TestScheduleWindows:
     def test_windows_follow_real_config(self, client, base, config_file, monkeypatch, db_path):
         """采集窗口来自真实配置：宏观回溯月数、指数/交易锚定最近交易日。"""
-        import storage
+        import market_data.storage as storage
         # 写真实配置：宏观回溯 3 月、指数显式区间（应被忽略）、ETF 结束日
         storage.save_scheduler_config(db_path, {
             "enabled": True, "time": "09:00", "run_type": "full", "macro_lookback_months": 3,
@@ -191,7 +191,7 @@ class TestScheduleWindows:
 
     def test_etf_window_ignores_persisted_end_date(self, client, monkeypatch, db_path):
         """ETF 窗口只看交易日锚点，持久化 start_date/end_date 不再优先。"""
-        import storage
+        import market_data.storage as storage
 
         storage.save_etf_config(db_path, {
             "codes": ["510050"], "start_date": "1999-01-01",

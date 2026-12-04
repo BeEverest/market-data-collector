@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-import auth
+import market_data.security.accounts as auth
 
 
 @pytest.fixture
@@ -99,7 +99,7 @@ class TestSession:
         assert auth.resolve_session(db, "") is None
 
     def test_expired_session_dropped(self, db):
-        import storage
+        import market_data.storage as storage
 
         u = auth.create_user(db, "frank", "pass123", "normal")
         token = auth.create_session(db, u["id"])

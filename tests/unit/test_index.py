@@ -8,9 +8,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-import exporter
-import storage
-from collectors import index as idx_mod
+import market_data.transfer.exporter as exporter
+import market_data.storage as storage
+from market_data.collectors import index as idx_mod
 
 
 # ---------------- 采集器 ----------------

@@ -4,14 +4,14 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
-from collectors import macro_sa_mom
+from market_data.collectors import macro_sa_mom
 from collectors.macro_sa_mom import apply_sa_mom, parse_sa_mom
 
 
 @pytest.fixture(autouse=True)
 def _no_sfr_network(monkeypatch):
     """本文件只测社零；禁用社融存量官方联网，避免额外网络依赖。"""
-    from collectors import macro_sfr_stock
+    from market_data.collectors import macro_sfr_stock
     monkeypatch.setattr(
         macro_sfr_stock, "fetch_sfr_stock",
         lambda *a, **k: (_ for _ in ()).throw(RuntimeError("tests: sfr network disabled")),
@@ -82,7 +82,7 @@ class TestApplySaMom:
 class TestCollectMacroIntegration:
     def test_sa_mom_map_param_used_without_network(self, monkeypatch):
         """显式传 sa_mom_map 时不联网，直接覆盖社零环比。"""
-        from collectors import macro
+        from market_data.collectors import macro
 
         raw = pd.DataFrame({
             "月份": ["2026年08月份", "2026年09月份"],
@@ -106,7 +106,7 @@ class TestCollectMacroIntegration:
 
     def test_fetch_failure_degrades_gracefully(self, monkeypatch):
         """季调抓取失败时保留接口原环比，采集不中断。"""
-        from collectors import macro
+        from market_data.collectors import macro
 
         raw = pd.DataFrame({
             "月份": ["2026年09月份"], "当月": [110.0],

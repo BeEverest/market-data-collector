@@ -19,7 +19,7 @@ import pandas as pd
 import pytest
 import uvicorn
 
-import storage
+import market_data.storage as storage
 import web_app
 from collectors.trade import catalog as trade_catalog
 
@@ -187,7 +187,7 @@ def _reset_server_singletons():
     队列/取消集合、调度触发记忆、名称映射与各类缓存。conftest 的 autouse fixture
     只清了 catalog/dash/cfg，这里补齐其余，使每个用例都从干净状态起步。
     """
-    from task_center import TaskCenter
+    from market_data.task_center import TaskCenter
 
     # 安全门面：重建令牌桶 / 登录爆破锁定 / 审计缓冲；stamp 置空令下次请求重新按
     # 当前 config 的 security 段 configure，避免沿用上一例被锁定的登录状态。
@@ -2529,7 +2529,7 @@ class TestScheduledTasksPage:
     """任务调度页的定时任务清单：查询、创建、编辑、启停、删除都能在浏览器完成。"""
 
     def test_seed_task_visible_with_management_controls(self, page, live_server):
-        import storage as _storage
+        import market_data.storage as _storage
         import json as _json
         cfg = _json.loads(web_app.CONFIG_PATH.read_text(encoding="utf-8"))
         db = _storage.db_path(cfg, web_app.BASE_DIR)

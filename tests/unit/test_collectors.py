@@ -114,3 +114,20 @@ class TestFetch:
         assert len(result) == 1
         assert mon.record.call_args.kwargs["attempts"] == 2
         assert mon.record.call_args.kwargs["status"] == "success"
+
+
+class TestMacroScopeLog:
+    """日志里的采集范围必须来自目录，不能写死后随 CATALOG 变化而失真。"""
+
+    def test_scope_count_follows_catalog(self, caplog, monkeypatch):
+        import logging
+
+        import market_data.pipeline as pipeline
+
+        monkeypatch.setattr(pipeline, "collect_macro", lambda **kw: pd.DataFrame())
+        with caplog.at_level(logging.INFO, logger="market_data"):
+            pipeline._collect({"fetch": {}, "macro": {}}, Mock(), macro_only=True)
+        msg = next(r.getMessage() for r in caplog.records if "[宏观] 开始采集" in r.getMessage())
+        assert f"{len(macro.CODE_TO_IFACE)} 项指标" in msg
+        assert f"{len(set(macro.CODE_TO_IFACE.values()))} 个接口" in msg
+        assert "25 项指标" not in msg

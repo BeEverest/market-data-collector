@@ -326,8 +326,10 @@ def _collect(config: dict, monitor: Monitor, *, macro_only=False, etf_only=False
             # 避免 config.json 里写死的月份随时间过期。
             macro_start = start_date or macro_cfg.get("start_date") or datetime.now().strftime("%Y-%m")
             macro_end = end_date or macro_cfg.get("end_date")
-        logger.info("[宏观] 开始采集：区间 %s ~ %s（25 项指标：17 原指标 + 中国GDP + 7 美国指标）%s",
+        # 指标数从目录动态取，避免 CATALOG 增减后日志与实际采集范围不符。
+        logger.info("[宏观] 开始采集：区间 %s ~ %s（%d 项指标 / %d 个接口）%s",
                     macro_start, macro_end or "当前",
+                    len(CODE_TO_IFACE), len(set(CODE_TO_IFACE.values())),
                     "（定时调度·滚动窗口）" if macro_current_month else "")
         macro_df = collect_macro(
             start_date=macro_start,

@@ -107,6 +107,23 @@ def margin_policy_for(policy: list[dict] | None, trade_date: str) -> float | Non
     return value
 
 
+# 全 A 正常快照 5000+ 行。补数任务偶尔只回补少量个股（实测 2026-12-03 仅 18 行），
+# 这种残缺快照派生出的集中度/涨跌家数会严重失真（24.02% vs 乐咕 45.49%），
+# 必须按「无快照」处理，让 compute_trade 回退到乐咕/东财的原始值。
+MIN_SNAPSHOT_ROWS = 1000
+
+
+def usable_snapshot(snap: pd.DataFrame | None) -> pd.DataFrame:
+    """残缺快照视为无快照；完整快照原样返回。"""
+    if snap is None:
+        return pd.DataFrame()
+    if 0 < len(snap) < MIN_SNAPSHOT_ROWS:
+        logger.warning("[交易计算] 快照仅 %d 行（<%d），视为残缺并回退原始值",
+                       len(snap), MIN_SNAPSHOT_ROWS)
+        return snap.iloc[0:0]  # 保留列结构，.empty 为真
+    return snap
+
+
 def compute_trade(exchange_row: dict | None, margin_row: dict | None,
                   snapshot_df: pd.DataFrame | None, policy: list[dict] | None,
                   trade_date: str, breadth_row: dict | None = None,
@@ -287,8 +304,8 @@ def recompute_trade(db_path: str, config: dict | None = None, run_id: str | None
     for day in sorted(dates):
         ex_df = storage.read_trade_raw(db_path, "exchange", day, day)
         mg_df = storage.read_trade_raw(db_path, "margin", day, day)
-        # 快照表代码主键含日期，按 trade_date 过滤已覆盖
-        snap_df = storage.read_trade_raw(db_path, "snapshot", day, day)
+        # 快照表代码主键含日期，按 trade_date 过滤已覆盖；残缺快照按无快照处理
+        snap_df = usable_snapshot(storage.read_trade_raw(db_path, "snapshot", day, day))
         br_df = storage.read_trade_raw(db_path, "breadth", day, day)
         cg_df = storage.read_trade_raw(db_path, "congestion", day, day)
         rp_df = storage.read_trade_raw(db_path, "risk_premium", day, day)

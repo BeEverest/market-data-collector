@@ -149,7 +149,9 @@ def _recompute_trade(config: dict, trigger: str = "手动", run_id: str | None =
         from datetime import datetime as _dt
         ex = storage.read_trade_raw(db, "exchange", trade_date, trade_date)
         mg = storage.read_trade_raw(db, "margin", trade_date, trade_date)
-        snap = storage.read_trade_raw(db, "snapshot", trade_date, trade_date)
+        # 残缺快照（补数只回补少量个股）视为无快照，回退到乐咕/东财原始值
+        snap = trade_calc.usable_snapshot(
+            storage.read_trade_raw(db, "snapshot", trade_date, trade_date))
         br = storage.read_trade_raw(db, "breadth", trade_date, trade_date)
         cg = storage.read_trade_raw(db, "congestion", trade_date, trade_date)
         rp = storage.read_trade_raw(db, "risk_premium", trade_date, trade_date)

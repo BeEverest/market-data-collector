@@ -186,7 +186,7 @@ class TestTradeStorage:
             "trade_date": "2026-11-24", "sse_amount": 7000.0, "szse_amount": 7e11,
             "sse_float_mv": 500000.0, "szse_float_mv": 2.9e13,
             "source": "test", "collected_at": "now"}]), "run1")
-        storage.upsert_trade_snapshot(db_path, _snapshot(20).assign(
+        storage.upsert_trade_snapshot(db_path, _snapshot(1200).assign(
             trade_date="2026-11-24", source="test", collected_at="now"), "run1")
         config = {"trade_policy": {"margin_ratio": [{"effective": "2023-08-28", "value": 80.0}]}}
         n = recompute_trade(db_path, config=config, full=True)
@@ -198,6 +198,30 @@ class TestTradeStorage:
         snap = latest_snapshot(db_path)
         assert snap["coverage"]["trade_days"] == 1
         assert len(snap["indicators"]) == 19
+
+    def test_recompute_ignores_truncated_snapshot(self, db_path):
+        """残缺快照（实测只回补 18 只）不得覆盖乐咕集中度与东财涨跌家数。"""
+        day = "2026-12-03"
+        storage.upsert_trade_exchange(db_path, pd.DataFrame([{
+            "trade_date": day, "sse_amount": 8000.0, "szse_amount": 8e11,
+            "source": "test", "collected_at": "now"}]), "run1")
+        storage.upsert_trade_snapshot(db_path, _snapshot(18).assign(
+            trade_date=day, source="test", collected_at="now"), "run1")
+        storage.upsert_trade_congestion(db_path, pd.DataFrame([{
+            "trade_date": day, "concentration5": 45.49,
+            "source": "乐咕", "collected_at": "now"}]), "run1")
+        storage.upsert_trade_breadth(db_path, pd.DataFrame([{
+            "trade_date": day, "up_count": 3534, "down_count": 1866, "flat_count": 176,
+            "source": "东财", "collected_at": "now"}]), "run1")
+
+        n = recompute_trade(db_path, config={}, full=True)
+        assert n == 1
+        rec = storage.read_trade(db_path).iloc[0]
+        assert rec["concentration5"] == pytest.approx(45.49)
+        assert rec["up_count"] == 3534 and rec["down_count"] == 1866
+        sources = rec["source_set"].split("+")
+        assert "congestion" in sources and "breadth" in sources
+        assert "snapshot" not in sources
 
     def test_recompute_uses_congestion_fallback(self, db_path):
         storage.upsert_trade_exchange(db_path, pd.DataFrame([{

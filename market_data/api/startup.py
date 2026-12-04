@@ -1,0 +1,103 @@
+"""服务启动流程。
+
+这些动作**只在真正启动 Web 服务时**执行（由 ``web_app.main()`` 调用），不能放到
+``app`` 构造阶段——否则测试只要 ``import web_app`` 就会拉起后台线程、跑调度器、写种子。
+
+拆分 ``web_app.py`` 时这整段启动逻辑曾随 ``main()`` 简化而丢失，表现为：定时采集不触发、
+首屏变慢、遗留任务卡在「运行中」。测试全绿也发现不了，因为没有任何用例覆盖 ``main()``。
+"""
+from __future__ import annotations
+
+import logging
+import threading
+
+from ..collectors.trade_calendar import last_completed_trade_day
+from ..processors import dw as dw_etl
+from ..storage import seed_scheduled_tasks
+from .runtime import TASK_CENTER, _cfg, _db_path, _fund_name_map, scheduler
+
+logger = logging.getLogger(__name__)
+
+
+def recover_tasks() -> None:
+    """上次进程遗留的 queued/running 记录标记为中断，避免状态卡在「运行中」。"""
+    try:
+        TASK_CENTER.recover_stale()
+    except Exception as exc:  # noqa: BLE001 - 收尾失败不该阻断启动
+        logger.warning("任务收尾失败：%s", exc)
+
+
+def init_auth() -> None:
+    """权限初始化：库里无用户时建默认管理员；顺带清理过期会话。
+
+    只在确实缺失时写入，绝不覆盖已有账号与密码。
+    """
+    try:
+        from . import auth
+
+        auth_db = _db_path(_cfg())
+        if auth_db and auth._auth_enabled():
+            auth.ensure_default_admin(auth_db)
+            auth.purge_expired(auth_db)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("权限初始化失败：%s", exc)
+
+
+def ensure_dws() -> None:
+    """DWS 汇总层按水位懒加载：仅在落后（换版本/换库）时补建，正常重启直接跳过。
+
+    服务启动/重启是纯只读动作：不清空数据，也不触发任何采集。
+    """
+    try:
+        dw_path = _db_path(_cfg())
+        if dw_path:
+            info = dw_etl.refresh_dws(dw_path)
+            if info.get("rebuilt"):
+                logger.info("启动时补建 DWS：%d 行，%d ms", info["rows"], info["ms"])
+    except Exception as exc:  # noqa: BLE001 - 建不出来也不该阻断服务启动
+        logger.warning("启动时检查 DWS 失败：%s", exc)
+
+
+def _warm_up() -> None:
+    """预热交易日历（/api/status 依赖）与 ETF 名称快照。
+
+    两者都会联网，放在后台线程，首个页面请求不必为此等上几百毫秒到十几秒。
+    """
+    try:
+        last_completed_trade_day()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("交易日历预热失败：%s", exc)
+    try:
+        _fund_name_map()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("ETF 名称快照预热失败：%s", exc)
+
+
+def warm_up_async() -> None:
+    threading.Thread(target=_warm_up, daemon=True, name="warm-up").start()
+
+
+def seed_tasks() -> None:
+    """定时任务种子：首次启动写入「两融账户采集」等默认任务；已改过的任务不覆盖。"""
+    try:
+        sched_db = _db_path(_cfg())
+        if sched_db:
+            added = seed_scheduled_tasks(sched_db)
+            if added:
+                logger.info("定时任务种子写入：%d 条（可在任务调度页增删改）", added)
+    except Exception as exc:  # noqa: BLE001 - 种子失败不该阻断服务
+        logger.warning("定时任务种子写入失败：%s", exc)
+
+
+def start_scheduler() -> None:
+    scheduler.start()
+
+
+def prepare_runtime() -> None:
+    """启动前的完整准备。顺序有意如此：先收尾/鉴权，再补数据，最后才起调度器。"""
+    recover_tasks()
+    init_auth()
+    ensure_dws()
+    warm_up_async()
+    seed_tasks()
+    start_scheduler()

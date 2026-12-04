@@ -36,7 +36,7 @@ from market_data import pipeline as _pipeline_mod  # noqa: E402
 from market_data.api import MODULES, api_router  # noqa: E402
 from market_data.api import (  # noqa: E402
     auth, collect, dashboard, data, dataio, export, monitor, overview,
-    runtime, security, settings, state, system, taskapi, tasks,
+    runtime, security, settings, startup, state, system, taskapi, tasks,
 )
 
 # pipeline 也纳入：api 层通过 `_pipeline.xxx` 调用采集编排，
@@ -106,13 +106,19 @@ def __getattr__(name: str):
 
 
 def main() -> None:
-    """命令行入口：按配置或命令行参数启动 uvicorn。"""
+    """命令行入口：按配置或命令行参数启动 uvicorn。
+
+    启动前的准备（任务收尾、权限初始化、DWS 补建、预热、任务种子、调度器）
+    全部在 ``startup.prepare_runtime()`` 里，详细原因见该模块文档。
+    """
     cfg = _cfg().get("web", {})
     host = _HOST_OVERRIDE or cfg.get("host", "0.0.0.0")
     env_port = os.environ.get("PORT")
     port = _PORT_OVERRIDE or (int(env_port) if env_port else cfg.get("port", 8000))
+
+    startup.prepare_runtime()
     logging.getLogger("market_data.web").info("Web 看板启动：http://%s:%s", host, port)
-    uvicorn.run(app, host=host, port=port, log_level="info")
+    uvicorn.run(app, host=host, port=port, log_level="warning")
 
 
 _HOST_OVERRIDE: str | None = None

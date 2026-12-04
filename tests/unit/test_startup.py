@@ -1,0 +1,99 @@
+"""启动流程守护。
+
+背景：拆分 ``web_app.py`` 时，``main()`` 被简化为只剩 ``uvicorn.run``，把任务收尾、
+权限初始化、DWS 补建、预热、任务种子、调度器启动**六件事全丢了**。因为没有用例覆盖
+``main()``，772 项测试全绿也没发现，直到线上发现定时采集不再触发。
+
+本文件守住两条：
+1. ``prepare_runtime()`` 必须按顺序调齐六步；
+2. ``web_app.main()`` 必须调用 ``prepare_runtime()``（这条直接防住"再次被简化掉"）。
+"""
+from __future__ import annotations
+
+import pytest
+
+
+class TestPrepareRuntimeOrder:
+    def test_calls_all_steps_in_order(self, monkeypatch):
+        import market_data.api.startup as startup
+
+        calls: list[str] = []
+        monkeypatch.setattr(startup, "recover_tasks", lambda: calls.append("recover"))
+        monkeypatch.setattr(startup, "init_auth", lambda: calls.append("auth"))
+        monkeypatch.setattr(startup, "ensure_dws", lambda: calls.append("dws"))
+        monkeypatch.setattr(startup, "warm_up_async", lambda: calls.append("warm_up"))
+        monkeypatch.setattr(startup, "seed_tasks", lambda: calls.append("seed"))
+        monkeypatch.setattr(startup, "start_scheduler", lambda: calls.append("scheduler"))
+
+        startup.prepare_runtime()
+
+        assert calls == ["recover", "auth", "dws", "warm_up", "seed", "scheduler"]
+
+    def test_scheduler_starts_last(self, monkeypatch):
+        """调度器必须最后启动：否则它会抢在种子/预热之前跑起来。"""
+        import market_data.api.startup as startup
+
+        order: list[str] = []
+        for name in ("recover_tasks", "init_auth", "ensure_dws", "warm_up_async", "seed_tasks"):
+            monkeypatch.setattr(startup, name, lambda n=name: order.append(n))
+        monkeypatch.setattr(startup, "start_scheduler", lambda: order.append("scheduler"))
+
+        startup.prepare_runtime()
+        assert order[-1] == "scheduler"
+
+
+class TestStepsAreFaultTolerant:
+    """启动步骤失败不得阻断服务：每个步骤自身吞异常。"""
+
+    def test_recover_tasks_swallows_error(self, monkeypatch):
+        import market_data.api.startup as startup
+
+        monkeypatch.setattr(startup.TASK_CENTER, "recover_stale",
+                            lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+        startup.recover_tasks()  # 不应抛出
+
+    def test_seed_tasks_swallows_error(self, monkeypatch):
+        import market_data.api.startup as startup
+
+        monkeypatch.setattr(startup, "seed_scheduled_tasks",
+                            lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+        monkeypatch.setattr(startup, "_db_path", lambda cfg: "/tmp/fake.db")
+        monkeypatch.setattr(startup, "_cfg", lambda: {})
+        startup.seed_tasks()  # 不应抛出
+
+    def test_ensure_dws_swallows_error(self, monkeypatch):
+        import market_data.api.startup as startup
+
+        monkeypatch.setattr(startup.dw_etl, "refresh_dws",
+                            lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+        monkeypatch.setattr(startup, "_db_path", lambda cfg: "/tmp/fake.db")
+        monkeypatch.setattr(startup, "_cfg", lambda: {})
+        startup.ensure_dws()  # 不应抛出
+
+
+class TestMainWiresStartup:
+    """守住「main() 必须调用 prepare_runtime()」这条底线。"""
+
+    def test_main_calls_prepare_runtime(self, monkeypatch):
+        import web_app
+
+        called: list[str] = []
+        monkeypatch.setattr(web_app.startup, "prepare_runtime",
+                            lambda: called.append("prepared"))
+        monkeypatch.setattr(web_app, "_cfg", lambda: {"web": {"host": "127.0.0.1", "port": 1}})
+        monkeypatch.setattr(web_app.uvicorn, "run", lambda *a, **k: None)
+
+        web_app.main()
+
+        assert called == ["prepared"], "main() 必须执行启动准备，否则定时调度与预热全部失效"
+
+    def test_main_does_not_prepare_on_import(self):
+        """import web_app 不应触发启动流程：否则测试一导入就起了调度器。"""
+        import market_data.api.startup as startup
+
+        # 模块导入阶段 prepare_runtime 不得被执行过（这里只做静态断言：它不是模块级调用）
+        import inspect
+
+        src = inspect.getsource(startup)
+        assert "prepare_runtime()" not in src.split("def prepare_runtime")[0], \
+            "prepare_runtime 不应在模块级被调用"

@@ -4,6 +4,10 @@
 
 pytest>=8.0
 playwright>=1.40
+# FastAPI/starlette 的 TestClient 依赖 httpx，但两者都不把它列为必需依赖；
+# 本地环境曾靠 playwright 间接装上，CI 干净环境直接收集失败（首轮 CI 已暴露）。
+# 注意 starlette 的报错文案写成 "httpx2 package"，是它的笔误，装 httpx 即可。
+httpx>=0.28
 
 # 静态检查（替代已删除的 .flake8）与类型检查
 ruff>=0.17,<1.0

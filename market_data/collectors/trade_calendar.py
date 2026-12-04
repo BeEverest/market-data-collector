@@ -65,7 +65,7 @@ def _save_file(dates: list[str]) -> None:
 
 def _fetch_remote() -> list[str]:
     """联网拉取全量交易日历；失败抛异常。"""
-    from collectors.ak_compat import trade_calendar
+    from market_data.collectors.ak_compat import trade_calendar
     import pandas as pd
 
     cal = trade_calendar()

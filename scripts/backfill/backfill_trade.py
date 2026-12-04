@@ -31,8 +31,8 @@ sys.path.insert(0, str(ROOT))
 
 import market_data.storage as storage
 from market_data.collectors import ak_compat
-from collectors.trade_calendar import last_completed_trade_day  # noqa: E402
-from processors.trade import recompute_trade  # noqa: E402
+from market_data.collectors.trade_calendar import last_completed_trade_day
+from market_data.processors.trade import recompute_trade
 
 logger = logging.getLogger("backfill_trade")
 
@@ -59,7 +59,7 @@ def _num(v):
 
 
 def _trade_days(start: str, end: str) -> list[str]:
-    from collectors.ak_compat import trade_calendar
+    from market_data.collectors.ak_compat import trade_calendar
 
     cal = trade_calendar()
     days = pd.to_datetime(cal["trade_date"], errors="coerce").dt.strftime("%Y-%m-%d")

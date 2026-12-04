@@ -283,7 +283,7 @@ def _collect_snapshot(start_date: str, end_date: str, *, retries: int,
     started = time.time()
     today = datetime.now().date().isoformat()
     if end_date and end_date < today:
-        from collectors.snapshot_history import collect_snapshot_history
+        from market_data.collectors.snapshot_history import collect_snapshot_history
         hist = collect_snapshot_history(db_path, start_date, end_date,
                                          collected_at=collected_at)
         _report(monitor, key="trade.stock_snapshot", name="全A个股快照",

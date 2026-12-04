@@ -204,7 +204,7 @@ def api_derived_recompute(payload: dict | None = None):
             raise HTTPException(status_code=400, detail="month 格式应为 YYYY-MM")
         month = str(month)[:7]
     if code:
-        from processors.derived import INDICATORS
+        from market_data.processors.derived import INDICATORS
         code = str(code).strip()
         if code not in INDICATORS:
             raise HTTPException(status_code=400, detail=f"未知指标代码：{code}")

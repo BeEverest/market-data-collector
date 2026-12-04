@@ -27,7 +27,7 @@ class TestIndexCollector:
 
     def test_broad_index_codes_are_cataloged(self):
         """宽基看板使用的六个指数必须全部可采集，避免合计图退化为无指数叠加。"""
-        from processors.dashboard import BROAD_INDEX_SPECS
+        from market_data.processors.dashboard import BROAD_INDEX_SPECS
         catalog_codes = {it["code"] for it in idx_mod.catalog()}
         spec_codes = {code for _, _, code in BROAD_INDEX_SPECS}
         assert spec_codes == {"000016", "000300", "000510", "000852", "000688", "399006"}

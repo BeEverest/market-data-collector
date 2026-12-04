@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 import market_data.storage as storage
-from processors.trade import recompute_trade  # noqa: E402
+from market_data.processors.trade import recompute_trade
 
 logger = logging.getLogger("backfill_em")
 # 新环境 / Docker 部署时可用 MCP_URL 环境变量指向本机可达的 MCP 网关；

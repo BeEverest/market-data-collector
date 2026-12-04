@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 
 import market_data.storage as storage
-from processors.etf_change import compute_etf_changes
+from market_data.processors.etf_change import compute_etf_changes
 
 
 def _etf_row(code, date, shares, cap):

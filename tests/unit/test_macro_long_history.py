@@ -5,10 +5,8 @@ import pandas as pd
 import pytest
 
 from market_data.collectors import macro as m
-from collectors.macro_long_history import (
-    build_long_hh_deposit, build_long_loan_balance, build_retail_jan_feb,
-)
-from processors.derived import compute_derived
+from market_data.collectors.macro_long_history import build_long_hh_deposit, build_long_loan_balance, build_retail_jan_feb
+from market_data.processors.derived import compute_derived
 
 
 def _add(dfs, code, dates, values, extra=None):

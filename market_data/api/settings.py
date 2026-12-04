@@ -65,7 +65,7 @@ def api_trade_config_get():
 
     默认采集区间由 /api/schedule-windows 动态给出，不读取这里的兼容日期字段。
     """
-    from collectors.trade import RAW_KEYS, catalog as trade_source_catalog
+    from market_data.collectors.trade import RAW_KEYS, catalog as trade_source_catalog
     cfg = _cfg()
     trade = cfg.get("trade", {})
     valid = {it["code"] for it in trade_source_catalog()}
@@ -84,7 +84,7 @@ def api_trade_config_get():
 @router.post("/api/trade/config")
 def api_trade_config_set(payload: dict):
     """更新交易采集配置。sources 仅接受合法原始源代码；日期字段仅兼容保留，不影响默认窗口。"""
-    from collectors.trade import catalog as trade_source_catalog
+    from market_data.collectors.trade import catalog as trade_source_catalog
     cfg = _cfg()
     trade = cfg.setdefault("trade", {})
     valid = {it["code"] for it in trade_source_catalog()}
@@ -367,7 +367,7 @@ def _schedule_windows() -> dict:
     # 交易日历可用时给出真实起止，否则以"最近 N 个交易日 + 结束日"描述
     try:
         import pandas as _pd
-        from collectors.ak_compat import trade_calendar as _trade_calendar
+        from market_data.collectors.ak_compat import trade_calendar as _trade_calendar
         cal = _pd.to_datetime(_trade_calendar()["trade_date"], errors="coerce")
         days = sorted(d.strftime("%Y-%m-%d") for d in cal if _pd.notna(d) and d.strftime("%Y-%m-%d") <= etf_end)
         etf_start = days[-etf_days] if len(days) >= etf_days else (days[0] if days else etf_end)

@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT))
 
 import market_data.storage as storage
 from market_data.collectors import trade as trade_collector
-from processors.trade import recompute_trade  # noqa: E402
+from market_data.processors.trade import recompute_trade
 
 
 class _NullMonitor:

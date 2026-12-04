@@ -81,7 +81,7 @@ def _recompute_derived(config: dict, trigger: str = "手动",
       - month/code 指定（手动兜底）：局部重算，仅计算目标子集按 biz_key 覆盖。
       - 两者皆空（手动全量）：全量重算并整表替换，清理陈旧口径行。
     """
-    from processors.derived import incremental_targets
+    from market_data.processors.derived import incremental_targets
 
     db = _db_path(config)
     if not db:

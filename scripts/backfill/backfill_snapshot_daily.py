@@ -32,7 +32,7 @@ from backfill_trade_snapshot import (  # noqa: E402
     SOURCE_HIST, SOURCE_MCP, fetch_history, mcp_call, parse_snapshot_response,
     to_mcp_code,
 )
-from processors.trade import recompute_trade  # noqa: E402
+from market_data.processors.trade import recompute_trade
 
 logger = logging.getLogger("backfill_snapshot_daily")
 

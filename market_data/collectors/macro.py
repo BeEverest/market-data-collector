@@ -447,7 +447,7 @@ def collect_macro(
             "受影响标的": "社会融资规模存量（央行官方统计表）",
         }
         try:
-            from collectors.macro_sfr_stock import fetch_sfr_stock
+            from market_data.collectors.macro_sfr_stock import fetch_sfr_stock
 
             if sfr_stock_map is None:
                 sfr_official, sfr_url_used = fetch_sfr_stock(
@@ -698,10 +698,7 @@ def collect_macro(
     # 仅当对应接口在采集范围内时补全；重建结果用同 biz_key 覆盖，与近期真实余额拼接。
     logger.info("  ├ 长周期历史补全：贷款余额 / 居民存款 / 社零1-2月")
     try:
-        from collectors.macro_long_history import (
-            LONG_DEPOSIT_IFACE, LONG_LOAN_IFACE, RETAIL_IFACE,
-            build_long_loan_balance, build_long_hh_deposit, build_retail_jan_feb,
-        )
+        from market_data.collectors.macro_long_history import LONG_DEPOSIT_IFACE, LONG_LOAN_IFACE, RETAIL_IFACE, build_long_loan_balance, build_long_hh_deposit, build_retail_jan_feb
         def fetch_helper(fn_name: str) -> pd.DataFrame:
             """补全用的内部接口不受 only 限制（它们是补全逻辑的一部分，非独立重跑标的）。"""
             return _fetch(ak, fn_name, monitor=monitor, retries=retries,
@@ -749,12 +746,12 @@ def collect_macro(
     if not df.empty and (sa_mom_map is None or sa_mom_map):
         try:
             if sa_mom_map is None:
-                from collectors.macro_sa_mom import fetch_sa_mom
+                from market_data.collectors.macro_sa_mom import fetch_sa_mom
                 sa_mom_map, sa_mom_url = fetch_sa_mom()
                 logger.info("  ├ 社零季调环比：已获取统计局最新一期（%d 个月，%s）",
                             len(sa_mom_map), sa_mom_url or "官网")
             if sa_mom_map:
-                from collectors.macro_sa_mom import apply_sa_mom
+                from market_data.collectors.macro_sa_mom import apply_sa_mom
                 df, applied = apply_sa_mom(df, sa_mom_map)
                 logger.info("  └ 社零环比口径已校正：覆盖 %d 个月为官方季调值", applied)
         except Exception as exc:  # 抓取失败不能让整个宏观采集失败

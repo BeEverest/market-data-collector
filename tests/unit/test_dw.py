@@ -15,7 +15,7 @@ import pytest
 
 import market_data.storage as storage
 from market_data.processors import dw
-from processors.etf_change import compute_etf_changes
+from market_data.processors.etf_change import compute_etf_changes
 
 
 def _seed(db: str) -> None:

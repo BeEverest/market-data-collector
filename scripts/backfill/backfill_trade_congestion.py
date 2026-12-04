@@ -33,7 +33,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 import market_data.storage as storage
-from processors.trade import recompute_trade  # noqa: E402
+from market_data.processors.trade import recompute_trade
 
 logger = logging.getLogger("backfill_congestion")
 

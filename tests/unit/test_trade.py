@@ -16,10 +16,8 @@ import market_data.storage as storage
 from market_data.collectors import ak_compat
 from market_data.collectors import trade as trade_collector
 from market_data.monitoring import Monitor
-from processors.dashboard import build_bond_charts, build_trade_charts
-from processors.trade import (
-    INDICATORS, compute_trade, latest_snapshot, margin_policy_for, recompute_trade,
-)
+from market_data.processors.dashboard import build_bond_charts, build_trade_charts
+from market_data.processors.trade import INDICATORS, compute_trade, latest_snapshot, margin_policy_for, recompute_trade
 
 
 def _snapshot(n=100):
@@ -76,7 +74,7 @@ class TestMarginPolicy:
         assert margin_policy_for(policy, "2026-11-30") == 80.0
 
     def test_default_policy_matches_authoritative_steps(self):
-        from processors.trade import DEFAULT_MARGIN_POLICY
+        from market_data.processors.trade import DEFAULT_MARGIN_POLICY
         assert [(s["effective"], s["value"]) for s in DEFAULT_MARGIN_POLICY] == [
             ("2010-03-31", 50.0), ("2015-11-23", 100.0), ("2023-09-11", 80.0),
             ("2026-01-19", 100.0), ("2026-11-30", 80.0),

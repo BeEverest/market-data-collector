@@ -7,12 +7,9 @@ from fastapi.testclient import TestClient
 
 import market_data.storage as storage
 import web_app
-from collectors.trade import catalog as trade_catalog
-from processors.dashboard import (
-    build_etf_charts, build_etf_daily_detail, build_fund_charts, build_macro_charts,
-    build_trade_charts, build_us_macro_charts, build_valuation_charts,
-)
-from processors.overview import build_overview_summary
+from market_data.collectors.trade import catalog as trade_catalog
+from market_data.processors.dashboard import build_etf_charts, build_etf_daily_detail, build_fund_charts, build_macro_charts, build_trade_charts, build_us_macro_charts, build_valuation_charts
+from market_data.processors.overview import build_overview_summary
 
 
 @pytest.fixture
@@ -1144,7 +1141,7 @@ class TestBroadEtfDashboard:
 
     def test_all_six_broad_indices_have_isomorphic_charts(self):
         """六大宽基指数：每个都产出同构 Top5 + 合计图，pair 唯一且叠自身指数。"""
-        from processors.dashboard import BROAD_INDEX_SPECS
+        from market_data.processors.dashboard import BROAD_INDEX_SPECS
         specs = BROAD_INDEX_SPECS
         df = pd.DataFrame([
             {"基金代码": f"9{i:05d}", "基金简称": f"{tag}ETF{i}", "交易日期": "2026-11-20",

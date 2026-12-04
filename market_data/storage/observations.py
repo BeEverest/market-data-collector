@@ -361,7 +361,7 @@ def read_etf_with_changes(
     window_months：仅看最近 N 个月（基于库中最大交易日回推），0/None 表示全部。
     与看板 `_etf_window` 的月份口径一致，用于减少传输与聚合量。
     """
-    from processors.etf_change import ETF_CHANGE_COLUMNS, compute_etf_changes
+    from market_data.processors.etf_change import ETF_CHANGE_COLUMNS, compute_etf_changes
 
     init_schema(path)
     cols = ETF_COLUMNS + ETF_CHANGE_COLUMNS
@@ -461,7 +461,7 @@ def _aggregate_etf_period_pandas(df: pd.DataFrame, period_type: str) -> pd.DataF
 
     口径与 processors/dw.py 的 SQL 一致：变化类求和（空值跳过）、存量类取期末。
     """
-    from processors.etf_change import ETF_CHANGE_COLUMNS
+    from market_data.processors.etf_change import ETF_CHANGE_COLUMNS
 
     cols = ETF_COLUMNS + ETF_CHANGE_COLUMNS
     if df is None or df.empty:
@@ -527,7 +527,7 @@ def read_etf_period(
 
     window_months 基于库中最大「周期起始日」回推，与日表口径一致。
     """
-    from processors.etf_change import ETF_CHANGE_COLUMNS
+    from market_data.processors.etf_change import ETF_CHANGE_COLUMNS
 
     period = str(period_type or "day").strip().lower()
     if period not in ETF_PERIOD_TYPES:

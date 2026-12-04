@@ -8,9 +8,8 @@
 - 子包之间只允许单向依赖：``api`` → ``storage`` / ``collectors`` /
   ``processors`` / ``security``，底层不反向依赖上层。
 
-兼容说明：仓库根目录仍保留 ``web_app.py`` / ``storage.py`` 等门面模块，
-内部 re-export 本包的公共 API，保证既有 ``import storage``、测试夹具与
-外部脚本无需改动即可继续工作。
+入口说明：仓库根目录的 ``web_app.py`` / ``main.py`` 是进程入口；
+业务逻辑统一通过 ``market_data.*`` 引用，不经过兼容门面。
 """
 
 __version__ = "1.0.0"

@@ -6,7 +6,7 @@ from datetime import datetime
 import pandas as pd
 
 from market_data.collectors import trade as trade_collector
-from collectors.trade import _snapshot_trade_date
+from market_data.collectors.trade import _snapshot_trade_date
 
 
 class TestSnapshotTradeDate:

@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 
 import market_data.storage as storage
-from processors.derived import compute_derived, incremental_targets
+from market_data.processors.derived import compute_derived, incremental_targets
 
 
 def _row(code, date, value=None, yoy=None):
@@ -206,7 +206,7 @@ class TestIncrementalRecompute:
 
     def test_read_macro_changes_by_run(self, tmp_path):
         """按 run_id 读取本次采集写入的原始代码/月份集合。"""
-        from processors.derived import INDICATORS  # 确保依赖模块可导入
+        from market_data.processors.derived import INDICATORS
 
         db = tmp_path / "derived.db"
         df = pd.DataFrame([

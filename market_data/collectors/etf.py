@@ -131,7 +131,7 @@ def get_fund_name_map() -> dict[str, str]:
         return _name_map_cache
     mapping: dict[str, str] = {}
     try:
-        from collectors.ak_compat import resolve as _resolve_ak
+        from market_data.collectors.ak_compat import resolve as _resolve_ak
         df = _resolve_ak("fund_etf_fund_daily_em")()
         # 新版接口（fund_etf_spot_em）列名为「代码 / 名称」，旧版为「基金代码 / 基金简称」
         if {"代码", "名称"}.issubset(df.columns):
@@ -232,7 +232,7 @@ def get_listing_dates(
 
 def get_trade_dates(start: str, end: str | None = None, *, monitor=None) -> list[str]:
     """返回区间内交易日列表，格式 YYYY-MM-DD。"""
-    from collectors.ak_compat import trade_calendar
+    from market_data.collectors.ak_compat import trade_calendar
 
     started = time.time()
     try:

@@ -115,7 +115,7 @@ def _build_catalog():
         index_items.append(item)
 
     # 交易：三类原始数据源
-    from collectors.trade import catalog as trade_source_catalog
+    from market_data.collectors.trade import catalog as trade_source_catalog
     trade_items = []
     for it in trade_source_catalog():
         item = dict(it)

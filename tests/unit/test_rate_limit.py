@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 
 from market_data.collectors import rate_limit
-from collectors.rate_limit import RateLimiter
+from market_data.collectors.rate_limit import RateLimiter
 
 
 class TestRateLimiter:

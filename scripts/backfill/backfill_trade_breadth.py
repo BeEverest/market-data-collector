@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "backfill"))
 
 import market_data.storage as storage
 from backfill_trade_eastmoney import mcp_call  # noqa: E402
-from processors.trade import recompute_trade  # noqa: E402
+from market_data.processors.trade import recompute_trade
 
 logger = logging.getLogger("backfill_breadth")
 SOURCE = "东方财富MCP·东方财富全A(沪深京)涨跌家数"

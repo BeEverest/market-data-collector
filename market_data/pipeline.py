@@ -26,15 +26,12 @@ import market_data.storage as storage
 BASE_DIR = Path(__file__).resolve().parents[1]
 
 from market_data.collectors import collect_etf, collect_index, collect_macro
-from collectors.trade import collect_trade
-from collectors.etf import fetch_nav, get_trade_dates
-from collectors.index import INDEX_CATALOG
-from collectors.macro import CODE_TO_IFACE
-from collectors.rate_limit import (
-    configure as configure_rate_limit,
-    configure_szse as configure_szse_rate_limit,
-)
-from collectors.trade_calendar import resolve_default_end
+from market_data.collectors.trade import collect_trade
+from market_data.collectors.etf import fetch_nav, get_trade_dates
+from market_data.collectors.index import INDEX_CATALOG
+from market_data.collectors.macro import CODE_TO_IFACE
+from market_data.collectors.rate_limit import configure as configure_rate_limit, configure_szse as configure_szse_rate_limit
+from market_data.collectors.trade_calendar import resolve_default_end
 from market_data.transfer.exporter import export_results, prune_snapshots
 from market_data.monitoring import Monitor, format_failure_detail
 

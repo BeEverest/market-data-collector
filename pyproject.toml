@@ -30,11 +30,10 @@ market-data = "market_data.entrypoints.cli:main"
 market-data-web = "market_data.entrypoints.web:main"
 
 [tool.setuptools]
-# 主包按目录自动发现；根目录的兼容门面模块作为 py-module 一并安装，
-# 保证 `import storage` / `import web_app` 在安装后依然可用。
+# 主包按目录自动发现；入口脚本作为 py-module 安装。
+# 兼容门面（storage/auth/collectors 等）已移除，调用方统一引用 market_data.*。
 packages = { find = { include = ["market_data*"] } }
-py-modules = ["storage", "web_app", "main", "task_center", "monitor",
-              "security", "auth", "dash_cache", "exporter", "importer"]
+py-modules = ["web_app", "main"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -21,7 +21,7 @@ import uvicorn
 
 import market_data.storage as storage
 import web_app
-from collectors.trade import catalog as trade_catalog
+from market_data.collectors.trade import catalog as trade_catalog
 
 pytest.importorskip("playwright.sync_api")
 from playwright.sync_api import sync_playwright  # noqa: E402

@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 
 from market_data.collectors import macro_sa_mom
-from collectors.macro_sa_mom import apply_sa_mom, parse_sa_mom
+from market_data.collectors.macro_sa_mom import apply_sa_mom, parse_sa_mom
 
 
 @pytest.fixture(autouse=True)

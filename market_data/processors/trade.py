@@ -110,7 +110,7 @@ def margin_policy_for(policy: list[dict] | None, trade_date: str) -> float | Non
 # 全 A 正常快照 5000+ 行。补数任务偶尔只回补少量个股（实测 2026-12-03 仅 18 行），
 # 这种残缺快照派生出的集中度/涨跌家数会严重失真（24.02% vs 乐咕 45.49%），
 # 必须按「无快照」处理，让 compute_trade 回退到乐咕/东财的原始值。
-MIN_SNAPSHOT_ROWS = 1000
+MIN_SNAPSHOT_ROWS = 4800
 
 
 def usable_snapshot(snap: pd.DataFrame | None) -> pd.DataFrame:

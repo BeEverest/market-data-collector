@@ -186,7 +186,7 @@ class TestTradeStorage:
             "trade_date": "2026-11-24", "sse_amount": 7000.0, "szse_amount": 7e11,
             "sse_float_mv": 500000.0, "szse_float_mv": 2.9e13,
             "source": "test", "collected_at": "now"}]), "run1")
-        storage.upsert_trade_snapshot(db_path, _snapshot(1200).assign(
+        storage.upsert_trade_snapshot(db_path, _snapshot(5000).assign(
             trade_date="2026-11-24", source="test", collected_at="now"), "run1")
         config = {"trade_policy": {"margin_ratio": [{"effective": "2023-08-28", "value": 80.0}]}}
         n = recompute_trade(db_path, config=config, full=True)

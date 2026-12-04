@@ -668,13 +668,23 @@ async function refreshSummaryCards(){
     applyStatusToSummaryCards(await api('/api/status'));
   } catch(e){ /* 刷新失败静默，下次重试 */ }
 }
+const AMAC_GROUP_CODE = '（聚合）';  // 宏观配置页「公募基金行业」聚合行标记（友好展示）
 async function loadCatalog(){
   try {
     CATALOG = await api('/api/catalog');
     // 宏观指标：code / name / category(推断) / source / granularity
-    MACRO_INDS = (CATALOG.macro||[]).map(x=>[
+    const items = (CATALOG.macro||[]);
+    // 公募基金相关指标（category=公募基金行业）在配置页合并为一个条目展示，
+    // 不逐条铺开；采集仍按 catalog 全量执行，合并只影响展示层。
+    const grouped = items.filter(x=>x.category === '公募基金行业');
+    const rest = items.filter(x=>x.category !== '公募基金行业');
+    MACRO_INDS = rest.map(x=>[
       x.code, x.name, x.category || x.granularity || '', x.source || '', (x.granularity||'').replace('月度','月').replace('季度','季')
     ]);
+    if(grouped.length){
+      const src = grouped[0].source || '';
+      MACRO_INDS.unshift([AMAC_GROUP_CODE, `公募基金行业（${grouped.length} 项）`, '公募基金行业', src, '月']);
+    }
   } catch(e){ console.warn('loadCatalog', e); }
 }
 async function loadConfigs(){

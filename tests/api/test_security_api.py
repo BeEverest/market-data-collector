@@ -46,7 +46,7 @@ class TestSecurityHeaders:
     def test_static_and_root_have_security_headers(self, client):
         # 测试夹具的临时 BASE_DIR 没有 static/index.html，故用静态资源验证
         # 「非 /api 路径同样补安全头」这条规则。
-        resp = client.get("/static/app.js")
+        resp = client.get("/static/js/01-core.js")
         assert resp.status_code == 200
         assert resp.headers["x-content-type-options"] == "nosniff"
 
@@ -97,7 +97,7 @@ class TestRateLimit:
         for _ in range(5):
             assert client.get("/api/health").status_code in (200, 429)
         # 静态资源不受限流（一次页面加载几十个文件）
-        resp = client.get("/static/app.js")
+        resp = client.get("/static/js/01-core.js")
         assert resp.status_code == 200
 
 

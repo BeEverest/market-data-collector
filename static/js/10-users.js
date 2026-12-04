@@ -1,0 +1,778 @@
+/* ===== 10-users.js · 权限管理（用户 / 角色 / 重置） =====
+ * 传统 script 顺序加载，共享 window 作用域；运行期状态见 00-state.js 的 State。
+ */
+/* ---------------- 权限管理（管理员） ---------------- */
+function userTableHtml(){
+  const rows = (State.AUTH_USERS||[]).map(u=>[
+    esc(u.username), esc(u.display_name), esc(u.role_name||u.role),
+    u.disabled ? '<span class="badge bg-red">已禁用</span>' : '<span class="badge bg-green">正常</span>',
+    esc(u.created_at||''),
+    `<button class="btn btn-sm" data-act="user-edit" data-id="${u.id}">编辑</button> `
+    + `<button class="btn btn-sm" data-act="user-reset" data-id="${u.id}">重置密码</button> `
+    + `<button class="btn btn-sm" data-act="user-delete" data-id="${u.id}">删除</button>`
+  ]);
+  return rows.length
+    ? tbl(['用户名','显示名','角色','状态','创建时间','操作'], rows)
+    : '<div class="hint">暂无用户记录。</div>';
+}
+VIEWS.users = () => `<div class="card"><div class="card-header"><h3><i class="ti ti-users" style="color:var(--blue)"></i> 用户管理</h3>
+  <button class="btn btn-primary btn-sm" data-act="user-add"><i class="ti ti-plus"></i> 新增用户</button></div>
+  <div class="card-body" data-users-body>${userTableHtml()}</div></div>
+  <div class="card"><div class="card-header"><h3><i class="ti ti-info-circle" style="color:var(--muted)"></i> 角色说明</h3></div><div class="card-body">
+  <table class="table"><thead><tr><th>角色</th><th>可用模块</th></tr></thead><tbody>
+  <tr><td>管理员</td><td>总览、数据采集、数据处理、数据看板、运维监控、用户管理</td></tr>
+  <tr><td>普通用户</td><td>总览、数据采集、数据处理、数据看板</td></tr>
+  <tr><td>运维用户</td><td>总览、数据看板、运维监控</td></tr>
+  <tr><td>预览用户</td><td>仅数据看板（免登录，未登录访问自动进入）</td></tr>
+  </tbody></table></div></div>`;
+async function loadUsers(){
+  try { const r = await api('/api/users'); State.AUTH_USERS = r.users||[]; }
+  catch(e){ toast('加载用户失败：'+e.message,'err'); }
+  const body = document.querySelector('[data-users-body]');
+  if(body) body.innerHTML = userTableHtml();
+}
+function showLoginModal(){
+  byId('modalRoot').innerHTML = `<div class="modal-mask"><div class="modal-box">
+    <div class="modal-head"><i class="ti ti-login" style="color:var(--blue)"></i> 系统登录</div>
+    <div class="modal-body">
+      <div style="margin-bottom:10px"><label>用户名</label><input id="authUser" class="form-control" value="admin" autocomplete="username"></div>
+      <div><label>密码</label><input id="authPass" type="password" class="form-control" autocomplete="current-password"></div>
+      <div class="hint" style="margin-top:8px">未登录时自动进入预览模式，仅可查看数据看板。</div>
+    </div>
+    <div class="modal-foot"><button class="btn btn-sm" data-act="modal-cancel">取消</button><button class="btn btn-primary btn-sm" data-act="auth-login-submit">登录</button></div>
+  </div></div>`;
+  setTimeout(()=>byId('authPass')?.focus(), 50);
+}
+async function submitLogin(){
+  try{
+    await api('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({username:byId('authUser')?.value||'', password:byId('authPass')?.value||''})});
+    toast('登录成功，正在加载…','ok');
+    closeModal();
+    setTimeout(()=>location.reload(), 300);
+  }catch(e){ toast('登录失败：'+e.message,'err'); }
+}
+function showUserModal(user){
+  const u = user||{}, isNew = !u.id;
+  const roles = [['admin','管理员'],['normal','普通用户'],['ops','运维用户']];
+  byId('modalRoot').innerHTML = `<div class="modal-mask"><div class="modal-box">
+    <div class="modal-head">${isNew?'新增用户':'编辑用户'}</div>
+    <div class="modal-body">
+      ${isNew?`<div style="margin-bottom:8px"><label>用户名</label><input id="uName" class="form-control"></div>
+      <div style="margin-bottom:8px"><label>初始密码（至少 6 位）</label><input id="uPass" type="password" class="form-control"></div>`:''}
+      <div style="margin-bottom:8px"><label>显示名</label><input id="uDisp" class="form-control" value="${esc(u.display_name||'')}"></div>
+      <div style="margin-bottom:8px"><label>角色</label><select id="uRole" class="form-select">
+        ${roles.map(([v,l])=>`<option value="${v}" ${u.role===v?'selected':''}>${l}</option>`).join('')}
+      </select></div>
+      ${isNew?'':`<label><input id="uDisabled" type="checkbox" ${u.disabled?'checked':''}> 禁用该账号</label>`}
+    </div>
+    <div class="modal-foot"><button class="btn btn-sm" data-act="modal-cancel">取消</button><button class="btn btn-primary btn-sm" data-act="user-save" data-id="${u.id||''}">保存</button></div>
+  </div></div>`;
+}
+async function saveUser(btn){
+  const uid = btn.dataset.id;
+  try{
+    if(uid){
+      await api('/api/users/'+uid,{method:'PUT',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({role:byId('uRole')?.value, display_name:byId('uDisp')?.value||'', disabled:!!byId('uDisabled')?.checked})});
+    }else{
+      await api('/api/users',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({username:byId('uName')?.value,password:byId('uPass')?.value,role:byId('uRole')?.value,display_name:byId('uDisp')?.value||''})});
+    }
+    closeModal(); toast('已保存','ok'); loadUsers();
+  }catch(e){ toast('保存失败：'+e.message,'err'); }
+}
+function showResetModal(id){
+  byId('modalRoot').innerHTML = `<div class="modal-mask"><div class="modal-box">
+    <div class="modal-head">重置密码</div>
+    <div class="modal-body"><div style="margin-bottom:8px"><label>新密码（至少 6 位）</label><input id="uNewPass" type="password" class="form-control"></div>
+    <div class="hint">重置后该用户所有登录会话立即失效。</div></div>
+    <div class="modal-foot"><button class="btn btn-sm" data-act="modal-cancel">取消</button><button class="btn btn-primary btn-sm" data-act="user-reset-save" data-id="${esc(id)}">重置</button></div>
+  </div></div>`;
+}
+async function resetUserPassword(btn){
+  try{
+    await api('/api/users/'+btn.dataset.id+'/reset-password',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({password:byId('uNewPass')?.value||''})});
+    closeModal(); toast('密码已重置','ok');
+  }catch(e){ toast('重置失败：'+e.message,'err'); }
+}
+
+function buildSidebar(){
+  let h = `<button type="button" class="sidebar-toggle" data-act="sidebar-toggle" title="${State.sidebarCollapsed?'展开导航':'收起导航'}"><i class="ti ti-${State.sidebarCollapsed?'chevron-right':'chevron-left'}"></i></button>`;
+  NAV[State.curMod].groups.forEach(g=>{
+    h += `<div class="cap" title="${esc(g.cap)}">${g.cap}</div>`;
+    g.items.forEach(it=>{
+      h += `<div class="fn ${it.id===State.curView?'active':''}" data-view="${it.id}" title="${esc(it.name)}"><i class="ti ti-${it.icon}"></i><span>${it.name}</span>${it.badge?`<span class="badge badge-sm ${it.badge==='TODO'?'bg-secondary':'bg-red'}">${it.badge}</span>`:''}</div>`;
+    });
+  });
+  h += `<div class="sidebar-foot">投研大盘数据平台 · 生产系统<br>© 2026 投研数据团队</div>`;
+  $('#sidebar').innerHTML = h;
+  applySidebarCollapsed();
+}
+function renderViews(){
+  // 原地重渲染会重建视图 DOM：先记住各看板已选/默认日期区间，重建后恢复，
+  // 避免 fillDeferredData() 把「近一年」默认起始日重置为空而退化成按后端默认全量取数。
+  const ranges = {};
+  $$('#views .view').forEach(v=>{
+    const s = v.querySelector('[data-range-start]')?.value || '';
+    const e = v.querySelector('[data-range-end]')?.value || '';
+    if(s || e) ranges[v.id] = {s, e};
+  });
+  $('#views').innerHTML = Object.entries(VIEWS).map(([k,v])=>`<section class="view ${k===State.curView?'active':''}" id="v-${k}">${v()}</section>`).join('');
+  Object.entries(ranges).forEach(([id, r])=>{
+    const v = byId(id); if(!v) return;
+    const s = v.querySelector('[data-range-start]'), e = v.querySelector('[data-range-end]');
+    if(s && r.s) s.value = r.s;
+    if(e && r.e) e.value = r.e;
+  });
+  applyDefaultRanges();
+  hydrateTables();
+  // 视图 DOM 重建会清空 #logBody / 汇总卡片：从内存缓冲回放日志，并立即补一次最新状态。
+  // 否则首屏 poll 已推进 seq 后日志永久空白，卡片要等下一个 15s 周期才刷新。
+  replayLiveLogs();
+  applyStatusToSummaryCards(State.S);
+}
+function switchView(id, forceDash=false){
+  if(!VIEWS[id]) return;
+  // 预览身份只允许看板视图；导航隐藏之外的兜底，后端接口仍会独立鉴权。
+  if(isPreview() && !id.startsWith('dash')) return;
+  State.curView = id;
+  $$('.view').forEach(x=>x.classList.remove('active'));
+  const el = byId('v-'+id); if(el) el.classList.add('active');
+  // 宏观顶部中国/美国/基金行业标签切换视图时，左侧导航仍统一高亮「宏观指标」
+  const navId = (id==='dashmacro_us'||id==='dashfund') ? 'dashmacro' : id;
+  $$('.fn').forEach(x=>x.classList.toggle('active',x.dataset.view===navId));
+  if(id==='dashmacro'||id==='dashmacro_us'||id==='dashfund') syncMacroDimTabs(byId('v-'+id));
+  if(id.startsWith('dash')) setTimeout(()=>{ loadDashboard(forceDash); }, 30);
+  if(id==='ovCollect') setTimeout(()=>{ renderOverview(); loadOverviewFlow(); }, 60);
+  // 进入采集控制台立即补最新状态并回放日志，不等 15s 定时周期
+  if(id==='console'){ refreshSummaryCards(); replayLiveLogs(); }
+  if(id==='macrocalc') setTimeout(()=>loadDerived(State.DERIVED_MONTH||CURRENT_MONTH), 30);
+  if(id==='etfcalc'){ syncEtfCalcDimTabs(byId('v-etfcalc')); setTimeout(()=>loadEtfCalc(), 30); }
+  if(id.startsWith('prev-')) setTimeout(()=>loadPreview(id.replace('prev-','')).then(()=>rerenderView(id)), 30);
+  if(id==='mon-timing') setTimeout(()=>loadApiTiming().then(()=>{ rerenderView(id); renderTimingTable(); }), 30);
+  else if(id.startsWith('mon-')) setTimeout(()=>loadMonitor().then(()=>rerenderView(id)), 30);
+  if(id==='tasks') setTimeout(()=>{ loadTasks(); startTaskTimer(); }, 30);
+  if(id!=='tasks') stopTaskTimer();
+  if(id==='tasksched') setTimeout(()=>Promise.all([loadScheduleWindows(),loadScheduledTasks()]).then(()=>rerenderView('tasksched')), 30);
+  if(id==='etfcfg'||id==='tradecfg') setTimeout(()=>loadScheduleWindows().then(()=>rerenderView(id)), 30);
+  if(id==='users') setTimeout(()=>loadUsers(), 30);
+  window.scrollTo({top:0,behavior:'smooth'});
+}
+/* 数据到达后重渲染当前视图内容（保留激活态） */
+function rerenderView(id){
+  if(State.curView!==id) return;
+  const el = byId('v-'+id); if(!el || !VIEWS[id]) return;
+  el.innerHTML = VIEWS[id]();
+  hydrateTables();
+  if(id.startsWith('dash')) renderDash();
+}
+async function refreshViewData(id){
+  await loadAllBase();
+  renderViews();
+  // 切到目标视图后再强制取当前分组，避免拆分接口按旧 curView 取错组
+  switchView(id, true);
+}
+function switchMod(mod){
+  if(!NAV[mod] || !canMod(mod)) return;
+  State.curMod = mod;
+  $$('.mod').forEach(x=>x.classList.toggle('active',x.dataset.mod===mod));
+  State.curView = NAV[mod].view || NAV[mod].groups[0].items[0].id;
+  buildSidebar(); switchView(State.curView);
+}
+
+/* ==========================================================================
+ * 图表（ECharts）
+ * ========================================================================== */
+/* X 轴必须取所有 series 的日期并集：图1 GDP 是季度点、进出口是月度点，
+   若只取第一条 series（GDP）作为 categories，进出口最新月份（如 2026-10）会没有坐标而不展示。 */
+function chartCategories(chart){
+  const cats = new Set();
+  (chart?.series||[]).forEach(s=>(s?.data||[]).forEach(p=>{
+    if(Array.isArray(p) && p[0]!=null && p[0]!=='') cats.add(String(p[0]));
+  }));
+  (chart?.index_data||[]).forEach(p=>{
+    if(Array.isArray(p) && p[0]!=null && p[0]!=='') cats.add(String(p[0]));
+  });
+  return [...cats].sort();
+}
+function filteredData(chart, months){
+  const categories = chartCategories(chart);
+  if(!months || months>=999) return categories;
+  // 有些图（如 ETF 净流入细分）x 轴是名称而非日期，按时间过滤时原样保留
+  const end = new Date(categories[categories.length-1]||State.LAST);
+  if(isNaN(end.getTime())) return categories;
+  const start = new Date(end); start.setMonth(start.getMonth()-months);
+  if(isNaN(start.getTime())) return categories;
+  const lo = start.toISOString().slice(0,10);
+  return categories.filter(c=>{
+    const d = new Date(c);
+    return isNaN(d.getTime()) || c >= lo;
+  });
+}
+/* 从当前看板视图读取绝对日期区间（日期框优先；快捷范围会写入日期框，天然覆盖） */
+function chartRange(view){
+  const s = view?.querySelector('[data-range-start]')?.value || '';
+  const e = view?.querySelector('[data-range-end]')?.value || '';
+  return { start:s, end:e };
+}
+/* 判断某个数据点日期是否落在区间内（兼容 YYYY-MM 与 YYYY-MM-DD） */
+function inChartRange(date, range){
+  if(!range || (!range.start && !range.end)) return true;
+  const raw = String(date||'');
+  if(!raw) return false;
+  // 宏观日期为 YYYY-MM，ETF/交易为 YYYY-MM-DD；统一按日粒度比较，避免月份边界被误剔除
+  const d = raw.length===7 ? raw+'-01' : raw;
+  const lo = range.start ? (range.start.length===7 ? range.start+'-01' : range.start) : '';
+  const hi = range.end ? (range.end.length===7 ? range.end+'-31' : range.end) : '';
+  if(lo && d < lo) return false;
+  if(hi && d > hi) return false;
+  return true;
+}
+/* 按日期区间生成过滤后的图表副本，供各渲染函数直接使用，避免漏过滤。
+   ETF 净流入排名（etf_rank）x 轴是 ETF 名称，series 不过滤，但更新明细区间。 */
+function rangeChart(chart, range, months){
+  if(!chart) return chart;
+  const copy = {...chart};
+  const isNameAxis = chart.layout==='etf_rank';
+  if(!isNameAxis && Array.isArray(chart.series)){
+    copy.series = chart.series.map(s=>({...s, data:(s.data||[]).filter(p=>inChartRange(p?.[0], range))}));
+  }
+  if(Array.isArray(chart.index_data)){
+    copy.index_data = chart.index_data.filter(p=>inChartRange(p?.[0], range));
+  }
+  if(isNameAxis && range){
+    if(range.start) copy.detail_start = range.start;
+    if(range.end) copy.detail_end = range.end;
+  }
+  return copy;
+}
+function axisOpt(ax,i){
+  return {type:'value',name:ax?.name||'',position:ax?.position||'left',offset:ax?.offset||0,
+    nameTextStyle:{fontSize:9,color:'#8a97ac'},axisLabel:{fontSize:9,color:'#8a97ac'},
+    splitLine:{show:i===0,lineStyle:{color:'#edf1f7'}},axisLine:{show:i===0}};
+}
+// 美国宏观图2：CPI/核心CPI/PPI 是同比（%），非农是千人，tooltip 不能统一写死单位。
+function macroUsTooltipFormatter(params){
+  const rows = Array.isArray(params) ? params : (params ? [params] : []);
+  if(!rows.length) return '';
+  const title = esc(rows[0]?.axisValueLabel ?? rows[0]?.name ?? '');
+  const body = rows.map(p=>{
+    const name = esc(p.seriesName ?? '');
+    const unit = name.includes('非农') ? '千人' : '%';
+    const raw = p.value;
+    const val = (raw==null||raw==='') ? '—'
+      : (Number.isFinite(Number(raw))
+          ? Number(raw).toLocaleString('zh-CN',{maximumFractionDigits:2})
+          : esc(raw)) + ' ' + unit;
+    return `<div style="display:flex;justify-content:space-between;gap:18px;align-items:center;margin-top:3px">`
+      + `<span style="display:inline-flex;align-items:center;gap:5px">${p.marker||''}${name}</span>`
+      + `<b style="color:#fff;margin-left:auto">${val}</b></div>`;
+  }).join('');
+  return `<div style="min-width:180px"><div style="font-weight:600;margin-bottom:4px">${title}</div>${body}</div>`;
+}
+function renderChartNode(node, chart, months, opts){
+  if(!node) return;
+  const fullRange = !!(opts && opts.fullRange);
+  const ins = initChart(node);
+  const categories = filteredData(chart, months);
+  const dataOf = s=>{ const m=new Map(s.data||[]); return categories.map(c=>m.has(c)?m.get(c):null); };
+  const series = (chart.series||[]).map((s,i)=>{
+    const values = dataOf(s);
+    // 增量类柱状图按数值正负着色：正=红，负=绿；其他序列沿用调色板
+    const data = s.color_by_sign
+      ? values.map(v=>v==null ? null : ({value:v, itemStyle:{color:Number(v)>=0?SIGN_UP:SIGN_DOWN}}))
+      : values;
+    return {
+      name:s.name, type:s.type||'line', data, yAxisIndex:s.y_axis_index||0,
+      smooth:true, showSymbol:false, connectNulls:true,
+      lineStyle:{width:2,color:CLR[i%CLR.length],...(s.dash?{type:'dashed'}:{})},
+      itemStyle:{color:CLR[i%CLR.length]},
+    };
+  });
+  const maxIdx = Math.max(0,...series.map(s=>s.yAxisIndex));
+  const ax = (chart.y_axes||[]).slice();
+  while(ax.length<=maxIdx) ax.push({name:'占比 (%)',position:ax.length%2?'right':'left'});
+  // tooltip 立即隐藏（无淡出残影）+ 不透明背景 + 清晰文字，避免遮住图表文字/曲线
+  const tooltip = {trigger:'axis',axisPointer:{type:'cross'},confine:true,
+    transitionDuration:0,backgroundColor:'rgba(14,22,38,.97)',borderColor:'#2b3a52',borderWidth:1,
+    textStyle:{color:'#e9eef7',fontSize:11},
+    extraCssText:'box-shadow:0 8px 24px rgba(0,0,0,.45);border-radius:6px;'};
+  if(chart.id==='us_prices') tooltip.formatter = macroUsTooltipFormatter;
+  // 国债收益率：所有序列均为百分比，tooltip 统一带 %
+  if(chart.id==='trade_bond'){
+    tooltip.formatter = params => {
+      const rows = Array.isArray(params) ? params : (params ? [params] : []);
+      if(!rows.length) return '';
+      const title = esc(rows[0]?.axisValueLabel ?? rows[0]?.name ?? '');
+      const body = rows.map(p=>{
+        const raw = p.value;
+        const val = (raw==null||raw==='') ? '—'
+          : Number(raw).toLocaleString('zh-CN',{maximumFractionDigits:3}) + ' %';
+        return `<div style="display:flex;justify-content:space-between;gap:18px;align-items:center;margin-top:3px">`
+          + `<span style="display:inline-flex;align-items:center;gap:5px">${p.marker||''}${esc(p.seriesName??'')}</span>`
+          + `<b style="color:#fff;margin-left:auto">${val}</b></div>`;
+      }).join('');
+      return `<div style="min-width:190px"><div style="font-weight:600;margin-bottom:4px">${title}</div>${body}</div>`;
+    };
+  }
+  // 国债收益率曲线横轴支持滚动/滑动：inside 滚轮缩放 + slider 底部滑块。
+  // 用户显式选定时间区间时（快捷范围/日期框），横轴默认铺满整个区间；未选区间时保留近 1 年（约 250 交易日）窗口，避免全历史过密。
+  const isBond = chart.id==='trade_bond';
+  // 基金行业两图：横轴可滑动 + 更大留白 + 两位小数，避免轴名/图例遮挡文字
+  const isFund = chart.id==='amac_fund_scale' || chart.id==='amac_fund_class';
+  if(isFund){
+    tooltip.formatter = params => {
+      const rows = Array.isArray(params) ? params : (params ? [params] : []);
+      if(!rows.length) return '';
+      const title = esc(rows[0]?.axisValueLabel ?? rows[0]?.name ?? '');
+      const body = rows.map(p=>{
+        const raw = p.value;
+        const val = (raw==null||raw==='') ? '—'
+          : Number(raw).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2});
+        return `<div style="display:flex;justify-content:space-between;gap:18px;align-items:center;margin-top:3px">`
+          + `<span style="display:inline-flex;align-items:center;gap:5px">${p.marker||''}${esc(p.seriesName??'')}</span>`
+          + `<b style="color:#fff;margin-left:auto">${val}</b></div>`;
+      }).join('');
+      return `<div style="min-width:190px"><div style="font-weight:600;margin-bottom:4px">${title}</div>${body}</div>`;
+    };
+  }
+  const zoomStart = categories.length>250 ? Math.round((1-250/categories.length)*100) : 0;
+  // fullRange=true：显式区间场景，横轴覆盖区间全量（isFund 一直以来就是全量展示）
+  const bondStart = fullRange ? 0 : zoomStart;
+  const zoomOpt = (isBond||isFund) ? {dataZoom:[
+    {type:'inside',start:isFund?0:bondStart,end:100},
+    {type:'slider',height:16,bottom:8,brushSelect:false,showDetail:true,start:isFund?0:bondStart,end:100},
+  ]} : {};
+  const gridBottom = isBond ? 76 : isFund ? 66 : 52;
+  const xLabel = {fontSize:9, hideOverlap:true, rotate:categories.length>18?30:0, margin:8};
+  if(isBond){
+    // 债券横轴铺满整个区间后点位可达数千：改水平短日期（近半年 MM-DD / 更长 YYYY-MM）并自动抽稀，
+    // 避免斜排标签挤成一团；放大（dataZoom）后 ECharts 会自动加密标签。
+    const shortSpan = categories.length<=180;
+    Object.assign(xLabel, {rotate:0, interval:'auto', margin:10,
+      formatter: v=>{
+        const s = String(v==null?'':v);
+        if(!/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+        return shortSpan ? s.slice(5) : s.slice(0,7);
+      }});
+  }
+  ins.setOption({animation:false,color:CLR,
+    tooltip,
+    legend:{top:2,type:'scroll',textStyle:{fontSize:10}},
+    grid:{left:isFund?58:58,right:ax.length>1?40+(ax.length-1)*52:40,
+          top:isBond||isFund?38:42,bottom:gridBottom},
+    xAxis:{type:'category',data:categories,axisLabel:xLabel,axisLine:{lineStyle:{color:'#e3e9f2'}}},
+    yAxis:ax.map((a,i)=>{
+      const opt = axisOpt(a,i);
+      if(isFund) opt.nameTextStyle = {fontSize:9,color:'#8a97ac',padding:[0,0,3,0]};
+      if(chart.id==='us_prices' && i===0) opt.axisLabel.formatter = v => (v==null?'':`${v}%`);
+      // 国债收益率两个轴都是 %，刻度统一加百分号
+      if(isBond) opt.axisLabel.formatter = v => (v==null?'':`${v}%`);
+      // 基金图刻度保留两位小数，名称与刻度不重叠
+      if(isFund) opt.axisLabel.formatter = v => (v==null||v==='')?'':Number(v).toFixed(2);
+      return opt;
+    }), series, ...zoomOpt,
+  },{notMerge:true});
+  return ins;
+}
+/* 两融图 1:1 复刻生产 trade_margin_split：2 grid / 4 Y轴 / 2 X轴 / 2 dataZoom / 联动 */
+function renderMarginSplitNode(node, chart, months){
+  if(!node) return;
+  const ins = initChart(node);
+  const categories = filteredData(chart, months);
+  const upper = chart.series.filter(s=>s.y_axis_index!==1 && s.y_axis_index!==3);
+  const lower = chart.series.filter(s=>s.y_axis_index===1);
+  const lowerRight = chart.series.filter(s=>s.y_axis_index===3);
+  const dataOf = s=>{ const m=new Map(s.data||[]); return categories.map(c=>m.has(c)?m.get(c):null); };
+  const line = (s,i,gi,yi)=>({name:s.name,type:'line',xAxisIndex:gi,yAxisIndex:yi,data:dataOf(s),
+    smooth:true,showSymbol:false,symbolSize:5,connectNulls:true,
+    lineStyle:{width:2,color:CLR[i%CLR.length]},itemStyle:{color:CLR[i%CLR.length]}});
+  ins.setOption({animation:false,color:CLR,
+    grid:[{left:62,right:158,top:54,height:'27%'},{left:62,right:158,top:'50%',bottom:96}],
+    axisPointer:{link:[{xAxisIndex:'all'}]},
+    legend:{top:4,type:'scroll',textStyle:{fontSize:10}},
+    tooltip:{trigger:'axis',axisPointer:{type:'cross'},confine:true},
+    xAxis:[
+      {type:'category',gridIndex:0,data:categories,axisLabel:{show:false},axisTick:{show:false},splitLine:{show:true,lineStyle:{color:'#eef1f6',type:'dashed'}}},
+      {type:'category',gridIndex:1,data:categories,splitLine:{show:true,lineStyle:{color:'#eef1f6',type:'dashed'}},axisLabel:{fontSize:10,hideOverlap:true,rotate:categories.length>18?30:0,margin:14}},
+    ],
+    yAxis:[
+      {type:'value',name:'两融余额 (亿元)',position:'left',gridIndex:0,nameTextStyle:{fontSize:9},axisLabel:{fontSize:9},splitLine:{show:true,lineStyle:{color:'#e6eaf0'}}},
+      {type:'value',name:'参与交易投资者数 (万名)',position:'right',gridIndex:0,nameTextStyle:{fontSize:9},axisLabel:{fontSize:9},splitLine:{show:false}},
+      {type:'value',name:'比例 (%)',position:'left',gridIndex:1,nameTextStyle:{fontSize:9},axisLabel:{fontSize:9},splitLine:{show:true,lineStyle:{color:'#e6eaf0'}}},
+      {type:'value',name:'占比 (%)',position:'right',gridIndex:1,nameTextStyle:{fontSize:9},axisLabel:{fontSize:9},splitLine:{show:false}},
+    ],
+    dataZoom:[{type:'inside',xAxisIndex:[0,1]},{type:'slider',xAxisIndex:[0,1],height:20,bottom:8,brushSelect:false,showDetail:true,handleSize:'110%',dataBackground:{lineStyle:{opacity:.3},areaStyle:{opacity:.1}}}],
+    series:[
+      ...upper.map((s,i)=>line(s,i,0,s.y_axis_index===2?1:0)),
+      ...lower.map((s,i)=>line(s,i+upper.length,1,2)),
+      ...lowerRight.map((s,i)=>line(s,i+upper.length+lower.length,1,3)),
+    ],
+  },{notMerge:true});
+  return ins;
+}
+/* 市场成交与集中度：2 grid / 3 Y轴 / 2 X轴 / 2 dataZoom / 联动滚动。
+   上图=全A成交额(万亿元)+集中度(%)，下图=涨跌家数(家)。 */
+function renderTradeMarketSplitNode(node, chart, months){
+  if(!node) return;
+  const ins = initChart(node);
+  const categories = filteredData(chart, months);
+  const upper = (chart.series||[]).filter(s=>s.y_axis_index===0 || s.y_axis_index===1);
+  const lower = (chart.series||[]).filter(s=>s.y_axis_index===2);
+  const dataOf = s=>{ const m=new Map(s.data||[]); return categories.map(c=>m.has(c)?m.get(c):null); };
+  const item = (s,i,gi,yi)=>{
+    const o = {
+      name:s.name, type:s.type||'line', xAxisIndex:gi, yAxisIndex:yi, data:dataOf(s),
+      smooth:s.type!=='bar', showSymbol:false, symbolSize:5, connectNulls:true,
+      barMaxWidth:22, barGap:'20%',
+      lineStyle:{width:2,color:CLR[i%CLR.length]}, itemStyle:{color:CLR[i%CLR.length]},
+    };
+    // 集中度(前5%)在上图右轴(百分比)：标注 40% 分界 / 50% 红色警戒线。
+    if(/集中度/.test(s.name||'')){
+      o.markLine = {silent:true, symbol:'none', animation:false, data:[
+        {yAxis:40, lineStyle:{color:'#e0a100',type:'dashed',width:1.5}, label:{formatter:'40% 分界线',position:'insideEndTop',color:'#a87900',fontSize:10}},
+        {yAxis:50, lineStyle:{color:'#e5484d',type:'dashed',width:2}, label:{formatter:'50% 警戒线',position:'insideEndTop',color:'#c5282d',fontSize:10}},
+      ]};
+    }
+    // 成交额20日均线：金色实线压在柱状图之上，作为滚动基准线，避免与蓝柱混淆。
+    if(/20日均线/.test(s.name||'')){
+      o.smooth=true;
+      o.lineStyle={width:2.2,color:'#f0a500'};
+      o.itemStyle={color:'#f0a500'};
+      o.z=5;
+      o.symbol='none';
+    }
+    return o;
+  };
+  ins.setOption({animation:false,color:CLR,
+    grid:[{left:62,right:158,top:54,height:'31%'},{left:62,right:158,top:'54%',bottom:96}],
+    axisPointer:{link:[{xAxisIndex:'all'}]},
+    legend:{top:4,type:'scroll',textStyle:{fontSize:10}},
+    tooltip:{trigger:'axis',axisPointer:{type:'cross'},confine:true},
+    xAxis:[
+      {type:'category',gridIndex:0,data:categories,axisLabel:{show:false},axisTick:{show:false},splitLine:{show:true,lineStyle:{color:'#eef1f6',type:'dashed'}}},
+      {type:'category',gridIndex:1,data:categories,splitLine:{show:true,lineStyle:{color:'#eef1f6',type:'dashed'}},axisLabel:{fontSize:10,hideOverlap:true,rotate:categories.length>18?30:0,margin:14}},
+    ],
+    yAxis:[
+      {type:'value',name:'成交额 (万亿元)',position:'left',gridIndex:0,nameTextStyle:{fontSize:9},axisLabel:{fontSize:9,formatter:v=>Number(v).toFixed(2)},splitLine:{show:true,lineStyle:{color:'#e6eaf0'}}},
+      {type:'value',name:'集中度 (%)',position:'right',gridIndex:0,nameTextStyle:{fontSize:9},axisLabel:{fontSize:9},splitLine:{show:false}},
+      {type:'value',name:'涨跌家数 (家)',position:'left',gridIndex:1,nameTextStyle:{fontSize:9},axisLabel:{fontSize:9},splitLine:{show:true,lineStyle:{color:'#e6eaf0'}}},
+    ],
+    dataZoom:[{type:'inside',xAxisIndex:[0,1]},{type:'slider',xAxisIndex:[0,1],height:20,bottom:8,brushSelect:false,showDetail:true,handleSize:'110%',dataBackground:{lineStyle:{opacity:.3},areaStyle:{opacity:.1}}}],
+    series:[
+      ...upper.map((s,i)=>item(s,i,0,s.y_axis_index)),
+      ...lower.map((s,i)=>item(s,i+upper.length,1,2)),
+    ],
+  },{notMerge:true});
+  return ins;
+}
+/* ==========================================================================
+ * 估值页图表：沪深300风险溢价率（FED 差值）
+ *  - valuation_band：折线 + 均值±1σ/±2σ 阴影通道（markArea）
+ *  - valuation_percentile：全历史百分位曲线（0~100%）
+ * ========================================================================== */
+function renderValuationBandNode(node, chart, months){
+  if(!node) return null;
+  const ins = initChart(node);
+  const categories = filteredData(chart, months);
+  const dataOf = s=>{ const m=new Map(s.data||[]); return categories.map(c=>m.has(c)?m.get(c):null); };
+  const nameOf = s=>s.name||'';
+  const find = key => (chart.series||[]).find(s=>nameOf(s)===key);
+  const rpS=find('风险溢价率'), avgS=find('历史均值');
+  const u1=find('均值+1σ'), l1=find('均值−1σ'), u2=find('均值+2σ'), l2=find('均值−2σ');
+  const mkArea = (lo,hi,color)=>{
+    const loS=find(lo), hiS=find(hi);
+    if(!loS||!hiS) return undefined;
+    const lm=new Map(loS.data||[]), hm=new Map(hiS.data||[]);
+    const data=[];
+    categories.forEach(c=>{ if(lm.has(c)&&hm.has(c)){
+      data.push([{xAxis:c,yAxis:lm.get(c),itemStyle:{color}},{xAxis:c,yAxis:hm.get(c)}]); }});
+    return data.length?{silent:true,data}:undefined;
+  };
+  const area2 = mkArea('均值−2σ','均值+2σ','rgba(37,99,235,.07)');
+  const area1 = mkArea('均值−1σ','均值+1σ','rgba(37,99,235,.13)');
+  const series = [
+    {name:'风险溢价率',type:'line',data:dataOf(rpS||{data:[]}),yAxisIndex:0,smooth:false,showSymbol:false,
+      lineStyle:{width:2.4,color:CLR[0]},itemStyle:{color:CLR[0]},
+      markArea: area2||area1 ? {silent:true,data:[...(area2?.data||[]),...(area1?.data||[])]} : undefined},
+    {name:'历史均值',type:'line',data:dataOf(avgS||{data:[]}),yAxisIndex:0,smooth:false,showSymbol:false,
+      lineStyle:{width:1.6,color:CLR[2],type:'dashed'},itemStyle:{color:CLR[2]}},
+    {name:'均值+1σ',type:'line',data:dataOf(u1||{data:[]}),yAxisIndex:0,smooth:false,showSymbol:false,
+      lineStyle:{width:1,color:CLR[4],type:'dotted',opacity:.8},itemStyle:{color:CLR[4]}},
+    {name:'均值−1σ',type:'line',data:dataOf(l1||{data:[]}),yAxisIndex:0,smooth:false,showSymbol:false,
+      lineStyle:{width:1,color:CLR[4],type:'dotted',opacity:.8},itemStyle:{color:CLR[4]}},
+    {name:'均值+2σ',type:'line',data:dataOf(u2||{data:[]}),yAxisIndex:0,smooth:false,showSymbol:false,
+      lineStyle:{width:1,color:CLR[5],type:'dotted',opacity:.6},itemStyle:{color:CLR[5]}},
+    {name:'均值−2σ',type:'line',data:dataOf(l2||{data:[]}),yAxisIndex:0,smooth:false,showSymbol:false,
+      lineStyle:{width:1,color:CLR[5],type:'dotted',opacity:.6},itemStyle:{color:CLR[5]}},
+  ];
+  // 叠加沪深300收盘点位（右轴）：与风险溢价率同一交易日，量级为点、与 % 分轴
+  const idxS=find('沪深300');
+  if(idxS && (idxS.data||[]).length){
+    series.push({name:'沪深300',type:'line',data:dataOf(idxS),yAxisIndex:1,smooth:true,showSymbol:false,
+      lineStyle:{width:1.6,color:'#e8b339',opacity:.85},itemStyle:{color:'#e8b339'}});
+  }
+  ins.setOption({animation:false,color:CLR,
+    tooltip:{trigger:'axis',axisPointer:{type:'cross'},confine:true,
+      formatter: params => {
+        const rows = Array.isArray(params) ? params : (params ? [params] : []);
+        if(!rows.length) return '';
+        const title = esc(rows[0]?.axisValueLabel ?? rows[0]?.name ?? '');
+        const body = rows.map(p=>{
+          const nm = esc(p.seriesName ?? '');
+          const isIdx = nm === '沪深300';
+          const raw = p.value;
+          const val = (raw==null||raw==='') ? '—'
+            : Number(raw).toLocaleString('zh-CN',{maximumFractionDigits:isIdx?0:2}) + (isIdx?' 点':' %');
+          return `<div style="display:flex;justify-content:space-between;gap:18px;align-items:center;margin-top:3px">`
+            + `<span style="display:inline-flex;align-items:center;gap:5px">${p.marker||''}${nm}</span>`
+            + `<b style="color:#fff;margin-left:auto">${val}</b></div>`;
+        }).join('');
+        return `<div style="min-width:185px"><div style="font-weight:600;margin-bottom:4px">${title}</div>${body}</div>`;
+      }},
+    legend:{top:2,type:'scroll',textStyle:{fontSize:10}},
+    grid:{left:58,right:(idxS && (idxS.data||[]).length)?62:38,top:44,bottom:64},
+    xAxis:{type:'category',data:categories,axisLabel:{fontSize:9,hideOverlap:true,rotate:categories.length>18?30:0},axisLine:{lineStyle:{color:'#e3e9f2'}}},
+    yAxis:[
+      {type:'value',scale:true,name:'风险溢价率 (%)',nameTextStyle:{fontSize:9,color:'#8a97ac'},
+        axisLabel:{fontSize:9,color:'#8a97ac',formatter:v=>Number(v).toFixed(1)+'%'},
+        splitLine:{lineStyle:{color:'#edf1f7'}}},
+      {type:'value',scale:true,name:'沪深300 (点)',position:'right',nameTextStyle:{fontSize:9,color:'#8a97ac'},
+        axisLabel:{fontSize:9,color:'#8a97ac',formatter:v=>Number(v).toFixed(0)},splitLine:{show:false}},
+    ],
+    dataZoom:[{type:'inside'},{type:'slider',height:16,bottom:6,brushSelect:false}],
+    series,
+  },{notMerge:true});
+  return ins;
+}
+function renderValuationPercentileNode(node, chart, months){
+  if(!node) return null;
+  const ins = initChart(node);
+  const categories = filteredData(chart, months);
+  const pctS=(chart.series||[]).find(s=>s.name==='历史百分位')||{data:[]};
+  const m=new Map(pctS.data||[]);
+  const data=categories.map(c=>m.has(c)?m.get(c):null);
+  const idxS=(chart.series||[]).find(s=>s.name==='沪深300')||null;
+  const idxMap=idxS ? new Map(idxS.data||[]) : null;
+  const idxData=idxMap ? categories.map(c=>idxMap.has(c)?idxMap.get(c):null) : null;
+  const seriesList=[{name:'历史百分位',type:'line',data,smooth:true,showSymbol:false,connectNulls:true,
+      lineStyle:{width:2,color:CLR[1]},itemStyle:{color:CLR[1]},
+      areaStyle:{color:CLR[1],opacity:.12},
+      markLine:{silent:true,symbol:'none',data:[
+        {yAxis:80,lineStyle:{color:CLR[4],type:'dashed',width:1},label:{formatter:'80% 高估区',position:'insideEndTop',color:'#c5282d',fontSize:10}},
+        {yAxis:20,lineStyle:{color:CLR[3],type:'dashed',width:1},label:{formatter:'20% 低估区',position:'insideEndTop',color:'#8056d8',fontSize:10}},
+      ]}}];
+  if(idxData && idxS.data.length) seriesList.push({name:'沪深300',type:'line',data:idxData,yAxisIndex:1,
+    smooth:true,showSymbol:false,connectNulls:true,lineStyle:{width:1.6,color:'#e8b339',opacity:.85},itemStyle:{color:'#e8b339'}});
+  ins.setOption({animation:false,color:CLR,
+    tooltip:{trigger:'axis',axisPointer:{type:'cross'},confine:true,
+      formatter: params => {
+        const rows = Array.isArray(params) ? params : (params ? [params] : []);
+        if(!rows.length) return '';
+        const title = esc(rows[0]?.axisValueLabel ?? rows[0]?.name ?? '');
+        const body = rows.map(p=>{
+          const nm = esc(p.seriesName ?? '');
+          const isIdx = nm === '沪深300';
+          const raw = p.value;
+          const val = (raw==null||raw==='') ? '—'
+            : Number(raw).toLocaleString('zh-CN',{maximumFractionDigits:isIdx?0:1}) + (isIdx?' 点':'%');
+          return `<div style="display:flex;justify-content:space-between;gap:18px;align-items:center;margin-top:3px">`
+            + `<span style="display:inline-flex;align-items:center;gap:5px">${p.marker||''}${nm}</span>`
+            + `<b style="color:#fff;margin-left:auto">${val}</b></div>`;
+        }).join('');
+        return `<div style="min-width:185px"><div style="font-weight:600;margin-bottom:4px">${title}</div>${body}</div>`;
+      }},
+    legend:{top:2,type:'scroll',show:!!(idxData && idxS.data.length),textStyle:{fontSize:10}},
+    grid:{left:58,right:(idxData && idxS.data.length)?62:38,top:44,bottom:64},
+    xAxis:{type:'category',data:categories,axisLabel:{fontSize:9,hideOverlap:true,rotate:categories.length>18?30:0},axisLine:{lineStyle:{color:'#e3e9f2'}}},
+    yAxis:[
+      {type:'value',min:0,max:100,name:'历史百分位 (%)',nameTextStyle:{fontSize:9,color:'#8a97ac'},
+        axisLabel:{fontSize:9,color:'#8a97ac',formatter:'{value}%'},splitLine:{lineStyle:{color:'#edf1f7'}}},
+      {type:'value',scale:true,name:'沪深300 (点)',position:'right',nameTextStyle:{fontSize:9,color:'#8a97ac'},
+        axisLabel:{fontSize:9,color:'#8a97ac',formatter:v=>Number(v).toFixed(0)},splitLine:{show:false}},
+    ],
+    dataZoom:[{type:'inside'},{type:'slider',height:16,bottom:6,brushSelect:false}],
+    series:seriesList,
+  },{notMerge:true});
+  return ins;
+}
+function renderValuationSummary(){
+  const box=$('.view.active [data-val-summary]'); if(!box) return;
+  const s=State.DB.valuation?.summary||{};
+  const pct=s.percentile;
+  const pctCls = pct==null?'neutral':(pct>=80?'down':pct<=20?'up':'neutral');
+  const pctTag = pct==null?'—':(pct>=80?'高估区（股票偏贵）':pct<=20?'低估区（股票便宜）':'中性区间');
+  box.innerHTML =
+    statCard('gauge','ic-blue', s.risk_premium==null?'—':fmtNum(s.risk_premium)+'%', `当前风险溢价率 · ${s.date||'—'}`, s.avg==null?'':`均值 ${fmtNum(s.avg)}%`, 't-blue')+
+    statCard('percent','ic-green', pct==null?'—':fmtNum(pct)+'%', '当前全历史百分位', pctTag, pctCls)+
+    statCard('trending-up','ic-orange', s.upper1std==null?'—':`${fmtNum(s.lower1std)}% ~ ${fmtNum(s.upper1std)}%`, '均值 ±1σ 区间', s.upper2std==null?'':`±2σ ${fmtNum(s.lower2std)}% ~ ${fmtNum(s.upper2std)}%`, 't-orange')+
+    statCard('calendar','ic-purple', fmt(s.total_days||0), '历史交易日样本', s.close==null?'':`沪深300收盘 ${fmtNum(s.close)}`, 't-blue');
+}
+
+/* ==========================================================================
+ * ETF 维度图表（1:1 复刻生产）：
+ *  - etf_overlay：上下双 grid（上=指数折线，下=份额/净流入柱），联动 dataZoom
+ *  - etf_rank：ETF 净流入横向排名柱，点击柱子展开该 ETF 每日明细
+ *  - 普通 ETF 时间序列：份额/净流入柱线 + 竖向网格
+ * ========================================================================== */
+const ETF_RANGE = () => {
+  const view = $('.view.active');
+  const s = view?.querySelector('[data-range-start]')?.value || '';
+  const e = view?.querySelector('[data-range-end]')?.value || '';
+  const months = readQuickMonths(view, 12);
+  const p = { months };
+  if (s) p.start = s;
+  if (e) p.end = e;
+  return p;
+};
+const fmtNum = (v, d=2) => (v==null||v==='') ? '—' : Number(v).toLocaleString('zh-CN',{maximumFractionDigits:d});
+const signed = (v, unit) => { const n=Number(v||0); return `<span class="${n>=0?'up':'down'}">${n>=0?'+':''}${fmtNum(n)} <small>${unit}</small></span>`; };
+// ETF 排名图 X 轴名称：完整中文名不截断，过长时按 7 字换行，避免省略号导致「名称显示不全」。
+function wrapEtfAxisLabel(v){
+  // ECharts 会用 (value, index) 调用 formatter，这里不能把第二参数当换行宽度。
+  const size = 7;
+  const s = String(v ?? '').trim();
+  if(s.length <= size) return s;
+  const lines = [];
+  for(let i=0; i<s.length; i+=size) lines.push(s.slice(i, i+size));
+  return lines.join('\n');
+}
+// ETF 排名图为双轴：份额变化用「亿份」，净流入用「亿元」，不能统一写死亿元。
+function etfRankTooltipFormatter(params){
+  const rows = Array.isArray(params) ? params : (params ? [params] : []);
+  if(!rows.length) return '';
+  const title = esc(rows[0]?.axisValueLabel ?? rows[0]?.name ?? '');
+  const body = rows.map(p=>{
+    const name = esc(p.seriesName ?? '');
+    const unit = name.includes('份额变化') ? '亿份' : '亿元';
+    const raw = p.value;
+    const val = (raw==null||raw==='') ? '—'
+      : (Number.isFinite(Number(raw))
+          ? Number(raw).toLocaleString('zh-CN',{maximumFractionDigits:2})
+          : esc(raw)) + ' ' + unit;
+    return `<div style="display:flex;justify-content:space-between;gap:18px;align-items:center;margin-top:3px">`
+      + `<span style="display:inline-flex;align-items:center;gap:5px">${p.marker||''}${name}</span>`
+      + `<b style="color:#fff;margin-left:auto">${val}</b></div>`;
+  }).join('');
+  return `<div style="min-width:180px"><div style="font-weight:600;margin-bottom:4px">${title}</div>${body}</div>`;
+}
+
+function renderEtfChartNode(node, chart, months){
+  if(!node) return null;
+  const ins = initChart(node);
+  const isRank = chart.layout==='etf_rank';
+  // 紧凑化只用于 ETF 维度「宽基」的 Top5 柱状排名图；汇金细分图保持原布局
+  const isBroadRank = isRank && chart.dim==='broad';
+  const allCats = [...new Set((chart.series||[]).flatMap(s=>(s.data||[]).map(p=>p[0])))];
+  const categories = isRank ? allCats : allCats.sort();
+  const dataOf = s => { const m=new Map(s.data||[]); return categories.map(c=>m.has(c)?m.get(c):null); };
+  const hasBar = (chart.series||[]).some(s=>s.type==='bar');
+  // 双轴柱状图（宽基 Top5 排名图 + 汇金/黄金/宽基主图）：左右轴量纲不同，但同为「正流入/负流出」，
+  // 必须共享同一「0 点高度」，否则一条图出现两条 0 线，正负无法目测对比。
+  // 做法：把纵轴切成 N 格，按各轴正负幅度算出 0 点该落在第几格（占格取整，两轴共用同一格位），
+  // 再让每轴的刻度间隔取「整齐值」。这样 0 线像素位置一致，刻度标签也不会出现 12 位小数。
+  const zeroRanges = (() => {
+    if(!(isBroadRank || chart.zero_align === true)) return [];
+    if((chart.y_axes||[]).length < 2) return [];
+    const axisStats = (chart.y_axes||[]).map((_,axisIndex)=>{
+      const vals = (chart.series||[])
+        .filter(s=>(s.y_axis_index||0)===axisIndex)
+        .flatMap(s=>(s.data||[]).map(p=>p[1]))
+        .filter(v=>v!==null&&v!==undefined&&v!=='')
+        .map(Number)
+        .filter(Number.isFinite);
+      if(!vals.length) return null;
+      const hi = Math.max(...vals, 0), lo = Math.min(...vals, 0);
+      return {pos:hi>0?hi*1.08:0, neg:lo<0?-lo*1.08:0};
+    });
+    const valid = axisStats.filter(Boolean);
+    if(!valid.length) return axisStats.map(()=>({}));
+    const N = 5;   // 每轴 5 格
+    const ratios = valid.map(s => (s.pos+s.neg)>0 ? s.neg/(s.pos+s.neg) : 0.5);
+    const avg = Math.min(0.9, Math.max(0.1, ratios.reduce((a,b)=>a+b,0)/ratios.length));
+    // 0 点所在格位：两轴必须一致，否则 0 线又错开
+    const slot = Math.min(N-1, Math.max(1, Math.round(avg*N)));
+    // 向上取到 1/2/2.5/5/10×10^k，保证标签是整数倍、位数可控
+    const niceCeil = v => {
+      if(!(v>0)) return 0;
+      const exp = Math.floor(Math.log10(v));
+      const base = Math.pow(10, exp);
+      const n = v/base;
+      const step = n<=1?1 : n<=2?2 : n<=2.5?2.5 : n<=5?5 : 10;
+      return step*base;
+    };
+    return axisStats.map(s=>{
+      if(!s) return {};
+      let step = Math.max(
+        niceCeil(s.pos/Math.max(N-slot,1)),
+        niceCeil(s.neg/Math.max(slot,1)),
+      );
+      if(!(step>0)) step = 1;   // 该轴全 0 时给个兜底刻度，避免 min/max 退化成 1e-9
+      return {min:-step*slot, max:step*(N-slot), interval:step};
+    });
+  })();
+
+  if(chart.layout==='etf_overlay'){
+    const idxName = chart.index_name || '上证指数 (点)';
+    const idxLookup = new Map(chart.index_data||[]);
+    const idxValues = categories.map(c=>idxLookup.has(c)?idxLookup.get(c):null);
+    const lowerAxes = (chart.y_axes||[]).map((a,i)=>({
+      type:'value', name:a.name||'', position:a.position||'left', offset:a.offset||0, gridIndex:1,
+      ...(zeroRanges[i]||{}),
+      nameGap:zeroRanges[i]?26:undefined,
+      nameTextStyle:{fontSize:9,padding:[0,0,0,a.offset?32:0]}, axisLabel:{fontSize:9},
+      splitLine:{show:true,lineStyle:{color:i===0?'#e6eaf0':'#eef1f6',type:i===0?'solid':'dashed'}},
+    }));
+    ins.setOption({animation:false,color:CLR,
+      grid:[{left:62,right:34+(lowerAxes.length-1)*62,top:52,height:'30%'},
+            {left:62,right:34+(lowerAxes.length-1)*62,top:'50%',bottom:96}],
+      axisPointer:{link:[{xAxisIndex:'all'}]},
+      legend:{top:4,type:'scroll',textStyle:{fontSize:10}},
+      tooltip:{trigger:'axis',axisPointer:{type:'cross'},confine:true},
+      xAxis:[
+        {type:'category',gridIndex:0,data:categories,boundaryGap:hasBar,axisLabel:{show:false},axisTick:{show:false},splitLine:{show:true,lineStyle:{color:'#eef1f6',type:'dashed'}}},
+        {type:'category',gridIndex:1,data:categories,boundaryGap:hasBar,splitLine:{show:true,lineStyle:{color:'#eef1f6',type:'dashed'}},axisLabel:{fontSize:9,hideOverlap:true,rotate:30,margin:14}},
+      ],
+      yAxis:[{type:'value',name:idxName,position:'left',gridIndex:0,scale:true,nameTextStyle:{fontSize:9},axisLabel:{fontSize:9,formatter:v=>Number(v).toFixed(0)},splitLine:{show:true,lineStyle:{color:'#e6eaf0'}}},...lowerAxes],
+      dataZoom:[{type:'inside',xAxisIndex:[0,1]},{type:'slider',xAxisIndex:[0,1],height:20,bottom:8,brushSelect:false,showDetail:true,handleSize:'110%',dataBackground:{lineStyle:{opacity:.3},areaStyle:{opacity:.1}}}],
+      series:[
+        {name:idxName,type:'line',xAxisIndex:0,yAxisIndex:0,data:idxValues,smooth:true,showSymbol:false,connectNulls:true,lineStyle:{width:2,color:'#3b5bdb'},itemStyle:{color:'#3b5bdb'},areaStyle:{color:'#3b5bdb',opacity:.08}},
+        ...(chart.series||[]).map((s,i)=>({name:s.name,type:s.type||'bar',xAxisIndex:1,yAxisIndex:(s.y_axis_index||0)+1,data:dataOf(s),barMaxWidth:20,barGap:'20%',itemStyle:{color:CLR[(i+1)%CLR.length]}})),
+      ],
+    },{notMerge:true});
+    return ins;
+  }
+
+  const axisCount=(chart.y_axes||[]).length||1;
+  ins.setOption({animation:false,color:CLR,
+    grid: isRank ? (isBroadRank ? {left:58,right:48,top:44,bottom:78} : {left:62,right:24,top:30,bottom:82})
+                 : {left:62,right:34+(axisCount-1)*62,top:54,bottom:92},
+    legend: isRank?{show:false}:{top:6,type:'scroll',textStyle:{fontSize:10}},
+    tooltip:{trigger:'axis',axisPointer:{type:isRank?'shadow':'cross'},confine:true,
+      formatter:isRank?etfRankTooltipFormatter:undefined},
+    xAxis:{type:'category',data:categories,boundaryGap:hasBar,
+      splitLine:{show:!isRank,lineStyle:{color:'#eef1f6',type:'dashed'}},
+      axisLabel:{fontSize:9,hideOverlap:!isRank,rotate:isRank?(isBroadRank?0:42):30,
+        interval:isRank?0:'auto',margin:isRank?(isBroadRank?10:8):14,
+        formatter:isBroadRank?wrapEtfAxisLabel:undefined}},
+    yAxis:(chart.y_axes||[{name:''}]).map((a,i)=>({
+      type:'value',name:a.name||'',position:a.position||'left',
+      ...(zeroRanges[i]||{}),
+      axisLabel:{fontSize:9,margin:isBroadRank?8:undefined,
+        formatter:isBroadRank?(v)=>Number(v).toLocaleString('zh-CN',{maximumFractionDigits:0}):undefined},
+      // 0 轴对齐的图 min/max 贴到 grid 顶端，轴名会与最上面的刻度标签重叠，
+      // 用更大的 nameGap 把轴名提到 grid 之外
+      nameGap:isBroadRank?10:(zeroRanges[i]?26:undefined),
+      nameTextStyle:isBroadRank
+        ? {fontSize:9,align:a.position==='right'?'right':'left',padding:a.position==='right'?[0,2,0,0]:[0,0,0,2]}
+        : {fontSize:9},
+      splitLine:{show:i===0,lineStyle:{color:i===0?'#e6eaf0':'#eef1f6',type:i===0?'solid':'dashed'}}
+    })),
+    series:(chart.series||[]).map((s,i)=>({name:s.name,type:s.type||'line',data:dataOf(s),yAxisIndex:s.y_axis_index||0,
+      smooth:s.type!=='bar',showSymbol:false,connectNulls:true,barMaxWidth:isRank?(isBroadRank?22:16):20,barGap:'20%',
+      lineStyle:{width:2,color:CLR[i%CLR.length]},itemStyle:{color:CLR[i%CLR.length]}})),
+  },{notMerge:true});
+  return ins;
+}

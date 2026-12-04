@@ -11,7 +11,7 @@ _SCRIPTS_BACKFILL = Path(__file__).resolve().parents[2] / "scripts" / "backfill"
 if str(_SCRIPTS_BACKFILL) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_BACKFILL))
 
-import main
+from market_data import pipeline as main
 import market_data.storage as storage
 from market_data.collectors import ak_compat
 from market_data.collectors import trade as trade_collector
@@ -377,7 +377,7 @@ class TestTradeStorage:
         monkeypatch.setattr(ak, ak_compat.resolve_name("stock_zh_a_spot"), lambda: pd.DataFrame({
             "涨跌幅": [1.0, -1.0, 0.0],
         }))
-        monkeypatch.setattr(trade_collector, "_sina_snapshot_trade_date", lambda: "2026-11-26")
+        monkeypatch.setattr(trade_collector, "sina_snapshot_trade_date", lambda: "2026-11-26")
 
         mon = _FakeMonitor()
         df = trade_collector._collect_breadth(
@@ -396,7 +396,7 @@ class TestTradeStorage:
         monkeypatch.setattr(ak, ak_compat.resolve_name("stock_zh_a_spot"), lambda: pd.DataFrame({
             "涨跌幅": [1.0, -1.0, 0.0],
         }))
-        monkeypatch.setattr(trade_collector, "_sina_snapshot_trade_date", lambda: "2026-11-26")
+        monkeypatch.setattr(trade_collector, "sina_snapshot_trade_date", lambda: "2026-11-26")
 
         mon = _FakeMonitor()
         df = trade_collector._collect_breadth(

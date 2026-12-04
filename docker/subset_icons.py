@@ -42,8 +42,10 @@ def parse_css_icons() -> dict[str, int]:
 
 def collect_candidates() -> set[str]:
     names: set[str] = set()
-    for fn in ("app.js", "index.html"):
-        p = BASE / "static" / fn
+    # 前端按职责拆分为 static/js/*.js，逐个收集，外加 index.html。
+    srcs: list[Path] = sorted((BASE / "static" / "js").glob("*.js"))
+    srcs.append(BASE / "static" / "index.html")
+    for p in srcs:
         if not p.exists():
             continue
         text = p.read_text(encoding="utf-8", errors="ignore")

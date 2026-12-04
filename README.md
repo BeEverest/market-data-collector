@@ -20,7 +20,7 @@
 
 共 **25 个宏观指标（17 项原指标 + 中国 GDP + 7 项美国指标，月度/季度混合）+ ETF 日频数据 + 4 个指数近一年日线数据**。每条记录带 `单位` 字段，不同指标单位不同。
 
-日交易类别的原始数据源**由 `config.trade.sources` 配置决定**（留空时回退采集器目录全集），当前目录覆盖交易所概况、两融账户、全A个股快照、涨跌家数、成交集中度、沪深300风险溢价率（韭圈儿/funddb FED 差值直采）、国债收益率等；新增源只需在配置中登记并按 `trade_{code}_raw` 约定建表，即自动纳入总览统计，无需改动统计代码。`stock_zh_a_spot` 是实时接口，只有时间戳含完整日期或本地已收盘时才按当日落库，禁止把盘中值错标到上一交易日；历史交易日请使用 `scripts/backfill/backfill_trade_snapshot.py` 按明确日期修正已有快照行（北交所旧代码自动映射到 920 代码）；若目标日期**完全没有快照行**，改用 `scripts/backfill/backfill_snapshot_daily.py --start YYYY-MM-DD --end YYYY-MM-DD` 从历史行情接口从零构建（MCP 批量优先，可按 `--source history` 走东财逐股）。注意：开盘前/盘中运行的定时任务会主动跳过实时快照，这是防止盘中值错标交易日的保护逻辑，不会自动回退补采；但**精确采集若显式指定历史交易日**，快照会自动走东财历史行情接口按日补数（`collectors/snapshot_history.py`，不消耗 MCP 积分），不再被收盘保护拦截。
+日交易类别的原始数据源**由 `config.trade.sources` 配置决定**（留空时回退采集器目录全集），当前目录覆盖交易所概况、两融账户、全A个股快照、涨跌家数、成交集中度、沪深300风险溢价率（韭圈儿/funddb FED 差值直采）、国债收益率等；新增源只需在配置中登记并按 `trade_{code}_raw` 约定建表，即自动纳入总览统计，无需改动统计代码。`stock_zh_a_spot` 是实时接口，只有时间戳含完整日期或本地已收盘时才按当日落库，禁止把盘中值错标到上一交易日；历史交易日请使用 `scripts/backfill/backfill_trade_snapshot.py` 按明确日期修正已有快照行（北交所旧代码自动映射到 920 代码）；若目标日期**完全没有快照行**，改用 `scripts/backfill/backfill_snapshot_daily.py --start YYYY-MM-DD --end YYYY-MM-DD` 从历史行情接口从零构建（MCP 批量优先，可按 `--source history` 走东财逐股）。注意：开盘前/盘中运行的定时任务会主动跳过实时快照，这是防止盘中值错标交易日的保护逻辑，不会自动回退补采；但**精确采集若显式指定历史交易日**，快照会自动走东财历史行情接口按日补数（`collectors/snapshot.py`，不消耗 MCP 积分），不再被收盘保护拦截。
 
 > **重要说明**：央行官网统计数据**不包含 ETF 数据**，因此 ETF 数据来自交易所官方披露的每日份额，配合天天基金每日单位净值计算规模。
 
@@ -40,7 +40,7 @@
 ```
 market_data_collector/
 ├── config.json              # 配置文件（ETF 代码、日期区间、重试参数等）
-├── main.py                  # 命令行入口（薄门面 → market_data/pipeline）
+├── main.py                  # 命令行入口（参数解析与编排在 market_data/pipeline）
 ├── web_app.py               # 兼容门面 → market_data/api
 ├── storage.py               # 兼容门面 → market_data/storage
 ├── auth.py                  # 兼容门面 → market_data/security/accounts
@@ -57,17 +57,15 @@ market_data_collector/
 │   ├── api/startup.py       # 进程启动准备：任务收尾·权限·DWS 补建·预热·任务种子·调度器
 │   ├── security/            # 安全领域：accounts（账号·角色·会话）、guard（限流·防爆破·审计）
 │   ├── transfer/            # 导入导出：exporter、importer
-│   ├── collectors/          # 采集器（按数据源分文件：macro / etf / index / trade / 基金业协会等）
+│   ├── collectors/          # 采集器（按数据源分文件：macro / etf / index / trade / snapshot / 基金业协会等）
 │   ├── processors/          # 计算层：派生指标、DWS 宽表、看板数据装配
 │   ├── monitoring.py        # 接口运维监控：状态记录、失败追踪、重跑任务、报告
 │   ├── task_center.py       # 任务中心：提交、并发闸门、状态与历史
 │   └── dash_cache.py        # 看板响应缓存：预序列化 + 预压缩 + ETag
-├── collectors/              # 兼容门面 → market_data.collectors（含子模块别名注册）
-├── processors/              # 兼容门面 → market_data.processors（含子模块别名注册）
 ├── static/                  # 前端页面（原生 HTML/CSS/JS，无构建）
 │   ├── index.html
 │   ├── style.css
-│   └── app.js
+│   └── js/                  # 00-state（状态容器）→ 13-init（启动），按职责分文件
 ├── tests/                   # 测试：按被测层镜像分组
 │   ├── conftest.py          # 全局夹具（临时目录隔离、鉴权关闭、缓存重置）
 │   ├── unit/                # 纯模块单测：storage / collectors / processors / security / transfer …

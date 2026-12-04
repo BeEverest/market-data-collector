@@ -362,7 +362,7 @@ class TestRetryTaskApi:
         assert "task_id" in resp.json()["detail"]
 
     def test_retry_task_looks_up_single_failure_and_runs(self, client, monkeypatch):
-        import main as main_mod
+        from market_data import pipeline as main_mod
         from market_data.monitoring import failure_task_id
 
         captured = {}
@@ -542,18 +542,18 @@ class TestTradeDataPreview:
 
     def test_index_injects_asset_versions(self, client, base):
         static = base / "static"
-        static.mkdir(exist_ok=True)
+        (static / "js").mkdir(parents=True, exist_ok=True)
         (static / "index.html").write_text(
             '<link rel="stylesheet" href="/static/style.css">'
-            '<script src="/static/app.js"></script>',
+            '<script src="/static/js/00-state.js"></script>',
             encoding="utf-8",
         )
         (static / "style.css").write_text("body{}", encoding="utf-8")
-        (static / "app.js").write_text("//js", encoding="utf-8")
+        (static / "js" / "00-state.js").write_text("//js", encoding="utf-8")
         resp = client.get("/")
         assert resp.status_code == 200
         assert "/static/style.css?v=" in resp.text
-        assert "/static/app.js?v=" in resp.text
+        assert "/static/js/00-state.js?v=" in resp.text
         assert resp.headers["cache-control"] == "no-store"
 
 

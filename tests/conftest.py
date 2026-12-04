@@ -81,6 +81,33 @@ def base(tmp_path: Path) -> Path:
     return tmp_path
 
 
+# ---------------- 前端源码辅助（static/js/*.js 按职责拆分） ----------------
+def _frontend_js_files(root: Path) -> list[Path]:
+    """返回前端全部 js 源文件（按文件名排序）。
+
+    前端拆分为 static/js/*.js 多个传统 script，共享全局作用域。
+    需要"读取前端源码做静态断言"的测试统一走这里，避免写死某一个文件名。
+    """
+    return sorted((root / "static" / "js").glob("*.js"))
+
+
+@pytest.fixture(scope="session")
+def project_root() -> Path:
+    return ROOT
+
+
+@pytest.fixture(scope="session")
+def frontend_js_files(project_root: Path) -> list[Path]:
+    """前端全部 js 源文件路径（session 级，只读）。"""
+    return _frontend_js_files(project_root)
+
+
+@pytest.fixture(scope="session")
+def frontend_js_source(frontend_js_files: list[Path]) -> str:
+    """前端全部 js 源码按顺序拼接成一个字符串，供内容断言使用。"""
+    return "\n".join(p.read_text(encoding="utf-8", errors="ignore") for p in frontend_js_files)
+
+
 @pytest.fixture
 def config(base: Path) -> dict:
     """测试配置：SQLite 指向临时目录，关闭自动导出。"""

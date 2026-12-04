@@ -6,7 +6,7 @@
 import pandas as pd
 import pytest
 
-import main
+from market_data import pipeline as main
 import market_data.storage as storage
 
 

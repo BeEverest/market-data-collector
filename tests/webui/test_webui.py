@@ -404,7 +404,7 @@ class TestWebPage:
         # 交易指标数量/名称完全来自配置与采集器目录，不在测试里硬编码统计数字
         expect_trade = len(trade_catalog())
         trade = page.evaluate("""() => {
-            const c = (OV_SUMMARY?.categories||[]).find(x => x.key==='trade');
+            const c = (State.OV_SUMMARY?.categories||[]).find(x => x.key==='trade');
             return c ? {expected:c.expected, subs:(c.subs||[]).map(s=>s.key)} : null;
         }""")
         assert trade and trade["expected"] == expect_trade, trade
@@ -420,7 +420,7 @@ class TestWebPage:
         detail = view.locator(".ov-daily-detail-row:not([hidden])")
         assert detail.count() == 1
         assert detail.locator(".ov-detail-group").count() == 4
-        assert page.evaluate("() => OV_SUMMARY?.categories?.length") == 4
+        assert page.evaluate("() => State.OV_SUMMARY?.categories?.length") == 4
         assert page._js_errors == []
 
     def test_etf_calc_dim_tabs_and_huijin_columns(self, page):
@@ -449,7 +449,7 @@ class TestWebPage:
 
         view.locator('[data-calc-dim="broad"]').click()
         page.wait_for_timeout(600)
-        assert page.evaluate("etfCalcDim") == "broad"
+        assert page.evaluate("State.etfCalcDim") == "broad"
         assert view.locator('[data-calc-pane="broad"]').is_visible()
         assert not view.locator('[data-calc-pane="huijin"]').is_visible()
         assert any("dim=broad" in u and "view=total" in u for u in reqs)
@@ -714,8 +714,8 @@ class TestWebPage:
           start: document.querySelector('#v-dashmacro [data-range-start]')?.value || '',
           end: document.querySelector('#v-dashmacro [data-range-end]')?.value || '',
           activeMonths: document.querySelector('#v-dashmacro .seg-btn.active[data-months]')?.dataset.months,
-          expectedStart: shiftMonth(LAST, -12),
-          last: LAST
+          expectedStart: shiftMonth(State.LAST, -12),
+          last: State.LAST
         })""")
         assert state["start"] == state["expectedStart"]
         assert state["end"] == state["last"]
@@ -909,14 +909,14 @@ class TestWebPage:
 
     def test_etf_config_pagination_and_query(self, page):
         """ETF 配置：分页展示 + 代码/名称关键字与标签多条件查询。"""
-        page.evaluate("() => { ETF_CFG_STATE.keyword=''; ETF_CFG_STATE.tag=''; ETF_CFG_STATE.page=1; }")
+        page.evaluate("() => { State.ETF_CFG_STATE.keyword=''; State.ETF_CFG_STATE.tag=''; State.ETF_CFG_STATE.page=1; }")
         _switch(page, "etfcfg")
         page.wait_for_selector('#v-etfcfg [data-etfcfg-table] tbody tr')
         # 采集区间展示来自 /api/schedule-windows，不再显示配置里的旧日期
         window_text = page.locator("#v-etfcfg [data-etf-window]").inner_text().strip()
-        expected = page.evaluate("() => `${SCHED_WINDOWS.etf.start} ~ ${SCHED_WINDOWS.etf.end}`")
+        expected = page.evaluate("() => `${State.SCHED_WINDOWS.etf.start} ~ ${State.SCHED_WINDOWS.etf.end}`")
         assert window_text == expected
-        total = page.evaluate("(ETF_CFG.items||[]).length")
+        total = page.evaluate("(State.ETF_CFG.items||[]).length")
         # 默认展示：size=10 时全部标的在一页内
         assert page.locator('#v-etfcfg [data-etfcfg-table] tbody tr').count() == min(total, 10)
         assert page.locator('#v-etfcfg [data-etfcfg-pager] [data-pager]').count() == 1
@@ -962,7 +962,7 @@ class TestWebPage:
         today = page.evaluate("TODAY")
         assert bar.locator("[data-mon-end]").input_value() == today
         page.evaluate("""d => {
-          MONITOR_RAW.detail.push({
+          State.MONITOR_RAW.detail.push({
             '运行日期': d, '运行时间': d + ' 21:18:36', '运行ID': 'today_probe',
             '运行类型': 'interface', '类别': '交易', '接口键': 'trade.market_breadth',
             '接口名称': '市场宽度', '调用参数': '{}', '状态': 'success',
@@ -977,7 +977,7 @@ class TestWebPage:
     def test_monitor_failure_filter_keeps_only_failed_rows(self, page):
         """运维监控失败明细按状态筛选生效。"""
         _switch(page, "mon-failures")
-        page.wait_for_function("MONITOR_RAW.failures.length >= 2")
+        page.wait_for_function("State.MONITOR_RAW.failures.length >= 2")
         bar = page.locator("#v-mon-failures [data-monitor-filter]")
         bar.locator("[data-mon-start]").fill("2026-01-01")
         bar.locator("[data-mon-end]").fill("2026-12-31")
@@ -998,7 +998,7 @@ class TestWebPage:
         _switch(page, "console")
         page.evaluate("""() => {
           document.getElementById('logBody').innerHTML = '';
-          LIVE_LOG_BUFFER.length = 0;
+          State.LIVE_LOG_BUFFER.length = 0;
           appendLog('带记录时间的日志', 'INFO', '2026-11-29 03:17:42');
           appendLog('旧格式时间日志', 'INFO', '04:05:06');
         }""")
@@ -1018,10 +1018,10 @@ class TestWebPage:
         page.wait_for_function("window.__APP_DATA_READY===true", timeout=30000)
         # 缓冲里有日志，且 DOM 已渲染（模拟首屏场景：日志先写入，随后 DOM 重建）
         page.evaluate("""() => {
-          LIVE_LOG_BUFFER.length = 0;
+          State.LIVE_LOG_BUFFER.length = 0;
           appendLog('重建前日志', 'INFO', '09:00:00');
         }""")
-        assert page.evaluate("LIVE_LOG_BUFFER.length") >= 1
+        assert page.evaluate("State.LIVE_LOG_BUFFER.length") >= 1
         assert page.locator("#logBody .log-line").count() >= 1
         # 重建视图 DOM：应从缓冲回放而不是清空
         page.evaluate("renderViews()")
@@ -1061,7 +1061,7 @@ class TestWebPage:
             labels = cards.nth(i).locator(".summary-cell-lbl").all_inner_texts()
             assert labels == ["宏观", "指数", "ETF", "交易"]
         # 第二张卡片取今日真实新增入库行数（new_row_log），不是接口返回行数累计
-        net = page.evaluate("S.today_new")
+        net = page.evaluate("State.S.today_new")
         vals2 = cards.nth(1).locator(".summary-cell-val").all_inner_texts()
         assert vals2[0].replace(",", "") == str(int(net.get("宏观", 0)))
         subs = cards.locator(".summary-sub").all_inner_texts()
@@ -1072,7 +1072,7 @@ class TestWebPage:
     def test_summary_cards_refresh_latest_status(self, page):
         """刷新卡片时使用最新 /api/status 的净新增值，不再显示写入累计。"""
         _switch(page, "console")
-        status = page.evaluate("JSON.parse(JSON.stringify(S))")
+        status = page.evaluate("JSON.parse(JSON.stringify(State.S))")
         status["today_new"] = {"宏观": 7, "指数": 2, "ETF": 3, "交易": 1}
         status["today_written"] = {"宏观": 999999}
         status["server_time"] = "2026-11-27 15:00:00"
@@ -1111,7 +1111,7 @@ class TestWebPage:
     def test_recent_runs_success_rate(self, page):
         """总览最近运行表新增成功率列：编排按步骤算，单步任务按整体状态算。"""
         html = page.evaluate("""() => {
-          OV_SUMMARY = { recent_tasks: [
+          State.OV_SUMMARY = { recent_tasks: [
             {name:'全量编排', status:'success', trigger:'schedule',
              steps:[{status:'success'},{status:'success'},{status:'success'},{status:'success'}]},
             {name:'部分失败编排', status:'success', trigger:'api',
@@ -1149,23 +1149,22 @@ class TestWebPage:
         assert "交易数据采集" not in text
         assert page._js_errors == []
 
-    def test_api_requests_disable_browser_cache(self):
+    def test_api_requests_disable_browser_cache(self, frontend_js_source):
         """所有 API 请求禁用浏览器缓存，避免状态卡片拿到旧值。"""
-        src = (Path(__file__).parents[2] / "static" / "app.js").read_text(encoding="utf-8")
-        assert "fetch(url, {...opts, cache:'no-store'})" in src
+        assert "fetch(url, {...opts, cache:'no-store'})" in frontend_js_source
 
     def test_monitor_stats_dual_dimension_filter(self, page):
         """采集量统计按维度1(类别)+维度2(细分口径)两级筛选。"""
         _switch(page, "mon-stats")
         # 注入真实结构的 stats 行（类别口径 / 细分口径 / 名称）
         page.evaluate("""() => {
-          MONITOR_RAW.stats = [
+          State.MONITOR_RAW.stats = [
             {'类别口径':'宏观','细分口径':'M1_YOY','名称':'M1同比','运行日期':'2026-11-25'},
             {'类别口径':'宏观','细分口径':'M2_YOY','名称':'M2同比','运行日期':'2026-11-25'},
             {'类别口径':'ETF','细分口径':'510050','名称':'上证50ETF','运行日期':'2026-11-25'},
             {'类别口径':'ETF','细分口径':'159915','名称':'创业板ETF','运行日期':'2026-11-25'},
           ];
-          MONITOR_STATE.stats = {page:1,size:25,keyword:'',run_type:'',category:'',subcode:'',status:'',start:'',end:''};
+          State.MONITOR_STATE.stats = {page:1,size:25,keyword:'',run_type:'',category:'',subcode:'',status:'',start:'',end:''};
           rerenderView('mon-stats');
         }""")
         assert page.locator("#v-mon-stats [data-stat-dim1]").count() == 1
@@ -1268,8 +1267,8 @@ class TestWebPage:
         """采集数量汇总卡片的交易数=5张交易原始表行数之和。"""
         _switch(page, "console")
         page.evaluate("""() => {
-          S.trade_rows = 2890;
-          S.trade_raw_rows = {exchange:100, margin:200, snapshot:500, breadth:300, congestion:400};
+          State.S.trade_rows = 2890;
+          State.S.trade_raw_rows = {exchange:100, margin:200, snapshot:500, breadth:300, congestion:400};
           rerenderView('console');
         }""")
         cards = page.locator("#v-console .summary-card")
@@ -1288,7 +1287,7 @@ class TestWebPage:
         assert page.locator("#v-tradecfg [data-act=\"save-trade-config\"]").count() == 1
         # 采集区间由 /api/schedule-windows 动态给出：最近已结束交易日，不再读配置日期
         window_text = page.locator("#v-tradecfg [data-trade-window]").inner_text().strip()
-        last = page.evaluate("LAST")
+        last = page.evaluate("State.LAST")
         assert window_text == f"{last} ~ {last}"
         # catalog 参考表应有 6 类源（含 breadth/congestion/risk_premium）
         cat_text = page.locator("#v-tradecfg").inner_text()
@@ -1308,7 +1307,7 @@ class TestWebPage:
         # 保存并复核后端已落库
         page.locator('#v-tradecfg [data-act="save-trade-config"]').click()
         page.wait_for_timeout(250)
-        saved = page.evaluate("() => TRADE_CFG.sources")
+        saved = page.evaluate("() => State.TRADE_CFG.sources")
         assert "breadth" in saved
         # 删除刚加的源
         page.locator('#v-tradecfg [data-act="trade-src-remove"][data-code="breadth"]').click()
@@ -1518,7 +1517,7 @@ class TestDashboardNewViews:
         page.wait_for_timeout(250)
         page.locator('.fn[data-view="dashbond"]').click()
         page.wait_for_function("() => window.__APP_DATA_READY === true", timeout=20000)
-        assert page.evaluate("curView") == "dashbond"
+        assert page.evaluate("State.curView") == "dashbond"
         assert page.locator("#v-dashbond").is_visible()
         assert page._js_errors == []
 
@@ -1537,7 +1536,7 @@ class TestDashboardNewViews:
                }""",
             timeout=20000,
         )
-        default = page.evaluate("() => bondTerms")
+        default = page.evaluate("() => State.bondTerms")
         assert default == ["cn_1y", "cn_10y", "us_1y", "us_10y"]
         assert page.locator("#v-dashbond [data-bond-picker]").count() == 1
         checked = page.evaluate("""() => [...document.querySelectorAll('#v-dashbond [data-bond-term]')]
@@ -1614,7 +1613,7 @@ class TestDashboardNewViews:
             page.wait_for_function("""() => {
               const dom = document.querySelector('#v-dashbond [data-chart-card="trade_bond"] .chart-box');
               const ins = dom && echarts.getInstanceByDom(dom);
-              return !!(ins && (ins.getOption().series||[]).length === bondTerms.length);
+              return !!(ins && (ins.getOption().series||[]).length === State.bondTerms.length);
             }""", timeout=5000)
             return page.evaluate("""() => {
               const dom = document.querySelector('#v-dashbond [data-chart-card="trade_bond"] .chart-box');
@@ -1637,12 +1636,12 @@ class TestDashboardNewViews:
         # 最后一项不允许取消：业务会主动恢复勾选，故用 click 而非 uncheck
         # （uncheck 会因状态被业务改回 true 而抛 "did not change its state"）
         picker.locator('[data-bond-term="cn_5y"]').click()
-        assert page.evaluate("() => bondTerms") == ["cn_5y"]
+        assert page.evaluate("() => State.bondTerms") == ["cn_5y"]
         assert picker.locator('[data-bond-term="cn_5y"]').is_checked()
 
         # 恢复默认
         picker.locator('[data-act="bond-term-reset"]').click()
-        assert page.evaluate("() => bondTerms") == ["cn_1y", "cn_10y", "us_1y", "us_10y"]
+        assert page.evaluate("() => State.bondTerms") == ["cn_1y", "cn_10y", "us_1y", "us_10y"]
         assert set(series_names()) == {"中国国债1年", "中国国债10年", "美国国债1年", "美国国债10年"}
 
         # 刷新后保留上次选择
@@ -1653,7 +1652,7 @@ class TestDashboardNewViews:
         page.wait_for_function("() => window.__APP_DATA_READY === true", timeout=20000)
         page.evaluate("() => switchView('dashbond')")
         page.wait_for_timeout(600)
-        assert "us_30y" in page.evaluate("() => bondTerms")
+        assert "us_30y" in page.evaluate("() => State.bondTerms")
         assert page.locator('#v-dashbond [data-bond-term="us_30y"]').is_checked()
         assert page._js_errors == []
 
@@ -1731,7 +1730,7 @@ class TestDashboardNewViews:
         page.evaluate("() => switchView('etfcalc')")
         page.wait_for_function("() => window.__APP_DATA_READY === true", timeout=20000)
         page.wait_for_timeout(800)
-        assert page.evaluate("curView") == "etfcalc"
+        assert page.evaluate("State.curView") == "etfcalc"
         assert page.locator("#v-etfcalc").is_visible()
         page.wait_for_selector("#v-etfcalc [data-etfcalc-huijin-body] thead th", timeout=10000)
         assert "加载中" not in page.locator("#v-etfcalc [data-etfcalc-huijin-body]").inner_text()
@@ -1742,7 +1741,7 @@ class TestDashboardNewViews:
         page.evaluate("() => { switchMod('dash'); switchView('dashetf'); }")
         # 不等待 /api/dashboard 返回，立即点击宽基标签（旧实现此时尚未绑定点击处理器）
         page.locator('#v-dashetf [data-etf-dim="broad"]').click()
-        assert page.evaluate("etfDim") == "broad"
+        assert page.evaluate("State.etfDim") == "broad"
         assert page.locator('#v-dashetf .etf-dim-tab.active').get_attribute("data-etf-dim") == "broad"
         # 数据到达后按新维度渲染，汇金图不得泄漏到宽基
         page.wait_for_timeout(1500)
@@ -1885,24 +1884,24 @@ class TestDashboardNewViews:
         assert view.locator(".etf-period-tabs").count() == 1
         assert [b.inner_text() for b in view.locator("[data-etf-period]").all()] == ["日", "周", "月"]
         assert "active" in (view.locator('[data-etf-period="day"]').get_attribute("class") or "")
-        assert page.evaluate("etfPeriod") == "day"
+        assert page.evaluate("State.etfPeriod") == "day"
 
         with page.expect_response(lambda r: "/api/dashboard/etf" in r.url, timeout=30000):
             view.locator('[data-etf-period="week"]').click()
-        assert page.evaluate("etfPeriod") == "week"
+        assert page.evaluate("State.etfPeriod") == "week"
         assert "active" in (view.locator('[data-etf-period="week"]').get_attribute("class") or "")
         assert "时间维度：周" in (view.locator("[data-dash-meta]").inner_text() or "")
         assert any("period=week" in u for u in reqs)
 
         with page.expect_response(lambda r: "/api/dashboard/etf" in r.url, timeout=30000):
             view.locator('[data-etf-period="month"]').click()
-        assert page.evaluate("etfPeriod") == "month"
+        assert page.evaluate("State.etfPeriod") == "month"
         assert any("period=month" in u for u in reqs)
         # 维度标签与时间维度互不干扰：切到宽基仍保留月粒度
         view.locator('[data-etf-dim="broad"]').click()
         page.wait_for_timeout(300)
-        assert page.evaluate("etfPeriod") == "month"
-        assert page.evaluate("etfDim") == "broad"
+        assert page.evaluate("State.etfPeriod") == "month"
+        assert page.evaluate("State.etfDim") == "broad"
 
         # 非 ETF 看板不出现该控件
         _switch(page, "dashmacro")
@@ -1967,11 +1966,11 @@ class TestDashboardNewViews:
         page.locator('.fn[data-view="dashmacro"]').click()
         page.wait_for_function(
             "() => document.querySelector('.view.active')?.id === 'v-dashmacro'"
-            " && (DB.macro?.charts || []).length > 0", timeout=30000)
+            " && (State.DB.macro?.charts || []).length > 0", timeout=30000)
         _click_tab_and_wait(page, '#v-dashmacro .macro-dim-tab[data-macro-dim="macro_us"]', "dashmacro_us")
         # 切到美国标签后才按需加载 macro_us 分组
-        page.wait_for_function("() => (DB.macro_us?.charts || []).length === 3", timeout=30000)
-        assert page.evaluate("() => DB.macro_us.charts.map(c => c.id)") == [
+        page.wait_for_function("() => (State.DB.macro_us?.charts || []).length === 3", timeout=30000)
+        assert page.evaluate("() => State.DB.macro_us.charts.map(c => c.id)") == [
             "us_gdp", "us_prices", "us_rates"
         ]
         assert page.evaluate("document.querySelector('.view.active')?.id") == "v-dashmacro_us"
@@ -2021,8 +2020,8 @@ class TestDashboardNewViews:
         _click_tab_and_wait(page, '#v-dashmacro .macro-dim-tab[data-macro-dim="fund"]', "dashfund")
         # 视图激活可能早于看板数据回填，等 DB.fund 就绪后再断言
         page.wait_for_function(
-            "() => ((DB.fund && DB.fund.charts) || []).length === 2", timeout=20000)
-        assert page.evaluate("() => (DB.fund?.charts || []).map(c => c.id)") == [
+            "() => ((State.DB.fund && State.DB.fund.charts) || []).length === 2", timeout=20000)
+        assert page.evaluate("() => (State.DB.fund?.charts || []).map(c => c.id)") == [
             "amac_fund_scale", "amac_fund_class"]
         assert page.evaluate("document.querySelector('.view.active')?.id") == "v-dashfund"
         assert page.evaluate("document.querySelector('.fn.active')?.dataset.view") == "dashmacro"
@@ -2034,7 +2033,7 @@ class TestDashboardNewViews:
         assert "AMAC" in fund.inner_text()
         # 基金类型多选：7 类，默认勾选股票基金 + 债券基金
         assert fund.locator('[data-fund-type]').count() == 7
-        assert page.evaluate("() => fundTypes") == ["股票基金", "债券基金"]
+        assert page.evaluate("() => State.fundTypes") == ["股票基金", "债券基金"]
         assert fund.locator('[data-fund-type="股票基金"]').is_checked()
         assert fund.locator('[data-fund-type="债券基金"]').is_checked()
         assert not fund.locator('[data-fund-type="货币市场基金"]').is_checked()
@@ -2050,22 +2049,22 @@ class TestDashboardNewViews:
         fund.locator('[data-act="fund-type-toggle"]').click()
         # 勾选货币市场基金
         fund.locator('[data-fund-type="货币市场基金"]').check()
-        assert "货币市场基金" in page.evaluate("() => fundTypes")
+        assert "货币市场基金" in page.evaluate("() => State.fundTypes")
         # 取消股票基金
         fund.locator('[data-fund-type="股票基金"]').uncheck()
-        assert "股票基金" not in page.evaluate("() => fundTypes")
+        assert "股票基金" not in page.evaluate("() => State.fundTypes")
         # 恢复默认
         fund.locator('[data-act="fund-type-reset"]').click()
-        assert page.evaluate("() => fundTypes") == ["股票基金", "债券基金"]
+        assert page.evaluate("() => State.fundTypes") == ["股票基金", "债券基金"]
         # 至少保留一类：取消债券基金后再取消股票基金，最后一项被强制保留
         fund.locator('[data-fund-type="债券基金"]').uncheck()
         fund.locator('[data-fund-type="股票基金"]').click()
-        assert page.evaluate("() => fundTypes") == ["股票基金"]
+        assert page.evaluate("() => State.fundTypes") == ["股票基金"]
         assert fund.locator('[data-fund-type="股票基金"]').is_checked()
         # 刷新后持久化
         page.reload(wait_until="domcontentloaded")
         page.wait_for_function("() => window.__APP_DATA_READY === true", timeout=30000)
-        assert page.evaluate("() => fundTypes") == ["股票基金"]
+        assert page.evaluate("() => State.fundTypes") == ["股票基金"]
         assert page.evaluate("() => localStorage.getItem('mdp_fund_types')") is not None
         assert page._js_errors == []
 
@@ -2268,7 +2267,7 @@ class TestTaskCenterPage:
         task_id = self._create_quick_task(page)
         assert task_id
         page.wait_for_function("""(id) => {
-          const t = TASK_STATE.tasks.find(x => x.id === id);
+          const t = State.TASK_STATE.tasks.find(x => x.id === id);
           return t && ['success', 'failed', 'cancelled'].includes(t.status);
         }""", arg=task_id, timeout=15000)
 
@@ -2295,8 +2294,8 @@ class TestTaskCenterPage:
                 (old_id, "derived_recompute", "process", "宏观指标重算", "manual",
                  "{}", "success", ts, ts, ts),
             )
-        page.evaluate("() => { TASK_STATE.pageSize = 100; return loadTasks(); }")
-        page.wait_for_function("""(id) => TASK_STATE.tasks.some(t => t.id === id)""",
+        page.evaluate("() => { State.TASK_STATE.pageSize = 100; return loadTasks(); }")
+        page.wait_for_function("""(id) => State.TASK_STATE.tasks.some(t => t.id === id)""",
                                arg=old_id, timeout=15000)
         btn = page.locator(f'[data-act="task-delete"][data-id="{old_id}"]')
         assert btn.is_enabled()
@@ -2304,7 +2303,7 @@ class TestTaskCenterPage:
         page.wait_for_selector(".modal-box", timeout=5000)
         assert "删除任务记录" in page.locator(".modal-box").inner_text()
         page.click('[data-act="modal-ok"]')
-        page.wait_for_function("""(id) => !TASK_STATE.tasks.some(t => t.id === id)""",
+        page.wait_for_function("""(id) => !State.TASK_STATE.tasks.some(t => t.id === id)""",
                                arg=old_id, timeout=15000)
         assert page._js_errors == []
 
@@ -2330,11 +2329,11 @@ class TestTaskCenterPage:
         """离开任务中心应停掉 3 秒轮询，避免后台空转。"""
         _switch(page, "tasks")
         page.wait_for_timeout(200)
-        assert page.evaluate("() => TASK_TIMER !== null")
+        assert page.evaluate("() => State.TASK_TIMER !== null")
 
         _switch(page, "ovCollect")
         page.wait_for_timeout(200)
-        assert page.evaluate("() => TASK_TIMER === null")
+        assert page.evaluate("() => State.TASK_TIMER === null")
 
     def test_task_center_pagination_and_ordering(self, page):
         """任务列表分页：页大小可切、按入队时间倒序、页码信息可见。"""
@@ -2349,14 +2348,14 @@ class TestTaskCenterPage:
 
         page.select_option("[data-act='task-pagesize']", "20")
         page.wait_for_timeout(600)
-        assert page.evaluate("() => TASK_STATE.pageSize === 20")
+        assert page.evaluate("() => State.TASK_STATE.pageSize === 20")
 
         # 分页条展示「按入队时间倒序」
         hint = page.locator("#v-tasks .ctl-params").last.inner_text()
         assert "按入队时间倒序" in hint and "共" in hint
 
         # 后端返回的列表本身是倒序的：第一行时间不早于第二行
-        dates = page.evaluate("""() => TASK_STATE.tasks.slice(0,2).map(t=>t.queued_at)""")
+        dates = page.evaluate("""() => State.TASK_STATE.tasks.slice(0,2).map(t=>t.queued_at)""")
         if len(dates) == 2:
             assert dates[0] >= dates[1]
         assert page._js_errors == []
@@ -2406,9 +2405,9 @@ class TestSchedulerOrchestrationPage:
             page.uncheck(f"#dpSchedFlowRow [data-sched-stage='{stage}']")
         page.click('[data-act="save-sched"]')
         page.wait_for_timeout(800)
-        flow = page.evaluate("() => S.scheduler.flow.map(s => s.stage)")
+        flow = page.evaluate("() => State.S.scheduler.flow.map(s => s.stage)")
         assert flow == ["derived"]
-        assert page.evaluate("() => S.scheduler.pipeline") == "custom"
+        assert page.evaluate("() => State.S.scheduler.pipeline") == "custom"
         assert page._js_errors == []
 
     def test_switch_back_to_preset_collapses_steps(self, page):
@@ -2417,7 +2416,7 @@ class TestSchedulerOrchestrationPage:
         page.select_option("#dpSchedPipeline", "collect_process")
         page.click('[data-act="save-sched"]')
         page.wait_for_timeout(800)
-        assert page.evaluate("() => S.scheduler.pipeline") == "collect_process"
+        assert page.evaluate("() => State.S.scheduler.pipeline") == "collect_process"
         assert page.locator("#dpSchedFlowRow").is_hidden()
 
     def test_repeat_interval_input_and_save(self, page):
@@ -2431,13 +2430,13 @@ class TestSchedulerOrchestrationPage:
         page.fill("#dpSchedRepeat", "15")
         page.click('[data-act="save-sched"]')
         # 并发跑时保存接口 + 回读可能有排队，5s 偏紧，放宽到 15s
-        page.wait_for_function("() => S.scheduler && S.scheduler.repeat_minutes === 15", timeout=15000)
+        page.wait_for_function("() => State.S.scheduler && State.S.scheduler.repeat_minutes === 15", timeout=15000)
         assert page._js_errors == []
 
     def test_index_window_shows_last_trade_day_not_config(self, page):
         """「各指标默认采集时间」指数行：显示最近交易日，说明不含「显式配置」。"""
         _switch(page, "tasksched")
-        page.wait_for_function("() => typeof SCHED_WINDOWS !== 'undefined' && SCHED_WINDOWS.index && SCHED_WINDOWS.index.end", timeout=10000)
+        page.wait_for_function("() => typeof State.SCHED_WINDOWS !== 'undefined' && State.SCHED_WINDOWS.index && State.SCHED_WINDOWS.index.end", timeout=10000)
         # 表格中「指数日线（全部）」所在行的四列
         row = page.evaluate("""() => {
             const tr = [...document.querySelectorAll('#v-tasksched tbody tr')]
@@ -2445,10 +2444,10 @@ class TestSchedulerOrchestrationPage:
             return tr ? [...tr.querySelectorAll('td')].map(td => td.innerText.trim()) : null;
         }""")
         assert row and len(row) == 4, row
-        w = page.evaluate("() => SCHED_WINDOWS.index")
+        w = page.evaluate("() => State.SCHED_WINDOWS.index")
         # 采集窗口 = 最近已结束交易日（start=end），不再显示配置里的显式区间
         assert row[2] == f"{w['start']} ~ {w['end']}", row
-        assert w["start"] == w["end"] == page.evaluate("() => SCHED_WINDOWS.last_trade_date")
+        assert w["start"] == w["end"] == page.evaluate("() => State.SCHED_WINDOWS.last_trade_date")
         # 说明去掉「显式配置优先」字样，与 ETF / 交易口径一致
         assert "最近一个已结束交易日" in row[3], row
         assert "配置" not in row[3], row
@@ -2537,7 +2536,7 @@ class TestScheduledTasksPage:
 
         _switch(page, "tasksched")
         page.wait_for_function(
-            "() => typeof SCHED_TASKS !== 'undefined' && SCHED_TASKS.tasks && SCHED_TASKS.tasks.length > 0",
+            "() => typeof State.SCHED_TASKS !== 'undefined' && State.SCHED_TASKS.tasks && State.SCHED_TASKS.tasks.length > 0",
             timeout=10000)
         cards = page.eval_on_selector_all(
             "#v-tasksched .card-header h3", "els => els.map(e => e.innerText.trim())")
@@ -2562,7 +2561,7 @@ class TestScheduledTasksPage:
     def test_create_and_delete_task_via_api_state(self, page):
         """通过页面接口创建→编辑→启停→删除，清单即时刷新。"""
         _switch(page, "tasksched")
-        page.wait_for_function("() => typeof SCHED_TASKS !== 'undefined'", timeout=10000)
+        page.wait_for_function("() => typeof State.SCHED_TASKS !== 'undefined'", timeout=10000)
         created = page.evaluate("""async () => {
             const r = await fetch('/api/scheduled-tasks', {
                 method:'POST', headers:{'Content-Type':'application/json'},
@@ -2626,18 +2625,18 @@ class TestAuthWebUI:
 
     def test_preview_only_dashboard(self, auth_page):
         page = auth_page
-        assert page.evaluate("() => AUTH.role") == "preview"
+        assert page.evaluate("() => State.AUTH.role") == "preview"
         assert self._visible_mods(page) == ["dashboard"]
-        assert page.evaluate("() => curMod") == "dashboard"
+        assert page.evaluate("() => State.curMod") == "dashboard"
         assert "预览模式" in page.locator("#hdAuth").inner_text()
         page.evaluate("() => switchMod('collect')")
-        assert page.evaluate("() => curMod") == "dashboard"
+        assert page.evaluate("() => State.curMod") == "dashboard"
         assert page._js_errors == []
 
     def test_admin_sees_user_management(self, auth_page):
         page = auth_page
         self._login(page, "admin", "admin123")
-        page.wait_for_function("() => AUTH.role === 'admin'", timeout=15000)
+        page.wait_for_function("() => State.AUTH.role === 'admin'", timeout=15000)
         assert set(self._visible_mods(page)) == {
             "overview", "collect", "derived", "dashboard", "ops",
         }
@@ -2646,7 +2645,7 @@ class TestAuthWebUI:
         assert nav.count() == 1
         nav.click()
         page.wait_for_selector("#v-users.active", timeout=10000)
-        page.wait_for_function("() => AUTH_USERS.length > 0", timeout=10000)
+        page.wait_for_function("() => State.AUTH_USERS.length > 0", timeout=10000)
         assert "管理员" in page.locator("#v-users.active [data-users-body]").inner_text()
         assert page._js_errors == []
 
@@ -2654,7 +2653,7 @@ class TestAuthWebUI:
         """顶部身份区改为横向排布，身份 chip 与退出按钮不再上下堆叠。"""
         page = auth_page
         self._login(page, "admin", "admin123")
-        page.wait_for_function("() => AUTH.role === 'admin'", timeout=15000)
+        page.wait_for_function("() => State.AUTH.role === 'admin'", timeout=15000)
         assert page.locator("#hdAuth .hd-auth").count() == 1
         chip = page.locator("#hdAuth .hd-chip").bounding_box()
         button = page.locator('#hdAuth [data-act="auth-logout"]').bounding_box()
@@ -2667,7 +2666,7 @@ class TestAuthWebUI:
     def test_normal_and_ops_navigation(self, auth_page):
         page = auth_page
         self._login(page, "admin", "admin123")
-        page.wait_for_function("() => AUTH.role === 'admin'", timeout=15000)
+        page.wait_for_function("() => State.AUTH.role === 'admin'", timeout=15000)
         for username, role in (("webnormal", "normal"), ("webops", "ops")):
             resp = page.request.post(
                 page.url.rstrip("/") + "/api/users",
@@ -2676,20 +2675,20 @@ class TestAuthWebUI:
             )
             assert resp.ok, resp.text
         page.click('[data-act="auth-logout"]')
-        page.wait_for_function("() => AUTH.role === 'preview'", timeout=15000)
+        page.wait_for_function("() => State.AUTH.role === 'preview'", timeout=15000)
 
         self._login(page, "webnormal", "pass123")
-        page.wait_for_function("() => AUTH.role === 'normal'", timeout=15000)
+        page.wait_for_function("() => State.AUTH.role === 'normal'", timeout=15000)
         assert set(self._visible_mods(page)) == {
             "overview", "collect", "derived", "dashboard",
         }
         assert page.evaluate("() => canMod('ops')") is False
-        assert page.evaluate("() => AUTH.modules.includes('users')") is False
+        assert page.evaluate("() => State.AUTH.modules.includes('users')") is False
 
         page.click('[data-act="auth-logout"]')
-        page.wait_for_function("() => AUTH.role === 'preview'", timeout=15000)
+        page.wait_for_function("() => State.AUTH.role === 'preview'", timeout=15000)
         self._login(page, "webops", "pass123")
-        page.wait_for_function("() => AUTH.role === 'ops'", timeout=15000)
+        page.wait_for_function("() => State.AUTH.role === 'ops'", timeout=15000)
         assert set(self._visible_mods(page)) == {"overview", "dashboard", "ops"}
         assert page.evaluate("() => canMod('collect')") is False
         assert page._js_errors == []

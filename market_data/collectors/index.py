@@ -22,6 +22,7 @@ from datetime import date, datetime, timedelta
 
 import pandas as pd
 
+from ._shared import fetch_with_retry, report
 from .ak_compat import index_daily, index_daily_name
 from .trade_calendar import last_completed_trade_day
 
@@ -69,31 +70,8 @@ def _default_range(lookback_days: int = DEFAULT_LOOKBACK_DAYS) -> tuple[str, str
 
 def _fetch_index(symbol: str, *, retries: int = 1, retry_interval: float = 0.0) -> pd.DataFrame:
     """调用 akshare 获取单指数全历史日线（不做范围过滤）。"""
-    last_exc: Exception | None = None
-    for attempt in range(1, retries + 1):
-        try:
-            df = index_daily(symbol)
-            if df is not None and not df.empty:
-                return df.copy()
-            last_exc = None
-        except Exception as exc:
-            last_exc = exc
-        if attempt < retries and retry_interval:
-            time.sleep(retry_interval)
-    if last_exc is not None:
-        raise last_exc
-    return pd.DataFrame()
-
-
-def _report(monitor, *, key: str, name: str, status: str, params: dict,
-            started: float, attempts: int, rows: int = 0, error: str = "") -> None:
-    if monitor is None:
-        return
-    monitor.record(
-        category="指数", interface_key=key, interface_name=name,
-        status=status, params=params, attempts=attempts, rows=rows,
-        error=error, duration_sec=time.time() - started,
-    )
+    return fetch_with_retry(lambda: index_daily(symbol),
+                            retries=retries, retry_interval=retry_interval)
 
 
 def collect_index(
@@ -169,12 +147,12 @@ def collect_index(
             out["采集时间"] = collected_at
             out = out[OUTPUT_COLUMNS]
             frames.append(out)
-            _report(monitor, key=key, name=meta["name"], status="success",
-                    params={"code": code, "symbol": symbol, "start": start_date,
-                            "end": end_date, "interface": index_daily_name(),
-                            "source": SOURCE, "lookback_days": lookback_days,
-                            "受影响标的": f"{meta['name']}({code})"},
-                    started=started, attempts=attempts, rows=len(out))
+            report(monitor, category="指数", key=key, name=meta["name"], status="success",
+                   params={"code": code, "symbol": symbol, "start": start_date,
+                           "end": end_date, "interface": index_daily_name(),
+                           "source": SOURCE, "lookback_days": lookback_days,
+                           "受影响标的": f"{meta['name']}({code})"},
+                   started=started, attempts=attempts, rows=len(out))
             logger.info("指数 %s %s 采集完成：%d 行（%s ~ %s）",
                         code, meta["name"], len(out), start_date, end_date)
         except Exception as exc:
@@ -182,13 +160,13 @@ def collect_index(
                 exc, extra=f"受影响标的={meta['name']}({code}) | "
                            f"接口={index_daily_name()} | symbol={symbol} | 区间={start_date}~{end_date}"
             )
-            _report(monitor, key=key, name=meta["name"], status="failed",
-                    params={"code": code, "symbol": symbol, "start": start_date,
-                            "end": end_date, "interface": index_daily_name(),
-                            "source": SOURCE, "lookback_days": lookback_days,
-                            "受影响标的": f"{meta['name']}({code})"},
-                    started=started, attempts=max(1, attempts or 1),
-                    rows=0, error=reason)
+            report(monitor, category="指数", key=key, name=meta["name"], status="failed",
+                   params={"code": code, "symbol": symbol, "start": start_date,
+                           "end": end_date, "interface": index_daily_name(),
+                           "source": SOURCE, "lookback_days": lookback_days,
+                           "受影响标的": f"{meta['name']}({code})"},
+                   started=started, attempts=max(1, attempts or 1),
+                   rows=0, error=reason)
             logger.error("指数 %s %s 采集失败：%s", code, meta["name"], reason)
 
     if not frames:

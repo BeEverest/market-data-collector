@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 
 import web_app
-from main import _merge_patch
+from market_data.pipeline import _merge_patch
 
 
 class TestMergePatch:

@@ -17,7 +17,7 @@ BASE_DIR = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(BASE_DIR))
 
 import market_data.storage as storage
-from main import _latest_csv  # noqa: E402
+from market_data.pipeline import _latest_csv  # noqa: E402
 from market_data.monitoring import Monitor
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")

@@ -25,6 +25,7 @@ import requests
 
 from market_data.monitoring import describe_failure, describe_http_failure
 from market_data.storage import ETF_FALLBACK_SOURCE
+from ._shared import report
 from .rate_limit import wait as throttle_wait, wait_szse as szse_throttle_wait
 from .trade_calendar import resolve_default_end
 
@@ -107,17 +108,6 @@ def _fallback_szse_shares(
         return _empty_shares()
     out["数据源"] = ETF_FALLBACK_SOURCE
     return out[_SHARE_COLUMNS + ["数据源"]].reset_index(drop=True)
-
-
-def _report(monitor, *, key: str, name: str, status: str, params: dict,
-            started: float, attempts: int, rows: int = 0, error: str = "") -> None:
-    if monitor is None:
-        return
-    monitor.record(
-        category="ETF", interface_key=key, interface_name=name,
-        status=status, params=params, attempts=attempts, rows=rows,
-        error=error, duration_sec=time.time() - started,
-    )
 
 
 def get_fund_name_map() -> dict[str, str]:
@@ -214,15 +204,15 @@ def get_listing_dates(
                     logger.debug("基金 %s 上市日期解析失败：%s", code, exc)
             time.sleep(0.2)
         if not rec_ok:
-            _report(monitor, key=f"etf.listing_date.{code}",
-                    name=f"基金上市日期({code})", status="failed",
-                    params={"code": code}, started=started, attempts=retries,
-                    error="档案页未解析到成立日期")
+            report(monitor, category="ETF", key=f"etf.listing_date.{code}",
+                   name=f"基金上市日期({code})", status="failed",
+                   params={"code": code}, started=started, attempts=retries,
+                   error="档案页未解析到成立日期")
         else:
-            _report(monitor, key=f"etf.listing_date.{code}",
-                    name=f"基金上市日期({code})", status="success",
-                    params={"code": code, "listing_date": result[code]},
-                    started=started, attempts=attempt, rows=1)
+            report(monitor, category="ETF", key=f"etf.listing_date.{code}",
+                   name=f"基金上市日期({code})", status="success",
+                   params={"code": code, "listing_date": result[code]},
+                   started=started, attempts=attempt, rows=1)
         logger.info("  │ 上市日期 %d/%d：%s -> %s", idx, len(missing), code,
                     result.get(code, "未解析到（按默认区间采集）"))
     logger.info("  └ 上市日期解析完成：成功 %d / 联网 %d 只",
@@ -242,16 +232,16 @@ def get_trade_dates(start: str, end: str | None = None, *, monitor=None) -> list
         if end:
             mask &= dates <= end
         result = dates[mask].tolist()
-        _report(monitor, key="etf.trade_calendar", name="交易日历（新浪）",
-                status="success" if result else "failed",
-                params={"start": start, "end": end or ""}, started=started,
-                attempts=1, rows=len(result),
-                error="" if result else "交易日区间内无交易日")
+        report(monitor, category="ETF", key="etf.trade_calendar", name="交易日历（新浪）",
+               status="success" if result else "failed",
+               params={"start": start, "end": end or ""}, started=started,
+               attempts=1, rows=len(result),
+               error="" if result else "交易日区间内无交易日")
         return result
     except Exception as exc:
-        _report(monitor, key="etf.trade_calendar", name="交易日历（新浪）",
-                status="failed", params={"start": start, "end": end or ""},
-                started=started, attempts=1, error=describe_failure(exc))
+        report(monitor, category="ETF", key="etf.trade_calendar", name="交易日历（新浪）",
+               status="failed", params={"start": start, "end": end or ""},
+               started=started, attempts=1, error=describe_failure(exc))
         logger.error("交易日历获取失败：%s", exc)
         return []
 
@@ -298,10 +288,10 @@ def fetch_sse_shares(
             }
             if not records:
                 snippet = " ".join(str(getattr(response, "text", "") or "").split())[:200]
-                _report(monitor, key="etf.sse_shares", name=f"上交所ETF日份额({trade_date})",
-                        status="failed", params=sse_params, started=started,
-                        attempts=attempt,
-                        error=describe_failure(
+                report(monitor, category="ETF", key="etf.sse_shares", name=f"上交所ETF日份额({trade_date})",
+                       status="failed", params=sse_params, started=started,
+                       attempts=attempt,
+                       error=describe_failure(
                             None, empty=True,
                             extra=" | ".join(p for p in (
                                 f"响应片段={snippet}" if snippet else "",
@@ -317,9 +307,9 @@ def fetch_sse_shares(
             out["交易日期"] = trade_date
             out["交易市场"] = "SH"
             out = out[_SHARE_COLUMNS].dropna(subset=["份额(亿份)"])
-            _report(monitor, key="etf.sse_shares", name=f"上交所ETF日份额({trade_date})",
-                    status="success", params=sse_params, started=started,
-                    attempts=attempt, rows=len(out))
+            report(monitor, category="ETF", key="etf.sse_shares", name=f"上交所ETF日份额({trade_date})",
+                   status="success", params=sse_params, started=started,
+                   attempts=attempt, rows=len(out))
             return out
         except Exception as exc:
             last_exc = exc
@@ -327,11 +317,11 @@ def fetch_sse_shares(
                 # 指数退避 + 抖动，避免固定节律被反爬识别
                 time.sleep(retry_interval * (2 ** (attempt - 1)))
 
-    _report(monitor, key="etf.sse_shares", name=f"上交所ETF日份额({trade_date})",
-            status="failed", params={
-                "trade_date": trade_date, "market": "SH", "url": SSE_URL,
-                "sqlId": params["sqlId"], "pageSize": params["pageHelp.pageSize"],
-                "受影响标的": targets_label,
+    report(monitor, category="ETF", key="etf.sse_shares", name=f"上交所ETF日份额({trade_date})",
+           status="failed", params={
+                                    "trade_date": trade_date, "market": "SH", "url": SSE_URL,
+                                    "sqlId": params["sqlId"], "pageSize": params["pageHelp.pageSize"],
+                                    "受影响标的": targets_label,
             }, started=started,
             attempts=retries,
             error=describe_http_failure(
@@ -400,14 +390,14 @@ def fetch_szse_shares(
             }
             if out.empty:
                 resp_hint = f"响应=xlsx 空表（0 行有效记录，{len(response.content)} 字节）"
-                _report(monitor, key="etf.szse_shares", name=f"深交所ETF份额({start}~{end})",
-                        status="failed", params=szse_params, started=started,
-                        attempts=attempt, rows=0,
-                        error=f"接口返回空数据（无有效记录） | 受影响标的={targets_label} | {resp_hint}")
+                report(monitor, category="ETF", key="etf.szse_shares", name=f"深交所ETF份额({start}~{end})",
+                       status="failed", params=szse_params, started=started,
+                       attempts=attempt, rows=0,
+                       error=f"接口返回空数据（无有效记录） | 受影响标的={targets_label} | {resp_hint}")
             else:
-                _report(monitor, key="etf.szse_shares", name=f"深交所ETF份额({start}~{end})",
-                        status="success", params=szse_params, started=started,
-                        attempts=attempt, rows=len(out))
+                report(monitor, category="ETF", key="etf.szse_shares", name=f"深交所ETF份额({start}~{end})",
+                       status="success", params=szse_params, started=started,
+                       attempts=attempt, rows=len(out))
                 logger.info("  └ 深交所份额返回：%d 行原始数据（区间 %s ~ %s，标的 %s）",
                             len(out), start, end, targets_label)
             return out
@@ -428,19 +418,19 @@ def fetch_szse_shares(
             "深交所 %s ~ %s 份额采集失败（受影响标的：%s）：%s；已沿用已落库份额 %d 行",
             start, end, targets_label, last_exc, len(fallback),
         )
-        _report(monitor, key="etf.szse_shares", name=f"深交所ETF份额({start}~{end})",
-                status="failed", params={
-                    "start": start, "end": end, "market": "SZ", "url": SZSE_URL,
-                    "catalog_id": params["CATALOGID"], "showtype": params["SHOWTYPE"],
-                    "jjlb": params["jjlb"], "受影响标的": targets_label,
+        report(monitor, category="ETF", key="etf.szse_shares", name=f"深交所ETF份额({start}~{end})",
+               status="failed", params={
+                                        "start": start, "end": end, "market": "SZ", "url": SZSE_URL,
+                                        "catalog_id": params["CATALOGID"], "showtype": params["SHOWTYPE"],
+                                        "jjlb": params["jjlb"], "受影响标的": targets_label,
                 }, started=started, attempts=retries, rows=0, error=error_text)
         return fallback
 
-    _report(monitor, key="etf.szse_shares", name=f"深交所ETF份额({start}~{end})",
-            status="failed", params={
-                "start": start, "end": end, "market": "SZ", "url": SZSE_URL,
-                "catalog_id": params["CATALOGID"], "showtype": params["SHOWTYPE"],
-                "jjlb": params["jjlb"], "受影响标的": targets_label,
+    report(monitor, category="ETF", key="etf.szse_shares", name=f"深交所ETF份额({start}~{end})",
+           status="failed", params={
+                                    "start": start, "end": end, "market": "SZ", "url": SZSE_URL,
+                                    "catalog_id": params["CATALOGID"], "showtype": params["SHOWTYPE"],
+                                    "jjlb": params["jjlb"], "受影响标的": targets_label,
             }, started=started,
             attempts=retries,
             error=error_text)
@@ -494,10 +484,10 @@ def fetch_nav(
             }
             if not records:
                 snippet = " ".join(str(getattr(query, "text", "") or "").split())[:200]
-                _report(monitor, key=f"etf.nav.{code}", name=f"天天基金日净值({code})",
-                        status="failed", params=nav_params,
-                        started=started, attempts=attempt,
-                        error=describe_failure(
+                report(monitor, category="ETF", key=f"etf.nav.{code}", name=f"天天基金日净值({code})",
+                       status="failed", params=nav_params,
+                       started=started, attempts=attempt,
+                       error=describe_failure(
                             None, empty=True,
                             extra=" | ".join(p for p in (
                                 f"响应片段={snippet}" if snippet else "",
@@ -510,20 +500,20 @@ def fetch_nav(
             df["基金代码"] = code
             df["单位净值(元)"] = pd.to_numeric(df["单位净值(元)"], errors="coerce")
             df = df[_NAV_COLUMNS].dropna(subset=["交易日期"])
-            _report(monitor, key=f"etf.nav.{code}", name=f"天天基金日净值({code})",
-                    status="success", params=nav_params,
-                    started=started, attempts=attempt, rows=len(df))
+            report(monitor, category="ETF", key=f"etf.nav.{code}", name=f"天天基金日净值({code})",
+                   status="success", params=nav_params,
+                   started=started, attempts=attempt, rows=len(df))
             return df
         except Exception as exc:
             last_exc = exc
             if attempt < retries:
                 time.sleep(retry_interval * (2 ** (attempt - 1)))
 
-    _report(monitor, key=f"etf.nav.{code}", name=f"天天基金日净值({code})",
-            status="failed", params={
-                "code": code, "start": start, "end": end, "url": NAV_URL,
-                "source": "天天基金", "page_size": params["pageSize"],
-                "受影响标的": str(code).zfill(6),
+    report(monitor, category="ETF", key=f"etf.nav.{code}", name=f"天天基金日净值({code})",
+           status="failed", params={
+                                    "code": code, "start": start, "end": end, "url": NAV_URL,
+                                    "source": "天天基金", "page_size": params["pageSize"],
+                                    "受影响标的": str(code).zfill(6),
             }, started=started, attempts=retries,
             error=describe_http_failure(
                 last_exc, url=NAV_URL, response_text=_response_snippet(last_exc),

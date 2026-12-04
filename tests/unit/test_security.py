@@ -227,7 +227,7 @@ class TestSecurityGuard:
         """静态资源不受限流（一次页面加载几十个文件，否则正常用户会被误伤）。"""
         g = SecurityGuard(None)
         assert g.limit_paths("/api/dashboard") is True
-        assert g.limit_paths("/static/app.js") is False
+        assert g.limit_paths("/static/js/00-state.js") is False
         assert g.limit_paths("/") is False
 
     def test_audit_records_and_counts(self):

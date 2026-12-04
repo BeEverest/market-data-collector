@@ -78,9 +78,9 @@ class TestSchedulerRunType:
         assert data["time"] == "06:45" and data["run_type"] == "macro"
         assert data["macro_lookback_months"] == 3
 
-    def test_no_hardcoded_schedule_time_in_frontend(self):
+    def test_no_hardcoded_schedule_time_in_frontend(self, frontend_js_source):
         """前端不得再硬编码 03:17：调度配置必须来自 API。"""
-        js = (web_app.BASE_DIR / "static" / "app.js").read_text(encoding="utf-8")
+        js = frontend_js_source
         assert "03:17" not in js
         assert "031700" not in js
 
@@ -205,9 +205,9 @@ class TestScheduleWindows:
         assert data["etf"]["days"] == 1
         assert data["etf"]["start"] != "1999-01-01"
 
-    def test_frontend_no_hardcoded_windows(self):
+    def test_frontend_no_hardcoded_windows(self, frontend_js_source):
         """前端采集窗口表格不得再写死"最近 N 个交易日"。"""
-        js = (web_app.BASE_DIR / "static" / "app.js").read_text(encoding="utf-8")
+        js = frontend_js_source
         assert "schedule-windows" in js
         assert "最近 1 个交易日" not in js
         assert "最近 ${Number(ETF_CFG" not in js

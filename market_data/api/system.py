@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import mimetypes
+import re
 from datetime import datetime
 
 from fastapi import APIRouter, FastAPI, Request
@@ -26,18 +27,29 @@ from .state import _live_lock, _live_logs, app, logger  # 导入期使用（装�
 
 
 # ---------------- API ----------------
+_ASSET_REF = re.compile(r'(/static/[^"?]+\.(?:js|css))"')
+
+
 @router.get("/", response_class=HTMLResponse)
 def index():
-    """首页：为静态资源注入 mtime 版本号，避免浏览器缓存旧版 CSS/JS 导致改动不生效。"""
+    """首页：为静态资源注入 mtime 版本号，避免浏览器缓存旧版 CSS/JS 导致改动不生效。
+
+    前端拆分为多个 js 文件（static/js/*.js），此处按 index.html 中实际出现的
+    ``/static/...`` 引用逐个计算 mtime 指纹，新增/改名脚本无需再改本函数。
+    """
     html_path = state.BASE_DIR / "static" / "index.html"
     html = html_path.read_text(encoding="utf-8")
-    for asset in ("style.css", "app.js", "echarts.min.js"):
-        asset_path = state.BASE_DIR / "static" / asset
+
+    def _stamp(match: "re.Match[str]") -> str:
+        ref = match.group(1)                     # 如 /static/js/01-core.js
+        asset_path = state.BASE_DIR / ref.lstrip("/")
         try:
             version = int(asset_path.stat().st_mtime)
         except OSError:
             version = 0
-        html = html.replace(f"/static/{asset}\"", f"/static/{asset}?v={version}\"")
+        return f'{ref}?v={version}"'
+
+    html = _ASSET_REF.sub(_stamp, html)
     # 前端据此决定是否启用角色过滤；测试关闭权限时保持历史全模块可见。
     flag = "true" if security._auth_enabled() else "false"
     html = html.replace("</head>", f"<script>window.__AUTH_ENABLED__={flag};</script></head>")

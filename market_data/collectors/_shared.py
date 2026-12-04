@@ -27,13 +27,13 @@ def fetch_with_retry(fn, *, retries: int, retry_interval: float):
     return pd.DataFrame()
 
 
-def report(monitor, *, key: str, name: str, status: str, params: dict,
+def report(monitor, *, category: str, key: str, name: str, status: str, params: dict,
            started: float, attempts: int, rows: int = 0, error: str = "") -> None:
-    """统一写监控记录；monitor 为 None 时静默跳过。"""
+    """统一写监控记录；monitor 为 None 时静默跳过。category 由调用方按数据类型给出。"""
     if monitor is None:
         return
     monitor.record(
-        category="交易", interface_key=key, interface_name=name,
+        category=category, interface_key=key, interface_name=name,
         status=status, params=params, attempts=attempts, rows=rows,
         error=error, duration_sec=time.time() - started,
     )

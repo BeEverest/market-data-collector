@@ -7,7 +7,7 @@ from unittest.mock import Mock
 import pandas as pd
 import pytest
 
-import main
+from market_data import pipeline as main
 import web_app
 
 

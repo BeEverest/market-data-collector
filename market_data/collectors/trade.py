@@ -28,9 +28,8 @@ import pandas as pd
 
 import market_data.storage as storage
 from . import ak_compat
-from ._shared import fetch_with_retry as _fetch_with_retry, report as _report
-from .snapshot import (SOURCE_SNAPSHOT, collect_snapshot,
-                       sina_snapshot_trade_date as _sina_snapshot_trade_date)
+from ._shared import fetch_with_retry, report
+from .snapshot import SOURCE_SNAPSHOT, collect_snapshot, sina_snapshot_trade_date
 from .trade_calendar import last_completed_trade_day
 from market_data.monitoring import describe_failure
 
@@ -109,8 +108,8 @@ def _collect_exchange(start_date: str, end_date: str, *, retries: int,
         # 上交所
         started = time.time()
         try:
-            sse = _fetch_with_retry(lambda: ak_compat.resolve("stock_sse_deal_daily")(date=ymd),
-                                    retries=retries, retry_interval=retry_interval)
+            sse = fetch_with_retry(lambda: ak_compat.resolve("stock_sse_deal_daily")(date=ymd),
+                                   retries=retries, retry_interval=retry_interval)
             # 接口为长表：首列「单日情况」=[挂牌数/市价总值/流通市值/成交金额/成交量...]，
             # 「股票」等为数据列。按行名取值。
             if "单日情况" not in sse.columns or "股票" not in sse.columns:
@@ -126,20 +125,20 @@ def _collect_exchange(start_date: str, end_date: str, *, retries: int,
                 "sse_float_mv": sse_val("流通市值"),
                 "sse_total_mv": sse_val("市价总值"),
             })
-            _report(monitor, key="trade.sse_deal_daily", name="上交所每日概况",
-                    status="success", params={"date": ymd}, started=started,
-                    attempts=retries, rows=1)
+            report(monitor, category="交易", key="trade.sse_deal_daily", name="上交所每日概况",
+                   status="success", params={"date": ymd}, started=started,
+                   attempts=retries, rows=1)
         except Exception as exc:
             reason = describe_failure(exc, extra=f"接口=stock_sse_deal_daily | date={ymd}")
-            _report(monitor, key="trade.sse_deal_daily", name="上交所每日概况",
-                    status="failed", params={"date": ymd}, started=started,
-                    attempts=retries, rows=0, error=reason)
+            report(monitor, category="交易", key="trade.sse_deal_daily", name="上交所每日概况",
+                   status="failed", params={"date": ymd}, started=started,
+                   attempts=retries, rows=0, error=reason)
             logger.warning("[交易·上交所] %s 失败：%s", day, reason)
         # 深交所
         started = time.time()
         try:
-            szse = _fetch_with_retry(lambda: ak_compat.resolve("stock_szse_summary")(date=ymd),
-                                     retries=retries, retry_interval=retry_interval)
+            szse = fetch_with_retry(lambda: ak_compat.resolve("stock_szse_summary")(date=ymd),
+                                    retries=retries, retry_interval=retry_interval)
             szse_stock = szse[szse["证券类别"] == "股票"]
             if szse_stock.empty:
                 raise ValueError("深交所返回无「股票」行")
@@ -149,14 +148,14 @@ def _collect_exchange(start_date: str, end_date: str, *, retries: int,
                 "szse_float_mv": pd.to_numeric(z.get("流通市值"), errors="coerce"),
                 "szse_total_mv": pd.to_numeric(z.get("总市值"), errors="coerce"),
             })
-            _report(monitor, key="trade.szse_summary", name="深交所证券类别统计",
-                    status="success", params={"date": ymd}, started=started,
-                    attempts=retries, rows=1)
+            report(monitor, category="交易", key="trade.szse_summary", name="深交所证券类别统计",
+                   status="success", params={"date": ymd}, started=started,
+                   attempts=retries, rows=1)
         except Exception as exc:
             reason = describe_failure(exc, extra=f"接口=stock_szse_summary | date={ymd}")
-            _report(monitor, key="trade.szse_summary", name="深交所证券类别统计",
-                    status="failed", params={"date": ymd}, started=started,
-                    attempts=retries, rows=0, error=reason)
+            report(monitor, category="交易", key="trade.szse_summary", name="深交所证券类别统计",
+                   status="failed", params={"date": ymd}, started=started,
+                   attempts=retries, rows=0, error=reason)
             logger.warning("[交易·深交所] %s 失败：%s", day, reason)
         # 只有至少一个市场的核心成交额有效才落库，避免落全空/半空脏行
         if pd.notna(row.get("sse_amount")) or pd.notna(row.get("szse_amount")):
@@ -174,13 +173,13 @@ def _collect_margin(start_date: str, end_date: str, *, retries: int,
     import akshare as ak
 
     started = time.time()
-    raw = _fetch_with_retry(ak.stock_margin_account_info,
-                            retries=retries, retry_interval=retry_interval)
+    raw = fetch_with_retry(ak.stock_margin_account_info,
+                           retries=retries, retry_interval=retry_interval)
     if raw.empty:
         reason = "两融账户接口返回空数据"
-        _report(monitor, key="trade.margin_account", name="两融账户信息",
-                status="failed", params={"start": start_date, "end": end_date},
-                started=started, attempts=retries, rows=0, error=reason)
+        report(monitor, category="交易", key="trade.margin_account", name="两融账户信息",
+               status="failed", params={"start": start_date, "end": end_date},
+               started=started, attempts=retries, rows=0, error=reason)
         logger.warning("[交易·两融] %s", reason)
         return pd.DataFrame()
     raw = raw.copy()
@@ -188,9 +187,9 @@ def _collect_margin(start_date: str, end_date: str, *, retries: int,
     raw = raw.dropna(subset=["日期"])
     raw = raw[(raw["日期"] >= start_date) & (raw["日期"] <= end_date)]
     if raw.empty:
-        _report(monitor, key="trade.margin_account", name="两融账户信息",
-                status="success", params={"start": start_date, "end": end_date},
-                started=started, attempts=retries, rows=0)
+        report(monitor, category="交易", key="trade.margin_account", name="两融账户信息",
+               status="success", params={"start": start_date, "end": end_date},
+               started=started, attempts=retries, rows=0)
         return pd.DataFrame()
     rename = {
         "日期": "trade_date", "融资余额": "financing_balance", "融券余额": "securities_balance",
@@ -204,10 +203,10 @@ def _collect_margin(start_date: str, end_date: str, *, retries: int,
     out = out[[c for c in rename.values() if c in out.columns]].copy()
     out["source"] = SOURCE_MARGIN
     out["collected_at"] = collected_at
-    _report(monitor, key="trade.margin_account", name="两融账户信息",
-            status="success", params={"start": start_date, "end": end_date,
-                                      "interface": "stock_margin_account_info"},
-            started=started, attempts=retries, rows=len(out))
+    report(monitor, category="交易", key="trade.margin_account", name="两融账户信息",
+           status="success", params={"start": start_date, "end": end_date,
+                                     "interface": "stock_margin_account_info"},
+           started=started, attempts=retries, rows=len(out))
     logger.info("[交易·两融] 采集 %d 行（%s ~ %s）", len(out), start_date, end_date)
     return out
 
@@ -250,7 +249,7 @@ def _breadth_from_snapshot(start_date: str, end_date: str, *, db_path,
     import akshare as ak
 
     snap = ak_compat.resolve("stock_zh_a_spot")()
-    day = _sina_snapshot_trade_date()
+    day = sina_snapshot_trade_date()
     if not (start_date <= day <= end_date):
         raise RuntimeError(
             f"新浪快照仅覆盖 {day}，不在请求区间 {start_date}~{end_date}；历史日期禁止跨日降级"
@@ -299,9 +298,9 @@ def _collect_breadth(start_date: str, end_date: str, *, monitor,
             "source": SOURCE, "collected_at": collected_at,
         } for day, rec in sorted(got.items()) if start_date <= day <= end_date]
         df = pd.DataFrame(rows)
-        _report(monitor, key="trade.market_breadth", name="涨跌家数",
-                status="success", params={"start": start_date, "end": end_date},
-                started=started, attempts=1, rows=len(df))
+        report(monitor, category="交易", key="trade.market_breadth", name="涨跌家数",
+               status="success", params={"start": start_date, "end": end_date},
+               started=started, attempts=1, rows=len(df))
         return df
     except Exception as exc:  # noqa: BLE001 - 外部数据不可用时降级新浪
         fallback_error = ""
@@ -309,30 +308,30 @@ def _collect_breadth(start_date: str, end_date: str, *, monitor,
             df = _breadth_from_snapshot(start_date, end_date, db_path=db_path,
                                         collected_at=collected_at)
             if not df.empty:
-                _report(monitor, key="trade.market_breadth", name="涨跌家数(新浪降级)",
-                        status="success",
-                        params={"start": start_date, "end": end_date,
-                                "degraded_from": "mx_comprehensive_finance_data"},
-                        started=started, attempts=1, rows=len(df),
-                        error=describe_failure(exc))
+                report(monitor, category="交易", key="trade.market_breadth", name="涨跌家数(新浪降级)",
+                       status="success",
+                       params={"start": start_date, "end": end_date,
+                               "degraded_from": "mx_comprehensive_finance_data"},
+                       started=started, attempts=1, rows=len(df),
+                       error=describe_failure(exc))
                 logger.warning("[交易·涨跌家数] MCP 失败，已降级新浪快照派生 %d 日：%s",
                                len(df), exc)
                 return df
             if _breadth_all_present(db_path, start_date, end_date):
-                _report(monitor, key="trade.market_breadth", name="涨跌家数(已存在跳过)",
-                        status="success",
-                        params={"start": start_date, "end": end_date,
-                                "skipped_existing": True},
-                        started=started, attempts=1, rows=0,
-                        error=describe_failure(exc))
+                report(monitor, category="交易", key="trade.market_breadth", name="涨跌家数(已存在跳过)",
+                       status="success",
+                       params={"start": start_date, "end": end_date,
+                               "skipped_existing": True},
+                       started=started, attempts=1, rows=0,
+                       error=describe_failure(exc))
                 logger.info("[交易·涨跌家数] MCP 失败，但请求区间原始数据已存在，跳过降级：%s", exc)
                 return df
         except Exception as fb_exc:  # noqa: BLE001
             fallback_error = f"；新浪降级失败：{describe_failure(fb_exc)}"
         reason = describe_failure(exc) + fallback_error
-        _report(monitor, key="trade.market_breadth", name="涨跌家数",
-                status="failed", params={"start": start_date, "end": end_date},
-                started=started, attempts=1, rows=0, error=reason)
+        report(monitor, category="交易", key="trade.market_breadth", name="涨跌家数",
+               status="failed", params={"start": start_date, "end": end_date},
+               started=started, attempts=1, rows=0, error=reason)
         logger.warning("[交易·涨跌家数] 采集失败：%s", reason)
         return pd.DataFrame()
 
@@ -357,14 +356,14 @@ def _collect_congestion(start_date: str, end_date: str, *, monitor,
             row["collected_at"] = collected_at
             rows.append(row)
         df = pd.DataFrame(rows)
-        _report(monitor, key="trade.congestion", name="成交集中度",
-                status="success", params={"start": start_date, "end": end_date},
-                started=started, attempts=1, rows=len(df))
+        report(monitor, category="交易", key="trade.congestion", name="成交集中度",
+               status="success", params={"start": start_date, "end": end_date},
+               started=started, attempts=1, rows=len(df))
         return df
     except Exception as exc:  # noqa: BLE001 - 外部数据不可用时只记失败
-        _report(monitor, key="trade.congestion", name="成交集中度",
-                status="failed", params={"start": start_date, "end": end_date},
-                started=started, attempts=1, rows=0, error=describe_failure(exc))
+        report(monitor, category="交易", key="trade.congestion", name="成交集中度",
+               status="failed", params={"start": start_date, "end": end_date},
+               started=started, attempts=1, rows=0, error=describe_failure(exc))
         logger.warning("[交易·成交集中度] 采集失败：%s", exc)
         return pd.DataFrame()
 
@@ -402,7 +401,7 @@ def _collect_risk_premium(start_date: str, end_date: str, *, monitor,
         return pd.DataFrame(payload["series"])
 
     try:
-        source_df = _fetch_with_retry(fetch, retries=retries,
+        source_df = fetch_with_retry(fetch, retries=retries,
                                       retry_interval=retry_interval)
         if source_df.empty:
             raise RuntimeError("股债性价比接口未返回可用数据")
@@ -426,16 +425,16 @@ def _collect_risk_premium(start_date: str, end_date: str, *, monitor,
                 "collected_at": collected_at,
             })
         df = pd.DataFrame(rows)
-        _report(monitor, key="trade.risk_premium", name="沪深300风险溢价率(FED差值)",
-                status="success", params={"start": start_date, "end": end_date,
-                                          "tab": "fed", "code": "000300.SH", "mode": "diff"},
-                started=started, attempts=1, rows=len(df))
+        report(monitor, category="交易", key="trade.risk_premium", name="沪深300风险溢价率(FED差值)",
+               status="success", params={"start": start_date, "end": end_date,
+                                         "tab": "fed", "code": "000300.SH", "mode": "diff"},
+               started=started, attempts=1, rows=len(df))
         return df
     except Exception as exc:  # noqa: BLE001 - 外部数据不可用时只记失败
         reason = describe_failure(exc)
-        _report(monitor, key="trade.risk_premium", name="沪深300风险溢价率(FED差值)",
-                status="failed", params={"start": start_date, "end": end_date},
-                started=started, attempts=retries, rows=0, error=reason)
+        report(monitor, category="交易", key="trade.risk_premium", name="沪深300风险溢价率(FED差值)",
+               status="failed", params={"start": start_date, "end": end_date},
+               started=started, attempts=retries, rows=0, error=reason)
         logger.warning("[交易·风险溢价] 采集失败：%s", reason)
         return pd.DataFrame()
 
@@ -461,10 +460,10 @@ def _collect_bond_yield(start_date: str, end_date: str, *, monitor,
 
     # ① 中国 1/5/10/30 年（国债收益率曲线，含 1 年期）
     try:
-        cn = _fetch_with_retry(
+        cn = fetch_with_retry(
             lambda: ak.bond_china_yield(start_date=start_date.replace("-", ""),
                                         end_date=end_date.replace("-", "")),
-            retries=retries, retry_interval=retry_interval)
+                              retries=retries, retry_interval=retry_interval)
         if not cn.empty and "曲线名称" in cn.columns:
             cn = cn[cn["曲线名称"].astype(str).str.contains("国债", na=False)].copy()
         if not cn.empty:
@@ -482,8 +481,8 @@ def _collect_bond_yield(start_date: str, end_date: str, *, monitor,
 
     # ② 美国 5/10/30 年（bond_zh_us_yield_em，历史长）
     try:
-        us = _fetch_with_retry(lambda: ak.bond_zh_us_yield_em(start_date="19900101"),
-                               retries=retries, retry_interval=retry_interval)
+        us = fetch_with_retry(lambda: ak.bond_zh_us_yield_em(start_date="19900101"),
+                              retries=retries, retry_interval=retry_interval)
         if not us.empty:
             us["trade_date"] = pd.to_datetime(us["日期"], errors="coerce").dt.strftime("%Y-%m-%d")
             us = us.dropna(subset=["trade_date"])
@@ -503,8 +502,8 @@ def _collect_bond_yield(start_date: str, end_date: str, *, monitor,
 
     # ③ 美国 1 年期（新浪，仅 2023-01 起）
     try:
-        u1 = _fetch_with_retry(lambda: ak.bond_gb_us_sina(symbol="美国1年期国债"),
-                               retries=retries, retry_interval=retry_interval)
+        u1 = fetch_with_retry(lambda: ak.bond_gb_us_sina(symbol="美国1年期国债"),
+                              retries=retries, retry_interval=retry_interval)
         if not u1.empty and "close" in u1.columns:
             u1 = u1.copy()
             u1["trade_date"] = pd.to_datetime(u1["date"], errors="coerce").dt.strftime("%Y-%m-%d")
@@ -521,9 +520,9 @@ def _collect_bond_yield(start_date: str, end_date: str, *, monitor,
 
     if not frames:
         reason = "；".join(errors) or f"区间 {start_date}~{end_date} 无国债收益率数据"
-        _report(monitor, key="trade.bond_yield", name="国债收益率(中/美 1·5·10·30年)",
-                status="failed", params={"start": start_date, "end": end_date},
-                started=started, attempts=retries, rows=0, error=reason)
+        report(monitor, category="交易", key="trade.bond_yield", name="国债收益率(中/美 1·5·10·30年)",
+               status="failed", params={"start": start_date, "end": end_date},
+               started=started, attempts=retries, rows=0, error=reason)
         logger.warning("[交易·国债] 采集失败：%s", reason)
         return pd.DataFrame()
 
@@ -536,11 +535,11 @@ def _collect_bond_yield(start_date: str, end_date: str, *, monitor,
     merged["source"] = SOURCE_BOND_YIELD
     merged["collected_at"] = collected_at
 
-    _report(monitor, key="trade.bond_yield", name="国债收益率(中/美 1·5·10·30年)",
-            status="success", params={"start": start_date, "end": end_date,
-                                      "partial_errors": errors or None},
-            started=started, attempts=retries, rows=len(merged),
-            error="；".join(errors))
+    report(monitor, category="交易", key="trade.bond_yield", name="国债收益率(中/美 1·5·10·30年)",
+           status="success", params={"start": start_date, "end": end_date,
+                                     "partial_errors": errors or None},
+           started=started, attempts=retries, rows=len(merged),
+           error="；".join(errors))
     logger.info("[交易·国债] 采集 %d 行（%s ~ %s）%s", len(merged), start_date, end_date,
                 f"，部分源失败：{errors}" if errors else "")
     return merged

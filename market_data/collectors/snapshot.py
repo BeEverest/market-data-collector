@@ -34,7 +34,7 @@ import requests
 import market_data.storage as storage
 
 from . import ak_compat
-from ._shared import fetch_with_retry, report as _report
+from ._shared import fetch_with_retry, report
 
 logger = logging.getLogger(__name__)
 
@@ -446,7 +446,7 @@ def collect_snapshot(start_date: str, end_date: str, *, db_path: str | None = No
                                       retry_interval=retry_interval,
                                       collected_at=collected_at, now=now)
 
-    _report(monitor, key="trade.stock_snapshot", name="全A个股快照",
-            status=meta["status"], params=meta["params"], started=started,
-            attempts=meta["attempts"], rows=len(out), error=meta["error"])
+    report(monitor, category="交易", key="trade.stock_snapshot", name="全A个股快照",
+           status=meta["status"], params=meta["params"], started=started,
+           attempts=meta["attempts"], rows=len(out), error=meta["error"])
     return out

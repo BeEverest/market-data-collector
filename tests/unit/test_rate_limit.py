@@ -47,7 +47,7 @@ class TestRateLimiter:
 class TestApplyRateLimit:
     def test_szse_uses_its_own_interval(self):
         """深交所节流器独立于通用节流器，且缺省时沿用全局值。"""
-        import main
+        from market_data import pipeline as main
 
         try:
             main._apply_rate_limit({

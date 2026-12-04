@@ -15,7 +15,7 @@ import pytest
 
 BASE = Path(__file__).resolve().parents[2]
 CSS = BASE / "static" / "style.css"
-APP_JS = BASE / "static" / "app.js"
+APP_JS_DIR = BASE / "static" / "js"          # 前端按职责拆分（00-state … 13-init）
 INDEX_HTML = BASE / "static" / "index.html"
 FONT_WOFF2 = BASE / "static" / "fonts" / "tabler-icons.subset.woff2"
 
@@ -23,6 +23,12 @@ ICON_RULE = re.compile(r'\.(ti-[a-z0-9-]+):before\{content:"\\([0-9a-fA-F]{2,6})
 # 前端引用图标的两种写法：icon:'x' 与 class="ti ti-x"
 ICON_LITERAL = re.compile(r"icon:\s*'([a-z0-9-]+)'")
 TI_CLASS = re.compile(r"\bti-([a-z0-9-]+)\b")
+
+
+def _frontend_js_texts() -> list[str]:
+    """前端全部 js 源码文本（static/js/*.js）。"""
+    return [p.read_text(encoding="utf-8", errors="ignore")
+            for p in sorted(APP_JS_DIR.glob("*.js"))]
 
 
 def _css_icons() -> dict[str, int]:
@@ -35,8 +41,8 @@ def _css_icons() -> dict[str, int]:
 
 def _referenced() -> set[str]:
     names: set[str] = set()
-    for path in (APP_JS, INDEX_HTML):
-        text = path.read_text(encoding="utf-8", errors="ignore")
+    texts = _frontend_js_texts() + [INDEX_HTML.read_text(encoding="utf-8", errors="ignore")]
+    for text in texts:
         names.update(ICON_LITERAL.findall(text))
         names.update(TI_CLASS.findall(text))
     return names
@@ -75,6 +81,6 @@ def test_nav_icon_for_api_timing_is_stopwatch():
 
     历史上这里误用了 Tabler v1.2.0 不存在的 `timer`，导致图标空白。
     """
-    text = APP_JS.read_text(encoding="utf-8", errors="ignore")
+    text = "\n".join(_frontend_js_texts())
     assert "{id:'mon-timing',name:'看板接口耗时',icon:'stopwatch'}" in text
     assert "icon:'timer'" not in text

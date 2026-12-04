@@ -421,6 +421,30 @@ class TaskCenter:
             return False
         return row is not None
 
+    def scheduled_succeeded_today(self, day: str, kind: str = "orchestration",
+                                  name: str | None = None) -> bool:
+        """当天是否已有调度触发且「成功结束」的任务记录。
+
+        调度器的重试只针对失败场景：一旦今日编排成功，无论距上次多久都不应再跑，
+        否则会白白重复采集、重复消耗外部接口配额。查询失败按「未成功」处理——
+        宁可多跑一次，也不要因为读库异常把当天的正常采集吞掉。
+        name 给定则按任务名精确匹配（独立定时任务各自判断），否则按 kind。
+        """
+        db = self._db_provider()
+        if not db:
+            return False
+        where, key = ("name=?", name) if name is not None else ("kind=?", kind)
+        try:
+            with storage.connect(db) as conn:
+                row = conn.execute(
+                    f"SELECT 1 FROM task_run WHERE {where} AND trigger_type='schedule' "
+                    "AND status='success' AND substr(queued_at, 1, 10)=? LIMIT 1",
+                    (key, day),
+                ).fetchone()
+        except Exception:  # noqa: BLE001 - 查询失败按「未成功」处理，宁可多跑一次
+            return False
+        return row is not None
+
     # ---------------- 落库 ----------------
     def _write(self, task_id: str, spec: TaskSpec, **fields) -> None:
         db = self._db_provider()

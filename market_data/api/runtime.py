@@ -138,7 +138,7 @@ def _scheduler_cfg_view() -> dict:
         "flow_summary": " → ".join(
             FLOW_STAGES.get(s["stage"], {}).get("name", s["stage"]) for s in flow),
         "catch_up_minutes": int(cfg.get("catch_up_minutes", 30) or 0),
-        "repeat_minutes": int(cfg.get("repeat_minutes", 30) or 0),
+        "repeat_minutes": int(cfg.get("repeat_minutes", 0) or 0),
         "stages": [{"stage": k, "name": v["name"], "desc": v["desc"],
                     "category": v["category"]} for k, v in FLOW_STAGES.items()],
         "presets": [{"key": k, "label": PIPELINE_LABELS[k], "stages": v}
@@ -607,21 +607,30 @@ class Scheduler:
 
     @staticmethod
     def _cooldown_minutes(cfg: dict) -> int:
-        """触发后冷却分钟数；0 表示保留旧的「每天仅一次」语义。"""
+        """重试间隔分钟数；0 表示每天仅一次（失败也不重试）。"""
         try:
-            return max(0, int(cfg.get("repeat_minutes", 30) or 0))
+            return max(0, int(cfg.get("repeat_minutes", 0) or 0))
         except (ValueError, TypeError):
-            return 30
+            return 0
 
     def _should_skip_by_cooldown(self, now: datetime, cfg: dict):
         """返回本轮是否因调度去重/冷却而跳过。
 
-        repeat_minutes=0：保持每天仅一次，内存标记 + task_run 留痕双重判断。
-        repeat_minutes>0：在补跑窗口内可重复触发，但两次至少间隔冷却分钟数；
-        内存没有精确时刻时回退到 task_run 最近一次调度留痕，跨重启也不会立刻重复。
+        repeat_minutes=0：每天仅一次，内存标记 + task_run 留痕双重判断，失败也不重试。
+        repeat_minutes>0：仅当窗口内上一次编排「已结束且未成功」时才允许重试，
+        两次至少间隔该分钟数；成功过则今日不再触发。内存没有精确时刻时回退到
+        task_run 最近一次调度留痕，跨重启也不会立刻重复。
         """
         day = now.strftime("%Y-%m-%d")
         repeat_min = self._cooldown_minutes(cfg)
+
+        if repeat_min == 0:
+            blocked = self._last_triggered == day or TASK_CENTER.scheduled_today(day)
+            return blocked, ("今日已触发过，跳过（每天仅一次）" if blocked else ""), ("already-once" if blocked else ""), None
+
+        # 已经成功过：今日不再触发，无论间隔多久
+        if TASK_CENTER.scheduled_succeeded_today(day):
+            return True, "今日编排已成功，不再重复触发", "already-succeeded", None
 
         last_at = self._last_triggered_at
         if last_at is not None and last_at.strftime("%Y-%m-%d") != day:
@@ -634,18 +643,14 @@ class Scheduler:
                 except (ValueError, TypeError):
                     last_at = None
 
-        if repeat_min == 0:
-            blocked = self._last_triggered == day or TASK_CENTER.scheduled_today(day)
-            return blocked, ("今日已触发过，跳过（每天仅一次）" if blocked else ""), ("already-once" if blocked else ""), last_at
-
         if last_at is None:
             return False, "", "", None
         elapsed = (now - last_at).total_seconds() / 60
-        blocked = elapsed < repeat_min
-        if not blocked:
+        if elapsed >= repeat_min:
             return False, "", "", last_at
-        reason = f"距上次触发仅 {elapsed:.0f} 分钟 < 冷却 {repeat_min} 分钟，跳过"
-        key = f"already:{repeat_min}:{last_at:%H:%M}"
+        reason = (f"上一次编排 {elapsed:.0f} 分钟前结束且未成功，"
+                  f"未到重试间隔 {repeat_min} 分钟，跳过")
+        key = f"retry-wait:{repeat_min}:{last_at:%H:%M}"
         return True, reason, key, last_at
 
     def _tick_scheduled_tasks(self, now: datetime) -> None:
@@ -770,9 +775,10 @@ class Scheduler:
                         self._last_decision = f"late:{today}"
                     continue
 
-                # 已进入触发窗口：按「触发后冷却 N 分钟」判定是否可再次触发。
-                # repeat_minutes=0 保持旧的「每天仅一次」语义；>0 时冷却结束即可再触发，
-                # 但两次之间至少间隔 repeat_minutes，避免 15 秒轮询在窗口内堆积任务。
+                # 已进入触发窗口：判断今天是否还该触发。
+                # repeat_minutes=0 为默认「每天成功一次即止」；>0 仅在上一次编排
+                # 失败后允许按该间隔重试，当天已成功则不再触发。编排运行中已在
+                # 上面直接跳过，因此这里不会因 15 秒轮询堆积任务。
                 repeat_min = self._cooldown_minutes(cfg)
                 blocked, reason, key, _ = self._should_skip_by_cooldown(now, cfg)
                 if blocked:
@@ -784,9 +790,17 @@ class Scheduler:
                 pipeline = cfg.get("pipeline", "collect_process")
                 steps = _resolve_flow(cfg)
                 busy = TASK_CENTER.is_busy()
-                if busy and getattr(self, "_last_decision", None) != "queued":
-                    logger.info("【定时调度】%s %s 到达触发窗口：已有任务运行中，"
-                                "编排任务转入队列等待（不丢弃本轮）", today, hhmm)
+                # 已有编排在跑（含上一轮全量采集尚未结束）：直接跳过，不排队。
+                # 主调度一天只需成功跑一次，排队会在窗口内堆多个全量采集，重复消耗
+                # 外部接口配额、彼此争抢写库。可管理的定时任务（两融等）按任务名
+                # 各自留下冷却时刻，不受这里影响。
+                if busy:
+                    if getattr(self, "_last_decision", None) != "busy":
+                        logger.info("【定时调度】%s %s 已进入触发窗口，但有任务正在运行："
+                                    "本轮跳过（待冷却后重试），不在队列中堆积", today, hhmm)
+                        self._last_decision = "busy"
+                    continue
+                # 先记触发时刻再提交：提交失败也不会在同一轮 15 秒轮询里反复重试
                 self._last_triggered = today
                 self._last_triggered_at = now
                 self._last_decision = "triggered"

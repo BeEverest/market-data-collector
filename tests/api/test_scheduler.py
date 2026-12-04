@@ -86,10 +86,10 @@ class TestSchedulerRunType:
 
 
 class TestSchedulerCooldownDecision:
-    """窗口内重复触发：冷却未到跳过，冷却结束再次触发；0 保持每日一次。"""
+    """窗口内触发判定：0=每日一次；>0=仅失败后按间隔重试，成功过则不再触发。"""
 
     @staticmethod
-    def _stub_task_center(monkeypatch, stored=None, scheduled=False):
+    def _stub_task_center(monkeypatch, stored=None, scheduled=False, succeeded=False):
         monkeypatch.setattr(
             web_app.TASK_CENTER, "last_scheduled_at",
             lambda day, kind="orchestration": stored,
@@ -97,6 +97,10 @@ class TestSchedulerCooldownDecision:
         monkeypatch.setattr(
             web_app.TASK_CENTER, "scheduled_today",
             lambda day, kind="orchestration": scheduled,
+        )
+        monkeypatch.setattr(
+            web_app.TASK_CENTER, "scheduled_succeeded_today",
+            lambda day, kind="orchestration": succeeded,
         )
 
     def test_first_trigger_in_window_is_allowed(self, monkeypatch):
@@ -106,27 +110,39 @@ class TestSchedulerCooldownDecision:
             now, {"repeat_minutes": 30})
         assert (blocked, reason, key, last_at) == (False, "", "", None)
 
-    def test_memory_trigger_inside_cooldown_is_skipped(self, monkeypatch):
+    def test_retry_waits_for_interval_after_failure(self, monkeypatch):
+        """上一次编排失败且还在重试间隔内：跳过。"""
         self._stub_task_center(monkeypatch)
         now = datetime(2026, 12, 1, 10, 58)
         sched = web_app.Scheduler()
-        sched._last_triggered = now.strftime("%Y-%m-%d")
         sched._last_triggered_at = now - timedelta(minutes=10)
         blocked, reason, key, _ = sched._should_skip_by_cooldown(
             now, {"repeat_minutes": 30})
         assert blocked is True
-        assert "10 分钟 < 冷却 30 分钟" in reason
-        assert key.startswith("already:30:")
+        assert "10 分钟前结束且未成功" in reason
+        assert key.startswith("retry-wait:30:")
 
-    def test_memory_trigger_after_cooldown_is_allowed(self, monkeypatch):
+    def test_retry_allowed_after_interval_when_failed(self, monkeypatch):
+        """上一次编排失败且已过重试间隔：允许重试。"""
         self._stub_task_center(monkeypatch)
         now = datetime(2026, 12, 1, 10, 58)
         sched = web_app.Scheduler()
-        sched._last_triggered = now.strftime("%Y-%m-%d")
         sched._last_triggered_at = now - timedelta(minutes=31)
         blocked, reason, key, _ = sched._should_skip_by_cooldown(
             now, {"repeat_minutes": 30})
         assert (blocked, reason, key) == (False, "", "")
+
+    def test_success_today_blocks_any_further_trigger(self, monkeypatch):
+        """今日已成功：即使间隔早过也不允许再触发（避免重复采集）。"""
+        self._stub_task_center(monkeypatch, succeeded=True)
+        now = datetime(2026, 12, 1, 10, 58)
+        sched = web_app.Scheduler()
+        sched._last_triggered_at = now - timedelta(minutes=90)
+        blocked, reason, key, _ = sched._should_skip_by_cooldown(
+            now, {"repeat_minutes": 15})
+        assert blocked is True
+        assert reason == "今日编排已成功，不再重复触发"
+        assert key == "already-succeeded"
 
     def test_db_fallback_after_restart_keeps_cooldown(self, monkeypatch):
         last_at = datetime(2026, 12, 1, 10, 48)
@@ -136,7 +152,7 @@ class TestSchedulerCooldownDecision:
             now, {"repeat_minutes": 30})
         assert blocked is True
         assert restored == last_at
-        assert "10 分钟 < 冷却 30 分钟" in reason
+        assert "10 分钟前结束且未成功" in reason
 
     def test_repeat_zero_keeps_daily_once(self, monkeypatch):
         now = datetime(2026, 12, 1, 10, 58)
@@ -195,6 +211,61 @@ class TestScheduleWindows:
         assert "schedule-windows" in js
         assert "最近 1 个交易日" not in js
         assert "最近 ${Number(ETF_CFG" not in js
+
+
+class TestSchedulerBusySkip:
+    """已有任务在跑时直接跳过，绝不排队堆积重复编排。
+
+    回归背景：repeat_minutes 曾默认为 30 与补跑窗口等宽，叠加「忙时排队」后，
+    若窗口内有上一轮仍在跑，会在窗口末尾再排一次全量采集——同一时刻两个
+    全量编排同时打外部接口、争抢写库。
+    """
+
+    @staticmethod
+    def _run_one_tick(monkeypatch, *, busy: bool):
+        """跑一次 _loop 的触发判定，返回是否提交了编排任务。"""
+        submitted = []
+        monkeypatch.setattr(web_app, "_scheduler_cfg", lambda: {
+            "enabled": True, "time": "10:50", "run_type": "full",
+            "catch_up_minutes": 30, "repeat_minutes": 0,
+            "pipeline": "collect_process", "flow": [],
+        })
+        monkeypatch.setattr(web_app.TASK_CENTER, "is_busy", lambda: busy)
+        monkeypatch.setattr(web_app.TASK_CENTER, "scheduled_today",
+                            lambda day, kind="orchestration": False)
+        monkeypatch.setattr(web_app, "_resolve_flow",
+                            lambda cfg: [{"stage": "collect", "on_error": "stop"}])
+        monkeypatch.setattr(web_app, "_submit_runner",
+                            lambda *a, **k: submitted.append(k) or "t-fake")
+
+        sched = web_app.Scheduler()
+        # 独立定时任务不参与本用例，直接置空
+        sched._tick_scheduled_tasks = lambda now: None
+        # 起线程后立即停止，用 fake wait 让循环只走一轮
+        calls = {"n": 0}
+
+        def fake_wait(timeout):
+            calls["n"] += 1
+            return calls["n"] > 1  # 第一轮返回 False（继续执行循环体），之后返回 True 退出
+
+        monkeypatch.setattr(sched._stop, "wait", fake_wait)
+        # 将「现在」固定到触发窗口内
+        class _FixedDT(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime(2026, 12, 1, 10, 58)
+        monkeypatch.setattr(web_app, "datetime", _FixedDT)
+        try:
+            sched._loop()
+        finally:
+            monkeypatch.undo()
+        return submitted
+
+    def test_busy_skips_instead_of_queueing(self, monkeypatch):
+        assert self._run_one_tick(monkeypatch, busy=True) == []
+
+    def test_idle_submits_orchestration(self, monkeypatch):
+        assert len(self._run_one_tick(monkeypatch, busy=False)) == 1
 
 
 def test_scheduled_collection_recomputes_derived(base, config_file, monkeypatch):

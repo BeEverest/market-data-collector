@@ -2337,7 +2337,7 @@ const VIEWS = {
     const curStages = schedUiStages();
     const mw = (W.macro&&W.macro.start) ? W.macro : macroSchedWindow();
     const lb = Number(W.macro?.months ? W.macro.months-1 : (S.scheduler?.macro_lookback_months ?? 2));
-    const rp = Number(S.scheduler?.repeat_minutes ?? 30);
+    const rp = Number(S.scheduler?.repeat_minutes ?? 0);
     const win = (a,b)=> (a||'—') + ' ~ ' + (b||'—');
     // 各指标/类别采集时间窗口：来自后端 /api/schedule-windows（按真实配置计算，前端不硬编码）
     const timeRows = [
@@ -2366,7 +2366,7 @@ const VIEWS = {
     ]);
     return head('任务调度','每日定时调度 · 采集完成后自动增量重算')+`<div class="trigger-grid" style="grid-template-columns:1fr">
     <div class="trigger-card"><div class="tc-head"><h3>⏰ 定时调度 <small>主触发</small></h3><label class="switch-row"><input type="checkbox" id="dpSchedEnabled" ${S.scheduler?.enabled?'checked':''}> 启用</label></div><div class="tc-body">
-      <div class="tc-row"><label>触发时刻</label><input class="prec-input" type="time" id="dpSchedTime" value="${esc(S.scheduler?.time||'')}" style="width:100px"><label>采集范围</label><select class="form-select" id="dpSchedRunType" style="width:160px">${[['full','全量 full'],['macro','仅宏观 macro'],['etf','仅 ETF etf'],['index','仅指数 index'],['trade','仅交易 trade']].map(([v,l])=>`<option value="${v}" ${S.scheduler?.run_type===v?'selected':''}>${l}</option>`).join('')}</select><label>任务编排</label><select class="form-select" id="dpSchedPipeline" style="width:190px" data-act="sched-pipeline">${(S.scheduler?.presets||[{key:'collect_process',label:'采集 + 处理（推荐）'}]).map(p=>`<option value="${p.key}" ${curPl===p.key?'selected':''}>${p.label}</option>`).join('')}</select><label>补跑窗口</label><input class="prec-input" type="number" id="dpSchedCatchUp" min="0" max="720" value="${S.scheduler?.catch_up_minutes ?? 30}" style="width:64px" title="服务在触发时刻没运行时，启动后多少分钟内仍补跑一次"><span class="hint">分钟</span><label>重复间隔</label><input class="prec-input" type="number" id="dpSchedRepeat" min="0" max="720" value="${rp}" style="width:64px" title="触发后冷却分钟数：0=每天仅一次；大于0=补跑窗口内冷却结束可再次触发"><span class="hint">分钟（0=每日一次）</span><label>宏观回溯月数</label><input class="prec-input" type="number" id="dpSchedLookback" min="0" max="12" value="${lb}" style="width:64px"><label>下次运行</label><span class="hint" id="dpSchedNext">${S.scheduler.next_run}</span></div>
+      <div class="tc-row"><label>触发时刻</label><input class="prec-input" type="time" id="dpSchedTime" value="${esc(S.scheduler?.time||'')}" style="width:100px"><label>采集范围</label><select class="form-select" id="dpSchedRunType" style="width:160px">${[['full','全量 full'],['macro','仅宏观 macro'],['etf','仅 ETF etf'],['index','仅指数 index'],['trade','仅交易 trade']].map(([v,l])=>`<option value="${v}" ${S.scheduler?.run_type===v?'selected':''}>${l}</option>`).join('')}</select><label>任务编排</label><select class="form-select" id="dpSchedPipeline" style="width:190px" data-act="sched-pipeline">${(S.scheduler?.presets||[{key:'collect_process',label:'采集 + 处理（推荐）'}]).map(p=>`<option value="${p.key}" ${curPl===p.key?'selected':''}>${p.label}</option>`).join('')}</select><label>补跑窗口</label><input class="prec-input" type="number" id="dpSchedCatchUp" min="0" max="720" value="${S.scheduler?.catch_up_minutes ?? 30}" style="width:64px" title="服务在触发时刻没运行时，启动后多少分钟内仍补跑一次"><span class="hint">分钟</span><label>失败重试间隔</label><input class="prec-input" type="number" id="dpSchedRepeat" min="0" max="720" value="${rp}" style="width:64px" title="0=每天只跑一次（失败也不重试）；大于0=窗口内上一次编排失败后，间隔该分钟数再自动重试。当天已成功则不再触发；编排仍在运行时不排队"><span class="hint">分钟（0=每日一次）</span><label>宏观回溯月数</label><input class="prec-input" type="number" id="dpSchedLookback" min="0" max="12" value="${lb}" style="width:64px"><label>下次运行</label><span class="hint" id="dpSchedNext">${S.scheduler.next_run}</span></div>
       <div class="tc-row" id="dpSchedFlowRow" style="display:${curPl==='custom'?'flex':'none'};flex-wrap:wrap;gap:8px">
         <label>编排步骤</label>
         ${(S.scheduler?.stages||[]).map((s,i)=>{
@@ -3897,7 +3897,7 @@ function handleAction(act, btn, e){
       const lb = Number($('#dpSchedLookback')?.value ?? 2);
       const pl = $('#dpSchedPipeline')?.value || 'collect_process';
       const cu = Number($('#dpSchedCatchUp')?.value ?? 30);
-      const rep = Number($('#dpSchedRepeat')?.value ?? 30);
+      const rep = Number($('#dpSchedRepeat')?.value ?? 0);
       const payload = {enabled:en, time:tm, run_type:rt, catch_up_minutes:cu, repeat_minutes:rep, macro_lookback_months:lb};
       if(pl==='custom'){
         const flow = currentSchedFlow();

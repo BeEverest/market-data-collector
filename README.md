@@ -447,6 +447,11 @@ except Exception as exc:  # noqa: BLE001 - 单指数失败要落 failed 记录�
 
 定时任务跑的是默认分支最新提交，当天没有新提交时跑的就是同一个 SHA——它的价值在于发现**依赖漂移**（akshare / pandas 发新版导致导入失败或口径变化），而不是代码改动。GitHub 的 cron 只认 UTC 且不支持时区后缀，`0 19 * * *` 才对应北京时间次日 03:00，这个换算写在 workflow 注释里避免以后被人「顺手改回 3 点」。
 
+CI 首轮实跑暴露了两类本地掩盖的问题，均已修复：
+
+- **依赖缺失**：`httpx` 没写进 `requirements-dev.txt`，本地靠别的包间接装上，CI 干净环境里 `TestClient` 在收集阶段直接报错。现在显式声明（starlette 那句 "install httpx2" 是它自己的笔误）。
+- **浏览器测试的固定等待**：`wait_for_timeout(200)` / `600` 在 CI runner 上不够，读到筛选前的旧表格。4 处改成 `wait_for_function` 轮询目标状态，断言强度不变。
+
 ### 测试
 
 ```bash

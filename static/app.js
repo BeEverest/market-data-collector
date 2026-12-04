@@ -1600,7 +1600,15 @@ const pagerBar = (total=0, page=1, pages=1, scope='', size=25) => {
 };
 const rangeQuick = (prefix, active=12) => `<span class="seg">${[[6,'近半年'],[12,'近1年'],[36,'近3年'],[60,'近5年'],[120,'近10年']].map(([m,n])=>`<button class="seg-btn ${m===active?'active':''}" data-act="range" data-prefix="${prefix}" data-months="${m}">${n}</button>`).join('')}</span>`;
 function previewCodeOptions(kind){
-  if(kind==='macro') return (CATALOG.macro||[]).map(x=>({v:x.code, l:`${x.name}（${x.code}）`}));
+  if(kind==='macro'){
+    // 公募基金行业：27 项 AMAC 指标合并为一个选项，选中后按 AMAC_ 前缀查全部数据。
+    const items = CATALOG.macro||[];
+    const grouped = items.filter(x=>x.category==='公募基金行业');
+    const opts = items.filter(x=>x.category!=='公募基金行业')
+      .map(x=>({v:x.code, l:`${x.name}（${x.code}）`}));
+    if(grouped.length) opts.unshift({v:'AMAC_FUND_GROUP', l:`公募基金行业（${grouped.length} 项，合并查看）`});
+    return opts;
+  }
   if(kind==='etf') return (ETF_CFG.items||[]).map(x=>({v:x.code, l:`${x.code} ${x.name||''}`.trim()}));
   if(kind==='index') return (INDEX_CFG.items||[]).map(x=>({v:x.code, l:`${x.code} ${x.name||''}`.trim()}));
   if(kind==='trade') return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','沪深300风险溢价率'],['bond_yield','国债收益率']].map(([v,l])=>({v,l}));

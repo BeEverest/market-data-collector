@@ -142,6 +142,22 @@ class TestRead:
         by_range, _ = storage.read_macro(db_path, start="2026-09", end="2026-09")
         assert by_range == 1
 
+    def test_read_macro_code_prefix(self, db_path):
+        """code_prefix 按前缀分组（公募基金行业 AMAC_），且转义 LIKE 通配符。"""
+        import pandas as pd
+        rows = pd.DataFrame([
+            {"指标代码": "AMAC_FUND_NUM", "指标名称": "公募基金数量", "日期": "2026-11", "数值": 1},
+            {"指标代码": "AMAC_FUND_SCALE", "指标名称": "公募基金规模", "日期": "2026-11", "数值": 2},
+            {"指标代码": "M2", "指标名称": "M2", "日期": "2026-11", "数值": 3},
+        ])
+        storage.upsert_macro(db_path, rows)
+        total, df = storage.read_macro(db_path, code_prefix="AMAC_")
+        assert total == 2
+        assert set(df["指标代码"]) == {"AMAC_FUND_NUM", "AMAC_FUND_SCALE"}
+        # code 与 code_prefix 同时给时，code 优先
+        total2, df2 = storage.read_macro(db_path, code="M2", code_prefix="AMAC_")
+        assert total2 == 1 and set(df2["指标代码"]) == {"M2"}
+
     def test_read_etf_filters_code_and_date(self, db_path, etf_df):
         storage.upsert_etf(db_path, etf_df)
         total, df = storage.read_etf(db_path, code="510050", start="2026-10-20")

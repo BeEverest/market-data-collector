@@ -612,12 +612,19 @@ def read_etf_period(
 def read_macro(path: str | Path, code: str | None = None,
                start: str | None = None, end: str | None = None,
                limit: int | None = None, offset: int = 0,
-               date_order: str = "desc") -> tuple[int, pd.DataFrame]:
+               date_order: str = "desc",
+               code_prefix: str | None = None) -> tuple[int, pd.DataFrame]:
+    """读取宏观观测；code_prefix 用于按代码前缀分组（如公募基金行业 AMAC_）。"""
     init_schema(path)
     clauses, args = [], []
     if code:
         clauses.append("code=?")
         args.append(str(code).strip())
+    elif code_prefix:
+        # LIKE 通配符转义：前缀里若含 %/_ 按字面量匹配。
+        prefix = str(code_prefix).strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        clauses.append("code LIKE ? ESCAPE '\\'")
+        args.append(prefix + "%")
     if start:
         clauses.append("date>=?")
         args.append(str(start)[:7])

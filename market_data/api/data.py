@@ -31,22 +31,30 @@ def api_data_macro(code: str | None = None, start: str | None = None,
     page = max(1, page)
     page_size = min(max(1, page_size), 100)
     date_order = "asc" if str(order).lower() == "asc" else "desc"
+    # 前端「公募基金行业」聚合选项：按下拉特殊 token 走 AMAC_ 代码前缀查询。
+    code_prefix = "AMAC_" if str(code or "").strip() == "AMAC_FUND_GROUP" else None
+    if code_prefix:
+        code = None
     db_path = _db_path(_cfg())
     if db_path:
         total, df = storage.read_macro(db_path, code, start, end, limit=page_size,
-                                       offset=0, date_order=date_order)
+                                       offset=0, date_order=date_order,
+                                       code_prefix=code_prefix)
         pages = max(1, (total + page_size - 1) // page_size)
         if page > pages:
             page = pages
         _, df = storage.read_macro(
             db_path, code, start, end, limit=page_size,
-            offset=(page - 1) * page_size, date_order=date_order)
+            offset=(page - 1) * page_size, date_order=date_order,
+            code_prefix=code_prefix)
         return {
             "total": total, "pages": pages, "page": page, "page_size": page_size,
             "rows": dataio._frame_to_records(df, page_size),
         }
     df = dataio._read_csv("macro")
-    if code and not df.empty:
+    if code_prefix and not df.empty:
+        df = df[df["指标代码"].astype(str).str.startswith("AMAC_")]
+    elif code and not df.empty:
         df = df[df["指标代码"] == code]
     if start and not df.empty:
         df = df[df["日期"] >= start]

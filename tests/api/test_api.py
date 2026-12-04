@@ -188,6 +188,27 @@ class TestReadOnlyApis:
         assert filtered["total"] == 2
         assert {row["日期"] for row in filtered["rows"]} == {"2026-09", "2026-10"}
 
+    def test_macro_amac_group_prefix_query(self, client, db_path):
+        """公募基金行业聚合选项：按 AMAC_ 前缀返回全部 27 项，与普通 code 互不干扰。"""
+        import pandas as pd
+        amac = pd.DataFrame([
+            {"指标代码": "AMAC_FUND_NUM", "指标名称": "公募基金数量", "日期": "2026-11",
+             "数值": 14800, "单位": "只"},
+            {"指标代码": "AMAC_FUND_SCALE", "指标名称": "公募基金规模", "日期": "2026-11",
+             "数值": 38.0, "单位": "万亿元"},
+        ])
+        storage.upsert_macro(str(db_path), amac, "test_amac")
+        grp = client.get("/api/data/macro",
+                         params={"code": "AMAC_FUND_GROUP", "page_size": 100}).json()
+        assert grp["total"] == 2
+        assert {row["指标代码"] for row in grp["rows"]} == {
+            "AMAC_FUND_NUM", "AMAC_FUND_SCALE"}
+        # 普通 code 仍精确查询，不受前缀逻辑影响
+        single = client.get("/api/data/macro",
+                            params={"code": "AMAC_FUND_NUM", "page_size": 100}).json()
+        assert single["total"] == 1
+        assert single["rows"][0]["指标代码"] == "AMAC_FUND_NUM"
+
     def test_macro_page_clamped_and_page_size_capped(self, client):
         data = client.get("/api/data/macro", params={"page": 99, "page_size": 999}).json()
         assert data["page"] == data["pages"] == 1  # 3 行 / 每页 100 行 = 1 页

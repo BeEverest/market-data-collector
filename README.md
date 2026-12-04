@@ -54,6 +54,7 @@ market_data_collector/
 │   ├── storage/             # 存储层：连接建表/观测数据/交易/监控/配置/定时任务/运维
 │   ├── pipeline.py          # 采集编排：配置加载、分类采集、落库、重跑与变更摘要
 │   ├── api/                 # HTTP 路由层：state → runtime → security/dataio → tasks → 各业务域
+│   ├── api/startup.py       # 进程启动准备：任务收尾·权限·DWS 补建·预热·任务种子·调度器
 │   ├── security/            # 安全领域：accounts（账号·角色·会话）、guard（限流·防爆破·审计）
 │   ├── transfer/            # 导入导出：exporter、importer
 │   ├── collectors/          # 采集器（按数据源分文件：macro / etf / index / trade / 基金业协会等）
@@ -311,6 +312,10 @@ python3 web_app.py --port 9000     # 覆盖端口
 ```
 
 浏览器打开 **http://127.0.0.1:8000** 。服务启动后内置定时调度线程一并运行。
+
+`main()` 在拉起 uvicorn 之前会调用 `market_data/api/startup.py` 的 `prepare_runtime()`，按序完成六件事——**遗留任务收尾 → 权限初始化 → DWS 补建 → 缓存预热 → 定时任务种子 → 调度器启动**。
+
+> **这六步任何一步被删都会造成「服务能开、但什么都不跑」的静默故障**：调度器不启动则定时采集永不触发，补跑也不会发生。历史上有过一次拆分重构把整段丢失，772 项测试全绿却没发现（无用例覆盖 `main()`）。现由 `tests/unit/test_startup.py` 守护，改动 `main()` 时请确保该组测试通过。
 
 ### 看板功能
 

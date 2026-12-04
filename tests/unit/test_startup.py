@@ -148,7 +148,6 @@ class TestMainWiresStartup:
     """守住「main() 必须调用 prepare_runtime()」这条底线。"""
 
     def test_main_calls_prepare_runtime(self, monkeypatch):
-        import market_data.api.state as state
         import market_data.web as web
 
         called: list[str] = []

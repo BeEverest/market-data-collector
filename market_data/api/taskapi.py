@@ -28,7 +28,7 @@ def api_job(job_id: str):
 
 @router.get("/api/jobs")
 def api_jobs():
-    tasks = runtime.TASK_CENTER.list(limit=20)
+    tasks = runtime.TASK_CENTER.list_tasks(limit=20)
     return {"jobs": [{
         "id": t["id"], "kind": t["kind"], "status": t["status"],
         "start": t["start_at"], "end": t["end_at"],

@@ -51,8 +51,7 @@ def get_fund_name_map() -> dict[str, str]:
                 df["基金代码"].astype(str).str.zfill(6),
                 df["基金简称"].astype(str),
             ))
-    except Exception:
-        # 外部接口不可用时静默降级：名称留空，不影响数据导入
+    except Exception:  # noqa: BLE001 - 外部接口不可用时静默降级，名称留空
         pass
     _name_map_cache = mapping
     return mapping
@@ -68,7 +67,7 @@ def _resolve_fund_name(code: str, db_path: str | Path) -> str:
                 text = str(value).strip()
                 if text:
                     return text
-    except Exception:
+    except Exception:  # noqa: BLE001 - 读库失败时退回 akshare 映射
         pass
     return get_fund_name_map().get(code, "")
 

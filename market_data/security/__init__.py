@@ -8,7 +8,9 @@
 """
 from __future__ import annotations
 
-from . import accounts, guard
+# 显式再导出子模块：`from market_data.security import guard` 依赖这两个名字。
+from . import accounts as accounts
+from . import guard as guard
 from .accounts import (
     ASSIGNABLE_ROLES,
     PATH_ROLES,

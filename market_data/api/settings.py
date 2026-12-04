@@ -101,7 +101,8 @@ def api_trade_config_set(payload: dict):
         for s in raw:
             s = str(s).strip()
             if s in valid and s not in seen:
-                seen.add(s); sources.append(s)
+                seen.add(s)
+                sources.append(s)
         trade["sources"] = sources
         updated = True
     for key in ("start_date", "end_date"):
@@ -374,7 +375,7 @@ def _schedule_windows() -> dict:
         cal = _pd.to_datetime(_trade_calendar()["trade_date"], errors="coerce")
         days = sorted(d.strftime("%Y-%m-%d") for d in cal if _pd.notna(d) and d.strftime("%Y-%m-%d") <= etf_end)
         etf_start = days[-etf_days] if len(days) >= etf_days else (days[0] if days else etf_end)
-    except Exception:
+    except Exception:  # noqa: BLE001 - 交易日历不可用时退回文字占位
         etf_start = f"最近{etf_days}个交易日（起）"
 
     # 指数窗口：与 ETF / 交易一致，始终锚定最近一个已结束交易日；不读取持久化 start_date/end_date

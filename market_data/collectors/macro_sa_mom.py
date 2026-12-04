@@ -66,7 +66,7 @@ def discover_latest_url(timeout: float = 20.0) -> str | None:
         return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
     _, href = max(candidates, key=month_key)
     from urllib.parse import urljoin
-    return urljoin(LIST_URL, href)
+    return urljoin(LIST_URL, str(href))
 
 
 def parse_sa_mom(text: str) -> dict[str, float]:

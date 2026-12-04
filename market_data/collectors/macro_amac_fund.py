@@ -107,7 +107,7 @@ def _month_from_update(value: str) -> str:
 def fetch_summary() -> tuple[dict[str, dict[str, float]], str]:
     """抓最新汇总，返回 ({代码: {YYYY-MM: 数值}}, updateTime)。"""
     data = _get(SUMMARY_URL)
-    month = _month_from_update(data.get("updateTime"))
+    month = _month_from_update(str(data.get("updateTime") or ""))
     out: dict[str, dict[str, float]] = {}
     if not month:
         return out, str(data.get("updateTime") or "")

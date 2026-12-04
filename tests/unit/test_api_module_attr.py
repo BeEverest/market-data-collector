@@ -16,8 +16,6 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-import pytest
-
 API_DIR = Path(__file__).resolve().parents[2] / "market_data" / "api"
 
 # 这些名字必须继续直接绑定（导入期求值或测试按名字打桩），允许保留 from-import
@@ -81,10 +79,9 @@ class TestPatchPenetration:
 
     def test_patch_cfg_reaches_dataio(self, monkeypatch):
         """打桩 _cfg 后，dataio 内读到的必须是被替换的那份（不是导入时的副本）。"""
-        from pathlib import Path
-
         import market_data.api.dataio as dataio
-        from market_data.api import dataio, runtime, startup, state, tasks
+        from market_data.api import runtime
+
         calls = {"n": 0}
 
         def fake_cfg():

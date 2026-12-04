@@ -17,6 +17,8 @@ ETF 图：按标签（汇金/黄金/宽基）汇总当日较上一交易日的�
 """
 from __future__ import annotations
 
+from typing import Any
+
 import calendar
 import math
 from datetime import date, timedelta
@@ -49,7 +51,7 @@ BROAD_INDEX_SPECS = [
 ]
 
 # 估值页：沪深300风险溢价率（FED 差值）曲线 + 历史均值 ±1σ/±2σ 通道 + 全历史百分位。
-VALUATION_CHART_SPECS = [
+VALUATION_CHART_SPECS: list[dict[str, Any]] = [
     {
         "id": "val_fed_band", "title": "沪深300风险溢价率（FED 差值）· 均值 ±1σ/±2σ",
         "note": "直采韭圈儿股债性价比：1/沪深300 PE_TTM − 10年期国债收益率；"
@@ -74,7 +76,7 @@ VALUATION_CHART_SPECS = [
 ]
 
 # 美国宏观图：FRED 官方序列，独立于中国宏观 8 图，避免中国视图混入不同量纲数据。
-US_MACRO_CHART_SPECS = [
+US_MACRO_CHART_SPECS: list[dict[str, Any]] = [
     {
         "id": "us_gdp", "title": "图1：美国GDP环比折年率",
         "note": "FRED A191RL1Q225SBEA，实际GDP环比折年率（%），季度频率",
@@ -95,7 +97,7 @@ US_MACRO_CHART_SPECS = [
     },
 ]
 
-MACRO_CHART_SPECS = [
+MACRO_CHART_SPECS: list[dict[str, Any]] = [
     {
         "id": "gdp_trade", "title": "图1：GDP与进出口同比",
         "note": "GDP 为季度同比（右轴）、进出口为月度官方累计同比（左轴），均为百分数",
@@ -154,7 +156,7 @@ MACRO_CHART_SPECS = [
 
 # 公募基金行业维度（顶部「基金行业」Tab）：从中国宏观迁出，独立成 2 图。
 # 数据来自 AMAC 月度统计（findFundIndData 汇总 + findAssetStatics 分类），2018 年起。
-FUND_CHART_SPECS = [
+FUND_CHART_SPECS: list[dict[str, Any]] = [
     {
         "id": "amac_fund_scale", "title": "图1：公募基金行业规模（AMAC）",
         "note": "中国证券投资基金业协会月度统计：全部公募基金净值与份额共用左轴(万亿) / 基金数量走右轴(千只)；数据自 2018 年起，缺月留空不插值",
@@ -228,9 +230,9 @@ def _pairs(df: pd.DataFrame, date_col: str, value_col: str,
     if sub.empty:
         return []
     out: dict[str, float] = {}
-    for date, value in zip(sub[date_col], sub[value_col]):
+    for day, value in zip(sub[date_col], sub[value_col]):
         # 宏观为 YYYY-MM（7 位），日频为 YYYY-MM-DD（10 位），统一保留原精度
-        key = str(date)[:10]
+        key = str(day)[:10]
         num = _clean_number(value)
         if num is None:
             continue
@@ -251,10 +253,10 @@ def _macro_delta(df: pd.DataFrame, code: str) -> list[list]:
     pairs = _macro_value(df, code)
     out: list[list] = []
     prev_date = prev_value = None
-    for date, value in pairs:
+    for day, value in pairs:
         if prev_date is not None and prev_value is not None:
-            out.append([date, _clean_number(value - prev_value)])
-        prev_date, prev_value = date, value
+            out.append([day, _clean_number(value - prev_value)])
+        prev_date, prev_value = day, value
     return out
 
 
@@ -561,7 +563,7 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
         if sub in ETF_BROAD_SUBDIMS:
             only_tag, broad_only = "宽基", sub
     etf_df, scope, low, high = _etf_window(etf_df, months, start, end)
-    charts = []
+    charts: list[dict] = []
 
     def attach_overlay(chart: dict, code: str) -> str | None:
         """给图表叠加指数日线（上格），前端渲染为上下双图联动；无数据时保持原样。"""
@@ -690,11 +692,11 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
             # 总份额为逐交易日存量，来自 ETF 日频「份额(亿份)」合计。
             cum_share, acc = [], 0.0
             for d, v in share_data:
-                acc += v
+                acc += float(v or 0.0)
                 cum_share.append([d, round(acc, 4)])
             cum_flow, acc = [], 0.0
             for d, v in flow_data:
-                acc += v
+                acc += float(v or 0.0)
                 cum_flow.append([d, round(acc, 4)])
             total_share: dict[str, float] = {}
             if not sub.empty and {"交易日期", "份额(亿份)"}.issubset(sub.columns):
@@ -951,7 +953,7 @@ def build_etf_daily_detail(etf_df, tag_map, months: int = 12, date: str | None =
             total_cap = (_clean_number(day["规模(亿元)"].sum())
                          if "规模(亿元)" in day.columns else None)
             total_net = _net_inflow_sum(day)
-            rows = []
+            rows: list[dict[str, Any]] = []
             for _, r in day.iterrows():
                 shares = _clean_number(r.get("份额(亿份)"))
                 if shares is None:
@@ -1134,7 +1136,13 @@ def build_overview_flow_windows(etf_df, tag_map: dict | None,
         grouped = sub.groupby("交易日期", sort=True)
         change_series = grouped[change_col].sum(min_count=1) if change_col else None
         net_series = grouped[net_col].sum(min_count=1) if net_col else None
-        index = change_series.index if change_series is not None else net_series.index
+        if change_series is not None:
+            index = change_series.index
+        elif net_series is not None:
+            index = net_series.index
+        else:  # groupby 之后两者不可能同时为空，保险起见按空处理
+            out[dim] = {"windows": [], "latest": ""}
+            continue
         dates = sorted(str(d)[:10] for d in index)
         if not dates:
             out[dim] = {"windows": [], "latest": ""}
@@ -1174,7 +1182,7 @@ def build_overview_flow_windows(etf_df, tag_map: dict | None,
 
 
 # ---------------- 交易看板（2 图；风险溢价率已迁至「估值」维度、国债收益率已迁至「债券」维度） ----------------
-TRADE_CHART_SPECS = [
+TRADE_CHART_SPECS: list[dict[str, Any]] = [
     {
         "id": "trade_market", "title": "图1：市场成交与集中度",
         "note": "上下两图联动滚动：上图 全A成交额(万亿元, 两位小数)/成交集中度前5%(%)，金线为成交额20日均线(滚动基准)；下图 涨跌家数(家)",
@@ -1198,7 +1206,7 @@ TRADE_CHART_SPECS = [
 ]
 
 # 债券看板（1 图）：从日交易迁出的国债收益率曲线，期限由前端多选控制显示
-BOND_CHART_SPECS = [
+BOND_CHART_SPECS: list[dict[str, Any]] = [
     {
         "id": "trade_bond", "title": "国债收益率曲线",
         "note": "中国国债 1/5/10/30 年（左轴）与美国国债 1/5/10/30 年（右轴），单位均为 %；"

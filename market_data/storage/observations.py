@@ -1,12 +1,11 @@
 """观测数据读写：宏观 / 衍生指标 / ETF 日频 / 指数日线。
 
-本模块由仓库根目录的 storage.py 演进而来，按职责拆分；对外统一由
-market_data.storage 包与根目录 storage 门面导出，调用方无需关心具体位置。
+原为根目录 ``storage.py`` 的一部分，按职责拆分后归入本模块；
+调用方统一 ``from market_data.storage import ...``。
 """
 from __future__ import annotations
 
 import sqlite3
-from datetime import date, datetime
 from pathlib import Path
 
 import pandas as pd
@@ -187,7 +186,8 @@ def read_etf(path: str | Path, code: str | None = None,
              limit: int | None = None, offset: int = 0,
              date_order: str = "desc") -> tuple[int, pd.DataFrame]:
     init_schema(path)
-    clauses, args = [], []
+    clauses: list[str] = []
+    args: list[str | int] = []
     if code:
         clauses.append("code=?")
         args.append(str(code).strip().zfill(6))
@@ -261,7 +261,8 @@ def read_index(path: str | Path, code: str | None = None,
                date_order: str = "desc", window_months: int | None = None,
                ) -> tuple[int, pd.DataFrame]:
     init_schema(path)
-    clauses, args = [], []
+    clauses: list[str] = []
+    args: list[str | int] = []
     if code:
         clauses.append("code=?")
         args.append(str(code).strip().zfill(6))
@@ -366,7 +367,8 @@ def read_etf_with_changes(
     init_schema(path)
     cols = ETF_COLUMNS + ETF_CHANGE_COLUMNS
 
-    clauses, args = [], []
+    clauses: list[str] = []
+    args: list[str | int] = []
     if code:
         clauses.append("code=?")
         args.append(str(code).strip().zfill(6))
@@ -407,7 +409,7 @@ def read_etf_with_changes(
                 f"FROM dws_etf_code_daily{where} "
                 f"ORDER BY code ASC, trade_date {order}"
             )
-            qargs = list(args)
+            qargs: list = list(args)
             if limit is not None:
                 sql += " LIMIT ? OFFSET ?"
                 qargs += [int(limit), int(offset)]
@@ -600,7 +602,7 @@ def read_etf_period(
             f"FROM dws_etf_period{where} "
             f"ORDER BY code ASC, period_start {order}"
         )
-        qargs = list(args)
+        qargs: list = list(args)
         if limit is not None:
             sql += " LIMIT ? OFFSET ?"
             qargs += [int(limit), int(offset)]
@@ -616,7 +618,8 @@ def read_macro(path: str | Path, code: str | None = None,
                code_prefix: str | None = None) -> tuple[int, pd.DataFrame]:
     """读取宏观观测；code_prefix 用于按代码前缀分组（如公募基金行业 AMAC_）。"""
     init_schema(path)
-    clauses, args = [], []
+    clauses: list[str] = []
+    args: list[str | int] = []
     if code:
         clauses.append("code=?")
         args.append(str(code).strip())

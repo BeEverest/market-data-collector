@@ -1,7 +1,7 @@
 """配置读写：ETF 标的配置、指数标的配置、调度器配置。
 
-本模块由仓库根目录的 storage.py 演进而来，按职责拆分；对外统一由
-market_data.storage 包与根目录 storage 门面导出，调用方无需关心具体位置。
+原为根目录 ``storage.py`` 的一部分，按职责拆分后归入本模块；
+调用方统一 ``from market_data.storage import ...``。
 """
 from __future__ import annotations
 

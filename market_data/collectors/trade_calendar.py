@@ -15,6 +15,8 @@
 """
 from __future__ import annotations
 
+from typing import Any
+
 import json
 import logging
 import threading
@@ -26,7 +28,7 @@ logger = logging.getLogger(__name__)
 
 # 交易日历一年才变一次，但每次调用都要联网拉全量。
 # 三级缓存：进程内存(10min) -> 磁盘文件(跨重启) -> 网络(仅首次/跨年)。
-_CAL_CACHE: dict[str, object] = {"at": 0.0, "day": "", "dates": []}
+_CAL_CACHE: dict[str, Any] = {"at": 0.0, "day": "", "dates": []}
 _CAL_TTL_SEC = 600.0
 _CAL_FILE = Path(__file__).resolve().parents[2] / "output" / "trade_calendar.json"
 
@@ -105,7 +107,7 @@ def _calendar_dates() -> list[str]:
     cached = _CAL_CACHE.get("dates") or []
     if cached and _CAL_CACHE.get("day") == today and \
             time.time() - float(_CAL_CACHE.get("at") or 0) < _CAL_TTL_SEC:
-        return list(cached)  # type: ignore[arg-type]
+        return list(cached)
 
     file_dates = _load_file()
     if file_dates and file_dates[-1] >= today:
@@ -120,16 +122,16 @@ def _calendar_dates() -> list[str]:
         with _fetch_lock:
             cached = _CAL_CACHE.get("dates") or []
             if cached and _CAL_CACHE.get("day") == today:
-                return list(cached)  # type: ignore[arg-type]
+                return list(cached)
             dates = _fetch_remote()
     except Exception as exc:  # noqa: BLE001 - 交易日历不可用时降级
         logger.warning("交易日历获取失败，降级为自然日回退：%s", exc)
-        return list(file_dates) or list(cached)  # type: ignore[arg-type]
+        return list(file_dates) or list(cached)
     if dates:
         _save_file(dates)
         _CAL_CACHE.update({"at": time.time(), "day": today, "dates": dates})
         return dates
-    return list(file_dates) or list(cached)  # type: ignore[arg-type]
+    return list(file_dates) or list(cached)
 
 
 def last_completed_trade_day(reference: date | None = None) -> str:

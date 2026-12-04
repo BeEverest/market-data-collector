@@ -12,6 +12,8 @@
 """
 from __future__ import annotations
 
+from typing import cast
+
 import hashlib
 import hmac
 import secrets
@@ -174,9 +176,12 @@ def create_user(db_path: str | Path, username: str, password: str, role: str,
                 (username, display_name or username, hash_password(password), role, ts, ts),
             )
             uid = cur.lastrowid
+            assert uid is not None  # INSERT 成功后必自增，None 只可能出现在未执行时
     except sqlite3.IntegrityError as exc:
         raise ValueError("用户名已存在") from exc
-    return get_user(db_path, uid)
+    created = get_user(db_path, uid)
+    assert created is not None  # 刚 INSERT 完成，必然查得到
+    return created
 
 
 def get_user(db_path: str | Path, user_id: int) -> dict | None:
@@ -310,7 +315,7 @@ def can_access(role: str, path: str, method: str = "GET") -> bool:
         return True
     # 用哨兵区分「未命中任何规则」与「命中了放行规则（值为 None）」，
     # 否则白名单接口会被误判为默认拒绝，预览用户连看板都打不开。
-    matched = _MISS
+    matched: object = _MISS
     best = -1
     for prefix, roles in PATH_ROLES.items():
         if (path == prefix or path.startswith(prefix)) and len(prefix) > best:
@@ -319,4 +324,4 @@ def can_access(role: str, path: str, method: str = "GET") -> bool:
         return role != "preview"
     if matched is None:
         return True
-    return role in matched
+    return role in cast(tuple[str, ...], matched)

@@ -155,7 +155,7 @@ def collect_index(
                    started=started, attempts=attempts, rows=len(out))
             logger.info("指数 %s %s 采集完成：%d 行（%s ~ %s）",
                         code, meta["name"], len(out), start_date, end_date)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - 单指数失败要落 failed 记录，其余指数继续采集
             reason = describe_failure(
                 exc, extra=f"受影响标的={meta['name']}({code}) | "
                            f"接口={index_daily_name()} | symbol={symbol} | 区间={start_date}~{end_date}"

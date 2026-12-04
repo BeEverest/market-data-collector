@@ -1,7 +1,7 @@
 """数据清理与运维：清理预览 / 执行、监控清理、清空入口（采集原数据永不清理）。
 
-本模块由仓库根目录的 storage.py 演进而来，按职责拆分；对外统一由
-market_data.storage 包与根目录 storage 门面导出，调用方无需关心具体位置。
+原为根目录 ``storage.py`` 的一部分，按职责拆分后归入本模块；
+调用方统一 ``from market_data.storage import ...``。
 """
 from __future__ import annotations
 
@@ -40,17 +40,17 @@ def _clean_scope(category: str, code: str | None, start: str | None,
     if code:
         c = str(code).strip()
         if spec["zfill"]:
-            c = c.zfill(spec["zfill"])
+            c = c.zfill(int(str(spec["zfill"])))
         clauses.append("code=?")
         args.append(c)
     if start:
         clauses.append(f"{spec['date_col']}>=?")
-        args.append(str(start)[:spec["date_len"]])
+        args.append(str(start)[:int(str(spec["date_len"]))])
     if end:
         clauses.append(f"{spec['date_col']}<=?")
-        args.append(str(end)[:spec["date_len"]])
+        args.append(str(end)[:int(str(spec["date_len"]))])
     where = " WHERE " + " AND ".join(clauses) if clauses else ""
-    return spec["table"], where, args
+    return str(spec["table"]), where, args
 
 def preview_clean(path: str | Path, category: str, code: str | None = None,
                   start: str | None = None, end: str | None = None) -> dict:

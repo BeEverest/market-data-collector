@@ -1,12 +1,11 @@
 """定时任务的存储与运行历史查询。
 
-本模块由仓库根目录的 storage.py 演进而来，按职责拆分；对外统一由
-market_data.storage 包与根目录 storage 门面导出，调用方无需关心具体位置。
+原为根目录 ``storage.py`` 的一部分，按职责拆分后归入本模块；
+调用方统一 ``from market_data.storage import ...``。
 """
 from __future__ import annotations
 
 import json
-import sqlite3
 from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
@@ -142,7 +141,9 @@ def create_scheduled_task(path: str | Path, data: dict) -> dict:
              str(data.get("time") or "09:00"), int(data.get("catch_up_minutes") or 0),
              int(data.get("repeat_minutes") or 0), now, now),
         )
-    return get_scheduled_task(path, task_id)
+    created = get_scheduled_task(path, task_id)
+    assert created is not None  # 刚 INSERT 完成，必然查得到
+    return created
 
 def update_scheduled_task(path: str | Path, task_id: str, patch: dict) -> dict | None:
     init_schema(path)
@@ -164,7 +165,9 @@ def update_scheduled_task(path: str | Path, task_id: str, patch: dict) -> dict |
              int(merged["catch_up_minutes"] or 0), int(merged["repeat_minutes"] or 0),
              now, task_id),
         )
-    return get_scheduled_task(path, task_id)
+    created = get_scheduled_task(path, task_id)
+    assert created is not None  # 刚 INSERT 完成，必然查得到
+    return created
 
 def delete_scheduled_task(path: str | Path, task_id: str) -> bool:
     init_schema(path)

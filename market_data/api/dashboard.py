@@ -30,10 +30,9 @@ def _dash_respond(request: Request, response: Response, cached: dash_cache.Cache
                   cache_status: str):
     """把预序列化+预压缩的响应直接下发：304 命中则连字节都不发。"""
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    if response is not None:
-        response.headers["x-dash-cache"] = cache_status
-        response.headers["ETag"] = cached.etag
-        response.headers["x-dash-generated-at"] = now_str
+    response.headers["x-dash-cache"] = cache_status
+    response.headers["ETag"] = cached.etag
+    response.headers["x-dash-generated-at"] = now_str
     # 条件请求：内容未变直接 304，省掉一次 344KB 传输
     if dash_cache.etag_matches(request.headers.get("if-none-match"), cached.etag):
         return Response(status_code=304, headers={
@@ -64,7 +63,9 @@ def _dashboard_index_options(index_df=None) -> list[dict]:
             name = str(grp["指数名称"].iloc[0]) if "指数名称" in grp.columns else code
             options.append({"code": code, "name": name})
     if not options:
-        options = storage.list_index_options(runtime._db_path(runtime._cfg()))
+        db = runtime._db_path(runtime._cfg())
+        if db is not None:
+            options = storage.list_index_options(db)
     order = {"000001": 0, "000016": 1, "000300": 2, "000510": 3,
              "000852": 4, "000688": 5, "399006": 6}
     options.sort(key=lambda x: (order.get(x["code"], 99), x["code"]))
@@ -270,7 +271,7 @@ def _dash_group_key(group: str, params: dict, gen: int = 0) -> tuple:
     """
     return (group, gen) + tuple(sorted((str(k), str(v)) for k, v in params.items()))
 
-def _dash_group_response(group: str, params: dict, request, response):
+def _dash_group_response(group: str, params: dict, request: Request, response: Response):
     cfg = runtime._cfg()
     db = dataio._require_db(cfg)
     params = _normalize_dash_group_params(group, params)
@@ -352,77 +353,81 @@ def _dash_build_group(request, response, cfg, db, group, params, key):
     cached = runtime._DASH_RESP_CACHE.put(key, payload)
     resp = _dash_respond(request, response, cached, "miss")
     resp.headers["x-dash-build-ms"] = str(build_ms)
-    if response is not None:
-        response.headers["x-dash-build-ms"] = str(build_ms)
+    response.headers["x-dash-build-ms"] = str(build_ms)
     return resp
 
 
 
-# 显式路由（不用动态 /{group}，避免与 /api/dashboard/etf-daily 冲突）
+# 显式路由（不用动态 /{group}，避免与 /api/dashboard/etf-daily 冲突）。
+# request / response 必须标成必填的 Request / Response：FastAPI 靠注解类型识别依赖注入，
+# 写成 `Request | None = None` 会被当成普通查询参数，启动时直接报
+# "Invalid args for response field"。
+# 同理 api_dashboard_etf_daily_day 的 date 是必填参数，Python 不允许它排在带默认值的
+# 参数之后，因此把 response 夹在 request 和 date 之间，保持 date 仍然必填。
 @router.get("/api/dashboard/meta")
-def api_dash_meta(response: Response = None, request: Request = None):
+def api_dash_meta(request: Request, response: Response):
     return _dash_group_response("meta", {}, request, response)
 
 @router.get("/api/dashboard/macro")
-def api_dash_macro(months: int = 12, start: str | None = None, end: str | None = None,
-                   response: Response = None, request: Request = None):
+def api_dash_macro(request: Request, response: Response,
+                   months: int = 12, start: str | None = None, end: str | None = None):
     return _dash_group_response("macro", {"months": months, "start": start, "end": end},
                                 request, response)
 
 @router.get("/api/dashboard/macro-us")
-def api_dash_macro_us(months: int = 12, start: str | None = None, end: str | None = None,
-                      response: Response = None, request: Request = None):
+def api_dash_macro_us(request: Request, response: Response,
+                      months: int = 12, start: str | None = None, end: str | None = None):
     return _dash_group_response("macro_us", {"months": months, "start": start, "end": end},
                                 request, response)
 
 @router.get("/api/dashboard/fund")
-def api_dash_fund(months: int = 12, start: str | None = None, end: str | None = None,
-                  response: Response = None, request: Request = None):
+def api_dash_fund(request: Request, response: Response,
+                  months: int = 12, start: str | None = None, end: str | None = None):
     return _dash_group_response("fund", {"months": months, "start": start, "end": end},
                                 request, response)
 
 @router.get("/api/dashboard/etf")
-def api_dash_etf(months: int = 12, start: str | None = None, end: str | None = None,
-                 period: str = "day", overlay_index: str = "000001", dim: str = "all",
-                 response: Response = None, request: Request = None):
+def api_dash_etf(request: Request, response: Response,
+                 months: int = 12, start: str | None = None, end: str | None = None,
+                 period: str = "day", overlay_index: str = "000001", dim: str = "all"):
     return _dash_group_response("etf", {
         "months": months, "start": start, "end": end,
         "period": period, "overlay_index": overlay_index, "dim": dim,
     }, request, response)
 
 @router.get("/api/dashboard/etf-flow")
-def api_dash_etf_flow(dim: str = "all", months: int = 6,
-                      response: Response = None, request: Request = None):
+def api_dash_etf_flow(request: Request, response: Response,
+                      dim: str = "all", months: int = 6):
     """ETF 四窗口资金流卡片：只回窗口汇总，不再让前端拉全量逐日明细。"""
     return _dash_group_response("etf_flow", {"dim": dim, "months": months},
                                 request, response)
 
 @router.get("/api/dashboard/trade")
-def api_dash_trade(months: int = 12, days: int | None = None,
-                   start: str | None = None, end: str | None = None,
-                   response: Response = None, request: Request = None):
+def api_dash_trade(request: Request, response: Response,
+                   months: int = 12, days: int | None = None,
+                   start: str | None = None, end: str | None = None):
     return _dash_group_response("trade", {
         "months": months, "days": days, "start": start, "end": end,
     }, request, response)
 
 @router.get("/api/dashboard/bond")
-def api_dash_bond(months: int = 12, start: str | None = None, end: str | None = None,
-                  response: Response = None, request: Request = None):
+def api_dash_bond(request: Request, response: Response,
+                  months: int = 12, start: str | None = None, end: str | None = None):
     return _dash_group_response("bond", {"months": months, "start": start, "end": end},
                                 request, response)
 
 @router.get("/api/dashboard/valuation")
-def api_dash_valuation(months: int = 12, start: str | None = None, end: str | None = None,
-                       response: Response = None, request: Request = None):
+def api_dash_valuation(request: Request, response: Response,
+                       months: int = 12, start: str | None = None, end: str | None = None):
     return _dash_group_response("valuation", {"months": months, "start": start, "end": end},
                                 request, response)
 
 @router.get("/api/dashboard/etf-daily")
-def api_dashboard_etf_daily(months: int = 12, date: str | None = None,
+def api_dashboard_etf_daily(request: Request, response: Response,
+                            months: int = 12, date: str | None = None,
                             start: str | None = None, end: str | None = None,
                             view: str = "change", dim: str = "huijin",
-                            page: int = 1, page_size: int = 0,
-                            response: Response = None, request: Request = None):
+                            page: int = 1, page_size: int = 0):
     """维度按日汇总：不带 date 返回每日汇总+区间合计；带 date 转发到单日明细分组。
 
     dim=huijin（默认）/gold/broad；view=change 为份额变化/净流入口径，total 为存量与累计。
@@ -438,11 +443,11 @@ def api_dashboard_etf_daily(months: int = 12, date: str | None = None,
     return _dash_group_response("etf_daily", base, request, response)
 
 @router.get("/api/dashboard/etf-daily/day")
-def api_dashboard_etf_daily_day(date: str, months: int = 12,
+def api_dashboard_etf_daily_day(request: Request, date: str, response: Response,
+                                months: int = 12,
                                 start: str | None = None, end: str | None = None,
                                 view: str = "change", dim: str = "huijin",
-                                page: int = 1, page_size: int = 0,
-                                response: Response = None, request: Request = None):
+                                page: int = 1, page_size: int = 0):
     """单日各 ETF 明细（按净流入/份额降序，支持服务端分页）。
 
     独立入口便于前端展开某一天时只取那一天，不必与汇总一起传输。

@@ -246,7 +246,7 @@ def main() -> int:
     run_id = f"backfill_snapshot_{datetime.now().strftime('%Y%m%d%H%M%S')}"
     source = SOURCE_MCP if args.source == "mcp" else SOURCE_HIST
     output_rows = []
-    missing_codes = []
+    missing_codes: list[str] = []
     for mcp_code, db_rows in code_map.items():
         value = values.get(mcp_code)
         if not value:

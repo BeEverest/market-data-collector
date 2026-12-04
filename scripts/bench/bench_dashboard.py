@@ -78,7 +78,7 @@ def run(url: str, concurrency: int, duration: float, warmup: float = 3.0,
         local_bytes = 0
         try:
             conn = bench._conn()
-        except Exception:
+        except Exception:  # noqa: BLE001 - 单次失败不影响整体流程
             with lock:
                 errors += 1
             return
@@ -89,19 +89,19 @@ def run(url: str, concurrency: int, duration: float, warmup: float = 3.0,
                 local_bytes += n
                 if status >= 400:
                     local_err += 1
-            except Exception:
+            except Exception:  # noqa: BLE001 - 单次失败不影响整体流程
                 local_err += 1
                 try:
                     conn.close()
-                except Exception:
+                except Exception:  # noqa: BLE001 - 单次失败不影响整体流程
                     pass
                 try:
                     conn = bench._conn()
-                except Exception:
+                except Exception:  # noqa: BLE001 - 单次失败不影响整体流程
                     break
         try:
             conn.close()
-        except Exception:
+        except Exception:  # noqa: BLE001 - 单次失败不影响整体流程
             pass
         with lock:
             lat.extend(local_lat)
@@ -153,7 +153,7 @@ def _login(url: str, username: str = "admin", password: str = "admin123") -> str
         resp = c.getresponse()
         data = _json.loads(resp.read() or b"{}")
         return str(data.get("token") or "")
-    except Exception:
+    except Exception:  # noqa: BLE001 - 单次失败不影响整体流程
         return ""
     finally:
         c.close()

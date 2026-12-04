@@ -31,7 +31,7 @@ def api_overview_summary(days: int = 14):
     """总览一屏数据：资产细分、当日采集完成度、每日采集情况、最近任务运行。"""
     cfg = runtime._cfg()
     db_path = runtime._db_path(cfg)
-    recent = runtime.TASK_CENTER.list(limit=8) if db_path else []
+    recent = runtime.TASK_CENTER.list_tasks(limit=8) if db_path else []
     return build_overview_summary(db_path, cfg, days=days, recent_tasks=recent)
 
 def _overview_flow_payload(db) -> dict:

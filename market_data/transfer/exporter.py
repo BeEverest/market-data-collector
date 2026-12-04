@@ -160,7 +160,7 @@ def export_monitor(history_df: pd.DataFrame, base_dir: Path, config: dict,
         try:
             from market_data import storage as _storage
             stats_df = _storage.read_collection_stats(db_path)
-        except Exception:
+        except Exception:  # noqa: BLE001 - 统计表读取失败降级为「无统计」
             stats_df = None
     report = Monitor(base_dir).build_report(history=history_df, stats_df=stats_df)
     csv_path = out_dir / f"接口监控_{stamp}.csv"

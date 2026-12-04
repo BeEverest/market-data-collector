@@ -77,6 +77,9 @@ market_data_collector/
 │   ├── 修复说明-交易指标当日采集未完成.md
 │   └── UI原型评审说明-v5.3.md   # 已落地的 UI 原型评审记录（原型静态资源不再入库）
 ├── requirements.txt         # 运行依赖（pyproject.toml 为同一套依赖的规范来源）
+├── requirements-dev.txt     # 开发/CI 依赖：pytest + playwright + ruff + mypy
+├── pyproject.toml           # 打包 + 质量门禁：ruff / mypy 的规则集与豁免理由都在这里
+├── .github/workflows/ci.yml # CI：ruff / mypy / pytest / 浏览器测试，另含每日 03:00 定时回归
 ├── Dockerfile               # 生产镜像（Python 3.11 slim + 时区 + 健康检查）
 ├── docker-compose.yml       # 一键部署：./data 挂载为 /app/output 持久化数据
 ├── docker/entrypoint.sh     # 容器入口：仅准备目录并启动，绝不清理数据
@@ -388,11 +391,67 @@ python3 -m market_data.entrypoints.web --port 9000  # 覆盖端口
 `POST /api/collect`（支持 `index_only` + `start`/`end`）、`/api/collect/interface`（category 支持 `macro|etf|index`）、`/api/derived/recompute`（手动兜底重算）、`/api/clean/preview`（只读预览）、`/api/clean`（需 `confirm=true`）、`/api/monitor/clean/preview`（只读预览）、`/api/monitor/clean`（需 `confirm=true`）、`/api/retry`、`/api/scheduler`、`POST /api/scheduled-tasks`、`PUT/DELETE /api/scheduled-tasks/{id}`、`POST /api/scheduled-tasks/{id}/run`、`/api/etf/config`、`/api/index/config`；
 `POST /api/export/macro`、`/api/export/etf`、`/api/export/index`、`/api/export/monitor`、`/api/export/full`。交互式 API 文档见 `http://127.0.0.1:8000/docs`。点击看板上的导出按钮后，浏览器会自动下载对应的 ZIP 包（含数据 CSV、口径说明 CSV、Excel）。完整接口清单（含全部分组接口、ETF 维度与日明细拆分）以 `docs/技术方案.md#第五篇-前后端交互接口一览表` 为准，本篇 API 一览仅作速查。
 
-## 十、单元测试
+## 十、质量门禁与测试
+
+三道门禁都能在本地一条命令复现，配置只有一处（`pyproject.toml`），CI 跑的就是这些命令。装依赖：`pip3 install -r requirements-dev.txt`。
+
+| 门禁 | 命令 | 耗时 | 配置位置 |
+| --- | --- | --- | --- |
+| 静态检查 | `ruff check` | ~1s | `[tool.ruff]` |
+| 类型检查 | `mypy` | ~40s | `[tool.mypy]` |
+| 全量测试 | `pytest` | ~6min | `[tool.pytest.ini_options]` |
+
+### 静态检查（ruff）
+
+规则集只选「会藏真 bug」的类别，不做风格统一：
+
+| 规则 | 拦的是什么 |
+| --- | --- |
+| `F` | 未定义名、未使用导入、重复定义 —— 最接近编译期错误的信号 |
+| `E7` | 一行多语句（`E701`）、分号连写（`E702`）、`lambda` 赋值（`E731`） |
+| `E9` | 语法错误、`from __future__` 位置错 |
+| `B006` | 可变默认参数（默认 `[]` / `{}` 被跨调用共享，改一次污染全局） |
+| `B018` | 无意义表达式（写了但没生效，通常是漏写赋值） |
+| `BLE001` | 裸 `except Exception` |
+
+`BLE001` 不是禁止兜底捕获，而是要求把理由写在代码上——采集链路里「单个标的失败不中断整体」是合理设计，但必须让人看得到为什么：
+
+```python
+except Exception as exc:  # noqa: BLE001 - 单指数失败要落 failed 记录，其余指数继续采集
+```
+
+明确不选的四条（`E4` 导入位置、`E501` 行长、`B904 raise ... from`、`B905 zip(strict=)`）逐条原因写在 `pyproject.toml` 注释里。其中 `B905` 会改变运行期行为（长度不等直接抛错），不能当纯静态清理处理。
+
+### 类型检查（mypy）
+
+分级放宽：检查全部 `market_data/` 与 `scripts/`（78 个源文件），只开三项加强——`check_untyped_defs`（未标注函数也查函数体）、`warn_unused_ignores`（多余的 `# type: ignore` 直接报错）、`warn_redundant_casts`。`tests/` 不纳入：三个 `conftest.py` 同名，要额外造 `__init__.py` 才能解析，收益不抵成本。
+
+接入时修掉的不是「注解不好看」，而是几个会真出错的地方：
+
+- **`api/auth.py`**：请求体缺字段时把 `None` 传进 `create_user`，接口回 500 而不是 400 —— 现改为显式校验必填字段并返回 400。
+- **`task_center.list()`** 遮蔽内置 `list`，同模块内 `list[...]` 注解在运行期求值时失效 —— 改名 `list_tasks`。
+- **`api/dashboard.py`**：`response: Response = None` 这类隐式 Optional 共 12 处。这里有个反直觉的坑：**直接改成 `Response | None` 会让 FastAPI 认不出这是依赖注入**，启动即报 `Invalid args for response field`。正确写法是必填的 `Response` / `Request`。
+
+### CI
+
+`.github/workflows/ci.yml` 四个 job 并行，任一红即整体红：
+
+| job | 内容 | 典型耗时 |
+| --- | --- | --- |
+| `ruff` | 静态检查，`--output-format=github` 把命中项标到 diff 行 | ~10s |
+| `mypy` | 类型检查 | ~40s |
+| `pytest (unit + api)` | `pytest -m "not webui"` | ~6min |
+| `pytest (webui)` | Playwright + Chromium | ~5min |
+
+触发条件：`push` 到 `main`、任意 `pull_request`、手动 `workflow_dispatch`，以及**每天凌晨 03:00（北京时间）定时全量回归**。
+
+定时任务跑的是默认分支最新提交，当天没有新提交时跑的就是同一个 SHA——它的价值在于发现**依赖漂移**（akshare / pandas 发新版导致导入失败或口径变化），而不是代码改动。GitHub 的 cron 只认 UTC 且不支持时区后缀，`0 19 * * *` 才对应北京时间次日 03:00，这个换算写在 workflow 注释里避免以后被人「顺手改回 3 点」。
+
+### 测试
 
 ```bash
 python3.11 -m pytest                  # 全部测试（含 Web UI）
-python3.11 -m pytest -n 8             # 并发跑（pytest-xdist，约 1~5 分钟）
+python3.11 -m pytest -n 8             # 并发跑（需 pip install pytest-xdist，约 1~5 分钟）
 python3.11 -m pytest -m webui         # 只跑浏览器端 Web 页面测试
 python3.11 -m pytest -m "not webui"   # 只跑非浏览器测试
 ```

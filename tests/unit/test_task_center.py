@@ -33,7 +33,7 @@ def wait_for(predicate, timeout: float = 6.0, interval: float = 0.02):
 class TestExecution:
     def test_success_is_persisted_with_result_and_logs(self, center):
         def runner(handle: TaskHandle):
-            handle.params  # 句柄可读参数
+            _ = handle.params  # 句柄可读参数
             return "完成 3 行"
 
         task_id = center.submit(TaskSpec(kind="derived_recompute", params={"month": "2026-11"},
@@ -236,11 +236,11 @@ class TestRecoveryAndQuery:
         center.submit(TaskSpec(kind="collect_full", runner=lambda h: gate.wait(2) and "x"))
         time.sleep(0.1)
         try:
-            collect_only = center.list(category=CATEGORY_COLLECT)
+            collect_only = center.list_tasks(category=CATEGORY_COLLECT)
             assert collect_only and all(t["category"] == CATEGORY_COLLECT for t in collect_only)
-            process_only = center.list(category=CATEGORY_PROCESS)
+            process_only = center.list_tasks(category=CATEGORY_PROCESS)
             assert process_only and all(t["category"] == CATEGORY_PROCESS for t in process_only)
-            assert center.list(status=STATUS_SUCCESS)
+            assert center.list_tasks(status=STATUS_SUCCESS)
             counts = center.counts()
             assert counts.get(STATUS_SUCCESS, 0) >= 1
         finally:

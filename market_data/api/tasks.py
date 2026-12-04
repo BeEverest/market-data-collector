@@ -216,7 +216,7 @@ def _do_collect(macro_only: bool = False, etf_only: bool = False,
         try:
             n = _svc._recompute_derived(config, trigger="定时调度", run_id=monitor.run_id)
             logger.info("%s步骤 6/6 宏观指标定时增量重算完成：%d 行", tag, n)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - 派生指标重算失败只告警，采集结果已落库，不应判整体失败
             logger.warning("%s宏观指标定时增量重算失败：%s", tag, exc)
         # 交易原始数据随定时任务采集并重算（仅全量触发时；四类数据并行接入）
         if not (macro_only or etf_only or index_only):
@@ -227,7 +227,7 @@ def _do_collect(macro_only: bool = False, etf_only: bool = False,
                 _pipeline._finish_trade(tmon, traw, config)
                 tn = _svc._recompute_trade(config, trigger="定时调度", run_id=tmon.run_id, full=True)
                 logger.info("%s步骤 6/6 交易原始采集+计算完成：%d 个交易日", tag, tn)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - 交易链路失败只告警，采集成果已落库，同上
                 logger.warning("%s交易采集/计算失败：%s", tag, exc)
     return summary
 
@@ -291,14 +291,17 @@ def _normalize_flow(raw) -> list[dict]:
         return []
     if not isinstance(raw, list):
         raise ValueError("flow 应为步骤数组")
-    out, seen = [], set()
+    out: list[dict] = []
+    seen: set[str] = set()
     for item in raw:
+        params: dict
         if isinstance(item, str):
             stage, on_error, params = item, "stop", {}
         elif isinstance(item, dict):
             stage = str(item.get("stage") or "")
             on_error = str(item.get("on_error") or "stop")
-            params = item.get("params") if isinstance(item.get("params"), dict) else {}
+            raw_params = item.get("params")
+            params = raw_params if isinstance(raw_params, dict) else {}
         else:
             raise ValueError("flow 的每个步骤应为 {stage, on_error} 或步骤名")
         if stage not in FLOW_STAGES:
@@ -623,7 +626,7 @@ def _resolve_task_window(params: dict) -> dict:
         return out
     raise ValueError(f"未知采集窗口：{mode}（可用 default / t1 / t2 / custom）")
 
-def _window_desc(params: dict) -> str:
+def _window_desc(params: dict | None) -> str:
     """任务清单里展示的采集窗口口径（只做文案解析，不触发交易日历查询）。"""
     mode = str((params or {}).get("window") or "default").strip().lower()
     if mode == "custom":

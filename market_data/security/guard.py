@@ -84,8 +84,9 @@ def merge_config(raw: dict | None) -> dict:
     if not isinstance(raw, dict):
         return base
     for key, value in raw.items():
-        if isinstance(value, dict) and isinstance(base.get(key), dict):
-            merged = dict(base[key])
+        current = base.get(key)
+        if isinstance(value, dict) and isinstance(current, dict):
+            merged = dict(current)
             merged.update(value)
             base[key] = merged
         else:

@@ -83,7 +83,7 @@ class TaskSpec:
     params: dict = field(default_factory=dict)
     trigger: str = "manual"
     name: str = ""
-    runner: Callable[["TaskHandle"], str | None] = None  # type: ignore[assignment]
+    runner: Callable[["TaskHandle"], str | None] | None = None  # 无 runner 的任务只有 kind，不执行
 
     @property
     def category(self) -> str:
@@ -255,7 +255,7 @@ class TaskCenter:
             row = conn.execute("SELECT * FROM task_run WHERE id=?", (task_id,)).fetchone()
         return _row_to_task(row) if row else None
 
-    def list(self, category: str | None = None, status: str | None = None,
+    def list_tasks(self, category: str | None = None, status: str | None = None,
              limit: int = 50, offset: int = 0) -> list[dict]:
         """任务列表：按入队时间倒序（同一秒内按写入顺序倒序，保证分页稳定）。"""
         db = self._db_provider()
@@ -288,7 +288,7 @@ class TaskCenter:
         pages = max(1, (total + page_size - 1) // page_size)
         page = max(1, min(int(page or 1), pages))
         return {
-            "tasks": self.list(category=category, status=status,
+            "tasks": self.list_tasks(category=category, status=status,
                                limit=page_size, offset=(page - 1) * page_size),
             "total": total, "pages": pages, "page": page, "page_size": page_size,
         }

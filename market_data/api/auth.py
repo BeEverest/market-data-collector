@@ -23,13 +23,14 @@ def _auth_db():
     return runtime._db_path(runtime._cfg())
 
 @router.post("/api/auth/login")
-def api_auth_login(body: dict, request: Request = None):
+def api_auth_login(body: dict, request: Request):
     db = _auth_db()
     if not db:
         raise HTTPException(status_code=503, detail="数据库不可用")
     guard = security._sec()
-    headers = {k.lower(): v for k, v in (request.headers.items() if request else [])}
-    ip = guard.ip_of(headers, request.client.host if (request and request.client) else None)
+    headers = {k.lower(): v for k, v in request.headers.items()}
+    client = request.client  # Starlette 类型为 Address | None（直连测试时可能没有）
+    ip = guard.ip_of(headers, client.host if client else None)
     username = str(body.get("username") or "").strip()
     guard_key = security_lib.LoginGuard.key(ip, username)
 
@@ -100,11 +101,14 @@ def api_users_list():
 @router.post("/api/users")
 def api_users_create(body: dict):
     db = _auth_db()
+    # 必填项显式校验：缺字段时直接 400，不要让 None 进到 hash_password / 用户名判重
+    username = str(body.get("username") or "").strip()
+    password = str(body.get("password") or "")
+    role = str(body.get("role") or "").strip()
+    if not username or not password or not role:
+        raise HTTPException(status_code=400, detail="用户名、密码、角色均为必填")
     try:
-        user = auth.create_user(
-            db, body.get("username"), body.get("password"), body.get("role"),
-            body.get("display_name", ""),
-        )
+        user = auth.create_user(db, username, password, role, str(body.get("display_name") or ""))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return user
@@ -126,8 +130,11 @@ def api_users_update(user_id: int, body: dict):
 @router.post("/api/users/{user_id}/reset-password")
 def api_users_reset_password(user_id: int, body: dict):
     db = _auth_db()
+    password = str(body.get("password") or "")
+    if not password:
+        raise HTTPException(status_code=400, detail="新密码不能为空")
     try:
-        user = auth.reset_password(db, user_id, body.get("password"))
+        user = auth.reset_password(db, user_id, password)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     if not user:

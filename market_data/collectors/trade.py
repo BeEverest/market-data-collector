@@ -92,8 +92,6 @@ def catalog() -> list[dict]:
 def _collect_exchange(start_date: str, end_date: str, *, retries: int,
                       retry_interval: float, monitor, collected_at: str) -> pd.DataFrame:
     """逐交易日采集沪深交易所概况原始字段。"""
-    import akshare as ak
-
     dates = pd.date_range(start=start_date, end=end_date, freq="D")
     day_list = [d.strftime("%Y-%m-%d") for d in dates]
     # 精确采集可给长区间（如 2000-2020），逐日请求过多；限制为最近 60 个自然日内的工作日，
@@ -128,7 +126,7 @@ def _collect_exchange(start_date: str, end_date: str, *, retries: int,
             report(monitor, category="交易", key="trade.sse_deal_daily", name="上交所每日概况",
                    status="success", params={"date": ymd}, started=started,
                    attempts=retries, rows=1)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - 上交所当日失败只落 failed 记录，深交所与后续交易日继续
             reason = describe_failure(exc, extra=f"接口=stock_sse_deal_daily | date={ymd}")
             report(monitor, category="交易", key="trade.sse_deal_daily", name="上交所每日概况",
                    status="failed", params={"date": ymd}, started=started,
@@ -151,7 +149,7 @@ def _collect_exchange(start_date: str, end_date: str, *, retries: int,
             report(monitor, category="交易", key="trade.szse_summary", name="深交所证券类别统计",
                    status="success", params={"date": ymd}, started=started,
                    attempts=retries, rows=1)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - 深交所同上：单市场失败不阻断逐日采集
             reason = describe_failure(exc, extra=f"接口=stock_szse_summary | date={ymd}")
             report(monitor, category="交易", key="trade.szse_summary", name="深交所证券类别统计",
                    status="failed", params={"date": ymd}, started=started,
@@ -246,8 +244,6 @@ def _breadth_from_snapshot(start_date: str, end_date: str, *, db_path,
         return pd.DataFrame(rows)
 
     # 已落库快照无覆盖时才走实时新浪；快照只有当日，不能补历史
-    import akshare as ak
-
     snap = ak_compat.resolve("stock_zh_a_spot")()
     day = sina_snapshot_trade_date()
     if not (start_date <= day <= end_date):

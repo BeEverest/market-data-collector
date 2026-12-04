@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime
+from pathlib import Path
 
 import pandas as pd
 
@@ -102,8 +103,9 @@ def margin_policy_for(policy: list[dict] | None, trade_date: str) -> float | Non
     value = None
     for step in steps:
         eff = str(step.get("effective", ""))[:10]
-        if eff and eff <= str(trade_date)[:10]:
-            value = float(step.get("value"))
+        raw = step.get("value")
+        if raw is not None and eff and eff <= str(trade_date)[:10]:
+            value = float(raw)
     return value
 
 
@@ -266,7 +268,7 @@ def _load_policy(config: dict | None) -> list[dict]:
     return policy if isinstance(policy, list) and policy else DEFAULT_MARGIN_POLICY
 
 
-def recompute_trade(db_path: str, config: dict | None = None, run_id: str | None = None,
+def recompute_trade(db_path: str | Path, config: dict | None = None, run_id: str | None = None,
                     full: bool = False) -> int:
     """从原始表重算交易指标并幂等写 trade_observation。
 
@@ -336,7 +338,7 @@ def recompute_trade(db_path: str, config: dict | None = None, run_id: str | None
     return n
 
 
-def latest_snapshot(db_path: str) -> dict:
+def latest_snapshot(db_path: str | Path) -> dict:
     """数据处理交易 Tab 展示：11 指标最新值 + 原始数据覆盖概况。"""
     df = storage.read_trade(db_path)
     latest = df.iloc[-1].to_dict() if not df.empty else {}

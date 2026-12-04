@@ -96,14 +96,14 @@ def _rebuild_commit(commit_sha: str, post) -> tuple[str, str]:
     )
     lines = raw.splitlines()
     parent = lines[1].split()[1]
-    name, email, ts, tz = re.match(
-        r"author (.+) <(.+)> (\d+) ([+-]\d{4})", lines[2]
-    ).groups()
+    m_author = re.match(r"author (.+) <(.+)> (\d+) ([+-]\d{4})", lines[2])
+    m_committer = re.match(r"committer (.+) <(.+)> (\d+) ([+-]\d{4})", lines[3])
+    if m_author is None or m_committer is None:
+        raise RuntimeError(f"commit {commit_sha} 的 author/committer 行格式异常，无法复刻")
+    name, email, ts, tz = m_author.groups()
     # author 与 committer 可能是不同时间（例如 rebase/第三方提交），必须分别解析，
     # 否则重建出的 commit SHA 与本地不一致，推送后远端会分叉。
-    cname, cemail, cts, ctz = re.match(
-        r"committer (.+) <(.+)> (\d+) ([+-]\d{4})", lines[3]
-    ).groups()
+    cname, cemail, cts, ctz = m_committer.groups()
     msg = raw.split("\n\n", 1)[1]  # 保留原始换行
     tzinfo = timezone(timedelta(hours=int(tz[:3]), minutes=int(tz[3:])))
     date_iso = datetime.fromtimestamp(int(ts), tzinfo).isoformat()

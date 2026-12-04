@@ -15,6 +15,7 @@ import re
 import sys
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 import requests
@@ -44,12 +45,12 @@ def _check_mcp_payload(payload: dict) -> dict:
 
 def mcp_call(query: str, tool: str = "mx_index_block_finance_data", timeout: int = 120) -> dict:
     s = requests.Session()
-    init = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+    init: dict[str, Any] = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
             "params": {"protocolVersion": "2024-11-05", "capabilities": {},
                        "clientInfo": {"name": "trade-backfill", "version": "1.0"}}}
     r = s.post(MCP_URL, headers=HEADERS, json=init, timeout=30)
     r.raise_for_status()
-    call = {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+    call: dict[str, Any] = {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
             "params": {"name": tool, "arguments": {"query": query}}}
     r = s.post(MCP_URL, headers=HEADERS, json=call, timeout=timeout)
     r.raise_for_status()

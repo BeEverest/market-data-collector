@@ -1,9 +1,11 @@
 """接口监控与运行统计读写：接口调用记录、耗时、采集统计、状态汇总。
 
-本模块由仓库根目录的 storage.py 演进而来，按职责拆分；对外统一由
-market_data.storage 包与根目录 storage 门面导出，调用方无需关心具体位置。
+原为根目录 ``storage.py`` 的一部分，按职责拆分后归入本模块；
+调用方统一 ``from market_data.storage import ...``。
 """
 from __future__ import annotations
+
+from typing import Any
 
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -68,14 +70,16 @@ def append_api_timing(path: str | Path, records: list[dict]) -> int:
     for rec in records:
         req_time = str(rec.get("req_time", ""))
         biz_key = str(rec.get("biz_key") or uuid4().hex)
+        # 两次 rec.get 之间 mypy 无法收窄 Optional，先取到局部变量
+        _build, _bytes = rec.get("build_ms"), rec.get("resp_bytes")
         rows.append((
             biz_key, req_time,
             str(rec.get("req_date") or req_time[:10]),
             str(rec.get("path", "")), str(rec.get("method", "GET")),
             int(rec.get("status_code", 200)), int(rec.get("duration_ms", 0)),
             str(rec.get("cache_status", "miss")),
-            None if rec.get("build_ms") is None else int(rec.get("build_ms")),
-            None if rec.get("resp_bytes") is None else int(rec.get("resp_bytes")),
+            None if _build is None else int(_build),
+            None if _bytes is None else int(_bytes),
             str(rec.get("params", "") or "{}"),
         ))
     with connect(path) as conn:
@@ -216,7 +220,7 @@ def api_timing_stats(
     def q(p: float) -> float:
         return round(float(dur.quantile(p)), 1)
 
-    by_path = []
+    by_path: list[dict[str, Any]] = []
     for p, g in df.groupby("path", sort=False):
         gd = g["duration_ms"].astype(float)
         by_path.append({
@@ -228,10 +232,10 @@ def api_timing_stats(
     by_path.sort(key=lambda x: x["calls"], reverse=True)
 
     daily = []
-    for date, g in df.groupby("req_date", sort=True):
+    for day, g in df.groupby("req_date", sort=True):
         gd = g["duration_ms"].astype(float)
         daily.append({
-            "date": str(date), "calls": int(len(g)),
+            "date": str(day), "calls": int(len(g)),
             "avg_ms": round(float(gd.mean()), 1),
             "p95_ms": round(float(gd.quantile(0.95)), 1),
         })

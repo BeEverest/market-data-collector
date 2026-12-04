@@ -150,5 +150,5 @@ def install_http_timeout(seconds: float = 30.0) -> float:
 
     send._mdc_timeout_patch = True  # type: ignore[attr-defined]
     send._mdc_original = original  # type: ignore[attr-defined]
-    HTTPAdapter.send = send
+    HTTPAdapter.send = send  # type: ignore[method-assign, assignment]
     return seconds

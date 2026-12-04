@@ -76,7 +76,7 @@ def check(name: str, consecutive: dict[str, int], last_action: dict[str, float])
 
     try:
         info = api("GET", f"/containers/{name}/json")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - 单次失败不影响整体流程
         log.warning("无法检查 %s（Docker API 暂不可用）：%s", name, exc)
         return
     if info is None:
@@ -102,7 +102,7 @@ def check(name: str, consecutive: dict[str, int], last_action: dict[str, float])
     if consecutive[name] >= FAILS:
         try:
             restart(name)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - 单次失败不影响整体流程
             log.error("重启 %s 失败：%s", name, exc)
         else:
             consecutive[name] = 0
@@ -126,9 +126,9 @@ def main() -> None:
                 for name in TARGETS:
                     try:
                         check(name, consecutive, last_action)
-                    except Exception as exc:
+                    except Exception as exc:  # noqa: BLE001 - 单次失败不影响整体流程
                         log.error("检查 %s 时未预期异常：%s", name, exc)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - 单次失败不影响整体流程
             log.error("主循环异常：%s", exc)
         time.sleep(INTERVAL)
 

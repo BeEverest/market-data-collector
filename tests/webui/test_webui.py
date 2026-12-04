@@ -25,7 +25,6 @@ from market_data.api import (
     overview as api_overview,
     runtime as api_runtime,
     security as api_security,
-    startup as api_startup,
     state as api_state,
 )
 from market_data.collectors.trade import catalog as trade_catalog
@@ -209,7 +208,7 @@ def _reset_server_singletons():
     while True:
         try:
             tc._queue.get_nowait()
-        except Exception:
+        except Exception:  # noqa: BLE001 - 队列取空即退出循环
             break
     with tc._lock:
         tc._specs.clear()
@@ -283,7 +282,7 @@ def browser():
         driver = pw.chromium.launch(
             headless=True, executable_path=executable, args=["--no-sandbox", "--disable-dev-shm-usage"],
         )
-    except Exception as exc:  # pragma: no cover - 环境差异
+    except Exception as exc:  # pragma: no cover - 环境差异  # noqa: BLE001
         pw.stop()
         pytest.skip(f"Chromium 启动失败：{exc}")
     try:
@@ -845,7 +844,16 @@ class TestWebPage:
         # 多选：保留已勾选的汇金，再勾沪深300
         page.locator('#modalRoot .etf-tag-picker input[value="沪深300"]').check()
         page.locator('#modalRoot [data-act="modal-ok"]').click()
-        page.wait_for_timeout(600)
+        # 保存是异步的（PUT 后重新拉列表再重绘表格），固定等 600ms 在慢机器上不够。
+        # 改成轮询首行标签列，出现两个标签才继续。
+        page.wait_for_function(
+            """() => {
+                const tr = document.querySelector('#v-etfcfg tbody tr');
+                if (!tr || !tr.children[2]) return false;
+                const t = tr.children[2].innerText;
+                return t.includes('汇金') && t.includes('沪深300');
+            }""",
+            timeout=15000)
 
         first_row_tags = page.locator('#v-etfcfg tbody tr').first.locator("td").nth(2).inner_text()
         assert "汇金" in first_row_tags and "沪深300" in first_row_tags
@@ -1141,7 +1149,7 @@ class TestWebPage:
         opts = page.locator("#dpSchedRunType option")
         labels = [o.inner_text() for o in opts.all()]
         assert "全量 full" in labels            # 下拉框文案不含「含交易」括号
-        assert all("含交易" not in l for l in labels)
+        assert all("含交易" not in label for label in labels)
         values = [o.get_attribute("value") for o in opts.all()]
         assert "trade" in values
         assert "full" in values and "macro" in values and "etf" in values and "index" in values
@@ -2764,8 +2772,12 @@ class TestDashboardGroupSplit:
         page.on("request", lambda r: reqs.append(r.url) if "/api/dashboard" in r.url else None)
 
         _switch(page, "dashetf")
-        assert page.evaluate(
-            "() => document.querySelectorAll('.view.active [data-chart-card]').length") == 2
+        # 默认维度（汇金）先出 2 张主图。这里必须轮询而不是立即断言：
+        # _switch 只保证基础数据就绪，图表 DOM 是随后几个微任务才挂上的，
+        # 高负载下 350ms 固定等待不够，立即断言会读到 0 或 2 之间的中间态。
+        page.wait_for_function(
+            "() => document.querySelectorAll('.view.active [data-chart-card]').length === 2",
+            timeout=15000)
         page.click(".view.active .etf-dim-tab[data-etf-dim='broad']")
         # 主图先到：dim=broad 只回 2 图
         page.wait_for_function(

@@ -1,13 +1,13 @@
 """鉴权与安全中间件：登录校验、安全响应头、审计、看板耗时计时。
 
-路由通过 ``router`` 挂到主应用（装配见 ``market_data/asgi.py``）。
+本模块不含路由，只提供 ``install(app)`` 注册的中间件（装配见 ``market_data/asgi.py``）。
 """
 from __future__ import annotations
 
 import json
 import time
 
-from fastapi import APIRouter, Request
+from fastapi import Request
 from starlette.middleware.base import BaseHTTPMiddleware
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool

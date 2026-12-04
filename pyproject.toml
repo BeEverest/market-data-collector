@@ -23,6 +23,8 @@ dependencies = [
 dev = [
     "pytest>=8.0",
     "playwright>=1.40",
+    "ruff>=0.6",
+    "mypy>=1.10",
 ]
 
 [project.scripts]
@@ -44,3 +46,49 @@ addopts = "-q --strict-markers"
 markers = [
     "webui: 基于真实浏览器的前端 Web 页面测试（需要 Playwright + Chromium）",
 ]
+
+# ============================================================================
+# 静态检查：ruff（替代已删除的 .flake8）
+# ============================================================================
+[tool.ruff]
+# 与 requires-python 对齐，避免提示 3.11+ 才有的语法
+target-version = "py310"
+# backup/ 是历史快照，output/ 是运行期产物，都不是源码
+extend-exclude = ["backup", "output", "data"]
+
+[tool.ruff.lint]
+# 规则集刻意保守：只选「能藏真 bug」的类别，不做风格统一。
+#
+#   F       pyflakes：未定义名 / 未使用导入 / 重复定义，最接近编译期错误的信号
+#   E7      语句级写法错误：E701 一行多语句、E702 分号连写、E731 lambda 赋值
+#   E9      运行期必然出错：语法错误、from __future__ 位置错
+#   B006    可变默认参数（默认 [] / {} 被跨调用共享，改一次污染全局）
+#   B018    无意义表达式（写了但没生效，通常是漏写赋值）
+#   BLE001  裸 except Exception —— 本仓库允许兜底捕获，但必须写清理由
+#
+# 明确不选（每条都有历史原因，不是遗漏）：
+#   E4    导入不在文件顶部 —— API 模块沿用「先建 router 再注册路由」的既定排版
+#   E501  行长 —— 交给 review；机器判定会逼出大量纵向换行噪音
+#   B904  raise ... from —— 现有 raise HTTPException(status, detail) 已自带语义
+#   B905  zip(strict=) —— 会改变运行期行为（长度不等直接抛错），不是纯静态清理
+select = ["F", "E7", "E9", "B006", "B018", "BLE001"]
+
+# ============================================================================
+# 类型检查：mypy（分级放宽）
+# ============================================================================
+[tool.mypy]
+python_version = "3.10"
+# 覆盖全部源码：业务包 + 运维脚本。tests/ 不纳入——三个 conftest.py 同名，
+# 需要额外造 __init__.py 或 explicit-package-bases 才能解析，收益不抵成本；
+# 测试本身的正确性由 pytest 运行时保证。
+files = ["market_data", "scripts"]
+# 未标注函数也检查函数体：本仓库大量函数只有返回值标注，不查等于放任一半代码
+check_untyped_defs = true
+# 多余的 type: ignore 必须报错，否则历史豁免会腐烂成噪音（本轮清理正是靠它定位）
+warn_unused_ignores = true
+# 第三方库（akshare / tushare 等）无 stub，缺一个 stub 就整体失败没有意义
+ignore_missing_imports = true
+# 冗余 cast 视为错误，避免「看似收窄其实没变」的假安全
+warn_redundant_casts = true
+# 报错带错误码，便于按码逐条豁免而不是整段 ignore
+show_error_codes = true

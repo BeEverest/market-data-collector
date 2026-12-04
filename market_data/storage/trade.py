@@ -1,12 +1,10 @@
 """交易原始表与交易汇总理层读写。
 
-本模块由仓库根目录的 storage.py 演进而来，按职责拆分；对外统一由
-market_data.storage 包与根目录 storage 门面导出，调用方无需关心具体位置。
+原为根目录 ``storage.py`` 的一部分，按职责拆分后归入本模块；
+调用方统一 ``from market_data.storage import ...``。
 """
 from __future__ import annotations
 
-import sqlite3
-from datetime import date, datetime
 from pathlib import Path
 
 import pandas as pd
@@ -281,9 +279,11 @@ def read_trade_raw(path: str | Path, table: str, start: str | None = None,
     args: list = []
     where = []
     if start:
-        where.append("trade_date>=?"); args.append(str(start)[:10])
+        where.append("trade_date>=?")
+        args.append(str(start)[:10])
     if end:
-        where.append("trade_date<=?"); args.append(str(end)[:10])
+        where.append("trade_date<=?")
+        args.append(str(end)[:10])
     if where:
         sql += " WHERE " + " AND ".join(where)
     sql += " ORDER BY trade_date DESC"
@@ -386,9 +386,11 @@ def read_trade(path: str | Path, start: str | None = None,
     args: list = []
     where = []
     if start:
-        where.append("trade_date>=?"); args.append(str(start)[:10])
+        where.append("trade_date>=?")
+        args.append(str(start)[:10])
     if end:
-        where.append("trade_date<=?"); args.append(str(end)[:10])
+        where.append("trade_date<=?")
+        args.append(str(end)[:10])
     if where:
         sql += " WHERE " + " AND ".join(where)
     sql += " ORDER BY trade_date"

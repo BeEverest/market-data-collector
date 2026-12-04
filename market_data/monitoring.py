@@ -488,7 +488,7 @@ def describe_http_failure(
         if not response_text:
             try:
                 response_text = str(getattr(resp, "text", "") or "")
-            except Exception:
+            except Exception:  # noqa: BLE001 - 响应体不可读时留空
                 response_text = ""
     snippet = ""
     if response_text:

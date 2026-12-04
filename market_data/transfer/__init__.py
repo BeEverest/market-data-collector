@@ -2,7 +2,7 @@
 
 由根目录 ``exporter.py`` 与 ``importer.py`` 合并而来，二者共用「读库 → 转
 DataFrame → 落文件／回写库」的同一套数据处理路径，放在一个子包便于共享工具函数。
-对外统一由根目录同名门面导出，既有 ``import exporter`` / ``import importer`` 不变。
+调用方统一 ``from market_data.transfer import exporter, importer``。
 """
 from __future__ import annotations
 

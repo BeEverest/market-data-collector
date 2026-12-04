@@ -15,6 +15,9 @@ ETF 日频份额与规模采集（口径：每个交易日）。
 """
 from __future__ import annotations
 
+from collections.abc import Collection
+from typing import Any
+
 import io
 import logging
 import time
@@ -39,7 +42,7 @@ def _response_snippet(exc: Exception, limit: int = 200) -> str:
         return ""
     try:
         text = " ".join(str(getattr(resp, "text", "") or "").split())
-    except Exception:
+    except Exception:  # noqa: BLE001 - 仅提取诊断用响应片段，属性取值异常就降级为空串
         return ""
     return text[:limit]
 
@@ -130,7 +133,7 @@ def get_fund_name_map() -> dict[str, str]:
             mapping = dict(
                 zip(df["基金代码"].astype(str).str.zfill(6), df["基金简称"].astype(str))
             )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - 名称映射是展示增强，取不到时调用方按代码兜底
         logger.debug("ETF 名称映射获取失败（不影响主流程）：%s", exc)
     if mapping:
         _name_map_cache = mapping
@@ -199,7 +202,7 @@ def get_listing_dates(
                     result[code] = m.group(1)
                     rec_ok = True
                     break
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - 上市日期是可选元数据，单只失败跳过，不影响份额主流程
                 if attempt == retries:
                     logger.debug("基金 %s 上市日期解析失败：%s", code, exc)
             time.sleep(0.2)
@@ -238,7 +241,7 @@ def get_trade_dates(start: str, end: str | None = None, *, monitor=None) -> list
                attempts=1, rows=len(result),
                error="" if result else "交易日区间内无交易日")
         return result
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - 交易日历是公共依赖，失败需返回空列表并把原因写进监控
         report(monitor, category="ETF", key="etf.trade_calendar", name="交易日历（新浪）",
                status="failed", params={"start": start, "end": end or ""},
                started=started, attempts=1, error=describe_failure(exc))
@@ -311,11 +314,14 @@ def fetch_sse_shares(
                    status="success", params=sse_params, started=started,
                    attempts=attempt, rows=len(out))
             return out
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - 采集重试循环：捕获后按 attempt 重试，最终失败会 report 并抛出
             last_exc = exc
             if attempt < retries:
                 # 指数退避 + 抖动，避免固定节律被反爬识别
                 time.sleep(retry_interval * (2 ** (attempt - 1)))
+
+    if last_exc is None:  # retries<=0 时循环未执行，补一个占位异常
+        last_exc = RuntimeError("未发出请求（retries<=0）")
 
     report(monitor, category="ETF", key="etf.sse_shares", name=f"上交所ETF日份额({trade_date})",
            status="failed", params={
@@ -401,10 +407,13 @@ def fetch_szse_shares(
                 logger.info("  └ 深交所份额返回：%d 行原始数据（区间 %s ~ %s，标的 %s）",
                             len(out), start, end, targets_label)
             return out
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - 采集重试循环：捕获后按 attempt 重试，最终失败会 report 并抛出
             last_exc = exc
             if attempt < retries:
                 time.sleep(retry_interval * (2 ** (attempt - 1)))
+
+    if last_exc is None:  # retries<=0 时循环未执行，补一个占位异常
+        last_exc = RuntimeError("未发出请求（retries<=0）")
 
     error_text = describe_http_failure(
         last_exc, url=SZSE_URL,
@@ -452,7 +461,8 @@ def fetch_nav(
 ) -> pd.DataFrame:
     """获取单只基金在日期区间内的每日单位净值。"""
     sess = session or requests.Session()
-    params = {
+    # 查询参数是 str/int 混合包，且 pageIndex*pageSize 需要按数值算，故用 Any
+    params: dict[str, Any] = {
         "fundCode": code,
         "pageIndex": 1,
         "pageSize": 100,
@@ -504,10 +514,13 @@ def fetch_nav(
                    status="success", params=nav_params,
                    started=started, attempts=attempt, rows=len(df))
             return df
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - 采集重试循环：捕获后按 attempt 重试，最终失败会 report 并抛出
             last_exc = exc
             if attempt < retries:
                 time.sleep(retry_interval * (2 ** (attempt - 1)))
+
+    if last_exc is None:  # retries<=0 时循环未执行，补一个占位异常
+        last_exc = RuntimeError("未发出请求（retries<=0）")
 
     report(monitor, category="ETF", key=f"etf.nav.{code}", name=f"天天基金日净值({code})",
            status="failed", params={
@@ -533,7 +546,7 @@ def collect_etf(
     timeout: float = 15.0,
     *,
     monitor=None,
-    sse_dates: list[str] | None = None,
+    sse_dates: Collection[str] | None = None,
     szse_range: tuple[str, str] | None = None,
     nav_codes: list[str] | None = None,
     listing_dates: dict[str, str] | None = None,

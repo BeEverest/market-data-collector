@@ -1,6 +1,6 @@
 """SQLite 主存储层（按职责拆分后的聚合出口）。
 
-调用方统一 ``from market_data.storage import xxx``；根目录 ``storage`` 门面对外保持完全兼容。
+调用方统一 ``from market_data.storage import xxx``。
 
 | 模块 | 职责 |
 | --- | --- |

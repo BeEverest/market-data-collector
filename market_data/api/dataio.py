@@ -76,7 +76,7 @@ def _frame_to_records(df: pd.DataFrame, limit: int = 5000) -> list[dict]:
     head = df.head(limit)
     records = []
     for row in head.itertuples(index=False, name=None):
-        record = {}
+        record: dict[str, object] = {}
         for col, val in zip(head.columns, row):
             if val is None:
                 record[col] = None

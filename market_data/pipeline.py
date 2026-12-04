@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """投研大盘数据采集模块 - 命令行入口（含接口运维监控与失败重跑）。
 
-用法：
-    python main.py                       # 采集全部数据，导出 CSV + Excel + 监控报告
-    python main.py --macro-only          # 仅采集宏观数据
-    python main.py --etf-only            # 仅采集 ETF 数据
-    python main.py --config my.json      # 指定配置文件
-    python main.py --output-format csv   # 覆盖导出格式（csv / excel / both）
-    python main.py --monitor-report      # 仅生成运维监控报告（不采集）
-    python main.py --retry-failed        # 重跑最近批次的失败接口，并合并结果
+用法（``python -m market_data.entrypoints.cli``）：
+    --macro-only          # 仅采集宏观数据
+    --etf-only            # 仅采集 ETF 数据
+    --config my.json      # 指定配置文件
+    --output-format csv   # 覆盖导出格式（csv / excel / both）
+    --monitor-report      # 仅生成运维监控报告（不采集）
+    --retry-failed        # 重跑最近批次的失败接口，并合并结果
 """
 from __future__ import annotations
 
@@ -18,12 +17,22 @@ import logging
 import sys
 from datetime import datetime
 from pathlib import Path
+from typing import TypedDict
 
 import pandas as pd
 
 import market_data.storage as storage
 
 BASE_DIR = Path(__file__).resolve().parents[1]
+
+
+class DiffSummary(TypedDict):
+    """导入差异统计：计数三项 + 各列变更原因分布。"""
+
+    新增: int
+    更新: int
+    未变: int
+    原因: dict[str, int]
 
 from market_data.collectors import collect_etf, collect_index, collect_macro
 from market_data.collectors.trade import collect_trade
@@ -211,7 +220,7 @@ def _values_equal(a, b) -> bool:
 
 
 def _write_change_summary(db_path, macro_df: pd.DataFrame, etf_df: pd.DataFrame,
-                          index_df: pd.DataFrame | None = None) -> dict[str, dict]:
+                          index_df: pd.DataFrame | None = None) -> dict[str, DiffSummary]:
     """对比待写入数据与库中现状，统计本次新增/更新/未变及业务字段更新原因。
 
     只比较业务字段，不比较 collected_at / run_id：重复采集相同值不应被误报为更新。
@@ -234,13 +243,13 @@ def _write_change_summary(db_path, macro_df: pd.DataFrame, etf_df: pd.DataFrame,
           "收盘价": "close", "成交量": "volume", "涨跌幅(%)": "pct_change", "数据源": "source"},
          storage.index_biz_key, True),
     ]
-    out: dict[str, dict] = {}
+    out: dict[str, DiffSummary] = {}
     with storage.connect(db_path) as conn:
         for label, df, table, (ck, dk), val_map, key_fn, zfill_code in specs:
             work = df
             if zfill_code and work is not None and not work.empty and "数据源" in work.columns:
                 work = work[~work["数据源"].astype(str).str.contains(storage.ETF_FALLBACK_MARK, na=False)]
-            summary: dict[str, object] = {"新增": 0, "更新": 0, "未变": 0, "原因": {}}
+            summary: DiffSummary = {"新增": 0, "更新": 0, "未变": 0, "原因": {}}
             if work is not None and not work.empty:
                 cols = ["biz_key"] + list(val_map.values())
                 existing = {r["biz_key"]: r for r in conn.execute(
@@ -350,7 +359,8 @@ def _collect(config: dict, monitor: Monitor, *, macro_only=False, etf_only=False
             # 仅全量采集入参显式传入的日期范围生效（精确采集另有入口）。
             etf_start = start_date or None
             etf_end = end_date or None
-            etf_days = int(etf_cfg.get("default_trade_days", _ETF_DEFAULT_DAYS) or _ETF_DEFAULT_DAYS)
+            # 配置来自 JSON，静态类型为 object，int() 是运行期转换
+            etf_days = int(etf_cfg.get("default_trade_days", _ETF_DEFAULT_DAYS) or _ETF_DEFAULT_DAYS)  # type: ignore[arg-type]
             logger.info("[ETF] 开始采集：%d 只标的 | 日期 %s ~ %s | 默认交易日数=%d | 重试=%d 次",
                         len(codes), etf_start or f"默认（最近{etf_days}个交易日）", etf_end or "默认（最近已结束交易日）",
                         etf_days, retries)
@@ -530,7 +540,7 @@ def _finish(monitor: Monitor, macro_df: pd.DataFrame, etf_df: pd.DataFrame,
         )
         changes = _write_change_summary(db_path, macro_df, etf_df, index_df)
 
-        def _reason(s: dict) -> str:
+        def _reason(s: DiffSummary) -> str:
             return "，".join(f"{k} {v} 行" for k, v in (s["原因"] or {}).items()) or "无业务字段变化"
 
         logger.info("  [入库] 步骤 b 写入业务表：宏观 新增%d/更新%d/未变%d；ETF 新增%d/更新%d/未变%d；指数 新增%d/更新%d/未变%d（业务键幂等；ETF 兜底 %d 行不写回）",
@@ -649,7 +659,7 @@ def _retry_failed(config: dict, monitor_cfg: dict,
     # 失败重跑同样按交易日锚点取默认窗口，不读取持久化 start_date/end_date。
     end = resolve_default_end(None)
     history = get_trade_dates("2000-01-01", end)
-    n = int(etf_cfg.get("default_trade_days", _ETF_DEFAULT_DAYS) or _ETF_DEFAULT_DAYS)
+    n = int(etf_cfg.get("default_trade_days", _ETF_DEFAULT_DAYS) or _ETF_DEFAULT_DAYS)  # type: ignore[arg-type]
     start = history[-n] if len(history) >= n else (history[0] if history else end)
 
     etf_patch = pd.DataFrame()
@@ -812,7 +822,7 @@ def collect_interface(
         listing_dates = etf_cfg.get("listing_dates", {}) or {}
         patch = collect_etf(
             codes=target_codes, start_date=s_date, end_date=e_date,
-            default_trade_days=int(etf_cfg.get("default_trade_days", _ETF_DEFAULT_DAYS) or _ETF_DEFAULT_DAYS),
+            default_trade_days=int(etf_cfg.get("default_trade_days", _ETF_DEFAULT_DAYS) or _ETF_DEFAULT_DAYS),  # type: ignore[arg-type]
             retries=retries, retry_interval=retry_interval, timeout=timeout,
             szse_retries=fetch_cfg.get("szse_retry"),
             szse_retry_interval=fetch_cfg.get("szse_retry_interval_sec"),

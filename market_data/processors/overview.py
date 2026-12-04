@@ -97,8 +97,9 @@ def build_overview_summary(db_path, config: dict, days: int = 14,
     index_names = {_zfill(it["code"]): it["name"] for it in index_catalog()}
 
     # 应收口径：目录/配置决定，不硬编码数量
-    expected = {"macro": defaultdict(int), "etf": defaultdict(int),
-                "index": defaultdict(int), "trade": defaultdict(int)}
+    expected: dict[str, defaultdict[str, int]] = {
+        "macro": defaultdict(int), "etf": defaultdict(int),
+        "index": defaultdict(int), "trade": defaultdict(int)}
     for code, group in macro_group.items():
         expected["macro"][group] += 1
     for code in etf_codes:
@@ -125,9 +126,10 @@ def build_overview_summary(db_path, config: dict, days: int = 14,
         "trade": {s: _TRADE_NAMES.get(s, s) for s in expected["trade"]},
     }
 
-    asset_rows = {"macro": defaultdict(int), "etf": defaultdict(int),
-                  "index": defaultdict(int), "trade": defaultdict(int)}
-    day_sets: dict[str, dict[tuple[str, str], set[str]]] = {}
+    asset_rows: dict[str, defaultdict[str, int]] = {
+        "macro": defaultdict(int), "etf": defaultdict(int),
+        "index": defaultdict(int), "trade": defaultdict(int)}
+    day_sets: dict[str, dict[tuple[str, str], set]] = {}  # 全量放 code，分组放 (group, code)
     dates: list[str] = []
     if db_path:
         with storage.connect(db_path) as conn:
@@ -156,9 +158,9 @@ def build_overview_summary(db_path, config: dict, days: int = 14,
                         continue
                     d = str(row["run_date"])
                     day_sets.setdefault(d, defaultdict(set))[(cat, "all")].add(str(row["code"]))
-                    group = group_of.get((str(row["category"]), str(row["code"])))
-                    if group is not None:
-                        day_sets[d][(cat, "sub")].add((group, str(row["code"])))
+                    sub_group = group_of.get((str(row["category"]), str(row["code"])))
+                    if sub_group is not None:
+                        day_sets[d][(cat, "sub")].add((sub_group, str(row["code"])))
 
     as_of = dates[0] if dates else today
 
@@ -167,7 +169,7 @@ def build_overview_summary(db_path, config: dict, days: int = 14,
         sub_codes = day_sets.get(day, {}).get((cat, "sub"), set())
         return all_codes, {g for g, _ in sub_codes}
 
-    categories = []
+    categories: list[dict] = []
     for cat in ("macro", "etf", "index", "trade"):
         all_codes, sub_done = _actual_sets(as_of, cat)
         subs = []

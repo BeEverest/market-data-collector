@@ -114,8 +114,8 @@ def api_live_logs(after: int = 0):
 def api_status():
     cfg = runtime._cfg()
     db_path = runtime._db_path(cfg)
-    last_run = {}
-    last_counts = {}
+    last_run: dict = {}
+    last_counts: dict = {}
     failed_count = 0
     today_calls = 0
     today_failed = 0

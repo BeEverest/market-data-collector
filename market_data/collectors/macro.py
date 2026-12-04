@@ -253,7 +253,7 @@ def _fetch(ak, fn_name: str, *, monitor=None, retries: int = 1,
             last_exc = None  # 空表属于无数据，非异常
             if attempt < retries:
                 time.sleep(retry_interval)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - 采集重试循环：捕获后按 attempt 重试，最终失败走统一失败收口
             last_exc = exc
             if attempt < retries:
                 time.sleep(retry_interval)
@@ -264,7 +264,7 @@ def _fetch(ak, fn_name: str, *, monitor=None, retries: int = 1,
         if resp is not None:
             try:
                 snippet = " ".join(str(getattr(resp, "text", "") or "").split())[:200]
-            except Exception:
+            except Exception:  # noqa: BLE001 - 响应片段仅用于失败原因描述，取不到就留空
                 snippet = ""
         reason = describe_http_failure(
             last_exc, url=FRED_CSV_URL if is_fred else "", response_text=snippet,
@@ -379,8 +379,8 @@ def collect_macro(
         val_map = {k: v for k, v in zip(keys, vals) if pd.notna(v)}
 
         def prev_month(key: str) -> str:
-            y, m = key.split("-")[:2]
-            y, m = int(y), int(m)
+            ys, ms = key.split("-")[:2]
+            y, m = int(ys), int(ms)
             return f"{y - 1:04d}-12" if m == 1 else f"{y:04d}-{m - 1:02d}"
 
         for i, r in d.iterrows():
@@ -486,7 +486,7 @@ def collect_macro(
                     attempts=1, rows=len(rows) - before, params=sfr_params,
                     duration_sec=time.time() - started,
                 )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - 社融官方表抓取失败时本次不产出该指标，其余宏观指标照常
             reason = describe_failure(exc, url=sfr_url_used,
                                       extra="受影响标的=社会融资规模存量（央行官方统计表）")
             logger.error("  │ [社融存量] 官方统计表抓取失败，本次不产出该指标：%s", reason)
@@ -501,7 +501,7 @@ def collect_macro(
     if only is None or AMAC_FUND_IFACE in only:
         started = time.time()
         amac_label = IFACE_NAMES[AMAC_FUND_IFACE]
-        amac_params = {
+        amac_params: dict[str, object] = {
             **call_params, "interface": AMAC_FUND_IFACE,
             "source": "中国证券投资基金业协会",
             "受影响标的": "公募基金数量/规模/管理人、分类净值/份额/数量",
@@ -522,27 +522,27 @@ def collect_macro(
                 if start_date or end_date:
                     lo = start_date or "2018-01"
                     hi = end_date or datetime.now().strftime("%Y-%m")
-                    y, m = int(lo[:4]), int(lo[5:7])
-                    ey, em = int(hi[:4]), int(hi[5:7])
-                    while (y, m) <= (ey, em):
-                        months.append((y, m))
-                        m += 1
-                        if m == 13:
-                            y, m = y + 1, 1
+                    yy, mm = int(lo[:4]), int(lo[5:7])
+                    eyy, emm = int(hi[:4]), int(hi[5:7])
+                    while (yy, mm) <= (eyy, emm):
+                        months.append((yy, mm))
+                        mm += 1
+                        if mm == 13:
+                            yy, mm = yy + 1, 1
                 else:
                     now = datetime.now()
-                    y, m = now.year, now.month
+                    yy, mm = now.year, now.month
                     for _ in range(24):
-                        months.append((y, m))
-                        m -= 1
-                        if m == 0:
-                            y, m = y - 1, 12
+                        months.append((yy, mm))
+                        mm -= 1
+                        if mm == 0:
+                            yy, mm = yy - 1, 12
                 got = 0
-                for y, m in sorted(months):
+                for yy, mm in sorted(months):
                     try:
-                        part = amac.fetch_asset_statics(y, m)
-                    except Exception as exc:  # 单月失败不影响其它月
-                        logger.warning("  │ [公募基金] %d-%02d 抓取失败：%s", y, m, exc)
+                        part = amac.fetch_asset_statics(yy, mm)
+                    except Exception as exc:  # noqa: BLE001 - 单月失败不影响其它月
+                        logger.warning("  │ [公募基金] %d-%02d 抓取失败：%s", yy, mm, exc)
                         continue
                     for code, by_month in part.items():
                         target = fund_map.setdefault(code, {})
@@ -575,7 +575,7 @@ def collect_macro(
                     attempts=1, rows=written, params=amac_params,
                     duration_sec=time.time() - started,
                 )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - AMAC 抓取失败本次不产出该维度，不阻断整体宏观采集
             reason = describe_failure(
                 exc, url="https://www.amac.org.cn/sjtj/datastatistics/fundindustrydata/",
                 extra="受影响标的=公募基金行业数据（AMAC）")
@@ -742,7 +742,7 @@ def collect_macro(
             merged = merged.drop_duplicates(subset=["指标代码", "日期"], keep="last")
             rows = merged[OUTPUT_COLUMNS].to_dict("records")
             logger.info("  └ 长周期补全完成：合并后 %d 行", len(rows))
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - 长周期补全属增强逻辑，失败保留原始采集结果
         logger.warning("  └ 长周期历史补全失败，保留原始采集结果：%s", exc)
 
     df = pd.DataFrame(rows, columns=OUTPUT_COLUMNS)
@@ -761,7 +761,7 @@ def collect_macro(
                 from market_data.collectors.macro_sa_mom import apply_sa_mom
                 df, applied = apply_sa_mom(df, sa_mom_map)
                 logger.info("  └ 社零环比口径已校正：覆盖 %d 个月为官方季调值", applied)
-        except Exception as exc:  # 抓取失败不能让整个宏观采集失败
+        except Exception as exc:  # noqa: BLE001 - 抓取失败不能让整个宏观采集失败
             logger.warning("  └ 社零季调环比获取失败，保留接口原环比（未季调口径）：%s", exc)
 
     if not df.empty:

@@ -121,12 +121,16 @@ def _build_catalog():
         item.setdefault("last_date", "")
         item.setdefault("first_date", "")
         try:
-            dates = storage.trade_raw_dates(runtime._db_path(cfg), it["code"])
+            db = runtime._db_path(cfg)
+            if db is None:  # file 模式没有 SQLite 库，覆盖概况留空
+                trade_items.append(item)
+                continue
+            dates = storage.trade_raw_dates(db, it["code"])
             if dates:
                 item["rows"] = len(dates) if it["code"] != "snapshot" else "—"
                 item["first_date"] = dates[0]
                 item["last_date"] = dates[-1]
-        except Exception:
+        except Exception:  # noqa: BLE001 - 概况统计是只读探测，单表缺列或库结构差异不应让整页接口 500
             pass
         trade_items.append(item)
 
@@ -202,7 +206,7 @@ async def api_import_etf(files: list[UploadFile] = File(...)):
                 results.append(summary)
                 logger.info("ETF 文件导入成功 [%s]：标的 %s，%d 行（%s ~ %s）",
                             name, summary["code"], summary["rows"], summary["start"], summary["end"])
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - 批量导入：单文件失败要汇总进 errors 并继续处理其余文件
                 logger.warning("ETF 文件导入失败 [%s]：%s", name, exc)
                 errors.append({"file": name, "error": str(exc)})
     finally:

@@ -6,7 +6,6 @@ import time
 import pytest
 
 from market_data.security.guard import DEFAULT_SECURITY, KeyedBuckets, LoginGuard, SecurityGuard, TokenBucket, check_request, client_ip, merge_config
-from market_data.api import state
 
 
 class TestTokenBucket:

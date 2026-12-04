@@ -82,7 +82,7 @@ def _fresh_page(url: str, tries: int = 8, timeout: int = 30):
     raise RuntimeError(f"无法获取页面 {url}（安全验证或网络异常）: {last}")
 
 
-def fetch_api_items() -> tuple[dict, str]:
+def fetch_api_items() -> tuple[list[dict], str]:
     """调用同源接口，返回 (items, 页面 HTML)。"""
     session, page = _fresh_page(PAGE_URL)
     soup = BeautifulSoup(page.text, "html.parser")

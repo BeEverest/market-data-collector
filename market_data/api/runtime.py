@@ -178,7 +178,7 @@ def _load_live_logs() -> None:
                     line = line.strip()
                     if line:
                         entries.append(json.loads(line))
-        except Exception:
+        except Exception:  # noqa: BLE001 - 日志文件损坏时降级为空缓冲，不能拖垮 Web 启动
             entries = []
         state._live_file_lines = len(entries)
         entries = entries[-state.LIVE_LOG_LIMIT:]
@@ -203,7 +203,7 @@ def _rotate_live_log(p: Path) -> None:
         tmp.write_text(("\n".join(lines) + "\n") if lines else "", encoding="utf-8")
         os.replace(tmp, p)
         state._live_file_lines = len(lines)
-    except Exception:
+    except Exception:  # noqa: BLE001 - 日志滚动失败不影响采集主流程
         pass  # 日志滚动失败不影响采集主流程
 
 def _append_live_log(entry: dict) -> None:
@@ -217,7 +217,7 @@ def _append_live_log(entry: dict) -> None:
             state._live_file_lines += 1
             if state._live_file_lines > state.LIVE_LOG_LIMIT or p.stat().st_size > state.LIVE_LOG_MAX_BYTES:
                 _rotate_live_log(p)
-        except Exception:
+        except Exception:  # noqa: BLE001 - 日志落盘失败不影响采集主流程
             pass  # 日志落盘失败不影响采集主流程
 
 _NAME_MAP_TTL = 600           # 内存缓存 10 分钟
@@ -540,7 +540,7 @@ def _record_dash_timing_async(request: Request, response, started: float) -> Non
             "params": json.dumps(params, ensure_ascii=False),
         }
         with _TIMING_LOCK:
-            if len(_TIMING_QUEUE) >= _TIMING_QUEUE.maxlen:
+            if _TIMING_QUEUE.maxlen is not None and len(_TIMING_QUEUE) >= _TIMING_QUEUE.maxlen:
                 _TIMING_LOST += 1
                 return
             _TIMING_QUEUE.append(rec)
@@ -822,7 +822,7 @@ class Scheduler:
                                 task_id, " → ".join(s["stage"] for s in steps))
                 except HTTPException as exc:
                     logger.warning("【定时调度】任务提交被拒：%s", exc.detail)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - 单轮调度异常不能杀死调度线程
                 logger.warning("调度器异常：%s", exc)
 
     def next_run(self) -> str:
@@ -841,7 +841,7 @@ class LiveLogHandler(logging.Handler):
     def emit(self, record: logging.LogRecord):
         try:
             msg = record.getMessage()
-        except Exception:
+        except Exception:  # noqa: BLE001 - 记录格式化失败时退回原始 msg
             msg = str(record.msg)
         # 必须先加载文件恢复序号，再取 seq；否则首次写入会被随后的重置覆盖。
         with state._live_lock:

@@ -22,6 +22,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 import requests
@@ -111,7 +112,6 @@ def fetch_sse(day: str, retries: int = 3) -> dict:
 
 def fetch_szse(day: str, retries: int = 3) -> dict:
     """深交所证券类别统计（股票行）：原始单位为元。"""
-    import akshare as ak
     last_exc = None
     for attempt in range(retries):
         try:
@@ -167,8 +167,8 @@ def backfill_exchange(db: str, days: list[str], existing: dict[str, dict],
             if need_sse or need_szse:
                 tasks[day] = (need_sse, need_szse)
 
-    stats = {"days": len(days), "requested": len(tasks), "sse_ok": 0, "szse_ok": 0,
-             "errors": [], "written": 0}
+    stats: dict[str, Any] = {"days": len(days), "requested": len(tasks), "sse_ok": 0, "szse_ok": 0,
+                             "errors": [], "written": 0}
     if not tasks:
         return stats
 
@@ -207,7 +207,7 @@ def backfill_exchange(db: str, days: list[str], existing: dict[str, dict],
 def backfill_margin(db: str, start: str, end: str) -> dict:
     """两融接口一次返回全历史，仅补库里缺失的交易日。"""
     import akshare as ak
-    stats = {"requested": 1, "written": 0, "errors": []}
+    stats: dict[str, Any] = {"requested": 1, "written": 0, "errors": []}
     try:
         raw = ak.stock_margin_account_info().copy()
     except Exception as exc:  # noqa: BLE001

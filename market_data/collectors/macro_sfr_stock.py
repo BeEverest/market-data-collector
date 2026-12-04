@@ -154,7 +154,7 @@ def discover_stock_tables(
         for a in soup.find_all("a", href=True):
             text = a.get_text(" ", strip=True)
             if "社会融资规模" in text and "存量" not in text and "index.html" in a["href"]:
-                url = _absolute(LIST_URL, a["href"])
+                url = _absolute(LIST_URL, str(a["href"]))
                 if url not in cols:
                     cols.append(url)
 
@@ -164,18 +164,18 @@ def discover_stock_tables(
             guessed_year = int(m.group(1)) if m else now.year - idx
             try:
                 col_soup = BeautifulSoup(_get_text(col_url, timeout), "html.parser")
-            except Exception:
+            except Exception:  # noqa: BLE001 - 单个年份栏目页抓取失败跳过，其余年份照常
                 continue
             htm_links: list[str] = []
             for a in col_soup.find_all("a", href=True):
-                if a["href"].lower().endswith(".htm"):
-                    url = _absolute(col_url, a["href"])
+                if str(a["href"]).lower().endswith(".htm"):
+                    url = _absolute(col_url, str(a["href"]))
                     if url not in htm_links:
                         htm_links.append(url)
             for htm_url in htm_links:
                 try:
                     html = _get_text(htm_url, timeout)
-                except Exception:
+                except Exception:  # noqa: BLE001 - 单个统计表页失败跳过，继续找可解析的月份表
                     continue
                 title = BeautifulSoup(html, "html.parser").get_text(" ", strip=True)[:100]
                 if "社会融资规模存量统计表" not in title:

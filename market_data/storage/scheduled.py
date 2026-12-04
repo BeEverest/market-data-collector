@@ -26,7 +26,11 @@ DEFAULT_SCHEDULED_TASKS: list[dict] = [
         "enabled": 1,
         "time": "12:00",
         "catch_up_minutes": 180,
-        "repeat_minutes": 30,
+        # 两融数据每天只更新一次（交易所 T+1 盘后发布），窗口内重复采集拿不到
+        # 新值，只会重复消耗接口配额，因此默认不重试。
+        "repeat_minutes": 0,
+        # 存量库存的是旧默认 30，启动时只有仍是 30 的才降为 0，用户改过的不动。
+        "repeat_minutes_migrate_from": 30,
     },
     {
         "id": "api_timing_cleanup",
@@ -67,7 +71,7 @@ def seed_scheduled_tasks(path: str | Path, seeds: list[dict] | None = None) -> i
             if not task_id:
                 continue
             row = conn.execute(
-                "SELECT params FROM scheduled_task WHERE id=?", (task_id,)).fetchone()
+                "SELECT params, repeat_minutes FROM scheduled_task WHERE id=?", (task_id,)).fetchone()
             if row:
                 # 种子口径升级：仅当现存参数与 migrate_from 完全一致时补齐新默认值，
                 # 用户改过的配置保持原样。
@@ -82,6 +86,15 @@ def seed_scheduled_tasks(path: str | Path, seeds: list[dict] | None = None) -> i
                             "UPDATE scheduled_task SET params=?, updated_at=? WHERE id=?",
                             (json.dumps(item.get("params") or {}, ensure_ascii=False), now, task_id),
                         )
+                # 重复间隔降级：历史上两融种子写的是 30 分钟（窗口内每 30 分钟重采一次），
+                # 但两融数据每天只更新一次，重复采集纯属浪费接口配额。只在现存值仍是
+                # 旧默认值时改成新默认值，用户显式改过的（≠旧值）一律不动。
+                legacy_repeat = item.get("repeat_minutes_migrate_from")
+                if legacy_repeat is not None and row["repeat_minutes"] == legacy_repeat:
+                    conn.execute(
+                        "UPDATE scheduled_task SET repeat_minutes=?, updated_at=? WHERE id=?",
+                        (int(item.get("repeat_minutes") or 0), now, task_id),
+                    )
                 continue
             params = item.get("params") or {}
             conn.execute(

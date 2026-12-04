@@ -138,39 +138,6 @@ def save_scheduler_config(path: str | Path, cfg: dict) -> dict:
     return cfg
 
 
-# ---------- 可管理的定时任务清单 ----------
-# 定时任务的真相源：SQLite scheduled_task，每条记录独立启停/改时刻/改参数。
-# 种子任务：两融账户采集。两融是 T-1 且上游发布偏晚（实测 12-02 数据到次日
-# 中午才放出），因此独立于主调度的 09:25，排到中午之后；默认采集窗口取 T-2，
-# 避开"当天刚过零点就想要 T-1 数据"的空窗期，补跑窗口覆盖到下午。
-DEFAULT_SCHEDULED_TASKS: list[dict] = [
-    {
-        "id": "margin_daily",
-        "name": "两融账户采集",
-        "kind": "collect_trade",
-        "params": {"sources": ["margin"], "window": "t2"},
-        # 存量库已写入过旧口径的 {sources:[margin]}，启动时只在这一种值时升级，
-        # 用户手动改过的参数（含自定义窗口）不会被覆盖。
-        "migrate_from": {"sources": ["margin"]},
-        "enabled": 1,
-        "time": "12:00",
-        "catch_up_minutes": 180,
-        "repeat_minutes": 30,
-    },
-    {
-        "id": "api_timing_cleanup",
-        "name": "看板接口耗时清理",
-        "kind": "api_timing_cleanup",
-        # 按数据最新日回推，不会把全部历史一次清空；keep_days 可在任务调度页改。
-        "params": {"keep_days": 3},
-        "enabled": 1,
-        "time": "03:30",
-        "catch_up_minutes": 180,
-        "repeat_minutes": 0,
-    },
-]
-
-
 # ---------- 旧版默认值迁移（单字段、原子） ------------------------------------
 # 历史实现是「读整份配置 → 改一个字段 → 整体回写」。这只是读路径上的顺带迁移，
 # 却会与真正的写入方（保存标签/代码）形成「读-改-写」竞态：

@@ -252,7 +252,6 @@ def recompute_trade(db_path: str, config: dict | None = None, run_id: str | None
     full   : True 时全量重算并替换整表（清理陈旧行）。
     返回本次写入的交易日行数。
     """
-    import sqlite3
     policy = _load_policy(config)
     computed_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 

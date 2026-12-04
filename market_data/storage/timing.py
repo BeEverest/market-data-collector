@@ -5,8 +5,6 @@ market_data.storage 包与根目录 storage 门面导出，调用方无需关心
 """
 from __future__ import annotations
 
-import logging
-import sqlite3
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4

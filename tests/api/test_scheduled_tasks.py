@@ -37,6 +37,24 @@ class TestScheduledTaskStorage:
         kept = storage.get_scheduled_task(db_path, "margin_daily")
         assert kept["enabled"] is True and kept["time"] == "11:30"
 
+    def test_margin_repeat_minutes_migrates_legacy_default_to_zero(self, db_path):
+        """存量库的 repeat_minutes=30（旧默认）应降为 0：两融每天只更新一次，
+        窗口内每 30 分钟重采纯属浪费接口配额。"""
+        storage.seed_scheduled_tasks(db_path)
+        # 模拟存量库：写回旧默认 30
+        storage.update_scheduled_task(db_path, "margin_daily", {"repeat_minutes": 30})
+        assert storage.get_scheduled_task(db_path, "margin_daily")["repeat_minutes"] == 30
+
+        storage.seed_scheduled_tasks(db_path)
+        assert storage.get_scheduled_task(db_path, "margin_daily")["repeat_minutes"] == 0
+
+    def test_margin_user_customized_repeat_minutes_is_preserved(self, db_path):
+        """用户显式改过（≠旧默认 30）的值不得被迁移覆盖。"""
+        storage.seed_scheduled_tasks(db_path)
+        storage.update_scheduled_task(db_path, "margin_daily", {"repeat_minutes": 15})
+        storage.seed_scheduled_tasks(db_path)
+        assert storage.get_scheduled_task(db_path, "margin_daily")["repeat_minutes"] == 15
+
     def test_crud_roundtrip(self, db_path):
         created = storage.create_scheduled_task(db_path, {
             "id": "bond_daily", "name": "国债收益率采集", "kind": "collect_trade",

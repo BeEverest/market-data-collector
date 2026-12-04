@@ -118,7 +118,9 @@ def main() -> None:
 
     startup.prepare_runtime()
     logging.getLogger("market_data.web").info("Web 看板启动：http://%s:%s", host, port)
-    uvicorn.run(app, host=host, port=port, log_level="warning")
+    # log_level 保持 info：发布/守护脚本依赖 "Uvicorn running on ..." 启动行判定就绪。
+    # access_log 关掉：看板每几秒轮询多个接口，访问日志会迅速淹没业务日志。
+    uvicorn.run(app, host=host, port=port, log_level="info", access_log=False)
 
 
 _HOST_OVERRIDE: str | None = None

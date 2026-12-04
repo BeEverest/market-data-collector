@@ -28,8 +28,11 @@ from ..collectors.index import catalog as index_catalog
 
 router = APIRouter()
 
-from .state import (  # noqa: F401 — 共享状态：测试按名字 monkeypatch  # noqa: F401
-    BASE_DIR, CONFIG_PATH, ETF_TAG_OPTIONS, FLOW_STAGES, LIVE_LOG_FILE, LIVE_LOG_LIMIT, LIVE_LOG_MAX_BYTES, PIPELINE_LABELS, PIPELINE_PRESETS, _CFG_CACHE, _CFG_LOCK, _live_lock, _live_logs, _live_seq, logger
+# _live_loaded / _live_file_lines 必须与 state 共享同一份：测试用
+# monkeypatch.setattr(web_app, "_live_loaded", False) 重置日志状态，门面广播
+# 会把新值写回这里；若本模块不持有这两个名字，广播反而会把本地名删掉。
+from .state import (  # noqa: F401 — 共享状态：测试按名字 monkeypatch
+    BASE_DIR, CONFIG_PATH, ETF_TAG_OPTIONS, FLOW_STAGES, LIVE_LOG_FILE, LIVE_LOG_LIMIT, LIVE_LOG_MAX_BYTES, PIPELINE_LABELS, PIPELINE_PRESETS, _CFG_CACHE, _CFG_LOCK, _live_file_lines, _live_loaded, _live_lock, _live_logs, _live_seq, logger
 )
 
 def _cfg() -> dict:

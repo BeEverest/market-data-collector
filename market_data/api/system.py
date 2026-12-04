@@ -19,18 +19,9 @@ from ..collectors.trade_calendar import last_completed_trade_day
 
 router = APIRouter()
 
-from .state import (  # noqa: F401
-    BASE_DIR, LIVE_LOG_LIMIT, _live_lock, _live_logs, app, logger
-)
-from .runtime import (  # noqa: F401
-    BUILD_SLOT_WAIT_SEC, MAX_CONCURRENT_BUILD, TASK_CENTER, _BUILD_COUNTERS, _DASH_RESP_CACHE, _TIMING_LOST, _TIMING_QUEUE, _cfg, _db_path, _history_path, _load_live_logs, _scheduler_cfg_view
-)
-from .security import (  # noqa: F401
-    _apply_sec_headers, _auth_enabled, _sec
-)
-from .dataio import (  # noqa: F401
-    _read_csv
-)
+from . import dataio, runtime, security, state  # 模块级引用：调用时才取属性，测试打桩才能穿透
+from .runtime import TASK_CENTER, _cfg, _db_path, _history_path  # 导入期使用（装饰器等），必须直接绑定
+from .state import _live_lock, _live_logs, app, logger  # 导入期使用（装饰器等），必须直接绑定
 
 
 
@@ -38,17 +29,17 @@ from .dataio import (  # noqa: F401
 @router.get("/", response_class=HTMLResponse)
 def index():
     """首页：为静态资源注入 mtime 版本号，避免浏览器缓存旧版 CSS/JS 导致改动不生效。"""
-    html_path = BASE_DIR / "static" / "index.html"
+    html_path = state.BASE_DIR / "static" / "index.html"
     html = html_path.read_text(encoding="utf-8")
     for asset in ("style.css", "app.js", "echarts.min.js"):
-        asset_path = BASE_DIR / "static" / asset
+        asset_path = state.BASE_DIR / "static" / asset
         try:
             version = int(asset_path.stat().st_mtime)
         except OSError:
             version = 0
         html = html.replace(f"/static/{asset}\"", f"/static/{asset}?v={version}\"")
     # 前端据此决定是否启用角色过滤；测试关闭权限时保持历史全模块可见。
-    flag = "true" if _auth_enabled() else "false"
+    flag = "true" if security._auth_enabled() else "false"
     html = html.replace("</head>", f"<script>window.__AUTH_ENABLED__={flag};</script></head>")
     return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
@@ -62,7 +53,7 @@ def api_security_status():
 
     只读、无敏感信息，运维用。鉴权沿用全局规则（管理员/运维可访问）。
     """
-    guard = _sec()
+    guard = security._sec()
     rl = guard.cfg.get("rate_limit", {})
     lg = guard.cfg.get("login_guard", {})
     return {
@@ -86,16 +77,16 @@ def api_security_status():
         "trust_forwarded_for": guard.trust_forwarded,
         "audit_counts": guard.audit.counts(),
         "audit_recent": guard.audit.recent(limit=50),
-        "dashboard_cache": _DASH_RESP_CACHE.stats(),
+        "dashboard_cache": runtime._DASH_RESP_CACHE.stats(),
         "build_gate": {
-            "max_concurrent": MAX_CONCURRENT_BUILD,
-            "wait_seconds": BUILD_SLOT_WAIT_SEC,
-            "shared_hits": _BUILD_COUNTERS.get("shared", 0),
-            "shed_total": _BUILD_COUNTERS.get("shed", 0),
+            "max_concurrent": runtime.MAX_CONCURRENT_BUILD,
+            "wait_seconds": runtime.BUILD_SLOT_WAIT_SEC,
+            "shared_hits": runtime._BUILD_COUNTERS.get("shared", 0),
+            "shed_total": runtime._BUILD_COUNTERS.get("shed", 0),
         },
         "timing_queue": {
-            "pending": len(_TIMING_QUEUE),
-            "lost": _TIMING_LOST,
+            "pending": len(runtime._TIMING_QUEUE),
+            "lost": runtime._TIMING_LOST,
         },
     }
 
@@ -103,11 +94,11 @@ def api_security_status():
 def api_live_logs(after: int = 0):
     """实时监控日志：返回序号大于 after 的全局日志（含定时调度），跨任务保留最近 10000 行。"""
     with _live_lock:
-        _load_live_logs()
+        runtime._load_live_logs()
         logs = [dict(e) for e in _live_logs if e["seq"] > after]
         latest = _live_logs[-1]["seq"] if _live_logs else 0
         total = len(_live_logs)
-    return {"logs": logs, "latest": latest, "total": total, "limit": LIVE_LOG_LIMIT}
+    return {"logs": logs, "latest": latest, "total": total, "limit": state.LIVE_LOG_LIMIT}
 
 @router.get("/api/status")
 def api_status():
@@ -149,7 +140,7 @@ def api_status():
             today_calls = int((history["run_date"] == today_str).sum())
             today_failed = int(((history["run_date"] == today_str) &
                                 (history["status"] == "failed")).sum())
-        macro, etf, index = _read_csv("macro"), _read_csv("etf"), _read_csv("index")
+        macro, etf, index = dataio._read_csv("macro"), dataio._read_csv("etf"), dataio._read_csv("index")
         macro_rows = len(macro)
         macro_indicators = int(macro["指标代码"].nunique()) if not macro.empty else 0
         etf_rows = len(etf)
@@ -172,7 +163,7 @@ def api_status():
         "trade_raw_rows": trade_raw_rows,
         "today_new": today_new,
         "today_written": today_written,
-        "scheduler": _scheduler_cfg_view(),
+        "scheduler": runtime._scheduler_cfg_view(),
         "running": TASK_CENTER.is_busy(),
         "server_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         # 最近一个已结束交易日，供前端「精确采集 / 全量采集」日期默认取值
@@ -187,7 +178,7 @@ def api_status():
 async def _unhandled_exc_handler(request: Request, exc: Exception):
     logger.exception("未处理异常 %s %s：%s", request.method, request.url.path, exc)
     try:
-        guard = _sec()
+        guard = security._sec()
         ip = guard.ip_of({k.lower(): v for k, v in request.headers.items()},
                          request.client.host if request.client else None)
         guard.audit.add("server_error", ip, request.url.path, type(exc).__name__)
@@ -195,7 +186,7 @@ async def _unhandled_exc_handler(request: Request, exc: Exception):
         pass
     resp = JSONResponse({"detail": "服务器内部错误，请稍后重试"}, status_code=500)
     try:
-        _apply_sec_headers(resp, _sec())
+        security._apply_sec_headers(resp, security._sec())
     except Exception:  # noqa: BLE001
         pass
     return resp
@@ -233,7 +224,7 @@ def install(app: FastAPI) -> None:
     mimetypes.add_type("font/woff2", ".woff2")
     mimetypes.add_type("font/woff", ".woff")
 
-    app.mount("/static", _NoCacheStaticFiles(directory=BASE_DIR / "static"), name="static")
+    app.mount("/static", _NoCacheStaticFiles(directory=state.BASE_DIR / "static"), name="static")
 
     # 传输层压缩：CSS/JS/JSON 实测可压掉 68%~86%。
     # compresslevel 用 6 而非默认 9：9 级压缩同步阻塞事件循环，6 级体积几乎相同但快得多。

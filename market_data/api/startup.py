@@ -14,7 +14,8 @@ import threading
 from ..collectors.trade_calendar import last_completed_trade_day
 from ..processors import dw as dw_etl
 from ..storage import seed_scheduled_tasks
-from .runtime import TASK_CENTER, _cfg, _db_path, _fund_name_map, scheduler
+from . import runtime  # 模块级引用：调用时才取属性，测试打桩才能穿透
+from .runtime import TASK_CENTER, _cfg, _db_path, scheduler  # 导入期使用（装饰器等），必须直接绑定
 
 logger = logging.getLogger(__name__)
 
@@ -86,7 +87,7 @@ def _warm_up() -> None:
     except Exception as exc:  # noqa: BLE001
         logger.debug("交易日历预热失败：%s", exc)
     try:
-        _fund_name_map()
+        runtime._fund_name_map()
     except Exception as exc:  # noqa: BLE001
         logger.debug("ETF 名称快照预热失败：%s", exc)
 

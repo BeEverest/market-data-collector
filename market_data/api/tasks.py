@@ -22,12 +22,8 @@ from ..processors.derived import compute_derived
 
 router = APIRouter()
 
-from .state import (  # noqa: F401
-    FLOW_STAGES, ON_ERROR_VALUES, PIPELINE_PRESETS, logger
-)
-from .dataio import (  # noqa: F401
-    _require_db
-)
+from . import dataio  # 模块级引用：调用时才取属性，测试打桩才能穿透
+from .state import FLOW_STAGES, ON_ERROR_VALUES, PIPELINE_PRESETS, logger  # 导入期使用（装饰器等），必须直接绑定
 
 def _post_task_hooks() -> None:
     """任务结束后的统一收尾：看板缓存失效 + DWS 补齐水位（未变更时是空操作）。"""
@@ -270,7 +266,7 @@ def _do_process_batch(handle=None) -> str:
     if handle:
         handle.check()
     logger.info("【数据处理任务】步骤 3/3 开始：数仓分层重建")
-    result = dw_etl.rebuild_all(_require_db(_cfg()))
+    result = dw_etl.rebuild_all(dataio._require_db(_cfg()))
     logger.info("【数据处理任务】步骤 3/3 完成：DWS %d 行，快照清理 %d 份",
                 result["dws"]["rows"], result["ads_cleared"])
     return (f"宏观指标 {derived_rows} 行 / 交易指标 {trade_rows} 行 / "
@@ -358,7 +354,7 @@ def _flow_runners() -> dict:
     def _dw_stage(params: dict, handle) -> str:
         from processors import dw as dw_etl
 
-        result = dw_etl.rebuild_all(_require_db(_cfg()))
+        result = dw_etl.rebuild_all(dataio._require_db(_cfg()))
         return f"DWS {result['dws']['rows']} 行 / 清理快照 {result['ads_cleared']} 份"
 
     return {"collect": _collect_stage, "derived": _derived_stage,
@@ -512,7 +508,7 @@ def _build_task_runner(kind: str, params: dict):
     def _dw(handle=None):
         from processors import dw as dw_etl
 
-        result = dw_etl.rebuild_all(_require_db(_cfg()))
+        result = dw_etl.rebuild_all(dataio._require_db(_cfg()))
         return f"DWS {result['dws']['rows']} 行，清理快照 {result['ads_cleared']} 份"
 
     def _orchestration(handle=None):

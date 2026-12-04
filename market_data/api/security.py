@@ -28,10 +28,9 @@ from . import state  # 共享状态：安全门面可被测试替换
 
 router = APIRouter()
 
-from .state import DASH_TIMING_PATHS, logger  # noqa: F401
-from .runtime import (  # noqa: F401
-    _cfg, _db_path, _record_dash_timing_async
-)
+from . import runtime, state  # 模块级引用：调用时才取属性，测试打桩才能穿透
+from .runtime import _cfg, _db_path  # 导入期使用（装饰器等），必须直接绑定
+from .state import logger  # 导入期使用（装饰器等），必须直接绑定
 
 def _auth_enabled() -> bool:
     """权限开关：默认开启；测试夹具可整体关闭以兼容历史用例。"""
@@ -104,7 +103,7 @@ async def _auth_guard(request: Request, call_next):
       3) 鉴权（查库，线程池）
     """
     path = request.url.path
-    timed = path in DASH_TIMING_PATHS
+    timed = path in state.DASH_TIMING_PATHS
     started = time.perf_counter() if timed else 0.0
     guard = _sec()
 
@@ -128,7 +127,7 @@ async def _auth_guard(request: Request, call_next):
                 resp = JSONResponse({"detail": verdict.reason}, status_code=verdict.status)
                 _apply_sec_headers(resp, guard)
                 if timed:
-                    _record_dash_timing_async(request, resp, started)
+                    runtime._record_dash_timing_async(request, resp, started)
                 return resp
         except Exception as exc:  # noqa: BLE001 - 校验自身故障不能挡住请求
             logger.debug("请求准入检查异常：%s", exc)
@@ -159,7 +158,7 @@ async def _auth_guard(request: Request, call_next):
                 )
                 _apply_sec_headers(resp, guard)
                 if timed:
-                    _record_dash_timing_async(request, resp, started)
+                    runtime._record_dash_timing_async(request, resp, started)
                 return resp
         except Exception as exc:  # noqa: BLE001
             logger.debug("限流检查异常：%s", exc)
@@ -184,7 +183,7 @@ async def _auth_guard(request: Request, call_next):
 
     if timed:
         # 耗时落库改异步批量，不占用本次请求的等待时间
-        _record_dash_timing_async(request, response, started)
+        runtime._record_dash_timing_async(request, response, started)
     return response
 
 

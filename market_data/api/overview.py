@@ -17,13 +17,9 @@ from ..processors.overview import build_overview_summary
 
 router = APIRouter()
 
-from .state import logger  # noqa: F401
-from .runtime import (  # noqa: F401
-    TASK_CENTER, _cfg, _db_path, _invalidate_dash_cache
-)
-from .dataio import (  # noqa: F401
-    _require_db
-)
+from . import dataio  # 模块级引用：调用时才取属性，测试打桩才能穿透
+from .runtime import TASK_CENTER, _cfg, _db_path, _invalidate_dash_cache  # 导入期使用（装饰器等），必须直接绑定
+from .state import logger  # 导入期使用（装饰器等），必须直接绑定
 
 
 
@@ -66,7 +62,7 @@ def _overview_flow_payload(db) -> dict:
 @router.get("/api/overview/flow-windows")
 def api_overview_flow_windows():
     """总览「最近一个交易日 / 近一周」三维度申赎净流入聚合（小响应、服务端缓存）。"""
-    db = _require_db(_cfg())
+    db = dataio._require_db(_cfg())
     return _overview_flow_payload(db)
 
 @router.get("/api/dw/status")
@@ -74,7 +70,7 @@ def api_dw_status():
     """数据仓库分层状态：DWS 宽表行数/覆盖区间、数据版本、ADS 快照数量。"""
     from processors import dw as dw_etl
 
-    db = _require_db(_cfg())
+    db = dataio._require_db(_cfg())
     return dw_etl.dws_status(db)
 
 @router.post("/api/dw/rebuild")
@@ -82,7 +78,7 @@ def api_dw_rebuild():
     """强制重建 DWS 并清空 ADS 快照（口径调整或排障时使用）。"""
     from processors import dw as dw_etl
 
-    db = _require_db(_cfg())
+    db = dataio._require_db(_cfg())
     result = dw_etl.rebuild_all(db)
     _invalidate_dash_cache()
     logger.warning("手动重建数仓分层：DWS %s 行，清理快照 %s 份",

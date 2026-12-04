@@ -18,17 +18,12 @@ from ..processors.dashboard import build_etf_daily_detail
 
 router = APIRouter()
 
-from .state import BASE_DIR  # noqa: F401
-from .runtime import (  # noqa: F401
-    _attach_etf_tags, _cfg
-)
-from .dataio import (  # noqa: F401
-    _export_names, _require_db
-)
+from . import dataio, runtime, state  # 模块级引用：调用时才取属性，测试打桩才能穿透
+from .runtime import _cfg  # 导入期使用（装饰器等），必须直接绑定
 
 @router.get("/api/files")
 def api_files():
-    out_dir = BASE_DIR / _cfg().get("output", {}).get("dir", "output")
+    out_dir = state.BASE_DIR / _cfg().get("output", {}).get("dir", "output")
     files = []
     for path in sorted(out_dir.rglob("*")):
         # 导出文件由「导出」功能自动生成与下载，不在「输出文件」Tab 展示
@@ -46,7 +41,7 @@ def api_files():
 
 @router.get("/api/download")
 def api_download(name: str):
-    out_dir = (BASE_DIR / _cfg().get("output", {}).get("dir", "output")).resolve()
+    out_dir = (state.BASE_DIR / _cfg().get("output", {}).get("dir", "output")).resolve()
     target = (out_dir / name).resolve()
     if not str(target).startswith(str(out_dir)) or not target.is_file():
         raise HTTPException(status_code=404, detail="文件不存在")
@@ -55,28 +50,28 @@ def api_download(name: str):
 @router.post("/api/export/macro")
 def api_export_macro():
     config = _cfg()
-    db_path = _require_db(config)
+    db_path = dataio._require_db(config)
     _, df = storage.read_macro(db_path)
-    files = export_macro(df, BASE_DIR, config)
+    files = export_macro(df, state.BASE_DIR, config)
     storage.log_export(db_path, "macro", files[-1], {"rows": len(df)})
-    return {"files": _export_names(files, config)}
+    return {"files": dataio._export_names(files, config)}
 
 @router.post("/api/export/etf")
 def api_export_etf():
     config = _cfg()
-    db_path = _require_db(config)
+    db_path = dataio._require_db(config)
     _, df = storage.read_etf_with_changes(db_path)
-    df = _attach_etf_tags(df)
-    files = export_etf(df, BASE_DIR, config)
+    df = runtime._attach_etf_tags(df)
+    files = export_etf(df, state.BASE_DIR, config)
     storage.log_export(db_path, "etf", files[-1], {"rows": len(df)})
-    return {"files": _export_names(files, config)}
+    return {"files": dataio._export_names(files, config)}
 
 @router.get("/api/export/etfcalc")
 def api_export_etfcalc(dim: str = "huijin", months: int = 12,
                        start: str | None = None, end: str | None = None):
     """数据处理·ETF 计算：按当前维度与所选时间区间导出汇总 CSV（浏览器直接下载）。"""
     config = _cfg()
-    db_path = _require_db(config)
+    db_path = dataio._require_db(config)
     months = max(0, min(int(months or 0), 240))
     # 显式日期区间优先：此时取下全量历史，由 build_etf_daily_detail 精确截取
     win = months if (not start and not end) else None
@@ -114,45 +109,45 @@ def api_export_etfcalc(dim: str = "huijin", months: int = 12,
 @router.post("/api/export/index")
 def api_export_index():
     config = _cfg()
-    db_path = _require_db(config)
+    db_path = dataio._require_db(config)
     _, df = storage.read_index(db_path)
-    files = export_index(df, BASE_DIR, config)
+    files = export_index(df, state.BASE_DIR, config)
     storage.log_export(db_path, "index", files[-1], {"rows": len(df)})
-    return {"files": _export_names(files, config)}
+    return {"files": dataio._export_names(files, config)}
 
 @router.post("/api/export/monitor")
 def api_export_monitor():
     config = _cfg()
-    db_path = _require_db(config)
+    db_path = dataio._require_db(config)
     history = storage.read_interface_runs(db_path)
-    files = export_monitor(history, BASE_DIR, config)
+    files = export_monitor(history, state.BASE_DIR, config)
     storage.log_export(db_path, "monitor", files[-1], {"rows": len(history)})
-    return {"files": _export_names(files, config)}
+    return {"files": dataio._export_names(files, config)}
 
 @router.post("/api/export/api-timing")
 def api_export_api_timing(start: str | None = None, end: str | None = None):
     """导出看板接口耗时明细（CSV），与采集监控导出分开。"""
     config = _cfg()
-    db_path = _require_db(config)
+    db_path = dataio._require_db(config)
     df = storage.read_api_timing(db_path, start=start, end=end, limit=20000)
-    out_dir = (BASE_DIR / config.get("output", {}).get("dir", "output")).resolve()
+    out_dir = (state.BASE_DIR / config.get("output", {}).get("dir", "output")).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     path = out_dir / f"看板接口耗时_{stamp}.csv"
     df.to_csv(path, index=False, encoding="utf-8-sig")
     storage.log_export(db_path, "api_timing", str(path), {"rows": len(df)})
-    return {"files": [_export_names([str(path)], config)[0]]}
+    return {"files": [dataio._export_names([str(path)], config)[0]]}
 
 @router.post("/api/export/full")
 def api_export_full():
     config = _cfg()
-    db_path = _require_db(config)
+    db_path = dataio._require_db(config)
     _, macro_df = storage.read_macro(db_path)
     _, etf_df = storage.read_etf_with_changes(db_path)
-    etf_df = _attach_etf_tags(etf_df)
+    etf_df = runtime._attach_etf_tags(etf_df)
     history = storage.read_interface_runs(db_path)
-    files = export_full(macro_df, etf_df, history, BASE_DIR, config)
+    files = export_full(macro_df, etf_df, history, state.BASE_DIR, config)
     storage.log_export(db_path, "full", files[-1], {
         "macro": len(macro_df), "etf": len(etf_df), "monitor": len(history),
     })
-    return {"files": _export_names(files, config)}
+    return {"files": dataio._export_names(files, config)}

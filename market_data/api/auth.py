@@ -15,12 +15,8 @@ from ..security import accounts as auth  # 账号/会话（原根目录 auth.py�
 
 router = APIRouter()
 
-from .runtime import (  # noqa: F401
-    _cfg, _db_path
-)
-from .security import (  # noqa: F401
-    _auth_enabled, _identity_bypass, _sec
-)
+from . import security  # 模块级引用：调用时才取属性，测试打桩才能穿透
+from .runtime import _cfg, _db_path  # 导入期使用（装饰器等），必须直接绑定
 
 
 
@@ -33,7 +29,7 @@ def api_auth_login(body: dict, request: Request = None):
     db = _auth_db()
     if not db:
         raise HTTPException(status_code=503, detail="数据库不可用")
-    guard = _sec()
+    guard = security._sec()
     headers = {k.lower(): v for k, v in (request.headers.items() if request else [])}
     ip = guard.ip_of(headers, request.client.host if (request and request.client) else None)
     username = str(body.get("username") or "").strip()
@@ -86,8 +82,8 @@ def api_auth_logout(request: Request):
 
 @router.get("/api/auth/me")
 def api_auth_me(request: Request):
-    if not _auth_enabled():
-        return _identity_bypass()
+    if not security._auth_enabled():
+        return security._identity_bypass()
     token = request.cookies.get("mdp_session", "")
     if not token:
         header = request.headers.get("authorization", "")

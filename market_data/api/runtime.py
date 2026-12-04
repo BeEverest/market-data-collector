@@ -31,9 +31,8 @@ router = APIRouter()
 # _live_loaded / _live_file_lines 必须与 state 共享同一份：测试用
 # monkeypatch.setattr(web_app, "_live_loaded", False) 重置日志状态，门面广播
 # 会把新值写回这里；若本模块不持有这两个名字，广播反而会把本地名删掉。
-from .state import (  # noqa: F401 — 共享状态：测试按名字 monkeypatch
-    BASE_DIR, CONFIG_PATH, ETF_TAG_OPTIONS, FLOW_STAGES, LIVE_LOG_FILE, LIVE_LOG_LIMIT, LIVE_LOG_MAX_BYTES, PIPELINE_LABELS, PIPELINE_PRESETS, _CFG_CACHE, _CFG_LOCK, _live_file_lines, _live_loaded, _live_lock, _live_logs, _live_seq, logger
-)
+from . import state  # 模块级引用：调用时才取属性，测试打桩才能穿透
+from .state import _live_file_lines, _live_loaded, _live_lock, _live_logs, _live_seq, logger  # 导入期使用（装饰器等），必须直接绑定
 
 def _cfg() -> dict:
     """配置视图：config.json + SQLite 权威源（ETF/指数配置）。
@@ -47,24 +46,24 @@ def _cfg() -> dict:
     代次是纯内存计数，不产生 IO；数据库路径取自 config.json 原文，避免递归调用本函数。
     """
     try:
-        st = CONFIG_PATH.stat()
+        st = state.CONFIG_PATH.stat()
         file_stamp = (st.st_mtime_ns, st.st_size)
     except OSError:
         # 配置文件缺失或不可读：退回原始实现，让上层拿到一致的报错
-        return _pipeline.load_config(str(CONFIG_PATH))
+        return _pipeline.load_config(str(state.CONFIG_PATH))
 
     stamp = file_stamp + (_cfg_db_gen(),)
 
-    cached = _CFG_CACHE
+    cached = state._CFG_CACHE
     if cached["data"] is not None and cached["mtime"] == stamp:
         return cached["data"]  # type: ignore[return-value]
 
-    with _CFG_LOCK:
+    with state._CFG_LOCK:
         # 双重检查：并发首次加载时只真正读一次
-        if _CFG_CACHE["data"] is not None and _CFG_CACHE["mtime"] == stamp:
-            return _CFG_CACHE["data"]  # type: ignore[return-value]
-        data = _pipeline.load_config(str(CONFIG_PATH))
-        _CFG_CACHE.update({"mtime": stamp, "size": st.st_size, "data": data})
+        if state._CFG_CACHE["data"] is not None and state._CFG_CACHE["mtime"] == stamp:
+            return state._CFG_CACHE["data"]  # type: ignore[return-value]
+        data = _pipeline.load_config(str(state.CONFIG_PATH))
+        state._CFG_CACHE.update({"mtime": stamp, "size": st.st_size, "data": data})
         return data
 
 def _cfg_db_gen() -> int:
@@ -73,18 +72,18 @@ def _cfg_db_gen() -> int:
     只读 config.json 原文取库路径（不调用 load_config，避免递归）。
     """
     try:
-        raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        raw = json.loads(state.CONFIG_PATH.read_text(encoding="utf-8"))
         if (raw.get("storage") or {}).get("backend", "sqlite") != "sqlite":
             return 0
-        db_file = storage.db_path(raw, BASE_DIR)
+        db_file = storage.db_path(raw, state.BASE_DIR)
     except Exception:  # noqa: BLE001 - 配置读不出来交给 load_config 报错
         return 0
     return _db_write_gen(db_file)
 
 def _cfg_invalidate() -> None:
     """主动丢弃配置缓存（配置写入后调用，避免依赖 mtime 精度）。"""
-    with _CFG_LOCK:
-        _CFG_CACHE.update({"mtime": None, "size": None, "data": None})
+    with state._CFG_LOCK:
+        state._CFG_CACHE.update({"mtime": None, "size": None, "data": None})
 
 def _scheduler_cfg() -> dict:
     """调度配置唯一真相源：SQLite scheduler_config；config.json 仅作首次种子与镜像。
@@ -112,33 +111,33 @@ def _scheduler_cfg_view() -> dict:
         "pipeline": cfg.get("pipeline", "collect_process"),
         "flow": flow,
         "flow_summary": " → ".join(
-            FLOW_STAGES.get(s["stage"], {}).get("name", s["stage"]) for s in flow),
+            state.FLOW_STAGES.get(s["stage"], {}).get("name", s["stage"]) for s in flow),
         "catch_up_minutes": int(cfg.get("catch_up_minutes", 30) or 0),
         "repeat_minutes": int(cfg.get("repeat_minutes", 0) or 0),
         "stages": [{"stage": k, "name": v["name"], "desc": v["desc"],
-                    "category": v["category"]} for k, v in FLOW_STAGES.items()],
-        "presets": [{"key": k, "label": PIPELINE_LABELS[k], "stages": v}
-                    for k, v in PIPELINE_PRESETS.items()],
+                    "category": v["category"]} for k, v in state.FLOW_STAGES.items()],
+        "presets": [{"key": k, "label": state.PIPELINE_LABELS[k], "stages": v}
+                    for k, v in state.PIPELINE_PRESETS.items()],
         "macro_lookback_months": int(cfg.get("macro_lookback_months", 2)),
         "next_run": scheduler.next_run(),
         "history": history,
     }
 
 def _history_path(config: dict) -> Path:
-    return BASE_DIR / config.get("monitor", {}).get(
+    return state.BASE_DIR / config.get("monitor", {}).get(
         "history_file", "output/monitor/interface_runs.jsonl"
     )
 
 def _db_path(config: dict) -> Path | None:
     if config.get("storage", {}).get("backend", "sqlite") != "sqlite":
         return None
-    return storage.db_path(config, BASE_DIR)
+    return storage.db_path(config, state.BASE_DIR)
 
 def _save_config(cfg: dict) -> None:
-    CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    state.CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
 def _live_log_path() -> Path:
-    p = Path(LIVE_LOG_FILE)
+    p = Path(state.LIVE_LOG_FILE)
     p.parent.mkdir(parents=True, exist_ok=True)
     return p
 
@@ -159,7 +158,7 @@ def _load_live_logs() -> None:
         except Exception:
             entries = []
         _live_file_lines = len(entries)
-        entries = entries[-LIVE_LOG_LIMIT:]
+        entries = entries[-state.LIVE_LOG_LIMIT:]
         _live_logs.extend(entries)
     max_seq = max((int(e.get("seq", 0) or 0) for e in entries), default=0)
     _live_seq = itertools.count(max_seq + 1)
@@ -170,11 +169,11 @@ def _rotate_live_log(p: Path) -> None:
     global _live_file_lines
     try:
         with p.open("r", encoding="utf-8", errors="replace") as fh:
-            lines = [ln for ln in fh.read().splitlines() if ln.strip()][-LIVE_LOG_LIMIT:]
+            lines = [ln for ln in fh.read().splitlines() if ln.strip()][-state.LIVE_LOG_LIMIT:]
         sizes = [len(ln.encode("utf-8")) + 1 for ln in lines]
         total = sum(sizes)
         drop = 0
-        while total > LIVE_LOG_MAX_BYTES and drop < len(lines):
+        while total > state.LIVE_LOG_MAX_BYTES and drop < len(lines):
             total -= sizes[drop]
             drop += 1
         lines = lines[drop:]
@@ -195,7 +194,7 @@ def _append_live_log(entry: dict) -> None:
             with p.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
             _live_file_lines += 1
-            if _live_file_lines > LIVE_LOG_LIMIT or p.stat().st_size > LIVE_LOG_MAX_BYTES:
+            if _live_file_lines > state.LIVE_LOG_LIMIT or p.stat().st_size > state.LIVE_LOG_MAX_BYTES:
                 _rotate_live_log(p)
         except Exception:
             pass  # 日志落盘失败不影响采集主流程
@@ -325,7 +324,7 @@ def _etf_config_view() -> dict:
         "items": items,
         "names": stored_names,
         "tags": tag_map,
-        "tag_options": ETF_TAG_OPTIONS,
+        "tag_options": state.ETF_TAG_OPTIONS,
         "start_date": etf.get("start_date", ""),
         "end_date": etf.get("end_date", ""),
         "default_trade_days": etf.get("default_trade_days", storage.DEFAULT_ETF_CONFIG["default_trade_days"]),
@@ -788,7 +787,7 @@ class Scheduler:
                 try:
                     task_id = _submit_runner(
                         "orchestration", _do_orchestration,
-                        name=f"定时编排 · {PIPELINE_LABELS.get(pipeline, pipeline)}",
+                        name=f"定时编排 · {state.PIPELINE_LABELS.get(pipeline, pipeline)}",
                         params={
                             "steps": steps,
                             "pipeline": pipeline,

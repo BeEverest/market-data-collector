@@ -15,13 +15,9 @@ from monitor import Monitor
 
 router = APIRouter()
 
-from .state import _MONITOR_SECTIONS, logger, MAIN_BASE  # noqa: F401
-from .runtime import (  # noqa: F401
-    _cfg, _db_path, _history_path
-)
-from .dataio import (  # noqa: F401
-    _frame_to_records, _paged
-)
+from . import dataio, state  # 模块级引用：调用时才取属性，测试打桩才能穿透
+from .runtime import _cfg, _db_path, _history_path  # 导入期使用（装饰器等），必须直接绑定
+from .state import logger  # 导入期使用（装饰器等），必须直接绑定
 
 @router.get("/api/monitor/report")
 def api_monitor_report(section: str | None = None):
@@ -29,14 +25,14 @@ def api_monitor_report(section: str | None = None):
     only = None
     if section:
         wanted = {s.strip() for s in section.split(",") if s.strip()}
-        only = {_MONITOR_SECTIONS.get(s, s) for s in wanted}
+        only = {state._MONITOR_SECTIONS.get(s, s) for s in wanted}
     cfg = _cfg()
     db_path = _db_path(cfg)
-    monitor = Monitor(MAIN_BASE, history_path=_history_path(cfg), db_path=db_path)
+    monitor = Monitor(state.MAIN_BASE, history_path=_history_path(cfg), db_path=db_path)
     stats_df = (storage.read_collection_stats(db_path)
                 if db_path and (only is None or "采集量统计" in only) else pd.DataFrame())
     report = monitor.build_report(stats_df=stats_df, sections=only)
-    return {sheet: _frame_to_records(df) for sheet, df in report.items()}
+    return {sheet: dataio._frame_to_records(df) for sheet, df in report.items()}
 
 @router.get("/api/monitor/api-timing")
 def api_monitor_api_timing(start: str | None = None, end: str | None = None,
@@ -53,7 +49,7 @@ def api_monitor_api_timing(start: str | None = None, end: str | None = None,
     summary = storage.api_timing_stats(db, start=start, end=end)
     df = storage.read_api_timing(db, start=start, end=end,
                                  cache_status=cache_status, keyword=keyword, limit=20000)
-    paged = _paged(df, page, page_size)
+    paged = dataio._paged(df, page, page_size)
     return {"summary": summary, **paged}
 
 @router.delete("/api/monitor/api-timing")
@@ -75,7 +71,7 @@ def api_delete_monitor_api_timing(payload: dict):
 @router.get("/api/monitor/failed")
 def api_monitor_failed():
     cfg = _cfg()
-    monitor = Monitor(MAIN_BASE, history_path=_history_path(cfg), db_path=_db_path(cfg))
+    monitor = Monitor(state.MAIN_BASE, history_path=_history_path(cfg), db_path=_db_path(cfg))
     return {"tasks": monitor.failed_tasks()}
 
 @router.post("/api/monitor/clean/preview")

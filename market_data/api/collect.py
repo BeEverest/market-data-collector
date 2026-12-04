@@ -20,16 +20,9 @@ from ..collectors.macro import catalog as macro_catalog
 
 router = APIRouter()
 
-from .state import TRADE_RAW_TABLES, _CATALOG_CACHE, _CATALOG_TTL_SEC, logger, MAIN_BASE  # noqa: F401
-from .runtime import (  # noqa: F401
-    _cfg, _db_path, _etf_config_view, _history_path, _index_config_view, _invalidate_dash_cache
-)
-from .tasks import (  # noqa: F401
-    _do_collect, _do_collect_interface, _do_collect_trade, _do_retry, _do_retry_task, _submit
-)
-from .dataio import (  # noqa: F401
-    _data_coverage, _read_csv
-)
+from . import dataio, runtime, state, tasks  # 模块级引用：调用时才取属性，测试打桩才能穿透
+from .runtime import _cfg, _db_path, _history_path, _invalidate_dash_cache  # 导入期使用（装饰器等），必须直接绑定
+from .state import logger  # 导入期使用（装饰器等），必须直接绑定
 
 @router.post("/api/collect")
 def api_collect(payload: dict | None = None):
@@ -42,7 +35,7 @@ def api_collect(payload: dict | None = None):
     partial = macro_only or etf_only or index_only
     kind = "collect_partial" if partial else "collect_full"
     scope = ("宏观" if macro_only else ("ETF" if etf_only else ("指数" if index_only else "全部")))
-    job_id = _submit(kind, lambda: _do_collect(macro_only, etf_only, index_only, start, end),
+    job_id = tasks._submit(kind, lambda: tasks._do_collect(macro_only, etf_only, index_only, start, end),
                      name=f"{'精确' if partial else '全量'}采集（{scope}）",
                      params={"macro_only": macro_only, "etf_only": etf_only,
                              "index_only": index_only, "start": start, "end": end})
@@ -53,11 +46,11 @@ def api_catalog():
     """目录接口：结果缓存 120s。原实现每次都要重读全量 CSV 再 groupby（约 0.6s），
     而目录是配置清单、变化极少，每次刷新都重算纯属浪费。"""
     now = time.time()
-    data = _CATALOG_CACHE.get("data")
-    if data is not None and now - float(_CATALOG_CACHE.get("at") or 0) < _CATALOG_TTL_SEC:
+    data = state._CATALOG_CACHE.get("data")
+    if data is not None and now - float(state._CATALOG_CACHE.get("at") or 0) < state._CATALOG_TTL_SEC:
         return data
     data = _build_catalog()
-    _CATALOG_CACHE.update({"at": now, "data": data})
+    state._CATALOG_CACHE.update({"at": now, "data": data})
     return data
 
 def _build_catalog():
@@ -65,7 +58,7 @@ def _build_catalog():
     cfg = _cfg()
     macro_items = macro_catalog()
     # 用最新数据补充每个指标的数据条数与日期范围，便于用户选择
-    macro_df = _read_csv("macro")
+    macro_df = dataio._read_csv("macro")
     if not macro_df.empty:
         stats = macro_df.groupby("指标代码")["日期"].agg(["count", "min", "max"]).to_dict("index")
         for item in macro_items:
@@ -79,11 +72,11 @@ def _build_catalog():
         item.setdefault("last_date", "")
         item.setdefault("first_date", "")
 
-    etf_view = _etf_config_view()
+    etf_view = runtime._etf_config_view()
     etf_codes = etf_view["codes"]
     name_map = {it["code"]: it["name"] for it in etf_view["items"]}
     listing = {it["code"]: it["listing_date"] for it in etf_view["items"]}
-    etf_stats = _data_coverage("etf", "基金代码", "交易日期")
+    etf_stats = dataio._data_coverage("etf", "基金代码", "交易日期")
     etf_items = []
     for code in etf_codes:
         item = {
@@ -102,8 +95,8 @@ def _build_catalog():
         item.setdefault("first_date", "")
         etf_items.append(item)
 
-    index_view = _index_config_view()
-    index_stats = _data_coverage("index", "指数代码", "交易日期")
+    index_view = runtime._index_config_view()
+    index_stats = dataio._data_coverage("index", "指数代码", "交易日期")
     index_items = []
     for it in index_view["items"]:
         code = it["code"]
@@ -169,13 +162,13 @@ async def api_import_etf(files: list[UploadFile] = File(...)):
     if not db_path:
         raise HTTPException(status_code=400, detail="当前为文件模式，导入需要启用 SQLite 存储")
     # 文件导入仅允许已在 ETF 采样配置中的标的；文件名代码不在配置内时返回报错信息
-    allowed_codes = set(_etf_config_view()["codes"])
+    allowed_codes = set(runtime._etf_config_view()["codes"])
 
     results: list[dict] = []
     errors: list[dict] = []
     run_id = datetime.now().strftime("%Y%m%d_%H%M%S_import")
     # 导入计入接口监控：每个文件一条记录（成功/失败、行数、耗时、真实运行时刻）
-    monitor = Monitor(MAIN_BASE, run_type="import",
+    monitor = Monitor(state.MAIN_BASE, run_type="import",
                       history_path=_history_path(cfg), db_path=db_path)
     monitor.run_id = run_id  # 与 ETF 数据行 run_id 保持一致，便于追溯
     logger.info("ETF 文件导入开始：run_id=%s，共 %d 个文件", run_id, len(files))
@@ -248,10 +241,10 @@ def api_collect_interface(payload: dict):
         sources = payload.get("codes") or payload.get("sources") or []
         if isinstance(sources, str):
             sources = [s.strip() for s in sources.split(",") if s.strip()]
-        sources = [s for s in sources if s in TRADE_RAW_TABLES]
+        sources = [s for s in sources if s in state.TRADE_RAW_TABLES]
         start = (payload.get("start") or "").strip() or None
         end = (payload.get("end") or "").strip() or None
-        job_id = _submit("collect_trade", lambda: _do_collect_trade(sources or None, start, end),
+        job_id = tasks._submit("collect_trade", lambda: tasks._do_collect_trade(sources or None, start, end),
                          name="交易数据采集",
                          params={"sources": sources or [], "start": start, "end": end})
         return {"job_id": job_id}
@@ -263,7 +256,7 @@ def api_collect_interface(payload: dict):
     codes = [str(c).strip() for c in raw_codes if str(c).strip()]
     start = (payload.get("start") or "").strip() or None
     end = (payload.get("end") or "").strip() or None
-    job_id = _submit("collect_partial", lambda: _do_collect_interface(category, codes, start, end),
+    job_id = tasks._submit("collect_partial", lambda: tasks._do_collect_interface(category, codes, start, end),
                      name=f"精确采集（{category} · {len(codes)} 项）",
                      params={"category": category, "codes": codes, "start": start, "end": end})
     return {"job_id": job_id}
@@ -311,7 +304,7 @@ def api_clean(payload: dict | None = None):
 
 @router.post("/api/retry")
 def api_retry():
-    job_id = _submit("retry_failed", _do_retry, name="失败接口重跑", trigger="retry")
+    job_id = tasks._submit("retry_failed", tasks._do_retry, name="失败接口重跑", trigger="retry")
     return {"job_id": job_id}
 
 @router.post("/api/retry/task")
@@ -320,6 +313,6 @@ def api_retry_task(payload: dict):
     task_id = str(payload.get("task_id") or "").strip()
     if not task_id:
         raise HTTPException(status_code=400, detail="缺少 task_id")
-    job_id = _submit("retry_failed", lambda: _do_retry_task(task_id),
+    job_id = tasks._submit("retry_failed", lambda: tasks._do_retry_task(task_id),
                      name="失败任务重跑", params={"source_task": task_id}, trigger="retry")
     return {"job_id": job_id}

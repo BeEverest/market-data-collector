@@ -12,12 +12,8 @@ from fastapi import APIRouter, HTTPException
 
 router = APIRouter()
 
-from .runtime import (  # noqa: F401
-    TASK_CENTER
-)
-from .tasks import (  # noqa: F401
-    _build_task_runner, _submit_runner
-)
+from . import tasks  # 模块级引用：调用时才取属性，测试打桩才能穿透
+from .runtime import TASK_CENTER  # 导入期使用（装饰器等），必须直接绑定
 
 @router.get("/api/jobs/{job_id}")
 def api_job(job_id: str):
@@ -70,10 +66,10 @@ def api_task_create(payload: dict | None = None):
     if not kind:
         raise HTTPException(status_code=400, detail="缺少任务类型 kind")
     try:
-        runner, name, params = _build_task_runner(kind, payload.get("params") or {})
+        runner, name, params = tasks._build_task_runner(kind, payload.get("params") or {})
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    task_id = _submit_runner(kind, runner, name=name, params=params, trigger="manual")
+    task_id = tasks._submit_runner(kind, runner, name=name, params=params, trigger="manual")
     return {"task_id": task_id, "id": task_id}
 
 @router.post("/api/tasks/{task_id}/cancel")
@@ -90,10 +86,10 @@ def api_task_retry(task_id: str):
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
     try:
-        runner, name, params = _build_task_runner(task["kind"], task.get("params") or {})
+        runner, name, params = tasks._build_task_runner(task["kind"], task.get("params") or {})
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    new_id = _submit_runner(task["kind"], runner, name=name, params=params, trigger="retry")
+    new_id = tasks._submit_runner(task["kind"], runner, name=name, params=params, trigger="retry")
     return {"task_id": new_id, "id": new_id, "source_task": task_id}
 
 @router.post("/api/tasks/{task_id}/delete")

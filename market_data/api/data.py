@@ -18,16 +18,8 @@ from ..processors.etf_change import compute_etf_changes
 
 router = APIRouter()
 
-from .state import TRADE_RAW_AMOUNT_DIVISOR, TRADE_RAW_COLUMNS_CN, TRADE_RAW_COUNT_DIVISOR, TRADE_RAW_TABLES  # noqa: F401
-from .runtime import (  # noqa: F401
-    _attach_etf_tags, _cfg, _db_path, _fill_etf_display_names, _invalidate_dash_cache
-)
-from .tasks import (  # noqa: F401
-    _do_collect_trade, _recompute_derived, _recompute_trade, _submit
-)
-from .dataio import (  # noqa: F401
-    _frame_to_records, _paged, _read_csv, _require_db
-)
+from . import dataio, runtime, state, tasks  # 模块级引用：调用时才取属性，测试打桩才能穿透
+from .runtime import _cfg, _db_path, _invalidate_dash_cache  # 导入期使用（装饰器等），必须直接绑定
 
 @router.get("/api/data/macro")
 def api_data_macro(code: str | None = None, start: str | None = None,
@@ -51,9 +43,9 @@ def api_data_macro(code: str | None = None, start: str | None = None,
             offset=(page - 1) * page_size, date_order=date_order)
         return {
             "total": total, "pages": pages, "page": page, "page_size": page_size,
-            "rows": _frame_to_records(df, page_size),
+            "rows": dataio._frame_to_records(df, page_size),
         }
-    df = _read_csv("macro")
+    df = dataio._read_csv("macro")
     if code and not df.empty:
         df = df[df["指标代码"] == code]
     if start and not df.empty:
@@ -62,7 +54,7 @@ def api_data_macro(code: str | None = None, start: str | None = None,
         df = df[df["日期"] <= end]
     if not df.empty and "日期" in df.columns:
         df = df.sort_values("日期", ascending=(date_order == "asc"))
-    return _paged(df, page, page_size)
+    return dataio._paged(df, page, page_size)
 
 @router.get("/api/data/etf")
 def api_data_etf(code: str | None = None, start: str | None = None,
@@ -80,13 +72,13 @@ def api_data_etf(code: str | None = None, start: str | None = None,
         _, df = storage.read_etf_with_changes(
             db_path, code, start, end, limit=page_size,
             offset=(page - 1) * page_size, date_order=date_order)
-        df = _attach_etf_tags(df)
-        df = _fill_etf_display_names(df)
+        df = runtime._attach_etf_tags(df)
+        df = runtime._fill_etf_display_names(df)
         return {
             "total": total, "pages": pages, "page": page, "page_size": page_size,
-            "rows": _frame_to_records(df, page_size),
+            "rows": dataio._frame_to_records(df, page_size),
         }
-    df = compute_etf_changes(_read_csv("etf"))
+    df = compute_etf_changes(dataio._read_csv("etf"))
     if code and not df.empty:
         df = df[df["基金代码"] == code]
     if start and not df.empty:
@@ -95,7 +87,7 @@ def api_data_etf(code: str | None = None, start: str | None = None,
         df = df[df["交易日期"] <= end]
     if not df.empty and "交易日期" in df.columns:
         df = df.sort_values("交易日期", ascending=(date_order == "asc"))
-    return _paged(_fill_etf_display_names(_attach_etf_tags(df)), page, page_size)
+    return dataio._paged(runtime._fill_etf_display_names(runtime._attach_etf_tags(df)), page, page_size)
 
 @router.get("/api/data/index")
 def api_data_index(code: str | None = None, start: str | None = None,
@@ -115,9 +107,9 @@ def api_data_index(code: str | None = None, start: str | None = None,
             offset=(page - 1) * page_size, date_order=date_order)
         return {
             "total": total, "pages": pages, "page": page, "page_size": page_size,
-            "rows": _frame_to_records(df, page_size),
+            "rows": dataio._frame_to_records(df, page_size),
         }
-    df = _read_csv("index")
+    df = dataio._read_csv("index")
     if code and not df.empty:
         df = df[df["指数代码"] == code]
     if start and not df.empty:
@@ -126,7 +118,7 @@ def api_data_index(code: str | None = None, start: str | None = None,
         df = df[df["交易日期"] <= end]
     if not df.empty and "交易日期" in df.columns:
         df = df.sort_values("交易日期", ascending=(date_order == "asc"))
-    return _paged(df, page, page_size)
+    return dataio._paged(df, page, page_size)
 
 @router.get("/api/data/trade")
 def api_data_trade(code: str | None = None, start: str | None = None,
@@ -140,7 +132,7 @@ def api_data_trade(code: str | None = None, start: str | None = None,
     page_size = min(max(1, page_size), 100)
     date_order = "asc" if str(order).lower() == "asc" else "desc"
     table = (code or "exchange").strip().lower()
-    if table not in TRADE_RAW_TABLES:
+    if table not in state.TRADE_RAW_TABLES:
         table = "exchange"
     db_path = _db_path(_cfg())
     if not db_path:
@@ -159,18 +151,18 @@ def api_data_trade(code: str | None = None, start: str | None = None,
         page = pages
     chunk = df.iloc[(page - 1) * page_size: page * page_size]
     rows = []
-    for record in _frame_to_records(chunk, page_size):
+    for record in dataio._frame_to_records(chunk, page_size):
         item = {}
         for k, v in record.items():
             if k == "run_id":  # 内部采集批次号，不对预览暴露
                 continue
-            if k in TRADE_RAW_AMOUNT_DIVISOR and isinstance(v, (int, float)):
+            if k in state.TRADE_RAW_AMOUNT_DIVISOR and isinstance(v, (int, float)):
                 # 金额统一换算为万亿并保留两位小数；非金额字段原样
-                v = round(v / TRADE_RAW_AMOUNT_DIVISOR[k], 2)
-            if k in TRADE_RAW_COUNT_DIVISOR and isinstance(v, (int, float)):
+                v = round(v / state.TRADE_RAW_AMOUNT_DIVISOR[k], 2)
+            if k in state.TRADE_RAW_COUNT_DIVISOR and isinstance(v, (int, float)):
                 # 投资者数量按「人 → 万名」换算，仅影响预览展示
-                v = round(v / TRADE_RAW_COUNT_DIVISOR[k], 2)
-            item[TRADE_RAW_COLUMNS_CN.get(k, k)] = v
+                v = round(v / state.TRADE_RAW_COUNT_DIVISOR[k], 2)
+            item[state.TRADE_RAW_COLUMNS_CN.get(k, k)] = v
         rows.append(item)
     return {
         "total": total, "pages": pages, "page": page, "page_size": page_size,
@@ -180,7 +172,7 @@ def api_data_trade(code: str | None = None, start: str | None = None,
 @router.get("/api/derived")
 def api_derived(month: str | None = None):
     """数据处理模块：返回指定月份的宏观指标与可选月份列表。"""
-    db = _require_db(_cfg())
+    db = dataio._require_db(_cfg())
     months = storage.derived_months(db)
     target = month or (months[0] if months else "")
     if not target:
@@ -227,9 +219,9 @@ def api_derived_recompute(payload: dict | None = None):
 
     # 全量重算可能跑很久，异步模式交给任务中心排队执行，避免 HTTP 超时
     if payload.get("async"):
-        task_id = _submit(
+        task_id = tasks._submit(
             "derived_recompute",
-            lambda: _recompute_derived(_cfg(), trigger=trigger, month=month, code=code),
+            lambda: tasks._recompute_derived(_cfg(), trigger=trigger, month=month, code=code),
             name=f"宏观指标重算（{'/'.join(scope) if scope else '全部'}）",
             params={"month": month, "code": code},
             trigger="api",
@@ -237,13 +229,13 @@ def api_derived_recompute(payload: dict | None = None):
         return {"ok": True, "task_id": task_id, "async": True,
                 "month": month, "code": code}
 
-    n = _recompute_derived(_cfg(), trigger=trigger, month=month, code=code)
+    n = tasks._recompute_derived(_cfg(), trigger=trigger, month=month, code=code)
     _invalidate_dash_cache()  # 宏观指标变化直接影响宏观图，看板缓存失效
     return {"ok": True, "rows": n, "month": month, "code": code}
 
 @router.get("/api/derived/export")
 def api_derived_export(month: str | None = None):
-    db = _require_db(_cfg())
+    db = dataio._require_db(_cfg())
     target = month or (storage.derived_months(db) or [""])[0]
     df = storage.read_derived(db, target) if target else pd.DataFrame()
     if df.empty:
@@ -261,29 +253,29 @@ def api_trade_raw(table: str = "exchange", start: str | None = None,
                   end: str | None = None, limit: int = 200):
     """采集系统·日交易预览 Tab：预览 7 张交易原始表的落库数据（含原始单位）。"""
     cfg = _cfg()
-    db = _require_db(cfg)
-    if table not in TRADE_RAW_TABLES:
+    db = dataio._require_db(cfg)
+    if table not in state.TRADE_RAW_TABLES:
         raise HTTPException(status_code=400,
-                            detail="table 应为 " + "/".join(TRADE_RAW_TABLES))
+                            detail="table 应为 " + "/".join(state.TRADE_RAW_TABLES))
     df = storage.read_trade_raw(db, table, start, end)
     total = len(df)
     return {"table": table, "total": total,
-            "rows": _frame_to_records(df.head(limit), limit=limit)}
+            "rows": dataio._frame_to_records(df.head(limit), limit=limit)}
 
 @router.get("/api/trade/latest")
 def api_trade_latest():
     """数据处理·交易 Tab：11 指标最新值 + 原始数据覆盖概况 + 指标定义。"""
     cfg = _cfg()
-    db = _require_db(cfg)
+    db = dataio._require_db(cfg)
     return trade_calc.latest_snapshot(db)
 
 @router.get("/api/trade/data")
 def api_trade_data(start: str | None = None, end: str | None = None):
     """交易计算宽表数据（供看板与导出），按交易日升序。"""
     cfg = _cfg()
-    db = _require_db(cfg)
+    db = dataio._require_db(cfg)
     df = storage.read_trade(db, start, end)
-    return {"total": len(df), "rows": _frame_to_records(df)}
+    return {"total": len(df), "rows": dataio._frame_to_records(df)}
 
 @router.post("/api/trade/recompute")
 def api_trade_recompute(payload: dict | None = None):
@@ -297,9 +289,9 @@ def api_trade_recompute(payload: dict | None = None):
         except ValueError:
             raise HTTPException(status_code=400, detail="trade_date 格式应为 YYYY-MM-DD")
     if payload.get("async"):
-        task_id = _submit(
+        task_id = tasks._submit(
             "trade_recompute",
-            lambda: _recompute_trade(_cfg(), trigger="看板手动",
+            lambda: tasks._recompute_trade(_cfg(), trigger="看板手动",
                                      trade_date=trade_date, full=full),
             name=f"交易指标重算（{trade_date or ('全量' if full else '缺失日')}）",
             params={"trade_date": trade_date, "full": full},
@@ -308,7 +300,7 @@ def api_trade_recompute(payload: dict | None = None):
         return {"ok": True, "task_id": task_id, "async": True,
                 "trade_date": trade_date, "full": full}
 
-    n = _recompute_trade(_cfg(), trigger="看板手动", trade_date=trade_date, full=full)
+    n = tasks._recompute_trade(_cfg(), trigger="看板手动", trade_date=trade_date, full=full)
     return {"ok": True, "rows": n, "trade_date": trade_date, "full": full}
 
 @router.post("/api/collect/trade")
@@ -319,9 +311,9 @@ def api_collect_trade(payload: dict | None = None):
     if isinstance(sources, str):
         sources = [s.strip() for s in sources.split(",") if s.strip()]
     if sources:
-        sources = [s for s in sources if s in TRADE_RAW_TABLES]
+        sources = [s for s in sources if s in state.TRADE_RAW_TABLES]
     start = (payload.get("start") or "").strip() or None
     end = (payload.get("end") or "").strip() or None
-    job_id = _submit("collect_trade", lambda: _do_collect_trade(sources, start, end),
+    job_id = tasks._submit("collect_trade", lambda: tasks._do_collect_trade(sources, start, end),
                      name="交易数据采集", params={"sources": sources or [], "start": start, "end": end})
     return {"job_id": job_id}

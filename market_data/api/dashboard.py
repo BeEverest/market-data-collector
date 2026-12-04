@@ -24,13 +24,9 @@ from ..processors.dashboard import (
 
 router = APIRouter()
 
-from .state import CRT_DIM_OPTIONS, DASH_GROUPS_NO_PERSIST, DASH_GROUP_REV, logger  # noqa: F401
-from .runtime import (  # noqa: F401
-    BUILD_SLOT_WAIT_SEC, BUILD_WAIT_SEC, _BUILD_SLOTS, _DASH_RESP_CACHE, _build_lock_for, _bump_build_counter, _cfg, _db_path, _db_write_gen, _fund_name_map
-)
-from .dataio import (  # noqa: F401
-    _require_db
-)
+from . import dataio, runtime, state  # 模块级引用：调用时才取属性，测试打桩才能穿透
+from .runtime import _cfg, _db_path  # 导入期使用（装饰器等），必须直接绑定
+from .state import logger  # 导入期使用（装饰器等），必须直接绑定
 
 def _dash_respond(request: Request, response: Response, cached: dash_cache.CachedResponse,
                   cache_status: str):
@@ -106,7 +102,7 @@ class DashDataLoader:
             self.db, self.cfg.get("etf", {})))
 
     def name_map(self):
-        return self._get(("name_map",), lambda: _fund_name_map())
+        return self._get(("name_map",), lambda: runtime._fund_name_map())
 
     def trade(self):
         return self._get(("trade",), lambda: storage.read_trade(self.db))
@@ -246,9 +242,9 @@ def _normalize_dash_group_params(group: str, params: dict) -> dict:
             p["period"] = "day"
     if "dim" in p:
         p["dim"] = str(p["dim"] or "all").strip().lower()
-        if p["dim"] not in CRT_DIM_OPTIONS:
+        if p["dim"] not in state.CRT_DIM_OPTIONS:
             raise HTTPException(status_code=400,
-                                detail="dim 仅支持 " + " / ".join(CRT_DIM_OPTIONS))
+                                detail="dim 仅支持 " + " / ".join(state.CRT_DIM_OPTIONS))
     if "overlay_index" in p:
         p["overlay_index"] = str(p["overlay_index"] or "000001").strip().zfill(6)
     if "view" in p:
@@ -278,26 +274,26 @@ def _dash_group_key(group: str, params: dict, gen: int = 0) -> tuple:
 
 def _dash_group_response(group: str, params: dict, request, response):
     cfg = _cfg()
-    db = _require_db(cfg)
+    db = dataio._require_db(cfg)
     params = _normalize_dash_group_params(group, params)
-    key = _dash_group_key(group, params, _db_write_gen(db))
+    key = _dash_group_key(group, params, runtime._db_write_gen(db))
 
-    hit = _DASH_RESP_CACHE.get(key)
+    hit = runtime._DASH_RESP_CACHE.get(key)
     if hit is not None:
         return _dash_respond(request, response, hit, "memory")
 
-    build_lock = _build_lock_for(key)
+    build_lock = runtime._build_lock_for(key)
     if not build_lock.acquire(blocking=False):
-        if build_lock.acquire(timeout=BUILD_WAIT_SEC):
+        if build_lock.acquire(timeout=runtime.BUILD_WAIT_SEC):
             build_lock.release()
-            hit = _DASH_RESP_CACHE.get(key)
+            hit = runtime._DASH_RESP_CACHE.get(key)
             if hit is not None:
-                _bump_build_counter("shared")
+                runtime._bump_build_counter("shared")
                 return _dash_respond(request, response, hit, "shared")
         build_lock.acquire()
-    if not _BUILD_SLOTS.acquire(timeout=BUILD_SLOT_WAIT_SEC):
+    if not runtime._BUILD_SLOTS.acquire(timeout=runtime.BUILD_SLOT_WAIT_SEC):
         build_lock.release()
-        _bump_build_counter("shed")
+        runtime._bump_build_counter("shed")
         return Response(
             content=json.dumps({"detail": "服务繁忙，请稍后重试"}, ensure_ascii=False).encode(),
             status_code=503, media_type="application/json",
@@ -306,17 +302,17 @@ def _dash_group_response(group: str, params: dict, request, response):
     try:
         return _dash_build_group(request, response, cfg, db, group, params, key)
     finally:
-        _BUILD_SLOTS.release()
+        runtime._BUILD_SLOTS.release()
         build_lock.release()
 
 def _dash_build_group(request, response, cfg, db, group, params, key):
-    hit = _DASH_RESP_CACHE.get(key)
+    hit = runtime._DASH_RESP_CACHE.get(key)
     if hit is not None:
         return _dash_respond(request, response, hit, "memory")
 
     version = storage.data_version(db)
-    persist = group not in DASH_GROUPS_NO_PERSIST
-    ads_key = (f"rg{DASH_GROUP_REV}|{group}|{version}|"
+    persist = group not in state.DASH_GROUPS_NO_PERSIST
+    ads_key = (f"rg{state.DASH_GROUP_REV}|{group}|{version}|"
                + "|".join(f"{k}={v}" for k, v in sorted(params.items())))
     if persist:
         snapshot = storage.read_dashboard_snapshot(db, ads_key, version)
@@ -324,7 +320,7 @@ def _dash_build_group(request, response, cfg, db, group, params, key):
             payload = dict(snapshot)
             payload["generated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             payload["cached"] = True
-            cached = _DASH_RESP_CACHE.put(key, payload)
+            cached = runtime._DASH_RESP_CACHE.put(key, payload)
             return _dash_respond(request, response, cached, "ads")
 
     try:
@@ -355,7 +351,7 @@ def _dash_build_group(request, response, cfg, db, group, params, key):
 
     build_ms = int((time.perf_counter() - started) * 1000)
     payload["cached"] = False
-    cached = _DASH_RESP_CACHE.put(key, payload)
+    cached = runtime._DASH_RESP_CACHE.put(key, payload)
     resp = _dash_respond(request, response, cached, "miss")
     resp.headers["x-dash-build-ms"] = str(build_ms)
     if response is not None:

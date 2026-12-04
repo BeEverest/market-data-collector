@@ -17,13 +17,9 @@ from ..collectors.trade_calendar import last_completed_trade_day
 
 router = APIRouter()
 
-from .state import CONFIG_PATH, ETF_TAG_OPTIONS, PIPELINE_PRESETS, RUN_TYPES, logger  # noqa: F401
-from .runtime import (  # noqa: F401
-    _cfg, _db_path, _etf_config_view, _index_config_view, _invalidate_dash_cache, _save_config, _scheduler_cfg, _scheduler_cfg_view
-)
-from .tasks import (  # noqa: F401
-    _build_task_runner, _normalize_flow, _scheduled_task_catalog, _submit_runner, _validate_scheduled_task
-)
+from . import runtime, state, tasks  # 模块级引用：调用时才取属性，测试打桩才能穿透
+from .runtime import _cfg, _db_path, _invalidate_dash_cache, _scheduler_cfg  # 导入期使用（装饰器等），必须直接绑定
+from .state import logger  # 导入期使用（装饰器等），必须直接绑定
 
 @router.get("/api/macro/config")
 def api_macro_config_get():
@@ -54,7 +50,7 @@ def api_macro_config_set(payload: dict):
     if not updated:
         raise HTTPException(status_code=400, detail="无有效配置项")
     cfg["macro"] = macro
-    _save_config(cfg)
+    runtime._save_config(cfg)
     return {
         "ok": True,
         "config": {
@@ -123,7 +119,7 @@ def api_trade_config_set(payload: dict):
     if not updated:
         raise HTTPException(status_code=400, detail="无有效配置项")
     cfg["trade"] = trade
-    _save_config(cfg)
+    runtime._save_config(cfg)
     return {
         "ok": True,
         "config": {
@@ -136,7 +132,7 @@ def api_trade_config_set(payload: dict):
 @router.get("/api/etf/config")
 def api_etf_config_get():
     """返回当前 ETF 标的配置（代码、名称、上市日期、区间）。"""
-    return _etf_config_view()
+    return runtime._etf_config_view()
 
 @router.post("/api/etf/config")
 def api_etf_config_set(payload: dict):
@@ -203,8 +199,8 @@ def api_etf_config_set(payload: dict):
             }
         if not isinstance(raw, dict):
             raise HTTPException(status_code=400, detail="tags 应为 {代码: [标签]} 或 [{code, tags}]")
-        allowed = set(ETF_TAG_OPTIONS)
-        ordered_options = list(ETF_TAG_OPTIONS)
+        allowed = set(state.ETF_TAG_OPTIONS)
+        ordered_options = list(state.ETF_TAG_OPTIONS)
         cleaned: dict[str, list[str]] = {}
         for key, val in raw.items():
             code = str(key).strip().zfill(6)
@@ -216,7 +212,7 @@ def api_etf_config_set(payload: dict):
             if bad:
                 raise HTTPException(
                     status_code=400,
-                    detail=f"ETF {code} 标签无效：{'、'.join(bad)}；可选 {'/'.join(ETF_TAG_OPTIONS)}",
+                    detail=f"ETF {code} 标签无效：{'、'.join(bad)}；可选 {'/'.join(state.ETF_TAG_OPTIONS)}",
                 )
             ordered = [t for t in ordered_options if t in tags]
             if ordered:
@@ -270,15 +266,15 @@ def api_etf_config_set(payload: dict):
     if db_path:
         storage.save_etf_config(db_path, etf)
         cfg["etf"] = etf
-    _save_config(cfg)  # config.json 仅作镜像，便于回滚
+    runtime._save_config(cfg)  # config.json 仅作镜像，便于回滚
     logger.info("ETF 配置已更新：%d 只标的", len(etf.get("codes", [])))
     _invalidate_dash_cache()  # ETF 代码/标签变化影响看板分组
-    return {"ok": True, "config": _etf_config_view()}
+    return {"ok": True, "config": runtime._etf_config_view()}
 
 @router.get("/api/index/config")
 def api_index_config_get():
     """返回当前指数标的配置（代码、名称、区间、回看天数）。"""
-    return _index_config_view()
+    return runtime._index_config_view()
 
 @router.post("/api/index/config")
 def api_index_config_set(payload: dict):
@@ -337,10 +333,10 @@ def api_index_config_set(payload: dict):
     if db_path:
         storage.save_index_config(db_path, idx)
         cfg["index"] = idx
-    _save_config(cfg)  # config.json 仅作镜像，便于回滚
+    runtime._save_config(cfg)  # config.json 仅作镜像，便于回滚
     logger.info("指数配置已更新：%d 个标的", len(idx.get("codes", [])))
     _invalidate_dash_cache()  # 指数清单变化影响叠加指数下拉与图线
-    return {"ok": True, "config": _index_config_view()}
+    return {"ok": True, "config": runtime._index_config_view()}
 
 def _schedule_windows() -> dict:
     """按真实配置计算定时调度各类别的采集时间窗口，供前端展示（杜绝硬编码）。
@@ -395,7 +391,7 @@ def api_schedule_windows():
 
 @router.get("/api/scheduler")
 def api_scheduler_get():
-    return _scheduler_cfg_view()
+    return runtime._scheduler_cfg_view()
 
 @router.post("/api/scheduler")
 def api_scheduler_set(payload: dict):
@@ -414,21 +410,21 @@ def api_scheduler_set(payload: dict):
             raise HTTPException(status_code=400, detail="时间格式应为 HH:MM")
         sched["time"] = payload["time"]
     if "run_type" in payload:
-        if payload["run_type"] not in RUN_TYPES:
-            raise HTTPException(status_code=400, detail=f"run_type 应为 {'/'.join(RUN_TYPES)}")
+        if payload["run_type"] not in state.RUN_TYPES:
+            raise HTTPException(status_code=400, detail=f"run_type 应为 {'/'.join(state.RUN_TYPES)}")
         sched["run_type"] = payload["run_type"]
     if "pipeline" in payload:
-        if payload["pipeline"] not in PIPELINE_PRESETS:
+        if payload["pipeline"] not in state.PIPELINE_PRESETS:
             raise HTTPException(
                 status_code=400,
-                detail=f"pipeline 应为 {' / '.join(PIPELINE_PRESETS)}")
+                detail=f"pipeline 应为 {' / '.join(state.PIPELINE_PRESETS)}")
         sched["pipeline"] = payload["pipeline"]
         if payload["pipeline"] != "custom":
             # 切回预设模板时清空自定义步骤，避免下次切到 custom 时残留旧配置
             sched["flow"] = []
     if "flow" in payload:
         try:
-            steps = _normalize_flow(payload["flow"])
+            steps = tasks._normalize_flow(payload["flow"])
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         if not steps:
@@ -465,18 +461,18 @@ def api_scheduler_set(payload: dict):
         storage.save_scheduler_config(db_path, sched)
     # 同步镜像回 config.json（仅回滚基线，运行时以 SQLite 为准）
     cfg["scheduler"] = sched
-    CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    state.CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
     return {"ok": True, "config": api_scheduler_get()}
 
 @router.get("/api/scheduled-tasks")
 def api_scheduled_tasks_list():
     """定时任务清单 + 可执行类型目录（创建/编辑表单的数据源）。"""
-    return _scheduled_task_catalog()
+    return tasks._scheduled_task_catalog()
 
 @router.post("/api/scheduled-tasks")
 def api_scheduled_tasks_create(payload: dict):
     try:
-        data = _validate_scheduled_task(payload)
+        data = tasks._validate_scheduled_task(payload)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     db = _db_path(_cfg())
@@ -500,7 +496,7 @@ def api_scheduled_tasks_update(task_id: str, payload: dict):
         raise HTTPException(status_code=404, detail="定时任务不存在")
     try:
         # 部分更新可能不带 kind，从存量任务取类型才能按类型校验参数
-        patch = _validate_scheduled_task(payload, partial=True, kind_hint=task["kind"])
+        patch = tasks._validate_scheduled_task(payload, partial=True, kind_hint=task["kind"])
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     task = storage.update_scheduled_task(db, task_id, patch)
@@ -525,9 +521,9 @@ def api_scheduled_tasks_run(task_id: str):
     if not task:
         raise HTTPException(status_code=404, detail="定时任务不存在")
     try:
-        runner, _name, params = _build_task_runner(task["kind"], task.get("params") or {})
+        runner, _name, params = tasks._build_task_runner(task["kind"], task.get("params") or {})
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    task_id_new = _submit_runner(task["kind"], runner, name=task["name"],
+    task_id_new = tasks._submit_runner(task["kind"], runner, name=task["name"],
                                  params=params, trigger="manual")
     return {"ok": True, "task_id": task_id_new, "id": task_id_new}

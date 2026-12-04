@@ -16,12 +16,9 @@ import storage
 
 router = APIRouter()
 
-from .state import (  # noqa: F401
-    BASE_DIR, logger
-)
-from .runtime import (  # noqa: F401
-    _cfg, _db_path
-)
+from . import state  # 模块级引用：调用时才取属性，测试打桩才能穿透
+from .runtime import _cfg, _db_path  # 导入期使用（装饰器等），必须直接绑定
+from .state import logger  # 导入期使用（装饰器等），必须直接绑定
 
 
 
@@ -111,7 +108,7 @@ def _paged(df: pd.DataFrame, page: int, page_size: int) -> dict:
     }
 
 def _export_names(files: list[str], config: dict) -> list[str]:
-    out_dir = (BASE_DIR / config.get("output", {}).get("dir", "output")).resolve()
+    out_dir = (state.BASE_DIR / config.get("output", {}).get("dir", "output")).resolve()
     return [str(Path(f).resolve().relative_to(out_dir)) for f in files]
 
 def _require_db(config: dict) -> Path:

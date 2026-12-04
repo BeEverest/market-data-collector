@@ -58,6 +58,23 @@ def ensure_dws() -> None:
         logger.warning("启动时检查 DWS 失败：%s", exc)
 
 
+def install_http_timeout() -> None:
+    """给 requests 装兜底超时，避免上游接口半开连接把采集线程挂死。
+
+    akshare 的接口普遍不传 timeout，62 处调用点无法逐一保证；在适配器层补默认值
+    是唯一能全覆盖的位置。放在预热之前，保证第一次联网调用就已生效。
+    """
+    try:
+        from ..collectors.ak_compat import install_http_timeout as _install
+
+        section = _cfg().get("collector") or {}
+        seconds = section.get("http_timeout", 30)
+        _install(float(seconds))
+        logger.info("HTTP 兜底超时：%s 秒（显式传入 timeout 的调用不受影响）", seconds)
+    except Exception as exc:  # noqa: BLE001 - 补丁失败只是回到旧行为，不阻断启动
+        logger.warning("HTTP 兜底超时安装失败：%s", exc)
+
+
 def _warm_up() -> None:
     """预热交易日历（/api/status 依赖）与 ETF 名称快照。
 
@@ -97,6 +114,7 @@ def prepare_runtime() -> None:
     """启动前的完整准备。顺序有意如此：先收尾/鉴权，再补数据，最后才起调度器。"""
     recover_tasks()
     init_auth()
+    install_http_timeout()
     ensure_dws()
     warm_up_async()
     seed_tasks()

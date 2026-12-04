@@ -5,7 +5,7 @@
 ``main()``，772 项测试全绿也没发现，直到线上发现定时采集不再触发。
 
 本文件守住两条：
-1. ``prepare_runtime()`` 必须按顺序调齐六步；
+1. ``prepare_runtime()`` 必须按顺序调齐各步；
 2. ``web_app.main()`` 必须调用 ``prepare_runtime()``（这条直接防住"再次被简化掉"）。
 """
 from __future__ import annotations
@@ -20,6 +20,7 @@ class TestPrepareRuntimeOrder:
         calls: list[str] = []
         monkeypatch.setattr(startup, "recover_tasks", lambda: calls.append("recover"))
         monkeypatch.setattr(startup, "init_auth", lambda: calls.append("auth"))
+        monkeypatch.setattr(startup, "install_http_timeout", lambda: calls.append("timeout"))
         monkeypatch.setattr(startup, "ensure_dws", lambda: calls.append("dws"))
         monkeypatch.setattr(startup, "warm_up_async", lambda: calls.append("warm_up"))
         monkeypatch.setattr(startup, "seed_tasks", lambda: calls.append("seed"))
@@ -27,19 +28,32 @@ class TestPrepareRuntimeOrder:
 
         startup.prepare_runtime()
 
-        assert calls == ["recover", "auth", "dws", "warm_up", "seed", "scheduler"]
+        assert calls == ["recover", "auth", "timeout", "dws", "warm_up", "seed", "scheduler"]
 
     def test_scheduler_starts_last(self, monkeypatch):
         """调度器必须最后启动：否则它会抢在种子/预热之前跑起来。"""
         import market_data.api.startup as startup
 
         order: list[str] = []
-        for name in ("recover_tasks", "init_auth", "ensure_dws", "warm_up_async", "seed_tasks"):
+        for name in ("recover_tasks", "init_auth", "install_http_timeout",
+                     "ensure_dws", "warm_up_async", "seed_tasks"):
             monkeypatch.setattr(startup, name, lambda n=name: order.append(n))
         monkeypatch.setattr(startup, "start_scheduler", lambda: order.append("scheduler"))
 
         startup.prepare_runtime()
         assert order[-1] == "scheduler"
+
+    def test_timeout_installed_before_warm_up(self, monkeypatch):
+        """兜底超时必须早于预热：预热是进程里第一次联网，不能先裸奔。"""
+        import market_data.api.startup as startup
+
+        order: list[str] = []
+        for name in ("recover_tasks", "init_auth", "install_http_timeout",
+                     "ensure_dws", "warm_up_async", "seed_tasks", "start_scheduler"):
+            monkeypatch.setattr(startup, name, lambda n=name: order.append(n))
+
+        startup.prepare_runtime()
+        assert order.index("install_http_timeout") < order.index("warm_up_async")
 
 
 class TestStepsAreFaultTolerant:

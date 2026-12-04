@@ -111,3 +111,44 @@ def resolve_name(name: str) -> str:
         if callable(getattr(ak, cand, None)):
             return cand
     return name
+
+
+# ---------------------------------------------------------------------------
+# 全局兜底超时
+# ---------------------------------------------------------------------------
+# akshare 内部几乎全部走 requests，但绝大多数接口**不传 timeout**，遇到对方
+# 服务器半开连接时会一直阻塞（read 无上限）。采集线程与调度都跑在同一个进程里，
+# 一次挂死会把整轮编排拖住，表现为「任务一直运行中、日志停在某一步」。
+#
+# 逐个改 62 处调用点既啰嗦又会漏（akshare 内部还有二次封装），因此在最底层的
+# HTTPAdapter.send 上补一个默认值：调用方显式给了 timeout 就尊重调用方，
+# 没给才填兜底值。只影响 requests，不会碰 socket 默认超时（那会波及 uvicorn）。
+
+_TIMEOUT_STATE = {"seconds": 0.0}
+
+
+def install_http_timeout(seconds: float = 30.0) -> float:
+    """给 requests 装上兜底超时，返回当前生效的秒数（<=0 表示关闭）。
+
+    幂等：重复调用只更新秒数，不会层层包装 send。进程内调用一次即可
+    （``market_data.api.startup.install_http_timeout()`` 会在启动时执行）。
+    """
+    from requests.adapters import HTTPAdapter
+
+    seconds = float(seconds or 0)
+    _TIMEOUT_STATE["seconds"] = seconds
+    if getattr(HTTPAdapter.send, "_mdc_timeout_patch", False):
+        return seconds
+
+    original = HTTPAdapter.send
+
+    def send(self, request, **kwargs):  # noqa: ANN001, ANN003 - 与 requests 签名一致
+        limit = _TIMEOUT_STATE["seconds"]
+        if limit > 0 and kwargs.get("timeout") is None:
+            kwargs["timeout"] = limit
+        return original(self, request, **kwargs)
+
+    send._mdc_timeout_patch = True  # type: ignore[attr-defined]
+    send._mdc_original = original  # type: ignore[attr-defined]
+    HTTPAdapter.send = send
+    return seconds

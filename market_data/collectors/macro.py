@@ -117,6 +117,13 @@ CATALOG: list[dict] = [
     ],
 ]
 
+# 公募基金行业指标在 Web 配置页统一归入「公募基金行业」类别，不再显示为泛化的「月度」。
+# 看板已有独立的「基金行业」Tab（AMAC 2 图），这里的 category 只用于目录/配置页归类展示。
+AMAC_CATEGORY = "公募基金行业"
+for _item in CATALOG:
+    if _item["iface"] == AMAC_FUND_IFACE:
+        _item["category"] = AMAC_CATEGORY
+
 CODE_TO_IFACE: dict[str, str] = {item["code"]: item["iface"] for item in CATALOG}
 
 

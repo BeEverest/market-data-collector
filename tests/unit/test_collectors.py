@@ -52,6 +52,14 @@ class TestCatalog:
                      "AMAC_FUND_NUM", "AMAC_NAV_TOTAL", "AMAC_SHARE_TOTAL"):
             assert code in codes
 
+    def test_amac_items_grouped_as_fund_industry(self):
+        """公募基金指标在目录里统一归类，非 AMAC 指标不加 category。"""
+        items = macro.catalog()
+        amac = [x for x in items if x["iface"] == macro.AMAC_FUND_IFACE]
+        assert len(amac) == 27
+        assert all(x["category"] == macro.AMAC_CATEGORY for x in amac)
+        assert all("category" not in x for x in items if x["iface"] != macro.AMAC_FUND_IFACE)
+
     def test_catalog_returns_copies(self):
         first = macro.catalog()
         first[0]["name"] = "changed"

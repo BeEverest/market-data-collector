@@ -84,8 +84,7 @@ market_data_collector/
 │   ├── 变更说明-2026-12-04-代码结构重构.md
 │   ├── 导入说明_Choice份额与规模.md
 │   ├── 修复说明-交易指标当日采集未完成.md
-│   ├── UI原型评审说明-v5.3.md   # 已落地的 UI 原型评审记录（原型静态资源不再入库）
-│   └── perf-verify/         # 性能验证记录
+│   └── UI原型评审说明-v5.3.md   # 已落地的 UI 原型评审记录（原型静态资源不再入库）
 ├── requirements.txt         # 运行依赖（pyproject.toml 为同一套依赖的规范来源）
 ├── Dockerfile               # 生产镜像（Python 3.11 slim + 时区 + 健康检查）
 ├── docker-compose.yml       # 一键部署：./data 挂载为 /app/output 持久化数据

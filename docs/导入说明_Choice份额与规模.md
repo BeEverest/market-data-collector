@@ -65,11 +65,11 @@
 
 ```bash
 # 单个文件
-python3 main.py --import-files "/path/份额与规模_159629.xlsx"
+python3 -m market_data.entrypoints.cli --import-files "/path/份额与规模_159629.xlsx"
 
 # 多个文件 / 整个目录（目录内匹配 份额与规模_*.xlsx）
-python3 main.py --import-files /path/to/dir
-python3 main.py --import-files a.xlsx b.xlsx
+python3 -m market_data.entrypoints.cli --import-files /path/to/dir
+python3 -m market_data.entrypoints.cli --import-files a.xlsx b.xlsx
 ```
 
 ### Web 看板

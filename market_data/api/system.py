@@ -1,7 +1,6 @@
 """系统接口：首页、健康检查、状态、实时日志、安全状态、全局异常处理、静态资源。
 
-由根目录 web_app.py 的对应部分演进而来。路由通过 ``router`` 挂到主应用；
-``web_app`` 门面保留同名符号，测试与外部引用不受影响。
+路由通过 ``router`` 挂到主应用（装配见 ``market_data/asgi.py``）。
 """
 from __future__ import annotations
 
@@ -21,8 +20,7 @@ from ..collectors.trade_calendar import last_completed_trade_day
 router = APIRouter()
 
 from . import dataio, runtime, security, state  # 模块级引用：调用时才取属性，测试打桩才能穿透
-from .runtime import TASK_CENTER, _cfg, _db_path, _history_path  # 导入期使用（装饰器等），必须直接绑定
-from .state import _live_lock, _live_logs, app, logger  # 导入期使用（装饰器等），必须直接绑定
+from .state import app, logger  # 导入期使用（装饰器等），必须直接绑定
 
 
 
@@ -105,17 +103,17 @@ def api_security_status():
 @router.get("/api/live-logs")
 def api_live_logs(after: int = 0):
     """实时监控日志：返回序号大于 after 的全局日志（含定时调度），跨任务保留最近 10000 行。"""
-    with _live_lock:
+    with state._live_lock:
         runtime._load_live_logs()
-        logs = [dict(e) for e in _live_logs if e["seq"] > after]
-        latest = _live_logs[-1]["seq"] if _live_logs else 0
-        total = len(_live_logs)
+        logs = [dict(e) for e in state._live_logs if e["seq"] > after]
+        latest = state._live_logs[-1]["seq"] if state._live_logs else 0
+        total = len(state._live_logs)
     return {"logs": logs, "latest": latest, "total": total, "limit": state.LIVE_LOG_LIMIT}
 
 @router.get("/api/status")
 def api_status():
-    cfg = _cfg()
-    db_path = _db_path(cfg)
+    cfg = runtime._cfg()
+    db_path = runtime._db_path(cfg)
     last_run = {}
     last_counts = {}
     failed_count = 0
@@ -140,7 +138,7 @@ def api_status():
         trade_rows = counts.get("trade_rows", 0)
         trade_raw_rows = counts.get("trade_raw_rows", {})
     else:
-        history = Monitor.load(_history_path(cfg))
+        history = Monitor.load(runtime._history_path(cfg))
         if not history.empty:
             last = history.sort_values("run_time").iloc[-1]
             last_run = {
@@ -176,7 +174,7 @@ def api_status():
         "today_new": today_new,
         "today_written": today_written,
         "scheduler": runtime._scheduler_cfg_view(),
-        "running": TASK_CENTER.is_busy(),
+        "running": runtime.TASK_CENTER.is_busy(),
         "server_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         # 最近一个已结束交易日，供前端「精确采集 / 全量采集」日期默认取值
         "last_trade_date": last_completed_trade_day(),
@@ -223,7 +221,8 @@ def install(app: FastAPI) -> None:
     """把非路由类扩展挂到主应用：异常兜底、中间件、静态资源。
 
     这些扩展没有路由路径，无法通过 ``include_router`` 挂载，只能在应用实例上注册；
-    由 ``web_app`` 门面在装配时调用，保持与拆分前完全一致的注册顺序。
+    由 ``market_data/asgi.py`` 的 ``create_app()`` 在挂完路由后调用（注册顺序有意义：
+    异常兜底 → 鉴权中间件 → 静态资源 → 压缩）。
     """
     from starlette.middleware.gzip import GZipMiddleware
 

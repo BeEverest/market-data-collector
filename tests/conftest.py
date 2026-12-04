@@ -24,17 +24,16 @@ def _isolate_live_log_file_for_all_tests(tmp_path_factory):
     import itertools
     from collections import deque
 
-    import web_app
-
+    from market_data.api import state
     patch = pytest.MonkeyPatch()
     log_dir = tmp_path_factory.mktemp("live_log")
-    patch.setattr(web_app, "LIVE_LOG_FILE", log_dir / "live_monitor.log")
-    patch.setattr(web_app, "LIVE_LOG_MAX_BYTES", 15 * 1024 * 1024)
-    patch.setattr(web_app, "LIVE_LOG_LIMIT", 10000)
-    patch.setattr(web_app, "_live_logs", deque(maxlen=10000))
-    patch.setattr(web_app, "_live_seq", itertools.count(1))
-    patch.setattr(web_app, "_live_loaded", False)
-    patch.setattr(web_app, "_live_file_lines", 0)
+    patch.setattr(state, "LIVE_LOG_FILE", log_dir / "live_monitor.log")
+    patch.setattr(state, "LIVE_LOG_MAX_BYTES", 15 * 1024 * 1024)
+    patch.setattr(state, "LIVE_LOG_LIMIT", 10000)
+    patch.setattr(state, "_live_logs", deque(maxlen=10000))
+    patch.setattr(state, "_live_seq", itertools.count(1))
+    patch.setattr(state, "_live_loaded", False)
+    patch.setattr(state, "_live_file_lines", 0)
     try:
         yield
     finally:
@@ -45,12 +44,12 @@ def _isolate_live_log_file_for_all_tests(tmp_path_factory):
 def _disable_auth_for_legacy_tests(monkeypatch):
     """历史用例用 TestClient 直接调接口、不带会话，统一关闭鉴权。
 
-    新增的鉴权测试在自己的用例里把 web_app._auth_enabled 重新 patch 回 True，
+    新增的鉴权测试在自己的用例里把 security._auth_enabled 重新 patch 回 True，
     后执行的 patch 会覆盖这里的默认值，因此两套用例互不干扰。
     """
-    import web_app
+    from market_data.api import security
 
-    monkeypatch.setattr(web_app, "_auth_enabled", lambda: False)
+    monkeypatch.setattr(security, "_auth_enabled", lambda: False)
 
 
 @pytest.fixture(autouse=True)
@@ -62,12 +61,12 @@ def _reset_catalog_cache():
     `/api/dashboard` 的响应缓存以查询参数为 key，换库后若不清理会
     直接返回上一个用例的快照（并发跑时表现为 etf_count/图表数对不上）。
     """
-    import web_app
+    from market_data.api import runtime, state
 
     def _purge():
-        web_app._CATALOG_CACHE.update({"at": 0.0, "data": None})
-        web_app._DASH_RESP_CACHE.clear()
-        web_app._cfg_invalidate()
+        state._CATALOG_CACHE.update({"at": 0.0, "data": None})
+        runtime._DASH_RESP_CACHE.clear()
+        runtime._cfg_invalidate()
 
     _purge()
     yield

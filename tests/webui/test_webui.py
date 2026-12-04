@@ -20,7 +20,14 @@ import pytest
 import uvicorn
 
 import market_data.storage as storage
-import web_app
+from market_data import app as asgi_app
+from market_data.api import (
+    overview as api_overview,
+    runtime as api_runtime,
+    security as api_security,
+    startup as api_startup,
+    state as api_state,
+)
 from market_data.collectors.trade import catalog as trade_catalog
 
 pytest.importorskip("playwright.sync_api")
@@ -182,7 +189,7 @@ def _seed_data(root: Path) -> tuple[Path, dict]:
 def _reset_server_singletons():
     """复位进程内与 app 共享的可变单例，消除 WebUI 用例间的状态累积。
 
-    live_server 已改为 function 级（每例独立 DB/config/server），但 web_app 只被
+    live_server 已改为 function 级（每例独立 DB/config/server），但 app 只被
     import 一次，路由引用的全局单例仍跨用例共享：限流令牌桶、登录爆破锁定、任务
     队列/取消集合、调度触发记忆、名称映射与各类缓存。conftest 的 autouse fixture
     只清了 catalog/dash/cfg，这里补齐其余，使每个用例都从干净状态起步。
@@ -191,12 +198,12 @@ def _reset_server_singletons():
 
     # 安全门面：重建令牌桶 / 登录爆破锁定 / 审计缓冲；stamp 置空令下次请求重新按
     # 当前 config 的 security 段 configure，避免沿用上一例被锁定的登录状态。
-    web_app._SEC_GUARD.configure(None)
-    web_app._SEC_CFG_STAMP["stamp"] = None
+    api_state._SEC_GUARD.configure(None)
+    api_state._SEC_CFG_STAMP["stamp"] = None
 
     # 任务中心：先等在跑的任务收尾，再清空队列/规格/取消集合/运行标记，
     # 防止上一例的异步任务写入下一例的新库。
-    tc = web_app.TASK_CENTER
+    tc = api_runtime.TASK_CENTER
     if tc.running.is_set():
         tc.running.wait(timeout=15)
     while True:
@@ -211,21 +218,21 @@ def _reset_server_singletons():
     TaskCenter._cancelled.clear()
 
     # 调度器触发记忆
-    sched = web_app.scheduler
+    sched = api_runtime.scheduler
     sched._task_last_at.clear()
     sched._last_triggered = None
     sched._last_triggered_at = None
 
     # 名称映射 / 总览窗口缓存 / 看板与目录缓存 / 配置缓存
-    web_app._name_map_state.update({"at": 0.0, "map": None, "refreshing": False, "failed_at": 0.0})
-    web_app._OVERVIEW_FLOW_CACHE.update({"key": None, "data": None})
-    web_app._DASH_RESP_CACHE.clear()
-    web_app._CATALOG_CACHE.update({"at": 0.0, "data": None})
-    web_app._cfg_invalidate()
+    api_runtime._name_map_state.update({"at": 0.0, "map": None, "refreshing": False, "failed_at": 0.0})
+    api_overview._OVERVIEW_FLOW_CACHE.update({"key": None, "data": None})
+    api_runtime._DASH_RESP_CACHE.clear()
+    api_state._CATALOG_CACHE.update({"at": 0.0, "data": None})
+    api_runtime._cfg_invalidate()
 
     # 看板耗时队列与并发计数
-    web_app._TIMING_QUEUE.clear()
-    web_app._BUILD_COUNTERS.update({"shared": 0, "shed": 0})
+    api_runtime._TIMING_QUEUE.clear()
+    api_runtime._BUILD_COUNTERS.update({"shared": 0, "shed": 0})
 
 
 @pytest.fixture
@@ -239,11 +246,11 @@ def live_server(tmp_path):
     cfg_path, _ = _seed_data(tmp_path)
     _reset_server_singletons()
     patch = pytest.MonkeyPatch()
-    patch.setattr(web_app, "CONFIG_PATH", cfg_path)
-    patch.setattr(web_app, "get_fund_name_map", lambda: {})
+    patch.setattr(api_state, "CONFIG_PATH", cfg_path)
+    patch.setattr(api_runtime, "get_fund_name_map", lambda: {})
 
     server = uvicorn.Server(uvicorn.Config(
-        web_app.app, host="127.0.0.1", port=0, log_level="error", access_log=False,
+        asgi_app, host="127.0.0.1", port=0, log_level="error", access_log=False,
     ))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
@@ -2284,7 +2291,7 @@ class TestTaskCenterPage:
         # 插一条 9 天前的完成记录，验证超过一周仍可删除
         from datetime import datetime, timedelta
 
-        cfg = json.loads(Path(web_app.CONFIG_PATH).read_text(encoding="utf-8"))
+        cfg = json.loads(Path(api_state.CONFIG_PATH).read_text(encoding="utf-8"))
         ts = (datetime.now() - timedelta(days=9)).strftime("%Y-%m-%d %H:%M:%S")
         old_id = "webui_old_task1"
         with storage.connect(cfg["storage"]["db_path"]) as conn:
@@ -2530,8 +2537,8 @@ class TestScheduledTasksPage:
     def test_seed_task_visible_with_management_controls(self, page, live_server):
         import market_data.storage as _storage
         import json as _json
-        cfg = _json.loads(web_app.CONFIG_PATH.read_text(encoding="utf-8"))
-        db = _storage.db_path(cfg, web_app.BASE_DIR)
+        cfg = _json.loads(api_state.CONFIG_PATH.read_text(encoding="utf-8"))
+        db = _storage.db_path(cfg, api_state.BASE_DIR)
         _storage.seed_scheduled_tasks(db)
 
         _switch(page, "tasksched")
@@ -2597,7 +2604,7 @@ class TestAuthWebUI:
     @pytest.fixture
     def auth_page(self, browser, live_server, monkeypatch):
         # conftest 默认关闭鉴权以兼容历史用例；本类重新打开并重载页面
-        monkeypatch.setattr(web_app, "_auth_enabled", lambda: True)
+        monkeypatch.setattr(api_security, "_auth_enabled", lambda: True)
         tab = browser.new_page(viewport={"width": 1440, "height": 1000})
         errors: list[str] = []
         tab.on("pageerror", lambda err: errors.append(str(err)))

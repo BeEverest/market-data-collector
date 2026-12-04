@@ -1,9 +1,9 @@
 """服务启动流程。
 
-这些动作**只在真正启动 Web 服务时**执行（由 ``web_app.main()`` 调用），不能放到
-``app`` 构造阶段——否则测试只要 ``import web_app`` 就会拉起后台线程、跑调度器、写种子。
+这些动作**只在真正启动 Web 服务时**执行（由 ``market_data.web.main()`` 调用），不能放到
+``app`` 构造阶段——否则测试只要导入 ``market_data.asgi`` 就会拉起后台线程、跑调度器、写种子。
 
-拆分 ``web_app.py`` 时这整段启动逻辑曾随 ``main()`` 简化而丢失，表现为：定时采集不触发、
+早先拆分入口模块时这整段启动逻辑曾随 ``main()`` 简化而丢失，表现为：定时采集不触发、
 首屏变慢、遗留任务卡在「运行中」。测试全绿也发现不了，因为没有任何用例覆盖 ``main()``。
 """
 from __future__ import annotations
@@ -15,7 +15,6 @@ from ..collectors.trade_calendar import last_completed_trade_day
 from ..processors import dw as dw_etl
 from ..storage import seed_scheduled_tasks
 from . import runtime  # 模块级引用：调用时才取属性，测试打桩才能穿透
-from .runtime import TASK_CENTER, _cfg, _db_path, scheduler  # 导入期使用（装饰器等），必须直接绑定
 
 logger = logging.getLogger(__name__)
 
@@ -23,7 +22,7 @@ logger = logging.getLogger(__name__)
 def recover_tasks() -> None:
     """上次进程遗留的 queued/running 记录标记为中断，避免状态卡在「运行中」。"""
     try:
-        TASK_CENTER.recover_stale()
+        runtime.TASK_CENTER.recover_stale()
     except Exception as exc:  # noqa: BLE001 - 收尾失败不该阻断启动
         logger.warning("任务收尾失败：%s", exc)
 
@@ -37,7 +36,7 @@ def init_auth() -> None:
         from ..security import accounts
         from .security import _auth_enabled
 
-        auth_db = _db_path(_cfg())
+        auth_db = runtime._db_path(runtime._cfg())
         if auth_db and _auth_enabled():
             accounts.ensure_default_admin(auth_db)
             accounts.purge_expired(auth_db)
@@ -51,7 +50,7 @@ def ensure_dws() -> None:
     服务启动/重启是纯只读动作：不清空数据，也不触发任何采集。
     """
     try:
-        dw_path = _db_path(_cfg())
+        dw_path = runtime._db_path(runtime._cfg())
         if dw_path:
             info = dw_etl.refresh_dws(dw_path)
             if info.get("rebuilt"):
@@ -69,7 +68,7 @@ def install_http_timeout() -> None:
     try:
         from ..collectors.ak_compat import install_http_timeout as _install
 
-        section = _cfg().get("collector") or {}
+        section = runtime._cfg().get("collector") or {}
         seconds = section.get("http_timeout", 30)
         _install(float(seconds))
         logger.info("HTTP 兜底超时：%s 秒（显式传入 timeout 的调用不受影响）", seconds)
@@ -99,7 +98,7 @@ def warm_up_async() -> None:
 def seed_tasks() -> None:
     """定时任务种子：首次启动写入「两融账户采集」等默认任务；已改过的任务不覆盖。"""
     try:
-        sched_db = _db_path(_cfg())
+        sched_db = runtime._db_path(runtime._cfg())
         if sched_db:
             added = seed_scheduled_tasks(sched_db)
             if added:
@@ -109,7 +108,7 @@ def seed_tasks() -> None:
 
 
 def start_scheduler() -> None:
-    scheduler.start()
+    runtime.scheduler.start()
 
 
 def prepare_runtime() -> None:

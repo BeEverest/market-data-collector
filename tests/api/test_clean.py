@@ -6,9 +6,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 import market_data.storage as storage
-import web_app
-
-
+from market_data.api import state
+from market_data import app as asgi_app
 @pytest.fixture
 def seeded(base, db_path, macro_df, etf_df, run_records):
     storage.init_schema(db_path)
@@ -90,9 +89,9 @@ class TestCleanData:
 class TestCleanApi:
     @pytest.fixture
     def client(self, base, config_file, monkeypatch, seeded):
-        monkeypatch.setattr(web_app, "CONFIG_PATH", config_file)
-        monkeypatch.setattr(web_app, "BASE_DIR", base)
-        with TestClient(web_app.app) as c:
+        monkeypatch.setattr(state, "CONFIG_PATH", config_file)
+        monkeypatch.setattr(state, "BASE_DIR", base)
+        with TestClient(asgi_app) as c:
             yield c
 
     def test_preview_is_readonly(self, client):
@@ -153,9 +152,9 @@ class TestMonitorClean:
 class TestMonitorCleanApi:
     @pytest.fixture
     def client(self, base, config_file, monkeypatch, seeded):
-        monkeypatch.setattr(web_app, "CONFIG_PATH", config_file)
-        monkeypatch.setattr(web_app, "BASE_DIR", base)
-        with TestClient(web_app.app) as c:
+        monkeypatch.setattr(state, "CONFIG_PATH", config_file)
+        monkeypatch.setattr(state, "BASE_DIR", base)
+        with TestClient(asgi_app) as c:
             yield c
 
     def test_preview_readonly(self, client):

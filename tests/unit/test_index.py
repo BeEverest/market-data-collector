@@ -215,15 +215,16 @@ def index_client(base, config, config_file, db_path, index_df, monkeypatch):
     storage.init_schema(db_path)
     storage.upsert_index(db_path, index_df, "test_run")
     storage.save_index_config(db_path, config["index"])
-    monkeypatch.setattr(web_app_module, "CONFIG_PATH", config_file)
-    monkeypatch.setattr(web_app_module, "BASE_DIR", base)
+    monkeypatch.setattr(state, "CONFIG_PATH", config_file)
+    monkeypatch.setattr(state, "BASE_DIR", base)
     with __import__("fastapi.testclient", fromlist=["TestClient"]).TestClient(
-        web_app_module.app
+        asgi_app
     ) as c:
         yield c
 
 
-import web_app as web_app_module  # noqa: E402
+import market_data.api.state as state  # noqa: E402
+from market_data import app as asgi_app
 
 
 class TestIndexApi:

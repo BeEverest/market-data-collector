@@ -10,9 +10,8 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-import web_app
-
-
+from market_data.api import runtime, state
+from market_data import app as asgi_app
 @pytest.fixture(autouse=True)
 def _isolate_live_log_file(tmp_path, monkeypatch):
     """把实时日志重定向到临时文件，避免 root logger 的测试日志污染生产 live_monitor.log。
@@ -21,39 +20,39 @@ def _isolate_live_log_file(tmp_path, monkeypatch):
     LIVE_LOG_FILE 指向的文件。若不隔离，test_buffer_caps_at_limit 等会向上万条
     line-N 假日志写进真实 output/live_monitor.log，前端监控面板会显示这些垃圾数据。
     """
-    monkeypatch.setattr(web_app, "LIVE_LOG_FILE", tmp_path / "live_monitor.log")
-    monkeypatch.setattr(web_app, "LIVE_LOG_MAX_BYTES", 15 * 1024 * 1024)
-    monkeypatch.setattr(web_app, "LIVE_LOG_LIMIT", 10000)
-    monkeypatch.setattr(web_app, "_live_logs", deque(maxlen=10000))
-    monkeypatch.setattr(web_app, "_live_seq", itertools.count(1))
-    monkeypatch.setattr(web_app, "_live_loaded", False)
-    monkeypatch.setattr(web_app, "_live_file_lines", 0)
+    monkeypatch.setattr(state, "LIVE_LOG_FILE", tmp_path / "live_monitor.log")
+    monkeypatch.setattr(state, "LIVE_LOG_MAX_BYTES", 15 * 1024 * 1024)
+    monkeypatch.setattr(state, "LIVE_LOG_LIMIT", 10000)
+    monkeypatch.setattr(state, "_live_logs", deque(maxlen=10000))
+    monkeypatch.setattr(state, "_live_seq", itertools.count(1))
+    monkeypatch.setattr(state, "_live_loaded", False)
+    monkeypatch.setattr(state, "_live_file_lines", 0)
 
 
 def _emit(message: str, level: int = logging.INFO):
     rec = logging.LogRecord("market_data.web", level, __file__, 1, message, (), None)
-    web_app._root_logger.handle(rec)
+    runtime._root_logger.handle(rec)
 
 
 @pytest.fixture
 def clean_buffer():
     """隔离测试：备份并清空全局缓冲，结束后还原，避免污染其它测试。"""
-    with web_app._live_lock:
-        backup = list(web_app._live_logs)
-        web_app._live_logs.clear()
+    with state._live_lock:
+        backup = list(state._live_logs)
+        state._live_logs.clear()
     yield
-    with web_app._live_lock:
-        web_app._live_logs.clear()
-        web_app._live_logs.extend(backup)
+    with state._live_lock:
+        state._live_logs.clear()
+        state._live_logs.extend(backup)
 
 
 class TestLiveLogBuffer:
     def test_handler_attached_to_root(self):
-        assert any(isinstance(h, web_app.LiveLogHandler) for h in web_app._root_logger.handlers)
+        assert any(isinstance(h, runtime.LiveLogHandler) for h in runtime._root_logger.handlers)
 
     def test_global_isolation_keeps_production_file_untouched(self, clean_buffer):
         """任意测试 logger 写入临时日志，不得污染生产实时日志。"""
-        production = Path(web_app.BASE_DIR) / "output" / "live_monitor.log"
+        production = Path(state.BASE_DIR) / "output" / "live_monitor.log"
         before = production.read_bytes() if production.exists() else b""
         logging.getLogger("collectors.trade").warning("全局日志隔离校验")
         after = production.read_bytes() if production.exists() else b""
@@ -70,14 +69,14 @@ class TestLiveLogBuffer:
         finally:
             logger.setLevel(old_level)
             logger.propagate = old_prop
-        with web_app._live_lock:
-            msgs = [e["message"] for e in web_app._live_logs]
+        with state._live_lock:
+            msgs = [e["message"] for e in state._live_logs]
         assert "测试子logger日志" in msgs
 
     def test_entry_has_expected_fields(self, clean_buffer):
         _emit("字段校验日志")
-        with web_app._live_lock:
-            entry = list(web_app._live_logs)[-1]
+        with state._live_lock:
+            entry = list(state._live_logs)[-1]
         assert set(entry) == {"seq", "time", "level", "message"}
         assert entry["message"] == "字段校验日志"
         assert entry["level"] == "INFO"
@@ -85,11 +84,11 @@ class TestLiveLogBuffer:
         datetime.strptime(entry["time"], "%Y-%m-%d %H:%M:%S")
 
     def test_buffer_caps_at_limit(self, clean_buffer):
-        limit = web_app.LIVE_LOG_LIMIT
+        limit = state.LIVE_LOG_LIMIT
         for i in range(limit + 50):
             _emit(f"line-{i}")
-        with web_app._live_lock:
-            logs = list(web_app._live_logs)
+        with state._live_lock:
+            logs = list(state._live_logs)
         assert len(logs) == limit
         # 保留最新的 limit 行：首行应为 line-50
         assert logs[0]["message"] == "line-50"
@@ -98,8 +97,8 @@ class TestLiveLogBuffer:
     def test_seq_monotonic_increasing(self, clean_buffer):
         for i in range(5):
             _emit(f"seq-{i}")
-        with web_app._live_lock:
-            seqs = [e["seq"] for e in web_app._live_logs]
+        with state._live_lock:
+            seqs = [e["seq"] for e in state._live_logs]
         assert seqs == sorted(seqs)
         assert len(set(seqs)) == len(seqs)
 
@@ -107,18 +106,18 @@ class TestLiveLogBuffer:
 class TestLiveLogsApi:
     @pytest.fixture
     def client(self):
-        with TestClient(web_app.app) as c:
+        with TestClient(asgi_app) as c:
             yield c
 
     def test_live_logs_after_filter(self, client, clean_buffer):
         _emit("A")
         _emit("B")
         _emit("C")
-        with web_app._live_lock:
-            first_seq = list(web_app._live_logs)[0]["seq"]
+        with state._live_lock:
+            first_seq = list(state._live_logs)[0]["seq"]
         data = client.get("/api/live-logs", params={"after": first_seq}).json()
         assert {e["message"] for e in data["logs"]} == {"B", "C"}
-        assert data["limit"] == web_app.LIVE_LOG_LIMIT
+        assert data["limit"] == state.LIVE_LOG_LIMIT
         assert data["latest"] >= max(e["seq"] for e in data["logs"])
         assert data["total"] == 3
 

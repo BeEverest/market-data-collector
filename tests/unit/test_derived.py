@@ -227,8 +227,7 @@ class TestIncrementalRecompute:
 
     def test_recompute_derived_incremental_by_run_id(self, tmp_path, monkeypatch):
         """调度增量：只重算 run 写入范围相关派生行，不删其他行；空表回退全量。"""
-        import web_app
-
+        from market_data.api import tasks
         db = tmp_path / "derived.db"
         rows = [
             _row("M2", "2026-09", 3135000.0, 8.0),
@@ -242,7 +241,7 @@ class TestIncrementalRecompute:
         cfg = {"storage": {"backend": "sqlite", "db_path": str(db)}}
 
         # 派生表为空 -> 增量触发时回退全量建立基线
-        n1 = web_app._recompute_derived(cfg, trigger="定时调度", run_id="run-full")
+        n1 = tasks._recompute_derived(cfg, trigger="定时调度", run_id="run-full")
         base_rows = storage.read_derived(db)
         assert n1 == len(base_rows) and n1 > 0
         assert set(base_rows["code"]) >= {"M2_YOY", "CPI_YOY"}
@@ -250,7 +249,7 @@ class TestIncrementalRecompute:
         # 模拟"本次只新写入 M2 的 2026-11"：增量只重算 M2 相关行，行数不变
         storage.upsert_macro(db, pd.DataFrame([_row("M2", "2026-11", 9999999.0, 99.0)]),
                              run_id="run-delta")
-        n2 = web_app._recompute_derived(cfg, trigger="定时调度", run_id="run-delta")
+        n2 = tasks._recompute_derived(cfg, trigger="定时调度", run_id="run-delta")
         after = storage.read_derived(db)
         assert n2 > 0
         assert len(after) == len(base_rows)  # 未删全表
@@ -259,14 +258,13 @@ class TestIncrementalRecompute:
 
     def test_recompute_derived_incremental_no_macro_writes_skips(self, tmp_path):
         """run 未写入任何宏观数据（如仅采 ETF/指数）时，增量重算跳过返回 0。"""
-        import web_app
-
+        from market_data.api import tasks
         db = tmp_path / "derived.db"
         storage.upsert_macro(db, pd.DataFrame([_row("M2", "2026-11", 3160000.0, 8.3)]),
                              run_id="run-full")
         cfg = {"storage": {"backend": "sqlite", "db_path": str(db)}}
-        web_app._recompute_derived(cfg, trigger="定时调度", run_id="run-full")
+        tasks._recompute_derived(cfg, trigger="定时调度", run_id="run-full")
         before = len(storage.read_derived(db))
-        n = web_app._recompute_derived(cfg, trigger="定时调度", run_id="run-with-no-macro")
+        n = tasks._recompute_derived(cfg, trigger="定时调度", run_id="run-with-no-macro")
         assert n == 0
         assert len(storage.read_derived(db)) == before

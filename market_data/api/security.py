@@ -1,7 +1,6 @@
 """鉴权与安全中间件：登录校验、安全响应头、审计、看板耗时计时。
 
-由根目录 web_app.py 的对应部分演进而来。路由通过 ``router`` 挂到主应用；
-``web_app`` 门面保留同名符号，测试与外部引用不受影响。
+路由通过 ``router`` 挂到主应用（装配见 ``market_data/asgi.py``）。
 """
 from __future__ import annotations
 
@@ -17,24 +16,14 @@ from starlette.concurrency import run_in_threadpool
 from ..security import guard as security_lib  # 安全领域包（与本模块同名，必须用别名）
 import market_data.security.accounts as auth
 
-# 本模块既承载路由层鉴权中间件，也承担「安全库入口」的角色：
-# 拆分前 `web_app.security` 指的就是安全库本身，测试与外部脚本会用它构造
-# SecurityGuard，因此这里把安全库的全部符号再导出一次，保持同名可达。
-for _k, _v in vars(security_lib).items():
-    if not _k.startswith("--"):
-        globals().setdefault(_k, _v)
-
-from . import state  # 共享状态：安全门面可被测试替换
-
-router = APIRouter()
+# 对外只暴露本模块自己的符号：安全库（guard）请直接 ``from market_data.security import guard``。
 
 from . import runtime, state  # 模块级引用：调用时才取属性，测试打桩才能穿透
-from .runtime import _cfg, _db_path  # 导入期使用（装饰器等），必须直接绑定
 from .state import logger  # 导入期使用（装饰器等），必须直接绑定
 
 def _auth_enabled() -> bool:
     """权限开关：默认开启；测试夹具可整体关闭以兼容历史用例。"""
-    return bool(_cfg().get("auth", {}).get("enabled", True))
+    return bool(runtime._cfg().get("auth", {}).get("enabled", True))
 
 def _identity_bypass() -> dict:
     """权限关闭时前端按管理员展示，保持历史行为不变。"""
@@ -59,7 +48,7 @@ def _auth_check(request: Request):
         header = request.headers.get("authorization", "")
         if header.lower().startswith("bearer "):
             token = header[7:].strip()
-    db = _db_path(_cfg())
+    db = runtime._db_path(runtime._cfg())
     user = auth.resolve_session(db, token) if db else None
     identity = auth.identity(user)
     request.state.identity = identity
@@ -72,7 +61,7 @@ def _auth_check(request: Request):
 def _sec() -> security_lib.SecurityGuard:
     """取安全门面；配置变化时重建（mtime 感知，几乎零开销）。"""
     try:
-        cfg = _cfg().get("security")
+        cfg = runtime._cfg().get("security")
     except Exception:  # noqa: BLE001 - 配置读不出来时用默认值，不能挡住服务
         return state._SEC_GUARD
     stamp = json.dumps(cfg, sort_keys=True, ensure_ascii=False) if cfg else ""

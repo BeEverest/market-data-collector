@@ -1,7 +1,6 @@
 """导出与文件下载接口。
 
-由根目录 web_app.py 的对应部分演进而来。路由通过 ``router`` 挂到主应用；
-``web_app`` 门面保留同名符号，测试与外部引用不受影响。
+路由通过 ``router`` 挂到主应用（装配见 ``market_data/asgi.py``）。
 """
 from __future__ import annotations
 
@@ -19,11 +18,10 @@ from ..processors.dashboard import build_etf_daily_detail
 router = APIRouter()
 
 from . import dataio, runtime, state  # 模块级引用：调用时才取属性，测试打桩才能穿透
-from .runtime import _cfg  # 导入期使用（装饰器等），必须直接绑定
 
 @router.get("/api/files")
 def api_files():
-    out_dir = state.BASE_DIR / _cfg().get("output", {}).get("dir", "output")
+    out_dir = state.BASE_DIR / runtime._cfg().get("output", {}).get("dir", "output")
     files = []
     for path in sorted(out_dir.rglob("*")):
         # 导出文件由「导出」功能自动生成与下载，不在「输出文件」Tab 展示
@@ -41,7 +39,7 @@ def api_files():
 
 @router.get("/api/download")
 def api_download(name: str):
-    out_dir = (state.BASE_DIR / _cfg().get("output", {}).get("dir", "output")).resolve()
+    out_dir = (state.BASE_DIR / runtime._cfg().get("output", {}).get("dir", "output")).resolve()
     target = (out_dir / name).resolve()
     if not str(target).startswith(str(out_dir)) or not target.is_file():
         raise HTTPException(status_code=404, detail="文件不存在")
@@ -49,7 +47,7 @@ def api_download(name: str):
 
 @router.post("/api/export/macro")
 def api_export_macro():
-    config = _cfg()
+    config = runtime._cfg()
     db_path = dataio._require_db(config)
     _, df = storage.read_macro(db_path)
     files = export_macro(df, state.BASE_DIR, config)
@@ -58,7 +56,7 @@ def api_export_macro():
 
 @router.post("/api/export/etf")
 def api_export_etf():
-    config = _cfg()
+    config = runtime._cfg()
     db_path = dataio._require_db(config)
     _, df = storage.read_etf_with_changes(db_path)
     df = runtime._attach_etf_tags(df)
@@ -70,7 +68,7 @@ def api_export_etf():
 def api_export_etfcalc(dim: str = "huijin", months: int = 12,
                        start: str | None = None, end: str | None = None):
     """数据处理·ETF 计算：按当前维度与所选时间区间导出汇总 CSV（浏览器直接下载）。"""
-    config = _cfg()
+    config = runtime._cfg()
     db_path = dataio._require_db(config)
     months = max(0, min(int(months or 0), 240))
     # 显式日期区间优先：此时取下全量历史，由 build_etf_daily_detail 精确截取
@@ -108,7 +106,7 @@ def api_export_etfcalc(dim: str = "huijin", months: int = 12,
 
 @router.post("/api/export/index")
 def api_export_index():
-    config = _cfg()
+    config = runtime._cfg()
     db_path = dataio._require_db(config)
     _, df = storage.read_index(db_path)
     files = export_index(df, state.BASE_DIR, config)
@@ -117,7 +115,7 @@ def api_export_index():
 
 @router.post("/api/export/monitor")
 def api_export_monitor():
-    config = _cfg()
+    config = runtime._cfg()
     db_path = dataio._require_db(config)
     history = storage.read_interface_runs(db_path)
     files = export_monitor(history, state.BASE_DIR, config)
@@ -127,7 +125,7 @@ def api_export_monitor():
 @router.post("/api/export/api-timing")
 def api_export_api_timing(start: str | None = None, end: str | None = None):
     """导出看板接口耗时明细（CSV），与采集监控导出分开。"""
-    config = _cfg()
+    config = runtime._cfg()
     db_path = dataio._require_db(config)
     df = storage.read_api_timing(db_path, start=start, end=end, limit=20000)
     out_dir = (state.BASE_DIR / config.get("output", {}).get("dir", "output")).resolve()
@@ -140,7 +138,7 @@ def api_export_api_timing(start: str | None = None, end: str | None = None):
 
 @router.post("/api/export/full")
 def api_export_full():
-    config = _cfg()
+    config = runtime._cfg()
     db_path = dataio._require_db(config)
     _, macro_df = storage.read_macro(db_path)
     _, etf_df = storage.read_etf_with_changes(db_path)

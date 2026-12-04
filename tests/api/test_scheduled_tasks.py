@@ -7,14 +7,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 import market_data.storage as storage
-import web_app
-
-
+from market_data.api import runtime, state, tasks
+from market_data import app as asgi_app
 @pytest.fixture
 def client(base, config_file, monkeypatch):
-    monkeypatch.setattr(web_app, "CONFIG_PATH", config_file)
-    monkeypatch.setattr(web_app, "BASE_DIR", base)
-    with TestClient(web_app.app) as c:
+    monkeypatch.setattr(state, "CONFIG_PATH", config_file)
+    monkeypatch.setattr(state, "BASE_DIR", base)
+    with TestClient(asgi_app) as c:
         yield c
 
 
@@ -97,17 +96,17 @@ class TestScheduledTaskWindow:
 
     def test_resolve_t2_to_concrete_day(self, monkeypatch):
         monkeypatch.setattr(
-            web_app, "last_completed_trade_day_n",
+            tasks, "last_completed_trade_day_n",
             lambda n: "2026-12-01" if n == 2 else "2026-12-02")
-        got = web_app._resolve_task_window({"sources": ["margin"], "window": "t2"})
+        got = tasks._resolve_task_window({"sources": ["margin"], "window": "t2"})
         assert got["start"] == got["end"] == "2026-12-01"
         assert got["window"] == "t2"
 
     def test_resolve_custom_and_default(self, monkeypatch):
-        custom = web_app._resolve_task_window(
+        custom = tasks._resolve_task_window(
             {"window": "custom", "start": "2026-12-01", "end": "2026-12-02"})
         assert custom["start"] == "2026-12-01" and custom["end"] == "2026-12-02"
-        default = web_app._resolve_task_window(
+        default = tasks._resolve_task_window(
             {"window": "default", "start": "2026-11-30"})
         assert "window" not in default and default["start"] == "2026-11-30"
 
@@ -165,7 +164,7 @@ class TestScheduledTaskApi:
             "params": "{}",
         } for i in range(10)]
         storage.append_api_timing(db_path, rows)
-        runner, name, _params = web_app._build_task_runner(
+        runner, name, _params = tasks._build_task_runner(
             "api_timing_cleanup", {"keep_days": 3})
         assert name == "看板接口耗时清理"
         msg = runner()
@@ -201,7 +200,7 @@ class TestScheduledTaskApi:
     def test_run_submit(self, client, db_path, monkeypatch):
         storage.seed_scheduled_tasks(db_path)
         calls = []
-        monkeypatch.setattr(web_app, "_submit_runner",
+        monkeypatch.setattr(tasks, "_submit_runner",
                             lambda kind, runner, **kw: calls.append((kind, kw)) or "tid1")
         r = client.post("/api/scheduled-tasks/margin_daily/run", json={})
         assert r.status_code == 200
@@ -221,19 +220,19 @@ class TestScheduledTaskTrigger:
                                       {"enabled": True, "time": "10:00",
                                        "catch_up_minutes": 120, "repeat_minutes": repeat})
         calls = []
-        monkeypatch.setattr(web_app, "_submit_runner",
+        monkeypatch.setattr(tasks, "_submit_runner",
                             lambda kind, runner, **kw: calls.append(kw) or "tid")
-        monkeypatch.setattr(web_app.TASK_CENTER, "last_scheduled_at",
+        monkeypatch.setattr(runtime.TASK_CENTER, "last_scheduled_at",
                             lambda day, kind="orchestration", name=None: None)
-        monkeypatch.setattr(web_app.TASK_CENTER, "scheduled_today",
+        monkeypatch.setattr(runtime.TASK_CENTER, "scheduled_today",
                             lambda day, kind="orchestration", name=None: False)
         return calls
 
     def test_due_before_time_and_catch_up_respected(self, base, config_file, monkeypatch, db_path):
-        monkeypatch.setattr(web_app, "CONFIG_PATH", config_file)
-        monkeypatch.setattr(web_app, "BASE_DIR", base)
+        monkeypatch.setattr(state, "CONFIG_PATH", config_file)
+        monkeypatch.setattr(state, "BASE_DIR", base)
         calls = self._prepare(monkeypatch, db_path)
-        sched = web_app.Scheduler()
+        sched = runtime.Scheduler()
 
         sched._tick_scheduled_tasks(datetime(2026, 12, 3, 9, 0))   # 未到点
         assert calls == []
@@ -244,29 +243,29 @@ class TestScheduledTaskTrigger:
         assert calls[0]["name"] == "两融账户采集" and calls[0]["trigger"] == "schedule"
 
     def test_once_per_day_dedup(self, base, config_file, monkeypatch, db_path):
-        monkeypatch.setattr(web_app, "CONFIG_PATH", config_file)
-        monkeypatch.setattr(web_app, "BASE_DIR", base)
+        monkeypatch.setattr(state, "CONFIG_PATH", config_file)
+        monkeypatch.setattr(state, "BASE_DIR", base)
         calls = self._prepare(monkeypatch, db_path)
-        sched = web_app.Scheduler()
+        sched = runtime.Scheduler()
         sched._tick_scheduled_tasks(datetime(2026, 12, 3, 11, 0))
         sched._tick_scheduled_tasks(datetime(2026, 12, 3, 11, 1))
         sched._tick_scheduled_tasks(datetime(2026, 12, 3, 11, 30))
         assert len(calls) == 1
 
     def test_repeat_cooldown(self, base, config_file, monkeypatch, db_path):
-        monkeypatch.setattr(web_app, "CONFIG_PATH", config_file)
-        monkeypatch.setattr(web_app, "BASE_DIR", base)
+        monkeypatch.setattr(state, "CONFIG_PATH", config_file)
+        monkeypatch.setattr(state, "BASE_DIR", base)
         calls = self._prepare(monkeypatch, db_path, repeat=10)
-        sched = web_app.Scheduler()
+        sched = runtime.Scheduler()
         sched._tick_scheduled_tasks(datetime(2026, 12, 3, 11, 0))
         sched._tick_scheduled_tasks(datetime(2026, 12, 3, 11, 5))
         sched._tick_scheduled_tasks(datetime(2026, 12, 3, 11, 12))
         assert len(calls) == 2
 
     def test_disabled_task_not_triggered(self, base, config_file, monkeypatch, db_path):
-        monkeypatch.setattr(web_app, "CONFIG_PATH", config_file)
-        monkeypatch.setattr(web_app, "BASE_DIR", base)
+        monkeypatch.setattr(state, "CONFIG_PATH", config_file)
+        monkeypatch.setattr(state, "BASE_DIR", base)
         calls = self._prepare(monkeypatch, db_path)
         storage.update_scheduled_task(db_path, "margin_daily", {"enabled": False})
-        web_app.Scheduler()._tick_scheduled_tasks(datetime(2026, 12, 3, 11, 0))
+        runtime.Scheduler()._tick_scheduled_tasks(datetime(2026, 12, 3, 11, 0))
         assert calls == []

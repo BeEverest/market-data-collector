@@ -1,7 +1,6 @@
 """数据读取与公共件：SQLite 读取、分页、DataFrame 转记录、导出路径校验。
 
-由根目录 web_app.py 的对应部分演进而来。路由通过 ``router`` 挂到主应用；
-``web_app`` 门面保留同名符号，测试与外部引用不受影响。
+路由通过 ``router`` 挂到主应用（装配见 ``market_data/asgi.py``）。
 """
 from __future__ import annotations
 
@@ -16,8 +15,7 @@ import market_data.storage as storage
 
 router = APIRouter()
 
-from . import state  # 模块级引用：调用时才取属性，测试打桩才能穿透
-from .runtime import _cfg, _db_path  # 导入期使用（装饰器等），必须直接绑定
+from . import runtime, state  # 模块级引用：调用时才取属性，测试打桩才能穿透
 from .state import logger  # 导入期使用（装饰器等），必须直接绑定
 
 
@@ -25,8 +23,8 @@ from .state import logger  # 导入期使用（装饰器等），必须直接绑
 # ---------------- 数据读取 ----------------
 def _read_csv(kind: str) -> pd.DataFrame:
     """兼容旧调用名：从 SQLite 主存储读取当前全量业务数据。"""
-    config = _cfg()
-    db_path = _db_path(config)
+    config = runtime._cfg()
+    db_path = runtime._db_path(config)
     if not db_path:
         path = _pipeline._latest_csv(kind, config)
         if not path:
@@ -62,8 +60,8 @@ def _code_stats(df: pd.DataFrame, code_col: str, date_col: str) -> dict:
 
 def _data_coverage(kind: str, code_col: str, date_col: str) -> dict:
     """代码覆盖统计：SQLite 走 SQL 聚合，文件模式回退 pandas。"""
-    cfg = _cfg()
-    db_path = _db_path(cfg)
+    cfg = runtime._cfg()
+    db_path = runtime._db_path(cfg)
     if db_path:
         try:
             return storage.code_date_stats(db_path, kind)
@@ -112,7 +110,7 @@ def _export_names(files: list[str], config: dict) -> list[str]:
     return [str(Path(f).resolve().relative_to(out_dir)) for f in files]
 
 def _require_db(config: dict) -> Path:
-    db_path = _db_path(config)
+    db_path = runtime._db_path(config)
     if not db_path:
         raise HTTPException(status_code=400, detail="当前存储模式为 file，导出请先切换到 sqlite")
     return db_path

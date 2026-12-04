@@ -1,12 +1,8 @@
 """全局共享状态：配置缓存句柄、日志缓冲、看板常量、安全守卫。最底层，只依赖标准库与配置路径。
 
-由根目录 web_app.py 的对应部分演进而来。路由通过 ``router`` 挂到主应用；
-``web_app`` 门面保留同名符号，测试与外部引用不受影响。
+路由通过 ``router`` 挂到主应用（装配见 ``market_data/asgi.py``）。
 """
 from __future__ import annotations
-
-import importlib
-import sys
 
 import itertools
 import logging
@@ -23,7 +19,7 @@ from market_data.task_center import CATEGORY_COLLECT, CATEGORY_PROCESS
 router = APIRouter()
 
 # 仓库根目录：本模块位于 market_data/api/ 下，需向上三级定位到项目根，
-# 保证 static/、config.json、output/ 等路径与拆分前（web_app.py 同级）完全一致。
+# 保证 static/、config.json、output/ 等路径始终指向项目根下的真实目录。
 BASE_DIR = Path(__file__).resolve().parents[2]
 
 
@@ -255,37 +251,3 @@ ON_ERROR_VALUES = ("stop", "continue")
 RUN_TYPES = ("full", "macro", "etf", "index", "trade")
 
 
-# ---------------------------------------------------------------------------
-# 可重绑全局的广播机制
-# ---------------------------------------------------------------------------
-# 测试与外部脚本会通过 `monkeypatch.setattr(web_app, "CONFIG_PATH", tmp)` 之类替换
-# 这些「路径类全局」。子包各模块在导入时 `from .state import CONFIG_PATH` 会拿到
-# 当时的对象副本，直接改 state 不会同步到使用方。
-# 这里让 state 模块在属性被重新赋值时，把新值广播给所有已导入该名字的模块，
-# 保证整个进程里只有一份有效值，且无需改动任何测试代码。
-_REBINDABLE = frozenset({
-    "CONFIG_PATH", "BASE_DIR", "MAIN_BASE", "LIVE_LOG_FILE", "LIVE_LOG_MAX_BYTES", "LIVE_LOG_LIMIT",
-    "_live_logs", "_live_file_lines", "_live_loaded", "_live_seq",
-    "_CFG_CACHE", "_CFG_LOCK",
-})
-
-
-class _StateModule(type(importlib.import_module(__name__))):
-    def __setattr__(cls, name, value):
-        super().__setattr__(name, value)
-        if name not in _REBINDABLE:
-            return
-        for mod in list(sys.modules.values()):
-            modname = getattr(mod, "__name__", "") or ""
-            if not (modname == "web_app" or modname.startswith("market_data")):
-                continue
-            if mod is cls:
-                continue
-            if name in getattr(mod, "__dict__", {}):
-                try:
-                    setattr(mod, name, value)
-                except Exception:  # noqa: BLE001 - 广播失败不影响主流程
-                    pass
-
-
-sys.modules[__name__].__class__ = _StateModule

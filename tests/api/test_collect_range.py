@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 
 from market_data import pipeline as main
-import web_app
+from market_data.api import collect, tasks
 
 
 @pytest.fixture
@@ -175,13 +175,13 @@ class TestApiCollectDateRange:
             calls["func"] = func
             return "job-123"
 
-        monkeypatch.setattr(web_app, "_submit", fake_submit)
+        monkeypatch.setattr(tasks, "_submit", fake_submit)
         monkeypatch.setattr(
-            web_app, "_do_collect",
+            tasks, "_do_collect",
             lambda *args: calls.update(args=args) or "done",
         )
 
-        result = web_app.api_collect({"start": "2024-01-01", "end": "2024-06-30"})
+        result = collect.api_collect({"start": "2024-01-01", "end": "2024-06-30"})
         assert result == {"job_id": "job-123"}
         calls["func"]()
         assert calls["kind"] == "collect_full"
@@ -190,25 +190,25 @@ class TestApiCollectDateRange:
     def test_blank_range_becomes_none(self, monkeypatch):
         calls = {}
         monkeypatch.setattr(
-            web_app, "_submit", lambda kind, func, **kw: calls.update(func=func) or "job-456"
+            tasks, "_submit", lambda kind, func, **kw: calls.update(func=func) or "job-456"
         )
         monkeypatch.setattr(
-            web_app, "_do_collect", lambda *args: calls.update(args=args) or "done"
+            tasks, "_do_collect", lambda *args: calls.update(args=args) or "done"
         )
 
-        web_app.api_collect({"start": "  ", "end": ""})
+        collect.api_collect({"start": "  ", "end": ""})
         calls["func"]()
         assert calls["args"] == (False, False, False, None, None)
 
     def test_full_payload_without_range_still_works(self, monkeypatch):
         calls = {}
         monkeypatch.setattr(
-            web_app, "_submit", lambda kind, func, **kw: calls.update(func=func) or "job-789"
+            tasks, "_submit", lambda kind, func, **kw: calls.update(func=func) or "job-789"
         )
         monkeypatch.setattr(
-            web_app, "_do_collect", lambda *args: calls.update(args=args) or "done"
+            tasks, "_do_collect", lambda *args: calls.update(args=args) or "done"
         )
 
-        web_app.api_collect({"macro_only": True})
+        collect.api_collect({"macro_only": True})
         calls["func"]()
         assert calls["args"] == (True, False, False, None, None)

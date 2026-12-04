@@ -1,7 +1,6 @@
 """运维监控接口：报告、接口耗时、失败任务、监控数据清理。
 
-由根目录 web_app.py 的对应部分演进而来。路由通过 ``router`` 挂到主应用；
-``web_app`` 门面保留同名符号，测试与外部引用不受影响。
+路由通过 ``router`` 挂到主应用（装配见 ``market_data/asgi.py``）。
 """
 from __future__ import annotations
 
@@ -15,8 +14,7 @@ from market_data.monitoring import Monitor
 
 router = APIRouter()
 
-from . import dataio, state  # 模块级引用：调用时才取属性，测试打桩才能穿透
-from .runtime import _cfg, _db_path, _history_path  # 导入期使用（装饰器等），必须直接绑定
+from . import runtime, dataio, state  # 模块级引用：调用时才取属性，测试打桩才能穿透
 from .state import logger  # 导入期使用（装饰器等），必须直接绑定
 
 @router.get("/api/monitor/report")
@@ -26,9 +24,9 @@ def api_monitor_report(section: str | None = None):
     if section:
         wanted = {s.strip() for s in section.split(",") if s.strip()}
         only = {state._MONITOR_SECTIONS.get(s, s) for s in wanted}
-    cfg = _cfg()
-    db_path = _db_path(cfg)
-    monitor = Monitor(state.MAIN_BASE, history_path=_history_path(cfg), db_path=db_path)
+    cfg = runtime._cfg()
+    db_path = runtime._db_path(cfg)
+    monitor = Monitor(state.MAIN_BASE, history_path=runtime._history_path(cfg), db_path=db_path)
     stats_df = (storage.read_collection_stats(db_path)
                 if db_path and (only is None or "采集量统计" in only) else pd.DataFrame())
     report = monitor.build_report(stats_df=stats_df, sections=only)
@@ -42,7 +40,7 @@ def api_monitor_api_timing(start: str | None = None, end: str | None = None,
 
     start/end 为 YYYY-MM-DD 闭区间；cache_status 取 memory/ads/miss/error/direct。
     """
-    db = _db_path(_cfg())
+    db = runtime._db_path(runtime._cfg())
     if not db:
         return {"summary": {}, "rows": [], "total": 0, "pages": 1,
                 "page": 1, "page_size": page_size, "hint": "未启用 SQLite 存储"}
@@ -63,22 +61,22 @@ def api_delete_monitor_api_timing(payload: dict):
         raise HTTPException(status_code=400, detail="请至少选择一条记录")
     if len(keys) > 5000:
         raise HTTPException(status_code=400, detail="单次最多删除 5000 条记录")
-    db = _db_path(_cfg())
+    db = runtime._db_path(runtime._cfg())
     if not db:
         raise HTTPException(status_code=400, detail="未启用 SQLite 存储")
     return {"deleted": storage.delete_api_timing(db, keys), "requested": len(keys)}
 
 @router.get("/api/monitor/failed")
 def api_monitor_failed():
-    cfg = _cfg()
-    monitor = Monitor(state.MAIN_BASE, history_path=_history_path(cfg), db_path=_db_path(cfg))
+    cfg = runtime._cfg()
+    monitor = Monitor(state.MAIN_BASE, history_path=runtime._history_path(cfg), db_path=runtime._db_path(cfg))
     return {"tasks": monitor.failed_tasks()}
 
 @router.post("/api/monitor/clean/preview")
 def api_monitor_clean_preview(payload: dict | None = None):
     """预览按口径将删除的接口监控记录数（只读）。"""
     payload = payload or {}
-    db = _db_path(_cfg())
+    db = runtime._db_path(runtime._cfg())
     if not db:
         raise HTTPException(status_code=400, detail="未配置 SQLite 主存储，无法清理")
     return storage.preview_monitor_clean(
@@ -97,7 +95,7 @@ def api_monitor_clean(payload: dict | None = None):
     payload = payload or {}
     if payload.get("confirm") is not True:
         raise HTTPException(status_code=400, detail="缺少 confirm=true，拒绝清理")
-    db = _db_path(_cfg())
+    db = runtime._db_path(runtime._cfg())
     if not db:
         raise HTTPException(status_code=400, detail="未配置 SQLite 主存储，无法清理")
     result = storage.clean_monitor_data(

@@ -5,15 +5,14 @@ import pytest
 from fastapi.testclient import TestClient
 
 import market_data.storage as storage
-import web_app
-
-
+from market_data.api import runtime, state
+from market_data import app as asgi_app
 @pytest.fixture
 def client(base, config, config_file, db_path, monkeypatch):
     storage.init_schema(db_path)
-    monkeypatch.setattr(web_app, "CONFIG_PATH", config_file)
-    monkeypatch.setattr(web_app, "BASE_DIR", base)
-    with TestClient(web_app.app) as c:
+    monkeypatch.setattr(state, "CONFIG_PATH", config_file)
+    monkeypatch.setattr(state, "BASE_DIR", base)
+    with TestClient(asgi_app) as c:
         yield c
 
 
@@ -125,11 +124,11 @@ class TestApiTimingApi:
         client.get("/api/dashboard/macro")
         # 耗时改为内存队列 + 后台批量落库（避免每请求两次写事务争锁），
         # 测试里显式触发一次 flush 再断言，不依赖后台线程的 2 秒节拍。
-        web_app._flush_timing_queue()
+        runtime._flush_timing_queue()
         df = storage.read_api_timing(db_path)
         assert len(df) >= 1
         row = df.iloc[0]
-        assert row["path"] in web_app.DASH_TIMING_PATHS
+        assert row["path"] in state.DASH_TIMING_PATHS
         assert row["cache_status"] in ("memory", "ads", "miss", "shared", "direct", "error")
         assert row["duration_ms"] >= 0
 
@@ -137,10 +136,10 @@ class TestApiTimingApi:
         """多次请求应合并成批量写入，而不是每请求一次事务。"""
         for _ in range(5):
             client.get("/api/dashboard/macro")
-        pending = len(web_app._TIMING_QUEUE)
+        pending = len(runtime._TIMING_QUEUE)
         assert pending >= 1
-        web_app._flush_timing_queue()
-        assert len(web_app._TIMING_QUEUE) == 0
+        runtime._flush_timing_queue()
+        assert len(runtime._TIMING_QUEUE) == 0
         df = storage.read_api_timing(db_path)
         assert len(df) >= pending
 

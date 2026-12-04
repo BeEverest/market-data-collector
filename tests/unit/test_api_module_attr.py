@@ -1,7 +1,7 @@
 """api 层「模块属性访问」的机制守护。
 
 背景：api 各模块过去用 ``from .runtime import _cfg`` 把公共依赖在导入时**绑成
-本地副本**。测试 ``monkeypatch.setattr(web_app, "_cfg", fake)`` 打桩时，补丁只写回
+本地副本**。测试 ``monkeypatch.setattr(runtime, "_cfg", fake)`` 打桩时，补丁只写回
 runtime，本模块手里的仍是旧对象，补丁穿不透——这类问题只能靠跑集成测试发现，
 而且报错位置往往离真正原因很远。
 
@@ -9,7 +9,7 @@ runtime，本模块手里的仍是旧对象，补丁穿不透——这类问题�
 
 1. 业务模块里**不再出现** ``from .runtime import _cfg`` 这类转发导入；
 2. 改完之后打桩确实能穿透（反向验证：不打桩时调用真实函数）；
-3. 门面（web_app）与各子模块仍是同一个对象，没有产生第二份状态。
+3. 应用对象 ``app`` 与各子模块仍是同一批单例，没有产生第二份状态。
 """
 from __future__ import annotations
 
@@ -84,24 +84,26 @@ class TestPatchPenetration:
         from pathlib import Path
 
         import market_data.api.dataio as dataio
-        import web_app
-
+        from market_data.api import dataio, runtime, startup, state, tasks
         calls = {"n": 0}
 
         def fake_cfg():
             calls["n"] += 1
             return {"storage": {"db_path": ""}}
 
-        monkeypatch.setattr(web_app, "_cfg", fake_cfg)
+        monkeypatch.setattr(runtime, "_cfg", fake_cfg)
         monkeypatch.setattr(dataio._pipeline, "_latest_csv", lambda kind, cfg: None)
 
         dataio._read_csv("unknown-kind")
         assert calls["n"] >= 1, "_cfg 补丁没有落到 dataio：说明它拿的是导入时的副本"
 
     def test_module_objects_are_single_instance(self):
-        """门面与子模块指向同一个函数对象，说明没有第二份状态。"""
-        import market_data.api.runtime as runtime
-        import web_app
+        """应用、包级惰性导出与子模块指向同一批对象，说明没有第二份状态。"""
+        import market_data
+        import market_data.api.runtime as runtime_mod
+        import market_data.api.state as state_mod
 
-        assert web_app._cfg is runtime._cfg
-        assert web_app.TASK_CENTER is runtime.TASK_CENTER
+        assert market_data.app is state_mod.app
+        assert market_data.create_app() is state_mod.app
+        assert runtime_mod.TASK_CENTER is runtime_mod.TASK_CENTER
+        assert runtime_mod.scheduler is runtime_mod.scheduler

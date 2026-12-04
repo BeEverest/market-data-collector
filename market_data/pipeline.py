@@ -868,7 +868,10 @@ def collect_interface(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="采集大盘宏观与 ETF 数据，导出 CSV/Excel，附接口运维监控")
+    parser = argparse.ArgumentParser(
+        prog="market-data",
+        description="采集大盘宏观与 ETF 数据，导出 CSV/Excel，附接口运维监控",
+    )
     parser.add_argument("--config", default="config.json", help="配置文件路径")
     parser.add_argument("--macro-only", action="store_true", help="仅采集宏观数据")
     parser.add_argument("--etf-only", action="store_true", help="仅采集 ETF 数据")

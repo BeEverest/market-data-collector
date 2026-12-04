@@ -6,10 +6,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 import market_data.storage as storage
-import web_app
+from market_data.api import runtime, state
 from market_data.collectors.trade import catalog as trade_catalog
 from market_data.processors.dashboard import build_etf_charts, build_etf_daily_detail, build_fund_charts, build_macro_charts, build_trade_charts, build_us_macro_charts, build_valuation_charts
 from market_data.processors.overview import build_overview_summary
+from market_data import app as asgi_app
 
 
 @pytest.fixture
@@ -20,10 +21,10 @@ def client(base, config, config_file, db_path, macro_df, etf_df, run_records, mo
     storage.upsert_etf(db_path, etf_df, "test_run")
     storage.append_interface_runs(db_path, run_records)
     storage.save_etf_config(db_path, config["etf"])
-    monkeypatch.setattr(web_app, "CONFIG_PATH", config_file)
-    monkeypatch.setattr(web_app, "BASE_DIR", base)
-    monkeypatch.setattr(web_app, "get_fund_name_map", lambda: {})
-    with TestClient(web_app.app) as c:
+    monkeypatch.setattr(state, "CONFIG_PATH", config_file)
+    monkeypatch.setattr(state, "BASE_DIR", base)
+    monkeypatch.setattr(runtime, "get_fund_name_map", lambda: {})
+    with TestClient(asgi_app) as c:
         yield c
 
 
@@ -571,7 +572,7 @@ class TestEtfDashboard:
 
 class TestDashboardApi:
     def test_dashboard_endpoint(self, client, db_path, config):
-        web_app._invalidate_dash_cache()
+        runtime._invalidate_dash_cache()
         storage.upsert_derived(db_path, _derived_rows(["GOLD_NEW_TON", "M2_YOY"], ["2026-10"]))
         storage.upsert_index(db_path, _index_rows(), "test")
         etf_cfg = dict(config["etf"])
@@ -619,11 +620,11 @@ class TestDashboardApi:
 
     def test_dashboard_endpoint_uses_full_etf_names(self, client, db_path, config, monkeypatch):
         """看板接口把完整中文名映射透传到 ETF 排名图，不再直接暴露场内简称。"""
-        web_app._invalidate_dash_cache()
+        runtime._invalidate_dash_cache()
         etf_cfg = dict(config["etf"])
         etf_cfg["tags"] = {"510050": ["汇金"]}
         storage.save_etf_config(db_path, etf_cfg)
-        monkeypatch.setattr(web_app, "_fund_name_map",
+        monkeypatch.setattr(runtime, "_fund_name_map",
                             lambda: {"510050": "上证50ETF华夏"})
         data = client.get("/api/dashboard/etf?months=12&dim=huijin").json()
         detail = data["charts"][1]
@@ -631,10 +632,10 @@ class TestDashboardApi:
         assert "上证50ETF华夏" in names
         assert "50ETF" not in names
         assert any(m["name"] == "上证50ETF华夏" for m in detail["rank_meta"])
-        web_app._invalidate_dash_cache()
+        runtime._invalidate_dash_cache()
 
     def test_dashboard_endpoint_macro_date_range(self, client, db_path):
-        web_app._invalidate_dash_cache()
+        runtime._invalidate_dash_cache()
         storage.upsert_derived(db_path, _derived_rows(["GOLD_NEW_TON"], ["2026-08", "2026-10"]))
         data = client.get(
             "/api/dashboard/macro?months=1&start=2026-09-01&end=2026-10-31"
@@ -645,7 +646,7 @@ class TestDashboardApi:
         assert [d for d, _ in gold["series"][0]["data"]] == ["2026-10"]
 
     def test_dashboard_endpoint_etf_date_range(self, client):
-        web_app._invalidate_dash_cache()
+        runtime._invalidate_dash_cache()
         data = client.get(
             "/api/dashboard/etf?months=12&dim=all"
             "&start=2026-11-10&end=2026-11-20"
@@ -685,7 +686,7 @@ class TestDashboardApi:
         etf_cfg = dict(config["etf"])
         etf_cfg["tags"] = {"510050": ["汇金"], "159915": ["黄金"]}
         storage.save_etf_config(db_path, etf_cfg)
-        monkeypatch.setattr(web_app, "_fund_name_map",
+        monkeypatch.setattr(runtime, "_fund_name_map",
                             lambda: {"510050": "上证50ETF华夏", "159915": "创业板ETF易方达"})
         summary = client.get("/api/dashboard/etf-daily?months=12&view=total&dim=huijin").json()
         assert summary["rows"]
@@ -1319,7 +1320,7 @@ class TestEtfTimeDimension:
         etf_cfg = dict(config["etf"])
         etf_cfg["tags"] = {"510050": ["汇金", "宽基"]}
         storage.save_etf_config(db_path, etf_cfg)
-        web_app._invalidate_dash_cache()
+        runtime._invalidate_dash_cache()
 
         def chart(payload, cid):
             return next(c for c in payload["charts"] if c["id"] == cid)
@@ -1368,7 +1369,7 @@ class TestDashboardGroups:
 
     def test_all_groups_share_metadata(self, client):
         """八个分组接口都带统一元信息，且 group 标识与路径一致。"""
-        web_app._invalidate_dash_cache()
+        runtime._invalidate_dash_cache()
         for group, path in self.GROUP_PATHS.items():
             data = client.get(path).json()
             assert data["group"] == group, path
@@ -1378,7 +1379,7 @@ class TestDashboardGroups:
 
     def test_etf_dimensions_partition_all_charts(self, client, db_path, config):
         """ETF 维度拆分后，各维度图表并集恰好等于全量 18 图，且互不重叠。"""
-        web_app._invalidate_dash_cache()
+        runtime._invalidate_dash_cache()
         storage.upsert_index(db_path, _index_rows(), "test")
         etf_cfg = dict(config["etf"])
         etf_cfg["tags"] = {"510050": ["汇金"], "159915": ["黄金", "宽基"]}
@@ -1401,7 +1402,7 @@ class TestDashboardGroups:
 
     def test_groups_cover_every_chart(self, client, db_path, config):
         """各分组接口的图表 id 加总覆盖全部看板内容，不留遗漏。"""
-        web_app._invalidate_dash_cache()
+        runtime._invalidate_dash_cache()
         storage.upsert_derived(db_path, _derived_rows(["GOLD_NEW_TON", "M2_YOY"], ["2026-10"]))
         storage.upsert_index(db_path, _index_rows(), "test")
         etf_cfg = dict(config["etf"])
@@ -1426,7 +1427,7 @@ class TestDashboardGroups:
 
     def test_etf_dim_filters_before_build(self, client, db_path, config):
         """dim 在构建前过滤：各维度只返回本维度图表，all 保留全部。"""
-        web_app._invalidate_dash_cache()
+        runtime._invalidate_dash_cache()
         storage.upsert_index(db_path, _index_rows(), "test")
         etf_cfg = dict(config["etf"])
         etf_cfg["tags"] = {"510050": ["汇金"], "159915": ["黄金", "宽基"]}
@@ -1449,7 +1450,7 @@ class TestDashboardGroups:
 
     def test_etf_group_period_and_overlay(self, client, db_path, config):
         """ETF 分组接口按前端约定透传 period / overlay_index / dim。"""
-        web_app._invalidate_dash_cache()
+        runtime._invalidate_dash_cache()
         storage.upsert_index(db_path, _index_rows(), "test")
         etf_cfg = dict(config["etf"])
         etf_cfg["tags"] = {"510050": ["汇金"]}
@@ -1467,10 +1468,10 @@ class TestDashboardGroups:
 
     def test_group_snapshot_isolated_by_revision(self, client):
         """分组响应用独立结构版本前缀隔离，重复请求仍带 group / params 标识。"""
-        web_app._invalidate_dash_cache()
+        runtime._invalidate_dash_cache()
         first = client.get("/api/dashboard/fund").json()
         second = client.get("/api/dashboard/fund").json()
-        assert web_app.DASH_GROUP_REV >= 1
+        assert state.DASH_GROUP_REV >= 1
         assert first["charts"] == second["charts"]
         assert second["group"] == "fund" and second["params"]["months"] == 12
         assert isinstance(second["cached"], bool)

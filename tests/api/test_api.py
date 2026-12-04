@@ -7,7 +7,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 import market_data.storage as storage
-import web_app
+from market_data import app as asgi_app
+from market_data.api import runtime, state, tasks
 
 
 @pytest.fixture
@@ -18,11 +19,11 @@ def client(base, config, config_file, db_path, macro_df, etf_df, run_records, mo
     storage.append_interface_runs(db_path, run_records)
     storage.save_etf_config(db_path, config["etf"])
     # 所有路径重定向到临时目录，真实 output/ 不受影响
-    monkeypatch.setattr(web_app, "CONFIG_PATH", config_file)
-    monkeypatch.setattr(web_app, "BASE_DIR", base)
+    monkeypatch.setattr(state, "CONFIG_PATH", config_file)
+    monkeypatch.setattr(state, "BASE_DIR", base)
     # 避免 ETF 名称解析触发外部网络请求
-    monkeypatch.setattr(web_app, "get_fund_name_map", lambda: {})
-    with TestClient(web_app.app) as c:
+    monkeypatch.setattr(runtime, "get_fund_name_map", lambda: {})
+    with TestClient(asgi_app) as c:
         yield c
 
 
@@ -118,7 +119,7 @@ class TestReadOnlyApis:
 
     def test_etf_names_show_full_chinese(self, client, db_path, config, monkeypatch):
         """配置页与采集数据页展示完整中文名，修复历史简称/截断名（不动原数据）。"""
-        monkeypatch.setattr(web_app, "_fund_name_map", lambda: {
+        monkeypatch.setattr(runtime, "_fund_name_map", lambda: {
             "510050": "上证50ETF华夏",
             "510310": "沪深300ETF易方达",
             "159845": "中证1000ETF华夏",
@@ -374,14 +375,14 @@ class TestRetryTaskApi:
         monkeypatch.setattr(main_mod, "_retry_failed", fake_retry)
         tid = failure_task_id("etf.sse_shares", '{"date": "2026-11-01"}')
 
-        result = web_app._do_retry_task(tid)
+        result = tasks._do_retry_task(tid)
         assert result == "单条重跑完成"
         assert len(captured["tasks"]) == 1
         assert captured["tasks"][0]["interface_key"] == "etf.sse_shares"
         assert captured["tasks"][0]["task_id"] == tid
 
     def test_retry_task_unknown_id(self, client):
-        result = web_app._do_retry_task("not-exist")
+        result = tasks._do_retry_task("not-exist")
         assert "未找到" in result
 
     def test_retry_task_endpoint_submits_job(self, client, monkeypatch):
@@ -392,7 +393,7 @@ class TestRetryTaskApi:
             called["func"] = func
             return "fake-job-id"
 
-        monkeypatch.setattr(web_app, "_submit", fake_submit)
+        monkeypatch.setattr(tasks, "_submit", fake_submit)
         resp = client.post("/api/retry/task", json={"task_id": "abc123"})
         assert resp.status_code == 200
         assert resp.json()["job_id"] == "fake-job-id"
@@ -567,12 +568,12 @@ class TestLiveLogs:
         from fastapi.testclient import TestClient
 
         log_file = tmp_path / "live_monitor.log"
-        monkeypatch.setattr(web_app, "LIVE_LOG_FILE", log_file)
-        monkeypatch.setattr(web_app, "LIVE_LOG_MAX_BYTES", 1200)
-        monkeypatch.setattr(web_app, "LIVE_LOG_LIMIT", 20)
-        monkeypatch.setattr(web_app, "_live_logs", deque(maxlen=20))
-        monkeypatch.setattr(web_app, "_live_seq", itertools.count(1))
-        monkeypatch.setattr(web_app, "_live_loaded", False)
+        monkeypatch.setattr(state, "LIVE_LOG_FILE", log_file)
+        monkeypatch.setattr(state, "LIVE_LOG_MAX_BYTES", 1200)
+        monkeypatch.setattr(state, "LIVE_LOG_LIMIT", 20)
+        monkeypatch.setattr(state, "_live_logs", deque(maxlen=20))
+        monkeypatch.setattr(state, "_live_seq", itertools.count(1))
+        monkeypatch.setattr(state, "_live_loaded", False)
 
         lg = logging.getLogger("test.live.log")
         lg.setLevel(logging.INFO)
@@ -588,9 +589,9 @@ class TestLiveLogs:
         assert log_file.stat().st_size <= 1200
 
         # 模拟服务重启：清空内存缓冲后从文件恢复
-        monkeypatch.setattr(web_app, "_live_logs", deque(maxlen=20))
-        monkeypatch.setattr(web_app, "_live_loaded", False)
-        with TestClient(web_app.app) as c:
+        monkeypatch.setattr(state, "_live_logs", deque(maxlen=20))
+        monkeypatch.setattr(state, "_live_loaded", False)
+        with TestClient(asgi_app) as c:
             res = c.get("/api/live-logs?after=0").json()
         assert res["limit"] == 20
         assert res["logs"][-1]["message"] == "line-29"
@@ -602,13 +603,13 @@ class TestLiveLogs:
         from collections import deque
 
         log_file = tmp_path / "live_monitor.log"
-        monkeypatch.setattr(web_app, "LIVE_LOG_FILE", log_file)
-        monkeypatch.setattr(web_app, "LIVE_LOG_MAX_BYTES", 10 * 1024 * 1024)
-        monkeypatch.setattr(web_app, "LIVE_LOG_LIMIT", 20)
-        monkeypatch.setattr(web_app, "_live_logs", deque(maxlen=20))
-        monkeypatch.setattr(web_app, "_live_seq", itertools.count(1))
-        monkeypatch.setattr(web_app, "_live_loaded", False)
-        monkeypatch.setattr(web_app, "_live_file_lines", 0)
+        monkeypatch.setattr(state, "LIVE_LOG_FILE", log_file)
+        monkeypatch.setattr(state, "LIVE_LOG_MAX_BYTES", 10 * 1024 * 1024)
+        monkeypatch.setattr(state, "LIVE_LOG_LIMIT", 20)
+        monkeypatch.setattr(state, "_live_logs", deque(maxlen=20))
+        monkeypatch.setattr(state, "_live_seq", itertools.count(1))
+        monkeypatch.setattr(state, "_live_loaded", False)
+        monkeypatch.setattr(state, "_live_file_lines", 0)
 
         lg = logging.getLogger("test.live.lines")
         lg.setLevel(logging.INFO)

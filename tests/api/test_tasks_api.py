@@ -11,20 +11,19 @@ import pytest
 from fastapi.testclient import TestClient
 
 import market_data.storage as storage
-import web_app
-
-
+from market_data.api import state, tasks
+from market_data import app as asgi_app
 @pytest.fixture
 def client(base, config, config_file, db_path, monkeypatch):
     storage.init_schema(db_path)
-    monkeypatch.setattr(web_app, "CONFIG_PATH", config_file)
-    monkeypatch.setattr(web_app, "BASE_DIR", base)
+    monkeypatch.setattr(state, "CONFIG_PATH", config_file)
+    monkeypatch.setattr(state, "BASE_DIR", base)
     # 任务执行体统一打桩，避免真的去采集/重算
-    monkeypatch.setattr(web_app, "_recompute_derived",
+    monkeypatch.setattr(tasks, "_recompute_derived",
                         lambda *a, **k: 42)
-    monkeypatch.setattr(web_app, "_recompute_trade",
+    monkeypatch.setattr(tasks, "_recompute_trade",
                         lambda *a, **k: 7)
-    with TestClient(web_app.app) as c:
+    with TestClient(asgi_app) as c:
         yield c
 
 
@@ -326,9 +325,9 @@ class TestOrchestrationTask:
         trigger=='定时调度' 分支里导致编排漏采；现并入 collect 步骤统一触发。
         """
         calls = []
-        monkeypatch.setattr(web_app, "_do_collect_trade",
+        monkeypatch.setattr(tasks, "_do_collect_trade",
                             lambda **kw: calls.append(kw) or "交易 6 源采集完成")
-        monkeypatch.setattr(web_app, "_do_collect", lambda *a, **kw: "宏观/ETF/指数采集完成")
+        monkeypatch.setattr(tasks, "_do_collect", lambda *a, **kw: "宏观/ETF/指数采集完成")
         r = client.post("/api/tasks", json={
             "kind": "orchestration",
             "params": {"steps": [{"stage": "collect"}]},
@@ -349,9 +348,9 @@ class TestOrchestrationTask:
         """
         trade_calls = []
         collect_calls = []
-        monkeypatch.setattr(web_app, "_do_collect_trade",
+        monkeypatch.setattr(tasks, "_do_collect_trade",
                             lambda **kw: trade_calls.append(kw) or "交易采集完成")
-        monkeypatch.setattr(web_app, "_do_collect",
+        monkeypatch.setattr(tasks, "_do_collect",
                             lambda *a, **kw: collect_calls.append(kw) or "采集完成")
         r = client.post("/api/tasks", json={
             "kind": "orchestration",

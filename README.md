@@ -40,17 +40,10 @@
 ```
 market_data_collector/
 ├── config.json              # 配置文件（ETF 代码、日期区间、重试参数等）
-├── main.py                  # 命令行入口（参数解析与编排在 market_data/pipeline）
-├── web_app.py               # 兼容门面 → market_data/api
-├── storage.py               # 兼容门面 → market_data/storage
-├── auth.py                  # 兼容门面 → market_data/security/accounts
-├── security.py              # 兼容门面 → market_data/security/guard
-├── monitor.py               # 兼容门面 → market_data/monitoring
-├── task_center.py           # 兼容门面 → market_data/task_center
-├── dash_cache.py            # 兼容门面 → market_data/dash_cache
-├── exporter.py              # 兼容门面 → market_data/transfer/exporter
-├── importer.py              # 兼容门面 → market_data/transfer/importer
-├── market_data/             # 主包：唯一实现所在，按职责分层，依赖单向
+├── market_data/             # 主包：唯一实现所在，按职责分层，依赖单向（根目录无 .py）
+│   ├── entrypoints/         # 进程入口：cli（命令行采集）、web（Web 看板）
+│   ├── asgi.py              # FastAPI 装配：挂路由 + 中间件 + 静态资源（幂等）
+│   ├── web.py               # Web 入口实现：参数解析 → 启动准备 → uvicorn
 │   ├── storage/             # 存储层：连接建表/观测数据/交易/监控/配置/定时任务/运维
 │   ├── pipeline.py          # 采集编排：配置加载、分类采集、落库、重跑与变更摘要
 │   ├── api/                 # HTTP 路由层：state → runtime → security/dataio → tasks → 各业务域
@@ -100,17 +93,18 @@ market_data_collector/
         └── 运维监控报告_*.xlsx        # 旧版监控报告
 ```
 
-> **根目录那些同名 .py 是什么？** 它们是**兼容门面**：实现已迁到 `market_data/`，
-> 门面只做 re-export，因此 `import storage`、`web_app.xxx`、测试里的
-> `monkeypatch.setattr(web_app, "CONFIG_PATH", ...)` 等既有写法全部无需改动。
-> 门面对「赋值」做了广播（`auth.X = v` 会同步写回实现模块），避免门面与实现
-> 各持一份副本导致「改了不生效」。新代码请直接 `from market_data.xxx import ...`。
+> **根目录为什么一个 `.py` 都没有？** 入口与实现全部收进 `market_data`：
+> `python -m market_data.entrypoints.web`（Web）、`python -m market_data.entrypoints.cli`（采集），
+> ASGI 服务器也可 `uvicorn market_data:app`。兼容门面（`web_app.py` / `storage.py` /
+> `auth.py` …）已全部删除，不存在"门面与实现各持一份副本"的问题——
+> 请一律 `from market_data.xxx import ...`，测试打桩也打实现模块
+> （如 `monkeypatch.setattr(market_data.api.state, "CONFIG_PATH", ...)`）。
 
 **保持干净的约定**
 
 | 约定 | 说明 |
 |---|---|
-| 不写未使用的 import | 拆分 `web_app.py` 时曾一次性注入整段 import，累积出 860+ 处未使用项。提交前跑 `python3.11 -m pyflakes market_data/ *.py \| grep unused`，除包 `__init__.py` 的聚合 `import *` 外应为 0 |
+| 不写未使用的 import | 早期拆分时曾一次性注入整段 import，累积出 860+ 处未使用项。提交前跑 `python3.11 -m pyflakes market_data/ \| grep unused`，除包 `__init__.py` 的聚合 `import *` 外应为 0 |
 | 大文件不入库 | 数据库备份包（`backup/*.tar.gz`）、原型静态资源、`output/`、`data/` 均由 `.gitignore` 排除；一旦曾经入库，`.gitignore` 不再生效，需 `git rm --cached` |
 | 原型与设计稿归档到 `docs/` | 只保留评审说明文档，5 MB 级自包含 HTML、`assets/` 静态资源不再入库 |
 | 不保留一次性脚本 | 历史迁移脚本统一放 `scripts/ops/`，不再散落根目录 |
@@ -124,25 +118,25 @@ pip3 install -r requirements.txt
 python3 scripts/ops/migrate_to_sqlite.py
 
 # 采集全部数据（宏观 + ETF 日频 + 指数近一年日线），写入 SQLite
-python3 main.py
+python3 -m market_data.entrypoints.cli
 
 # 全量采集并统一指定日期范围（覆盖各类别配置默认值；留空则沿用配置）
-python3 main.py --start 2024-01-01 --end 2024-06-30
+python3 -m market_data.entrypoints.cli --start 2024-01-01 --end 2024-06-30
 
 # 只采集 ETF 日频 / 只采集宏观 / 只采集指数
-python3 main.py --etf-only
-python3 main.py --macro-only
-python3 main.py --index-only
+python3 -m market_data.entrypoints.cli --etf-only
+python3 -m market_data.entrypoints.cli --macro-only
+python3 -m market_data.entrypoints.cli --index-only
 
 # 精确采集（按类别 + 代码 + 时间范围）
-python3 main.py --collect-interface --category index --codes 000001,399006 --start 2026-01-01 --end 2026-11-20
+python3 -m market_data.entrypoints.cli --collect-interface --category index --codes 000001,399006 --start 2026-01-01 --end 2026-11-20
 
 # 指定配置文件、覆盖导出格式
-python3 main.py --config config.json --output-format excel
+python3 -m market_data.entrypoints.cli --config config.json --output-format excel
 
 # 接口运维监控
-python3 main.py --monitor-report    # 从 SQLite 生成历史监控报告（不采集）
-python3 main.py --retry-failed      # 重跑最近一个「有失败」批次的失败接口（含指数接口）
+python3 -m market_data.entrypoints.cli --monitor-report    # 从 SQLite 生成历史监控报告（不采集）
+python3 -m market_data.entrypoints.cli --retry-failed      # 重跑最近一个「有失败」批次的失败接口（含指数接口）
 
 # 导出数据：Web 看板点击「导出宏观 / 导出 ETF / 导出指数 / 导出监控 / 导出全量」
 # 对应 API：POST /api/export/macro|etf|index|monitor|full
@@ -238,8 +232,8 @@ python3 main.py --retry-failed      # 重跑最近一个「有失败」批次的
 **失败重跑机制**
 
 ```bash
-python3 main.py --retry-failed     # 重跑最近一个「有失败」批次的失败接口
-python3 main.py --monitor-report   # 单独生成监控报告
+python3 -m market_data.entrypoints.cli --retry-failed     # 重跑最近一个「有失败」批次的失败接口
+python3 -m market_data.entrypoints.cli --monitor-report   # 单独生成监控报告
 ```
 
 工作流程：
@@ -304,9 +298,9 @@ Excel 文件附 `口径说明` sheet，逐字段说明含义与单位。
 4. **社融存量**：仅采用央行调查统计司《社会融资规模存量统计表》官方值；无插值、无锚点补估。央行按年发布存量表（2016~2026 已验证），精确采集会按请求区间自动抓取对应年份的表并合并，不会再只取最新一年；2015 年表为季末口径，映射为 03/06/09/12 月。无需手工维护锚点字典。
 5. **社零 2 月**：国家统计局对 1-2 月社零合并统计、不单独公布 2 月当月值，故该月无记录（属数据源正常缺失，已过滤空值行）。
    **社零环比口径**：`RETAIL_SALES` 的 `环比(%)` **不是** akshare 接口的未季调名义环比（当月÷上月−1，受春节/黄金周影响 ±10%，口径严重误导），而是采集时自动抓取**国家统计局最新一期社零新闻稿「附注 → 环比数据修订」表的官方季调环比**（通常 ±1% 以内，如 2026-10 = 0.02%、2026-09 = 0.34%）。统计每月会回溯修订最近约 13 个月，系统按最新一期覆盖并在 `数据源` 标注「国家统计局（季调环比）」；超出回溯窗口的更早月份保留接口原值。实现见 `collectors/macro_sa_mom.py`，抓取失败时降级保留原值并告警、不影响采集。
-6. 命令行仍可用：`python main.py` 全量采集，`--retry-failed` 重跑，`--monitor-report` 出监控报告。
+6. 命令行仍可用：`python3 -m market_data.entrypoints.cli` 全量采集，`--retry-failed` 重跑，`--monitor-report` 出监控报告。
 7. **请求节流**：`config.json` 的 `fetch.min_interval_sec`（默认 1.2s）与 `fetch.jitter_sec`（默认 0.5s）控制相邻外部接口请求的最小间隔与随机抖动，用于规避交易所接口（尤其深交所）对密集请求的反爬断连；设为 0 可关闭。接口失败时，监控记录的失败原因会附带「响应片段」与「受影响标的」，便于定位。
-8. **文件导入**：支持把 Choice 导出的「份额与规模_<代码>.xlsx」作为 ETF 采集数据导入 SQLite（自动换算 份/元 → 亿份/亿元，按规模÷份额反推净值）。**单次最多 10 个文件**，超过直接拒绝、不写入数据。命令行 `python main.py --import-files <文件或目录>`，或在看板「采集控制台」的文件导入区上传；详见 `docs/导入说明_Choice份额与规模.md`。
+8. **文件导入**：支持把 Choice 导出的「份额与规模_<代码>.xlsx」作为 ETF 采集数据导入 SQLite（自动换算 份/元 → 亿份/亿元，按规模÷份额反推净值）。**单次最多 10 个文件**，超过直接拒绝、不写入数据。命令行 `python3 -m market_data.entrypoints.cli --import-files <文件或目录>`，或在看板「采集控制台」的文件导入区上传；详见 `docs/导入说明_Choice份额与规模.md`。
 9. **基金代码清洗**：深交所部分交易日导出的 xlsx 中基金代码带尾随空格（如 `159629  `），采集器在解析与合并前统一 `.strip()` 并补零，避免按标的代码匹配时整批丢失导致当日份额缺失。上交所解析同样做防御性清洗。
 10. **配置权威源**：ETF/指数的采集范围配置以 **SQLite 为权威源**，`load_config()` 用 SQLite 值覆盖 `config.json`；代码中的兜底默认值集中定义于 `storage.DEFAULT_ETF_CONFIG` / `DEFAULT_INDEX_CONFIG`（不再散落硬编码）。启动时自动把历史遗留的旧默认值（ETF 20 交易日、指数 365 天）迁移为新默认，用户显式设置的值不受影响。默认采集范围均为**最近一个已结束交易日**。
 
@@ -316,8 +310,8 @@ Excel 文件附 `口径说明` sheet，逐字段说明含义与单位。
 
 ```bash
 pip3 install -r requirements.txt
-python3 web_app.py                 # 默认 0.0.0.0:8000（见 config.json 的 web 段）
-python3 web_app.py --port 9000     # 覆盖端口
+python3 -m market_data.entrypoints.web              # 默认 0.0.0.0:8000（见 config.json 的 web 段）
+python3 -m market_data.entrypoints.web --port 9000  # 覆盖端口
 ```
 
 浏览器打开 **http://127.0.0.1:8000** 。服务启动后内置定时调度线程一并运行。
@@ -372,7 +366,7 @@ python3 web_app.py --port 9000     # 覆盖端口
 - 前后端交互接口的**唯一权威清单**见 `docs/技术方案.md#第五篇-前后端交互接口一览表`。
 - **ETF 展示名称口径**：`etf_name_map` 存完整中文名；采集数据页、ETF 标的配置页、ETF 计算当日明细与数据看板 ETF 排名图统一在展示层补全，不回写采集原数据。后台刷新改为**先置位再拉起线程**，失败后 5 分钟内不再重试，避免并发请求重复拉起十几个「16 页全量 ETF 列表」任务；`/api/dashboard/etf-daily` 仅在带 `date` 查当日明细时才取名称映射，按日汇总不再触发。宽基 Top5 柱状图 X 轴用完整中文名按 7 字换行显示，不再截断成 `50ETF…` / `HS300ETF…`；左右 Y 轴共享同一 0 点比例，左右 0 轴对齐在同一水平线；tooltip 按系列显示单位，`份额变化=亿份`、`申赎净流入=亿元`。
 - **单项采集保护**：SQLite 按业务主键 upsert；精确采集仅采单一类别/指标时，其它类别数据保持库中原样，不会被空 DataFrame 覆盖。
-- **全量采集日期范围**：控制台全量采集可指定起止日期（默认当天，支持一键重置），后端用该范围统一覆盖宏观、ETF、指数三类的配置日期；`POST /api/collect` 的 `start` / `end` 为可选字段，留空则沿用 `config.json` 各类别默认值。命令行对应 `python main.py --start ... --end ...`。
+- **全量采集日期范围**：控制台全量采集可指定起止日期（默认当天，支持一键重置），后端用该范围统一覆盖宏观、ETF、指数三类的配置日期；`POST /api/collect` 的 `start` / `end` 为可选字段，留空则沿用 `config.json` 各类别默认值。命令行对应 `python3 -m market_data.entrypoints.cli --start ... --end ...`。
 - **日期区间兼容**：采集数据默认近一个月（近1月/近1年/近5年快捷切换），其余日期控件默认当天；前端统一传 YYYY-MM-DD，宏观采集与查询自动按月截取为 YYYY-MM。
 - **交易日期排序**：采集数据的「日期 / 交易日期」表头可点击切换升序（▲）/降序（▼），默认降序（最新在前）；排序在后端分页层完成，`/api/data/{macro,etf,index}` 支持 `order=asc|desc` 参数。
 - **定时调度**：服务运行时按 SQLite 的 `scheduler_config`（`config.json` 为镜像/种子）每日指定时刻自动触发；在补跑窗口内可按 `repeat_minutes` 冷却间隔重复触发（默认 30 分钟，0=每天仅一次），避免 15 秒轮询堆积任务；可在看板实时开关/改时间；采集完成后自动触发宏观指标**增量**重算（步骤 6/6），任务与失败会在看板突出显示。

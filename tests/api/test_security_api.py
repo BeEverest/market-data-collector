@@ -9,18 +9,20 @@ import pytest
 from fastapi.testclient import TestClient
 
 import market_data.storage as storage
-import web_app
+from market_data import app as asgi_app
+from market_data.api import runtime, state
+from market_data.security.guard import SecurityGuard
 
 
 @pytest.fixture
 def client(base, config, config_file, db_path, monkeypatch):
     storage.init_schema(db_path)
-    monkeypatch.setattr(web_app, "CONFIG_PATH", config_file)
-    monkeypatch.setattr(web_app, "BASE_DIR", base)
+    monkeypatch.setattr(state, "CONFIG_PATH", config_file)
+    monkeypatch.setattr(state, "BASE_DIR", base)
     # 每个用例用全新的安全门面，避免上一个用例的限流/锁定状态串过来
-    monkeypatch.setattr(web_app, "_SEC_GUARD", web_app.security.SecurityGuard(None))
-    monkeypatch.setattr(web_app, "_SEC_CFG_STAMP", {"stamp": None})
-    with TestClient(web_app.app) as c:
+    monkeypatch.setattr(state, "_SEC_GUARD", SecurityGuard(None))
+    monkeypatch.setattr(state, "_SEC_CFG_STAMP", {"stamp": None})
+    with TestClient(asgi_app) as c:
         yield c
 
 
@@ -31,8 +33,8 @@ def _set_security(monkeypatch, config, config_file, **overrides):
     sec.update(overrides)
     config["security"] = sec
     config_file.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
-    web_app._cfg_invalidate()
-    monkeypatch.setattr(web_app, "_SEC_CFG_STAMP", {"stamp": None})
+    runtime._cfg_invalidate()
+    monkeypatch.setattr(state, "_SEC_CFG_STAMP", {"stamp": None})
 
 
 class TestSecurityHeaders:

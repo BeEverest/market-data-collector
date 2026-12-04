@@ -1,7 +1,12 @@
-"""运行时依赖：配置读取、数据库路径、实时日志、看板缓存与并发闸门、耗时队列、ETF 名称映射、任务中心与调度器实例。
+"""运行时依赖：配置读取、数据库路径、实时日志、看板缓存、耗时队列、名称映射、任务中心与调度器实例。
 
-由根目录 web_app.py 的对应部分演进而来。路由通过 ``router`` 挂到主应用；
-``web_app`` 门面保留同名符号，测试与外部引用不受影响。
+本模块是 API 层的"基础设施"：上层（tasks / 各业务路由）通过 ``runtime._cfg()``、
+``runtime.TASK_CENTER`` 这类**模块属性**取用，测试打桩 ``monkeypatch.setattr(runtime,
+"_cfg", fake)`` 才能穿透。
+
+与 ``tasks`` 的依赖是双向的（调度器要提交任务、任务执行体要读配置），tasks 在导入期
+依赖 runtime，因此 runtime 只在导入末尾通过 ``_bind_pkg_peers()`` 拿到 tasks 模块对象，
+调用时再取属性。涉及层级见 ``market_data/api/__init__.py`` 的表格。
 """
 from __future__ import annotations
 
@@ -9,11 +14,13 @@ import itertools
 import json
 import logging
 import os
+import sys
 import threading
 import time
 from collections import deque
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pandas as pd
 from fastapi import APIRouter, HTTPException, Request
@@ -28,11 +35,28 @@ from ..collectors.index import catalog as index_catalog
 
 router = APIRouter()
 
-# _live_loaded / _live_file_lines 必须与 state 共享同一份：测试用
-# monkeypatch.setattr(web_app, "_live_loaded", False) 重置日志状态，门面广播
-# 会把新值写回这里；若本模块不持有这两个名字，广播反而会把本地名删掉。
+# 本模块的系统别名：模块内部互调写 ``_self._cfg()``，与外部 ``runtime._cfg()`` 等价，
+# 保证"内部调用也必须可被打桩"。
+_self = sys.modules[__name__]
+
+
+def _bind_pkg_peers() -> None:
+    """把 tasks 模块注入进来，供 ``tasks.xxx`` 调用（由包 __init__ 在导入末尾调用）。
+
+    runtime 在 tasks **之前**导入（tasks 依赖 runtime），所以只在最后拿到模块对象，
+    之后每次调用都现取属性——和 `from .runtime import _cfg` 那种"导入期绑死副本"
+    的写法不同，测试给 tasks 打桩时能穿透。
+    """
+    global tasks
+    from . import tasks as _tasks
+
+    tasks = _tasks
+
 from . import state  # 模块级引用：调用时才取属性，测试打桩才能穿透
-from .state import _live_file_lines, _live_loaded, _live_lock, _live_logs, _live_seq, logger  # 导入期使用（装饰器等），必须直接绑定
+from .state import logger  # 导入期使用（装饰器等），必须直接绑定
+
+if TYPE_CHECKING:
+    from . import tasks  # 仅类型检查期导入；运行期由 _bind_pkg_peers() 在 tasks 就绪后补上
 
 def _cfg() -> dict:
     """配置视图：config.json + SQLite 权威源（ETF/指数配置）。
@@ -91,19 +115,19 @@ def _scheduler_cfg() -> dict:
     SQLite 无记录时用 config.json 的 scheduler 段作为种子；用户在界面保存后写入 SQLite，
     调度器/接口/看板均从此处读取，做到"改了立即生效、重启不丢、前端不硬编码"。
     """
-    cfg = _cfg()
+    cfg = _self._cfg()
     seed = cfg.get("scheduler", {}) or {}
-    db_path = _db_path(cfg)
+    db_path = _self._db_path(cfg)
     if not db_path:
         return dict(seed)
     return storage.get_scheduler_config(db_path, seed)
 
 def _scheduler_cfg_view() -> dict:
     """调度配置对外视图：配置值 + 有效编排步骤 + 下次运行 + 真实调度历史。"""
-    cfg = _scheduler_cfg()
-    db_path = _db_path(_cfg())
+    cfg = _self._scheduler_cfg()
+    db_path = _self._db_path(_self._cfg())
     history = storage.scheduled_run_history(db_path) if db_path else []
-    flow = _resolve_flow(cfg)
+    flow = tasks._resolve_flow(cfg)
     return {
         "enabled": bool(cfg.get("enabled")),
         "time": cfg.get("time", "08:30"),
@@ -142,9 +166,8 @@ def _live_log_path() -> Path:
     return p
 
 def _load_live_logs() -> None:
-    """首次使用时从文件恢复最近日志并续接序号；调用方需持有 _live_lock。"""
-    global _live_seq, _live_loaded, _live_file_lines
-    if _live_loaded:
+    """首次使用时从文件恢复最近日志并续接序号；调用方需持有 state._live_lock。"""
+    if state._live_loaded:
         return
     p = _live_log_path()
     entries: list[dict] = []
@@ -157,16 +180,15 @@ def _load_live_logs() -> None:
                         entries.append(json.loads(line))
         except Exception:
             entries = []
-        _live_file_lines = len(entries)
+        state._live_file_lines = len(entries)
         entries = entries[-state.LIVE_LOG_LIMIT:]
-        _live_logs.extend(entries)
+        state._live_logs.extend(entries)
     max_seq = max((int(e.get("seq", 0) or 0) for e in entries), default=0)
-    _live_seq = itertools.count(max_seq + 1)
-    _live_loaded = True
+    state._live_seq = itertools.count(max_seq + 1)
+    state._live_loaded = True
 
 def _rotate_live_log(p: Path) -> None:
     """超过 10000 行或 15M 后重写为最近 10000 行；若仍超限，继续从最旧行剔除。"""
-    global _live_file_lines
     try:
         with p.open("r", encoding="utf-8", errors="replace") as fh:
             lines = [ln for ln in fh.read().splitlines() if ln.strip()][-state.LIVE_LOG_LIMIT:]
@@ -180,21 +202,20 @@ def _rotate_live_log(p: Path) -> None:
         tmp = p.with_name(p.name + ".tmp")
         tmp.write_text(("\n".join(lines) + "\n") if lines else "", encoding="utf-8")
         os.replace(tmp, p)
-        _live_file_lines = len(lines)
+        state._live_file_lines = len(lines)
     except Exception:
         pass  # 日志滚动失败不影响采集主流程
 
 def _append_live_log(entry: dict) -> None:
-    global _live_file_lines  # 读-改-写计数器，需要写回模块级
-    with _live_lock:
+    with state._live_lock:
         _load_live_logs()
-        _live_logs.append(entry)
+        state._live_logs.append(entry)
         p = _live_log_path()
         try:
             with p.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
-            _live_file_lines += 1
-            if _live_file_lines > state.LIVE_LOG_LIMIT or p.stat().st_size > state.LIVE_LOG_MAX_BYTES:
+            state._live_file_lines += 1
+            if state._live_file_lines > state.LIVE_LOG_LIMIT or p.stat().st_size > state.LIVE_LOG_MAX_BYTES:
                 _rotate_live_log(p)
         except Exception:
             pass  # 日志落盘失败不影响采集主流程
@@ -213,8 +234,8 @@ def _fund_name_map() -> dict[str, str]:
     历史实现每刷新一次页面都现拉东方财富全量 ETF 列表（16 页，约 20 秒），
     直接把首屏拖死。名称是慢变属性，落库 + 后台刷新完全够用。
     """
-    cfg = _cfg()
-    db = _db_path(cfg)
+    cfg = _self._cfg()
+    db = _self._db_path(cfg)
     now = time.time()
     if _name_map_state["map"] is not None and now - _name_map_state["at"] < _NAME_MAP_TTL:
         return _name_map_state["map"]
@@ -300,8 +321,8 @@ def _fill_etf_display_names(df):
     return out
 
 def _etf_config_view() -> dict:
-    cfg = _cfg()
-    db_path = _db_path(cfg)
+    cfg = _self._cfg()
+    db_path = _self._db_path(cfg)
     etf = storage.get_etf_config(db_path, cfg.get("etf", {})) if db_path else cfg.get("etf", {})
     codes = [str(c).strip().zfill(6) for c in etf.get("codes", []) if str(c).strip()]
     dynamic_names = _fund_name_map()
@@ -331,8 +352,8 @@ def _etf_config_view() -> dict:
     }
 
 def _etf_tag_map() -> dict[str, str]:
-    cfg = _cfg()
-    db = _db_path(cfg)
+    cfg = _self._cfg()
+    db = _self._db_path(cfg)
     etf = storage.get_etf_config(db, cfg.get("etf", {})) if db else cfg.get("etf", {})
     out = {}
     for code, tags in (etf.get("tags") or {}).items():
@@ -351,8 +372,8 @@ def _attach_etf_tags(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 def _index_config_view() -> dict:
-    cfg = _cfg()
-    db_path = _db_path(cfg)
+    cfg = _self._cfg()
+    db_path = _self._db_path(cfg)
     idx = storage.get_index_config(db_path, cfg.get("index", {})) if db_path else cfg.get("index", {})
     codes = [str(c).strip().zfill(6) for c in idx.get("codes", []) if str(c).strip()]
     name_map = {it["code"]: it["name"] for it in index_catalog()}
@@ -535,7 +556,7 @@ def _flush_timing_queue() -> int:
         batch = list(_TIMING_QUEUE)
         _TIMING_QUEUE.clear()
     try:
-        db = _db_path(_cfg())
+        db = _self._db_path(_self._cfg())
         if not db:
             return 0
         rows = []
@@ -600,18 +621,18 @@ class Scheduler:
         repeat_min = self._cooldown_minutes(cfg)
 
         if repeat_min == 0:
-            blocked = self._last_triggered == day or TASK_CENTER.scheduled_today(day)
+            blocked = self._last_triggered == day or _self.TASK_CENTER.scheduled_today(day)
             return blocked, ("今日已触发过，跳过（每天仅一次）" if blocked else ""), ("already-once" if blocked else ""), None
 
         # 已经成功过：今日不再触发，无论间隔多久
-        if TASK_CENTER.scheduled_succeeded_today(day):
+        if _self.TASK_CENTER.scheduled_succeeded_today(day):
             return True, "今日编排已成功，不再重复触发", "already-succeeded", None
 
         last_at = self._last_triggered_at
         if last_at is not None and last_at.strftime("%Y-%m-%d") != day:
             last_at = None
         if last_at is None:
-            stored = TASK_CENTER.last_scheduled_at(day)
+            stored = _self.TASK_CENTER.last_scheduled_at(day)
             if stored:
                 try:
                     last_at = datetime.strptime(stored, "%Y-%m-%d %H:%M:%S")
@@ -634,16 +655,16 @@ class Scheduler:
         与主调度互不干扰：主调度跑整条编排；这里每条记录按自己的时刻/类型/参数
         触发任务中心的一个任务。冷却按任务名独立判定（跨重启看 task_run 留痕）。
         """
-        db = _db_path(_cfg())
+        db = _self._db_path(_self._cfg())
         if not db:
             return
         try:
-            tasks = storage.list_scheduled_tasks(db)
+            rows = storage.list_scheduled_tasks(db)
         except Exception as exc:  # noqa: BLE001 - 查询失败下一轮再试
             logger.warning("【定时调度】读取定时任务清单失败：%s", exc)
             return
         day = now.strftime("%Y-%m-%d")
-        for task in tasks:
+        for task in rows:
             if not task.get("enabled"):
                 continue
             try:
@@ -667,14 +688,14 @@ class Scheduler:
             if last_at is not None and last_at.strftime("%Y-%m-%d") != day:
                 last_at = None
             if last_at is None:
-                stored = TASK_CENTER.last_scheduled_at(day, name=name)
+                stored = _self.TASK_CENTER.last_scheduled_at(day, name=name)
                 if stored:
                     try:
                         last_at = datetime.strptime(stored, "%Y-%m-%d %H:%M:%S")
                     except (ValueError, TypeError):
                         last_at = None
             if repeat_min == 0:
-                if last_at is not None or TASK_CENTER.scheduled_today(day, name=name):
+                if last_at is not None or _self.TASK_CENTER.scheduled_today(day, name=name):
                     continue
             elif last_at is not None:
                 elapsed = (now - last_at).total_seconds() / 60
@@ -683,12 +704,12 @@ class Scheduler:
 
             kind = task["kind"]
             try:
-                runner, _task_name, params = _build_task_runner(kind, task.get("params") or {})
+                runner, _task_name, params = tasks._build_task_runner(kind, task.get("params") or {})
             except ValueError as exc:
                 logger.warning("【定时调度】任务 %s 类型不可执行：%s", name, exc)
                 continue
             try:
-                task_id = _submit_runner(
+                task_id = tasks._submit_runner(
                     kind, runner, name=name, params=params, trigger="schedule")
                 self._task_last_at[name] = now
                 logger.info("【定时调度】任务 %s 已触发：task_id=%s，类型=%s，参数=%s%s",
@@ -708,7 +729,7 @@ class Scheduler:
     def _loop(self):
         while not self._stop.wait(15):
             try:
-                cfg = _scheduler_cfg()
+                cfg = _self._scheduler_cfg()
                 now = datetime.now()
                 today = now.strftime("%Y-%m-%d")
                 hhmm = now.strftime("%H:%M")
@@ -763,8 +784,8 @@ class Scheduler:
                     continue
 
                 pipeline = cfg.get("pipeline", "collect_process")
-                steps = _resolve_flow(cfg)
-                busy = TASK_CENTER.is_busy()
+                steps = tasks._resolve_flow(cfg)
+                busy = _self.TASK_CENTER.is_busy()
                 # 已有编排在跑（含上一轮全量采集尚未结束）：直接跳过，不排队。
                 # 主调度一天只需成功跑一次，排队会在窗口内堆多个全量采集，重复消耗
                 # 外部接口配额、彼此争抢写库。可管理的定时任务（两融等）按任务名
@@ -785,8 +806,8 @@ class Scheduler:
                 logger.info("【定时调度】触发：日期=%s 时刻=%s 范围=%s 编排=%s 共 %d 步%s",
                             today, hhmm, run_type, pipeline, len(steps), note)
                 try:
-                    task_id = _submit_runner(
-                        "orchestration", _do_orchestration,
+                    task_id = tasks._submit_runner(
+                        "orchestration", tasks._do_orchestration,
                         name=f"定时编排 · {state.PIPELINE_LABELS.get(pipeline, pipeline)}",
                         params={
                             "steps": steps,
@@ -805,7 +826,7 @@ class Scheduler:
                 logger.warning("调度器异常：%s", exc)
 
     def next_run(self) -> str:
-        cfg = _scheduler_cfg()
+        cfg = _self._scheduler_cfg()
         if not cfg.get("enabled"):
             return "未启用"
         now = datetime.now()
@@ -823,10 +844,10 @@ class LiveLogHandler(logging.Handler):
         except Exception:
             msg = str(record.msg)
         # 必须先加载文件恢复序号，再取 seq；否则首次写入会被随后的重置覆盖。
-        with _live_lock:
+        with state._live_lock:
             _load_live_logs()
             entry = {
-                "seq": next(_live_seq),
+                "seq": next(state._live_seq),
                 "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 "level": record.levelname,
                 "message": msg,
@@ -848,18 +869,4 @@ if not any(isinstance(h, LiveLogHandler) for h in _root_logger.handlers):
 # ---------------- 任务中心（采集任务 / 数据处理任务） ----------------
 # 统一入口：排队 → 串行执行 → 落库留痕。原先的内存 job 字典已由 task_run 表替代，
 # /api/jobs 仍保留（前端实时日志轮询在用），只是数据来源换成了任务表。
-TASK_CENTER = TaskCenter.instance(lambda: _db_path(_cfg()))
-
-# 跨层成环的名字：由包 __init__ 在全部模块导入后调用 _bind() 注入到本模块命名空间。
-_LAZY_TASKS = ['_build_task_runner', '_do_orchestration', '_resolve_flow', '_submit_runner']
-
-
-def _bind(**modules) -> None:
-    """把跨层成环的名字注入本模块（由包 __init__ 在全部模块导入后调用）。"""
-    stores = {"tasks": _LAZY_TASKS}
-    for _mod, _names in stores.items():
-        src = modules.get(_mod)
-        if src is None:
-            continue
-        for _name in _names:
-            globals()[_name] = getattr(src, _name)
+TASK_CENTER = TaskCenter.instance(lambda: _self._db_path(_self._cfg()))

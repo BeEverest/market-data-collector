@@ -1,7 +1,6 @@
 """数据看板分组接口：按展示内容拆分的只读接口与单飞缓存。
 
-由根目录 web_app.py 的对应部分演进而来。路由通过 ``router`` 挂到主应用；
-``web_app`` 门面保留同名符号，测试与外部引用不受影响。
+路由通过 ``router`` 挂到主应用（装配见 ``market_data/asgi.py``）。
 """
 from __future__ import annotations
 
@@ -25,7 +24,6 @@ from ..processors.dashboard import (
 router = APIRouter()
 
 from . import dataio, runtime, state  # 模块级引用：调用时才取属性，测试打桩才能穿透
-from .runtime import _cfg, _db_path  # 导入期使用（装饰器等），必须直接绑定
 from .state import logger  # 导入期使用（装饰器等），必须直接绑定
 
 def _dash_respond(request: Request, response: Response, cached: dash_cache.CachedResponse,
@@ -66,7 +64,7 @@ def _dashboard_index_options(index_df=None) -> list[dict]:
             name = str(grp["指数名称"].iloc[0]) if "指数名称" in grp.columns else code
             options.append({"code": code, "name": name})
     if not options:
-        options = storage.list_index_options(_db_path(_cfg()))
+        options = storage.list_index_options(runtime._db_path(runtime._cfg()))
     order = {"000001": 0, "000016": 1, "000300": 2, "000510": 3,
              "000852": 4, "000688": 5, "399006": 6}
     options.sort(key=lambda x: (order.get(x["code"], 99), x["code"]))
@@ -265,7 +263,7 @@ def _dash_group_key(group: str, params: dict, gen: int = 0) -> tuple:
 
     代次必须进键。否则「保存 ETF 标签/代码」这类只改库、不改查询参数的操作，
     会让同样参数的请求继续命中旧快照（表现为标签改了但看板不更新），
-    只能靠 TTL(120s) 或显式 ``_invalidate_dash_cache`` 兜底；
+    只能靠 TTL(120s) 或显式 ``runtime._invalidate_dash_cache`` 兜底；
     CLI 采集、导入、并发线程写库都走不到显式失效，实测会长期返回旧数据。
     代次由 storage 的 ``@_bumps_version`` 统一推进（见 ``_note_db_write``），
     读路径只做一次内存比对，无 IO 成本。
@@ -273,7 +271,7 @@ def _dash_group_key(group: str, params: dict, gen: int = 0) -> tuple:
     return (group, gen) + tuple(sorted((str(k), str(v)) for k, v in params.items()))
 
 def _dash_group_response(group: str, params: dict, request, response):
-    cfg = _cfg()
+    cfg = runtime._cfg()
     db = dataio._require_db(cfg)
     params = _normalize_dash_group_params(group, params)
     key = _dash_group_key(group, params, runtime._db_write_gen(db))

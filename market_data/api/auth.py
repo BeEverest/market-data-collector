@@ -1,7 +1,6 @@
 """账号与登录接口。
 
-由根目录 web_app.py 的对应部分演进而来。路由通过 ``router`` 挂到主应用；
-``web_app`` 门面保留同名符号，测试与外部引用不受影响。
+路由通过 ``router`` 挂到主应用（装配见 ``market_data/asgi.py``）。
 """
 from __future__ import annotations
 
@@ -15,14 +14,13 @@ from ..security import accounts as auth  # 账号/会话（原根目录 auth.py�
 
 router = APIRouter()
 
-from . import security  # 模块级引用：调用时才取属性，测试打桩才能穿透
-from .runtime import _cfg, _db_path  # 导入期使用（装饰器等），必须直接绑定
+from . import runtime, security  # 模块级引用：调用时才取属性，测试打桩才能穿透
 
 
 
 # ---------------- 权限管理 API ----------------
 def _auth_db():
-    return _db_path(_cfg())
+    return runtime._db_path(runtime._cfg())
 
 @router.post("/api/auth/login")
 def api_auth_login(body: dict, request: Request = None):

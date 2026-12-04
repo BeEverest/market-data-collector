@@ -6,18 +6,19 @@ from fastapi.testclient import TestClient
 
 import market_data.security.accounts as auth
 import market_data.storage as storage
-import web_app
+from market_data.api import security, state
+from market_data import app as asgi_app
 
 
 @pytest.fixture
 def client(base, config, config_file, db_path, monkeypatch):
     storage.init_schema(db_path)
-    monkeypatch.setattr(web_app, "CONFIG_PATH", config_file)
-    monkeypatch.setattr(web_app, "BASE_DIR", base)
+    monkeypatch.setattr(state, "CONFIG_PATH", config_file)
+    monkeypatch.setattr(state, "BASE_DIR", base)
     # conftest 默认关闭鉴权以兼容历史用例，本模块逐例打开
-    monkeypatch.setattr(web_app, "_auth_enabled", lambda: True)
+    monkeypatch.setattr(security, "_auth_enabled", lambda: True)
     auth.ensure_default_admin(db_path)
-    with TestClient(web_app.app) as c:
+    with TestClient(asgi_app) as c:
         yield c
 
 

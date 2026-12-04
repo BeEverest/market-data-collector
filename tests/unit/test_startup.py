@@ -1,14 +1,16 @@
 """启动流程守护。
 
-背景：拆分 ``web_app.py`` 时，``main()`` 被简化为只剩 ``uvicorn.run``，把任务收尾、
+背景：早先拆分入口模块时，``main()`` 被简化为只剩 ``uvicorn.run``，把任务收尾、
 权限初始化、DWS 补建、预热、任务种子、调度器启动**六件事全丢了**。因为没有用例覆盖
 ``main()``，772 项测试全绿也没发现，直到线上发现定时采集不再触发。
 
 本文件守住两条：
 1. ``prepare_runtime()`` 必须按顺序调齐各步；
-2. ``web_app.main()`` 必须调用 ``prepare_runtime()``（这条直接防住"再次被简化掉"）。
+2. ``market_data.web.main()`` 必须调用 ``prepare_runtime()``（这条直接防住"再次被简化掉"）。
 """
 from __future__ import annotations
+
+from market_data.api import runtime
 
 
 
@@ -70,8 +72,8 @@ class TestInitAuth:
 
         db = tmp_path / "auth.db"
         monkeypatch.setattr(api_security, "_auth_enabled", lambda: True)
-        monkeypatch.setattr(startup, "_db_path", lambda cfg: str(db))
-        monkeypatch.setattr(startup, "_cfg", lambda: {})
+        monkeypatch.setattr(runtime, "_db_path", lambda cfg: str(db))
+        monkeypatch.setattr(runtime, "_cfg", lambda: {})
 
         startup.init_auth()
 
@@ -87,8 +89,8 @@ class TestInitAuth:
 
         calls: list[str] = []
         monkeypatch.setattr(api_security, "_auth_enabled", lambda: True)
-        monkeypatch.setattr(startup, "_db_path", lambda cfg: str(tmp_path / "x.db"))
-        monkeypatch.setattr(startup, "_cfg", lambda: {})
+        monkeypatch.setattr(runtime, "_db_path", lambda cfg: str(tmp_path / "x.db"))
+        monkeypatch.setattr(runtime, "_cfg", lambda: {})
         monkeypatch.setattr(accounts, "ensure_default_admin",
                             lambda p: calls.append(f"ensure:{p}"))
         monkeypatch.setattr(accounts, "purge_expired", lambda p: calls.append("purge"))
@@ -105,8 +107,8 @@ class TestInitAuth:
 
         calls: list[str] = []
         monkeypatch.setattr(api_security, "_auth_enabled", lambda: False)
-        monkeypatch.setattr(startup, "_db_path", lambda cfg: str(tmp_path / "x.db"))
-        monkeypatch.setattr(startup, "_cfg", lambda: {})
+        monkeypatch.setattr(runtime, "_db_path", lambda cfg: str(tmp_path / "x.db"))
+        monkeypatch.setattr(runtime, "_cfg", lambda: {})
         monkeypatch.setattr(accounts, "ensure_default_admin", lambda p: calls.append("ensure"))
 
         startup.init_auth()
@@ -119,8 +121,7 @@ class TestStepsAreFaultTolerant:
 
     def test_recover_tasks_swallows_error(self, monkeypatch):
         import market_data.api.startup as startup
-
-        monkeypatch.setattr(startup.TASK_CENTER, "recover_stale",
+        monkeypatch.setattr(runtime.TASK_CENTER, "recover_stale",
                             lambda: (_ for _ in ()).throw(RuntimeError("boom")))
         startup.recover_tasks()  # 不应抛出
 
@@ -129,8 +130,8 @@ class TestStepsAreFaultTolerant:
 
         monkeypatch.setattr(startup, "seed_scheduled_tasks",
                             lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
-        monkeypatch.setattr(startup, "_db_path", lambda cfg: "/tmp/fake.db")
-        monkeypatch.setattr(startup, "_cfg", lambda: {})
+        monkeypatch.setattr(runtime, "_db_path", lambda cfg: "/tmp/fake.db")
+        monkeypatch.setattr(runtime, "_cfg", lambda: {})
         startup.seed_tasks()  # 不应抛出
 
     def test_ensure_dws_swallows_error(self, monkeypatch):
@@ -138,8 +139,8 @@ class TestStepsAreFaultTolerant:
 
         monkeypatch.setattr(startup.dw_etl, "refresh_dws",
                             lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
-        monkeypatch.setattr(startup, "_db_path", lambda cfg: "/tmp/fake.db")
-        monkeypatch.setattr(startup, "_cfg", lambda: {})
+        monkeypatch.setattr(runtime, "_db_path", lambda cfg: "/tmp/fake.db")
+        monkeypatch.setattr(runtime, "_cfg", lambda: {})
         startup.ensure_dws()  # 不应抛出
 
 
@@ -147,20 +148,21 @@ class TestMainWiresStartup:
     """守住「main() 必须调用 prepare_runtime()」这条底线。"""
 
     def test_main_calls_prepare_runtime(self, monkeypatch):
-        import web_app
+        import market_data.api.state as state
+        import market_data.web as web
 
         called: list[str] = []
-        monkeypatch.setattr(web_app.startup, "prepare_runtime",
+        monkeypatch.setattr(web.startup, "prepare_runtime",
                             lambda: called.append("prepared"))
-        monkeypatch.setattr(web_app, "_cfg", lambda: {"web": {"host": "127.0.0.1", "port": 1}})
-        monkeypatch.setattr(web_app.uvicorn, "run", lambda *a, **k: None)
+        monkeypatch.setattr(runtime, "_cfg", lambda: {"web": {"host": "127.0.0.1", "port": 1}})
+        monkeypatch.setattr(web.uvicorn, "run", lambda *a, **k: None)
 
-        web_app.main()
+        web.main([])  # 不读 sys.argv：pytest 自己的参数会被 argparse 当成非法参数
 
         assert called == ["prepared"], "main() 必须执行启动准备，否则定时调度与预热全部失效"
 
     def test_main_does_not_prepare_on_import(self):
-        """import web_app 不应触发启动流程：否则测试一导入就起了调度器。"""
+        """导入入口模块不应触发启动流程：否则测试一导入就起了调度器。"""
         import market_data.api.startup as startup
 
         # 模块导入阶段 prepare_runtime 不得被执行过（这里只做静态断言：它不是模块级调用）

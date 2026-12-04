@@ -11,4 +11,4 @@ mkdir -p /app/output/monitor /app/output/exports
 # 只有数据卷完全为空时，系统才会按自身初始化逻辑新建空库。
 echo "[entrypoint] 数据目录 /app/output，监听端口 ${PORT}，时区 ${TZ:-Asia/Shanghai}"
 
-exec python3.11 -u /app/web_app.py --host 0.0.0.0 --port "${PORT}"
+exec python3.11 -u -m market_data.entrypoints.web --host 0.0.0.0 --port "${PORT}"

@@ -1,7 +1,6 @@
 """配置管理接口：宏观 / 交易 / ETF / 指数配置、调度器配置、定时任务 CRUD。
 
-由根目录 web_app.py 的对应部分演进而来。路由通过 ``router`` 挂到主应用；
-``web_app`` 门面保留同名符号，测试与外部引用不受影响。
+路由通过 ``router`` 挂到主应用（装配见 ``market_data/asgi.py``）。
 """
 from __future__ import annotations
 
@@ -18,13 +17,12 @@ from ..collectors.trade_calendar import last_completed_trade_day
 router = APIRouter()
 
 from . import runtime, state, tasks  # 模块级引用：调用时才取属性，测试打桩才能穿透
-from .runtime import _cfg, _db_path, _invalidate_dash_cache, _scheduler_cfg  # 导入期使用（装饰器等），必须直接绑定
 from .state import logger  # 导入期使用（装饰器等），必须直接绑定
 
 @router.get("/api/macro/config")
 def api_macro_config_get():
     """返回当前宏观采集配置（月度区间）。"""
-    macro = _cfg().get("macro", {})
+    macro = runtime._cfg().get("macro", {})
     return {
         "start_date": macro.get("start_date", ""),
         "end_date": macro.get("end_date", ""),
@@ -33,7 +31,7 @@ def api_macro_config_get():
 @router.post("/api/macro/config")
 def api_macro_config_set(payload: dict):
     """更新宏观采集默认区间；保留 YYYY-MM / YYYY-MM-DD 两种输入。"""
-    cfg = _cfg()
+    cfg = runtime._cfg()
     macro = cfg.setdefault("macro", {})
     updated = False
     for key in ("start_date", "end_date"):
@@ -66,7 +64,7 @@ def api_trade_config_get():
     默认采集区间由 /api/schedule-windows 动态给出，不读取这里的兼容日期字段。
     """
     from market_data.collectors.trade import RAW_KEYS, catalog as trade_source_catalog
-    cfg = _cfg()
+    cfg = runtime._cfg()
     trade = cfg.get("trade", {})
     valid = {it["code"] for it in trade_source_catalog()}
     raw_sources = trade.get("sources")
@@ -85,7 +83,7 @@ def api_trade_config_get():
 def api_trade_config_set(payload: dict):
     """更新交易采集配置。sources 仅接受合法原始源代码；日期字段仅兼容保留，不影响默认窗口。"""
     from market_data.collectors.trade import catalog as trade_source_catalog
-    cfg = _cfg()
+    cfg = runtime._cfg()
     trade = cfg.setdefault("trade", {})
     valid = {it["code"] for it in trade_source_catalog()}
     updated = False
@@ -137,8 +135,8 @@ def api_etf_config_get():
 @router.post("/api/etf/config")
 def api_etf_config_set(payload: dict):
     """灵活配置 ETF：增删改代码清单、日期区间、默认交易日数；SQLite 为权威源。"""
-    cfg = _cfg()
-    db_path = _db_path(cfg)
+    cfg = runtime._cfg()
+    db_path = runtime._db_path(cfg)
     etf = storage.get_etf_config(db_path, cfg.get("etf", {})) if db_path else cfg.setdefault("etf", {})
 
     updated = False
@@ -268,7 +266,7 @@ def api_etf_config_set(payload: dict):
         cfg["etf"] = etf
     runtime._save_config(cfg)  # config.json 仅作镜像，便于回滚
     logger.info("ETF 配置已更新：%d 只标的", len(etf.get("codes", [])))
-    _invalidate_dash_cache()  # ETF 代码/标签变化影响看板分组
+    runtime._invalidate_dash_cache()  # ETF 代码/标签变化影响看板分组
     return {"ok": True, "config": runtime._etf_config_view()}
 
 @router.get("/api/index/config")
@@ -279,8 +277,8 @@ def api_index_config_get():
 @router.post("/api/index/config")
 def api_index_config_set(payload: dict):
     """灵活配置指数标的：增删改代码清单、日期区间、回看天数；SQLite 为权威源。"""
-    cfg = _cfg()
-    db_path = _db_path(cfg)
+    cfg = runtime._cfg()
+    db_path = runtime._db_path(cfg)
     idx = storage.get_index_config(db_path, cfg.get("index", {})) if db_path else cfg.setdefault("index", {})
 
     known = {it["code"] for it in index_catalog()}
@@ -335,8 +333,13 @@ def api_index_config_set(payload: dict):
         cfg["index"] = idx
     runtime._save_config(cfg)  # config.json 仅作镜像，便于回滚
     logger.info("指数配置已更新：%d 个标的", len(idx.get("codes", [])))
-    _invalidate_dash_cache()  # 指数清单变化影响叠加指数下拉与图线
+    runtime._invalidate_dash_cache()  # 指数清单变化影响叠加指数下拉与图线
     return {"ok": True, "config": runtime._index_config_view()}
+
+def _last_trade_day() -> str:
+    """交易日锚点：单独成函数，测试可 patch 掉真实交易日历（避免因放假/周末漂移）。"""
+    return last_completed_trade_day()
+
 
 def _schedule_windows() -> dict:
     """按真实配置计算定时调度各类别的采集时间窗口，供前端展示（杜绝硬编码）。
@@ -347,9 +350,9 @@ def _schedule_windows() -> dict:
     - 指数：最近一个已结束交易日（start=end）
     - 交易：最近一个已结束交易日（start=end）
     """
-    cfg = _cfg()
-    sched = _scheduler_cfg()
-    db_path = _db_path(cfg)
+    cfg = runtime._cfg()
+    sched = runtime._scheduler_cfg()
+    db_path = runtime._db_path(cfg)
 
     # 宏观月份窗口
     lb = max(0, min(int(sched.get("macro_lookback_months", 2) or 0), 12))
@@ -358,7 +361,7 @@ def _schedule_windows() -> dict:
     total = now.year * 12 + (now.month - 1) - lb
     start_month = f"{total // 12:04d}-{total % 12 + 1:02d}"
 
-    last_day = last_completed_trade_day()
+    last_day = _last_trade_day()
 
     # ETF 窗口：不再读取持久化 start_date/end_date，统一按交易日锚点回推最近 N 个已结束交易日
     etf = storage.get_etf_config(db_path, cfg.get("etf", {})) if db_path else cfg.get("etf", {})
@@ -400,7 +403,7 @@ def api_scheduler_set(payload: dict):
     if not any(k in payload for k in allowed):
         raise HTTPException(status_code=400, detail="无有效配置项")
     # 唯一真相源：SQLite scheduler_config。config.json 保留镜像用于回滚基线。
-    sched = _scheduler_cfg()
+    sched = runtime._scheduler_cfg()
     if "enabled" in payload:
         sched["enabled"] = bool(payload["enabled"])
     if "time" in payload:
@@ -455,8 +458,8 @@ def api_scheduler_set(payload: dict):
         if not 0 <= lookback <= 12:
             raise HTTPException(status_code=400, detail="macro_lookback_months 应为 0~12 的整数")
         sched["macro_lookback_months"] = lookback
-    cfg = _cfg()
-    db_path = _db_path(cfg)
+    cfg = runtime._cfg()
+    db_path = runtime._db_path(cfg)
     if db_path:
         storage.save_scheduler_config(db_path, sched)
     # 同步镜像回 config.json（仅回滚基线，运行时以 SQLite 为准）
@@ -475,7 +478,7 @@ def api_scheduled_tasks_create(payload: dict):
         data = tasks._validate_scheduled_task(payload)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    db = _db_path(_cfg())
+    db = runtime._db_path(runtime._cfg())
     if not db:
         raise HTTPException(status_code=503, detail="数据库不可用")
     try:
@@ -488,7 +491,7 @@ def api_scheduled_tasks_create(payload: dict):
 def api_scheduled_tasks_update(task_id: str, payload: dict):
     if not payload:
         raise HTTPException(status_code=400, detail="无有效配置项")
-    db = _db_path(_cfg())
+    db = runtime._db_path(runtime._cfg())
     if not db:
         raise HTTPException(status_code=503, detail="数据库不可用")
     task = storage.get_scheduled_task(db, task_id)
@@ -504,7 +507,7 @@ def api_scheduled_tasks_update(task_id: str, payload: dict):
 
 @router.delete("/api/scheduled-tasks/{task_id}")
 def api_scheduled_tasks_delete(task_id: str):
-    db = _db_path(_cfg())
+    db = runtime._db_path(runtime._cfg())
     if not db:
         raise HTTPException(status_code=503, detail="数据库不可用")
     if not storage.delete_scheduled_task(db, task_id):
@@ -514,7 +517,7 @@ def api_scheduled_tasks_delete(task_id: str):
 @router.post("/api/scheduled-tasks/{task_id}/run")
 def api_scheduled_tasks_run(task_id: str):
     """手动触发一次定时任务（按该任务的类型/参数），不写调度冷却留痕。"""
-    db = _db_path(_cfg())
+    db = runtime._db_path(runtime._cfg())
     if not db:
         raise HTTPException(status_code=503, detail="数据库不可用")
     task = storage.get_scheduled_task(db, task_id)

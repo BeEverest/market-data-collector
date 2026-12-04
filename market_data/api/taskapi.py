@@ -1,7 +1,6 @@
 """任务中心接口。
 
-由根目录 web_app.py 的对应部分演进而来。路由通过 ``router`` 挂到主应用；
-``web_app`` 门面保留同名符号，测试与外部引用不受影响。
+路由通过 ``router`` 挂到主应用（装配见 ``market_data/asgi.py``）。
 """
 from __future__ import annotations
 
@@ -12,13 +11,12 @@ from fastapi import APIRouter, HTTPException
 
 router = APIRouter()
 
-from . import tasks  # 模块级引用：调用时才取属性，测试打桩才能穿透
-from .runtime import TASK_CENTER  # 导入期使用（装饰器等），必须直接绑定
+from . import runtime, tasks  # 模块级引用：调用时才取属性，测试打桩才能穿透
 
 @router.get("/api/jobs/{job_id}")
 def api_job(job_id: str):
     """兼容旧前端的任务查询：返回 status / logs / result，数据来自 task_run 表。"""
-    task = TASK_CENTER.get(job_id)
+    task = runtime.TASK_CENTER.get(job_id)
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
     return {
@@ -30,7 +28,7 @@ def api_job(job_id: str):
 
 @router.get("/api/jobs")
 def api_jobs():
-    tasks = TASK_CENTER.list(limit=20)
+    tasks = runtime.TASK_CENTER.list(limit=20)
     return {"jobs": [{
         "id": t["id"], "kind": t["kind"], "status": t["status"],
         "start": t["start_at"], "end": t["end_at"],
@@ -46,14 +44,14 @@ def api_tasks(category: str | None = None, status: str | None = None,
     if limit is not None:
         page_size = max(1, min(int(limit or 50), 200))
         page = 1
-    result = TASK_CENTER.page(category=category, status=status,
+    result = runtime.TASK_CENTER.page(category=category, status=status,
                               page=page, page_size=page_size)
-    result.update({"counts": TASK_CENTER.counts(), "running": TASK_CENTER.is_busy()})
+    result.update({"counts": runtime.TASK_CENTER.counts(), "running": runtime.TASK_CENTER.is_busy()})
     return result
 
 @router.get("/api/tasks/{task_id}")
 def api_task(task_id: str):
-    task = TASK_CENTER.get(task_id)
+    task = runtime.TASK_CENTER.get(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
     return task
@@ -75,14 +73,14 @@ def api_task_create(payload: dict | None = None):
 @router.post("/api/tasks/{task_id}/cancel")
 def api_task_cancel(task_id: str):
     try:
-        return TASK_CENTER.cancel(task_id)
+        return runtime.TASK_CENTER.cancel(task_id)
     except KeyError:
         raise HTTPException(status_code=404, detail="任务不存在")
 
 @router.post("/api/tasks/{task_id}/retry")
 def api_task_retry(task_id: str):
     """用原任务的类型与参数再跑一次。"""
-    task = TASK_CENTER.get(task_id)
+    task = runtime.TASK_CENTER.get(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
     try:
@@ -96,7 +94,7 @@ def api_task_retry(task_id: str):
 def api_task_delete(task_id: str):
     """删除任务执行留痕；运行/排队中的任务要先取消，避免删记录但任务仍在跑。"""
     try:
-        result = TASK_CENTER.delete(task_id)
+        result = runtime.TASK_CENTER.delete(task_id)
     except KeyError:
         raise HTTPException(status_code=404, detail="任务不存在")
     if not result.get("ok"):

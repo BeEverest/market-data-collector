@@ -8,14 +8,16 @@ import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
-import web_app
-
+import market_data.pipeline as _pipeline
+import market_data.storage as _storage
+from market_data import app as asgi_app
+from market_data.api import runtime, settings, state, tasks
 
 @pytest.fixture
 def client(base, config_file, monkeypatch):
-    monkeypatch.setattr(web_app, "CONFIG_PATH", config_file)
-    monkeypatch.setattr(web_app, "BASE_DIR", base)
-    with TestClient(web_app.app) as c:
+    monkeypatch.setattr(state, "CONFIG_PATH", config_file)
+    monkeypatch.setattr(state, "BASE_DIR", base)
+    with TestClient(asgi_app) as c:
         yield c
 
 
@@ -29,7 +31,7 @@ class TestSchedulerRunType:
         import market_data.storage as storage
         assert storage.get_scheduler_config(db_path)["run_type"] == run_type
         # config.json 仅作镜像
-        cfg = json.loads(web_app.CONFIG_PATH.read_text(encoding="utf-8"))
+        cfg = json.loads(state.CONFIG_PATH.read_text(encoding="utf-8"))
         assert cfg["scheduler"]["run_type"] == run_type
 
     def test_invalid_run_type_rejected(self, client):
@@ -46,7 +48,7 @@ class TestSchedulerRunType:
         data = r.json()["config"]
         assert data["repeat_minutes"] == 15
         assert storage.get_scheduler_config(db_path)["repeat_minutes"] == 15
-        mirror = json.loads(web_app.CONFIG_PATH.read_text(encoding="utf-8"))
+        mirror = json.loads(state.CONFIG_PATH.read_text(encoding="utf-8"))
         assert mirror["scheduler"]["repeat_minutes"] == 15
 
         for bad in (-1, 721, "abc"):
@@ -63,9 +65,9 @@ class TestSchedulerRunType:
         # 改写 config.json 镜像为其他值，读取仍以 SQLite 为准（证明无硬编码/无镜像依赖）
         import market_data.storage as storage
         assert storage.get_scheduler_config(db_path)["time"] == "09:15"
-        mirror = json.loads(web_app.CONFIG_PATH.read_text(encoding="utf-8"))
+        mirror = json.loads(state.CONFIG_PATH.read_text(encoding="utf-8"))
         mirror["scheduler"]["time"] = "23:59"
-        web_app.CONFIG_PATH.write_text(json.dumps(mirror, ensure_ascii=False), encoding="utf-8")
+        state.CONFIG_PATH.write_text(json.dumps(mirror, ensure_ascii=False), encoding="utf-8")
         assert client.get("/api/scheduler").json()["time"] == "09:15"
 
     def test_sqlite_is_source_of_truth_on_startup(self, client, db_path):
@@ -91,22 +93,22 @@ class TestSchedulerCooldownDecision:
     @staticmethod
     def _stub_task_center(monkeypatch, stored=None, scheduled=False, succeeded=False):
         monkeypatch.setattr(
-            web_app.TASK_CENTER, "last_scheduled_at",
+            runtime.TASK_CENTER, "last_scheduled_at",
             lambda day, kind="orchestration": stored,
         )
         monkeypatch.setattr(
-            web_app.TASK_CENTER, "scheduled_today",
+            runtime.TASK_CENTER, "scheduled_today",
             lambda day, kind="orchestration": scheduled,
         )
         monkeypatch.setattr(
-            web_app.TASK_CENTER, "scheduled_succeeded_today",
+            runtime.TASK_CENTER, "scheduled_succeeded_today",
             lambda day, kind="orchestration": succeeded,
         )
 
     def test_first_trigger_in_window_is_allowed(self, monkeypatch):
         self._stub_task_center(monkeypatch)
         now = datetime(2026, 12, 1, 10, 58)
-        blocked, reason, key, last_at = web_app.Scheduler()._should_skip_by_cooldown(
+        blocked, reason, key, last_at = runtime.Scheduler()._should_skip_by_cooldown(
             now, {"repeat_minutes": 30})
         assert (blocked, reason, key, last_at) == (False, "", "", None)
 
@@ -114,7 +116,7 @@ class TestSchedulerCooldownDecision:
         """上一次编排失败且还在重试间隔内：跳过。"""
         self._stub_task_center(monkeypatch)
         now = datetime(2026, 12, 1, 10, 58)
-        sched = web_app.Scheduler()
+        sched = runtime.Scheduler()
         sched._last_triggered_at = now - timedelta(minutes=10)
         blocked, reason, key, _ = sched._should_skip_by_cooldown(
             now, {"repeat_minutes": 30})
@@ -126,7 +128,7 @@ class TestSchedulerCooldownDecision:
         """上一次编排失败且已过重试间隔：允许重试。"""
         self._stub_task_center(monkeypatch)
         now = datetime(2026, 12, 1, 10, 58)
-        sched = web_app.Scheduler()
+        sched = runtime.Scheduler()
         sched._last_triggered_at = now - timedelta(minutes=31)
         blocked, reason, key, _ = sched._should_skip_by_cooldown(
             now, {"repeat_minutes": 30})
@@ -136,7 +138,7 @@ class TestSchedulerCooldownDecision:
         """今日已成功：即使间隔早过也不允许再触发（避免重复采集）。"""
         self._stub_task_center(monkeypatch, succeeded=True)
         now = datetime(2026, 12, 1, 10, 58)
-        sched = web_app.Scheduler()
+        sched = runtime.Scheduler()
         sched._last_triggered_at = now - timedelta(minutes=90)
         blocked, reason, key, _ = sched._should_skip_by_cooldown(
             now, {"repeat_minutes": 15})
@@ -148,7 +150,7 @@ class TestSchedulerCooldownDecision:
         last_at = datetime(2026, 12, 1, 10, 48)
         self._stub_task_center(monkeypatch, stored=last_at.strftime("%Y-%m-%d %H:%M:%S"))
         now = datetime(2026, 12, 1, 10, 58)
-        blocked, reason, key, restored = web_app.Scheduler()._should_skip_by_cooldown(
+        blocked, reason, key, restored = runtime.Scheduler()._should_skip_by_cooldown(
             now, {"repeat_minutes": 30})
         assert blocked is True
         assert restored == last_at
@@ -157,7 +159,7 @@ class TestSchedulerCooldownDecision:
     def test_repeat_zero_keeps_daily_once(self, monkeypatch):
         now = datetime(2026, 12, 1, 10, 58)
         self._stub_task_center(monkeypatch, scheduled=True)
-        blocked, reason, key, _ = web_app.Scheduler()._should_skip_by_cooldown(
+        blocked, reason, key, _ = runtime.Scheduler()._should_skip_by_cooldown(
             now, {"repeat_minutes": 0})
         assert blocked is True
         assert reason == "今日已触发过，跳过（每天仅一次）"
@@ -177,12 +179,12 @@ class TestScheduleWindows:
         idx_cfg["end_date"] = "2020-12-31"
         storage.save_index_config(db_path, idx_cfg)
         last = "2026-11-25"
-        monkeypatch.setattr(web_app, "last_completed_trade_day", lambda: last)
+        monkeypatch.setattr(settings, "_last_trade_day", lambda: last)
 
         data = client.get("/api/schedule-windows").json()
         # 宏观：当前月起往前 3 个月 = 4 期
         assert data["macro"]["months"] == 4
-        assert data["macro"]["end"] == web_app.datetime.now().strftime("%Y-%m")
+        assert data["macro"]["end"] == datetime.now().strftime("%Y-%m")
         # 指数与 ETF / 交易一致：锚定最近交易日，不读持久化显式区间
         assert data["index"]["start"] == last
         assert data["index"]["end"] == last
@@ -198,7 +200,7 @@ class TestScheduleWindows:
             "end_date": "1999-12-31", "default_trade_days": 1,
         })
         last = "2026-11-25"
-        monkeypatch.setattr(web_app, "last_completed_trade_day", lambda: last)
+        monkeypatch.setattr(settings, "_last_trade_day", lambda: last)
 
         data = client.get("/api/schedule-windows").json()
         assert data["etf"]["end"] == last
@@ -225,20 +227,20 @@ class TestSchedulerBusySkip:
     def _run_one_tick(monkeypatch, *, busy: bool):
         """跑一次 _loop 的触发判定，返回是否提交了编排任务。"""
         submitted = []
-        monkeypatch.setattr(web_app, "_scheduler_cfg", lambda: {
+        monkeypatch.setattr(runtime, "_scheduler_cfg", lambda: {
             "enabled": True, "time": "10:50", "run_type": "full",
             "catch_up_minutes": 30, "repeat_minutes": 0,
             "pipeline": "collect_process", "flow": [],
         })
-        monkeypatch.setattr(web_app.TASK_CENTER, "is_busy", lambda: busy)
-        monkeypatch.setattr(web_app.TASK_CENTER, "scheduled_today",
+        monkeypatch.setattr(runtime.TASK_CENTER, "is_busy", lambda: busy)
+        monkeypatch.setattr(runtime.TASK_CENTER, "scheduled_today",
                             lambda day, kind="orchestration": False)
-        monkeypatch.setattr(web_app, "_resolve_flow",
+        monkeypatch.setattr(tasks, "_resolve_flow",
                             lambda cfg: [{"stage": "collect", "on_error": "stop"}])
-        monkeypatch.setattr(web_app, "_submit_runner",
+        monkeypatch.setattr(tasks, "_submit_runner",
                             lambda *a, **k: submitted.append(k) or "t-fake")
 
-        sched = web_app.Scheduler()
+        sched = runtime.Scheduler()
         # 独立定时任务不参与本用例，直接置空
         sched._tick_scheduled_tasks = lambda now: None
         # 起线程后立即停止，用 fake wait 让循环只走一轮
@@ -254,7 +256,7 @@ class TestSchedulerBusySkip:
             @classmethod
             def now(cls, tz=None):
                 return datetime(2026, 12, 1, 10, 58)
-        monkeypatch.setattr(web_app, "datetime", _FixedDT)
+        monkeypatch.setattr(runtime, "datetime", _FixedDT)
         try:
             sched._loop()
         finally:
@@ -270,42 +272,42 @@ class TestSchedulerBusySkip:
 
 def test_scheduled_collection_recomputes_derived(base, config_file, monkeypatch):
     """派生指标由定时调度触发；手动/普通采集不触发。"""
-    monkeypatch.setattr(web_app, "CONFIG_PATH", config_file)
-    monkeypatch.setattr(web_app, "BASE_DIR", base)
-    monkeypatch.setattr(web_app, "_collect", lambda *a, **k: (pd.DataFrame(), pd.DataFrame(), pd.DataFrame()))
-    monkeypatch.setattr(web_app, "_finish", lambda *a, **k: None)
-    monkeypatch.setattr(web_app.storage, "status_counts", lambda path: {
+    monkeypatch.setattr(state, "CONFIG_PATH", config_file)
+    monkeypatch.setattr(state, "BASE_DIR", base)
+    monkeypatch.setattr(_pipeline, "_collect", lambda *a, **k: (pd.DataFrame(), pd.DataFrame(), pd.DataFrame()))
+    monkeypatch.setattr(_pipeline, "_finish", lambda *a, **k: None)
+    monkeypatch.setattr(_storage, "status_counts", lambda path: {
         "macro_rows": 0, "etf_rows": 0, "index_rows": 0,
     })
     called = []
     # 定时调度以增量模式触发，必须传入本次采集 run_id
-    monkeypatch.setattr(web_app, "_recompute_derived",
+    monkeypatch.setattr(tasks, "_recompute_derived",
                         lambda cfg, trigger="手动", run_id=None: called.append((trigger, run_id)) or 3)
 
-    web_app._do_collect(trigger="定时调度")
+    tasks._do_collect(trigger="定时调度")
     assert len(called) == 1
     assert called[0][0] == "定时调度"
     assert called[0][1]  # run_id 非空，供增量识别本次变更
-    web_app._do_collect(trigger="Web")
+    tasks._do_collect(trigger="Web")
     assert len(called) == 1  # 手动/普通采集不触发派生重算
 
 
 def test_scheduled_macro_uses_current_month_only(base, config_file, monkeypatch):
     """定时调度传 macro_current_month=True，手动采集传 False。"""
-    monkeypatch.setattr(web_app, "CONFIG_PATH", config_file)
-    monkeypatch.setattr(web_app, "BASE_DIR", base)
+    monkeypatch.setattr(state, "CONFIG_PATH", config_file)
+    monkeypatch.setattr(state, "BASE_DIR", base)
     captured = {}
     monkeypatch.setattr(
-        web_app, "_collect",
+        _pipeline, "_collect",
         lambda *a, **k: captured.update(k) or (pd.DataFrame(), pd.DataFrame(), pd.DataFrame()),
     )
-    monkeypatch.setattr(web_app, "_finish", lambda *a, **k: None)
-    monkeypatch.setattr(web_app.storage, "status_counts", lambda path: {
+    monkeypatch.setattr(_pipeline, "_finish", lambda *a, **k: None)
+    monkeypatch.setattr(_storage, "status_counts", lambda path: {
         "macro_rows": 0, "etf_rows": 0, "index_rows": 0,
     })
-    monkeypatch.setattr(web_app, "_recompute_derived", lambda *a, **k: 0)
+    monkeypatch.setattr(tasks, "_recompute_derived", lambda *a, **k: 0)
 
-    web_app._do_collect(trigger="定时调度")
+    tasks._do_collect(trigger="定时调度")
     assert captured["macro_current_month"] is True
-    web_app._do_collect(trigger="Web")
+    tasks._do_collect(trigger="Web")
     assert captured["macro_current_month"] is False

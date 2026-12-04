@@ -14,6 +14,7 @@ from __future__ import annotations
 import requests
 from requests.adapters import HTTPAdapter
 
+from market_data.api import runtime
 from market_data.collectors import ak_compat
 
 
@@ -89,7 +90,7 @@ class TestStartupReadsConfig:
 
         captured: list[float] = []
         monkeypatch.setattr(ak_compat, "install_http_timeout", lambda s=30.0: captured.append(s) or s)
-        monkeypatch.setattr(startup, "_cfg", lambda: {"collector": {"http_timeout": 12}})
+        monkeypatch.setattr(runtime, "_cfg", lambda: {"collector": {"http_timeout": 12}})
 
         startup.install_http_timeout()
         assert captured == [12.0]
@@ -99,7 +100,7 @@ class TestStartupReadsConfig:
 
         captured: list[float] = []
         monkeypatch.setattr(ak_compat, "install_http_timeout", lambda s=30.0: captured.append(s) or s)
-        monkeypatch.setattr(startup, "_cfg", lambda: {})
+        monkeypatch.setattr(runtime, "_cfg", lambda: {})
 
         startup.install_http_timeout()
         assert captured == [30.0]
@@ -111,5 +112,5 @@ class TestStartupReadsConfig:
             raise RuntimeError("boom")
 
         monkeypatch.setattr(ak_compat, "install_http_timeout", boom)
-        monkeypatch.setattr(startup, "_cfg", lambda: {})
+        monkeypatch.setattr(runtime, "_cfg", lambda: {})
         startup.install_http_timeout()  # 不应抛出

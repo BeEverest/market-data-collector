@@ -6,7 +6,7 @@ import math
 import numpy as np
 import pandas as pd
 
-import web_app
+from market_data.api import dataio
 from market_data.pipeline import _merge_patch
 
 
@@ -56,7 +56,7 @@ class TestMergePatch:
 class TestPaged:
     def test_pagination_metadata(self):
         df = pd.DataFrame([{"n": i} for i in range(55)])
-        result = web_app._paged(df, page=2, page_size=25)
+        result = dataio._paged(df, page=2, page_size=25)
         assert result["total"] == 55
         assert result["pages"] == 3
         assert result["page"] == 2
@@ -65,45 +65,45 @@ class TestPaged:
 
     def test_page_size_capped_at_100(self):
         df = pd.DataFrame([{"n": i} for i in range(150)])
-        result = web_app._paged(df, page=1, page_size=1000)
+        result = dataio._paged(df, page=1, page_size=1000)
         assert result["page_size"] == 100
         assert result["pages"] == 2
         assert len(result["rows"]) == 100
 
     def test_invalid_page_corrected(self):
         df = pd.DataFrame([{"n": i} for i in range(10)])
-        assert web_app._paged(df, page=0, page_size=5)["page"] == 1
-        assert web_app._paged(df, page=99, page_size=5)["page"] == 2
-        assert web_app._paged(df, page=1, page_size=0)["page_size"] == 1
+        assert dataio._paged(df, page=0, page_size=5)["page"] == 1
+        assert dataio._paged(df, page=99, page_size=5)["page"] == 2
+        assert dataio._paged(df, page=1, page_size=0)["page_size"] == 1
 
     def test_nan_becomes_none_in_rows(self):
         df = pd.DataFrame([{"v": float("nan")}, {"v": 1.0}])
-        rows = web_app._paged(df, 1, 10)["rows"]
+        rows = dataio._paged(df, 1, 10)["rows"]
         assert rows[0]["v"] is None
         assert rows[1]["v"] == 1.0
 
 
 class TestFrameToRecords:
     def test_empty_frame(self):
-        assert web_app._frame_to_records(pd.DataFrame()) == []
+        assert dataio._frame_to_records(pd.DataFrame()) == []
 
     def test_cleans_nan_and_inf(self):
         df = pd.DataFrame([{
             "nan": float("nan"), "inf": float("inf"),
             "ninf": float("-inf"), "ok": 3.0,
         }])
-        row = web_app._frame_to_records(df)[0]
+        row = dataio._frame_to_records(df)[0]
         assert row["nan"] is None and row["inf"] is None and row["ninf"] is None
         assert row["ok"] == 3.0
         assert math.isfinite(row["ok"])
 
     def test_numpy_types_are_native(self):
         df = pd.DataFrame([{"i": np.int64(7), "b": np.bool_(True), "s": "x"}])
-        row = web_app._frame_to_records(df)[0]
+        row = dataio._frame_to_records(df)[0]
         assert isinstance(row["i"], int) and row["i"] == 7
         assert isinstance(row["b"], bool) and row["b"] is True
         assert row["s"] == "x"
 
     def test_limit(self):
         df = pd.DataFrame([{"n": i} for i in range(10)])
-        assert len(web_app._frame_to_records(df, limit=3)) == 3
+        assert len(dataio._frame_to_records(df, limit=3)) == 3

@@ -1,7 +1,6 @@
 """采集数据查询与派生 / 交易计算接口。
 
-由根目录 web_app.py 的对应部分演进而来。路由通过 ``router`` 挂到主应用；
-``web_app`` 门面保留同名符号，测试与外部引用不受影响。
+路由通过 ``router`` 挂到主应用（装配见 ``market_data/asgi.py``）。
 """
 from __future__ import annotations
 
@@ -19,7 +18,6 @@ from ..processors.etf_change import compute_etf_changes
 router = APIRouter()
 
 from . import dataio, runtime, state, tasks  # 模块级引用：调用时才取属性，测试打桩才能穿透
-from .runtime import _cfg, _db_path, _invalidate_dash_cache  # 导入期使用（装饰器等），必须直接绑定
 
 @router.get("/api/data/macro")
 def api_data_macro(code: str | None = None, start: str | None = None,
@@ -35,7 +33,7 @@ def api_data_macro(code: str | None = None, start: str | None = None,
     code_prefix = "AMAC_" if str(code or "").strip() == "AMAC_FUND_GROUP" else None
     if code_prefix:
         code = None
-    db_path = _db_path(_cfg())
+    db_path = runtime._db_path(runtime._cfg())
     if db_path:
         total, df = storage.read_macro(db_path, code, start, end, limit=page_size,
                                        offset=0, date_order=date_order,
@@ -71,7 +69,7 @@ def api_data_etf(code: str | None = None, start: str | None = None,
     page = max(1, page)
     page_size = min(max(1, page_size), 100)
     date_order = "asc" if str(order).lower() == "asc" else "desc"
-    db_path = _db_path(_cfg())
+    db_path = runtime._db_path(runtime._cfg())
     if db_path:
         total, _ = storage.read_etf_with_changes(db_path, code, start, end, limit=1)
         pages = max(1, (total + page_size - 1) // page_size)
@@ -104,7 +102,7 @@ def api_data_index(code: str | None = None, start: str | None = None,
     page = max(1, page)
     page_size = min(max(1, page_size), 100)
     date_order = "asc" if str(order).lower() == "asc" else "desc"
-    db_path = _db_path(_cfg())
+    db_path = runtime._db_path(runtime._cfg())
     if db_path:
         total, _ = storage.read_index(db_path, code, start, end, limit=1)
         pages = max(1, (total + page_size - 1) // page_size)
@@ -142,7 +140,7 @@ def api_data_trade(code: str | None = None, start: str | None = None,
     table = (code or "exchange").strip().lower()
     if table not in state.TRADE_RAW_TABLES:
         table = "exchange"
-    db_path = _db_path(_cfg())
+    db_path = runtime._db_path(runtime._cfg())
     if not db_path:
         return {"total": 0, "pages": 1, "page": page, "page_size": page_size, "rows": []}
     df = storage.read_trade_raw(db_path, table)
@@ -180,7 +178,7 @@ def api_data_trade(code: str | None = None, start: str | None = None,
 @router.get("/api/derived")
 def api_derived(month: str | None = None):
     """数据处理模块：返回指定月份的宏观指标与可选月份列表。"""
-    db = dataio._require_db(_cfg())
+    db = dataio._require_db(runtime._cfg())
     months = storage.derived_months(db)
     target = month or (months[0] if months else "")
     if not target:
@@ -229,7 +227,7 @@ def api_derived_recompute(payload: dict | None = None):
     if payload.get("async"):
         task_id = tasks._submit(
             "derived_recompute",
-            lambda: tasks._recompute_derived(_cfg(), trigger=trigger, month=month, code=code),
+            lambda: tasks._recompute_derived(runtime._cfg(), trigger=trigger, month=month, code=code),
             name=f"宏观指标重算（{'/'.join(scope) if scope else '全部'}）",
             params={"month": month, "code": code},
             trigger="api",
@@ -237,13 +235,13 @@ def api_derived_recompute(payload: dict | None = None):
         return {"ok": True, "task_id": task_id, "async": True,
                 "month": month, "code": code}
 
-    n = tasks._recompute_derived(_cfg(), trigger=trigger, month=month, code=code)
-    _invalidate_dash_cache()  # 宏观指标变化直接影响宏观图，看板缓存失效
+    n = tasks._recompute_derived(runtime._cfg(), trigger=trigger, month=month, code=code)
+    runtime._invalidate_dash_cache()  # 宏观指标变化直接影响宏观图，看板缓存失效
     return {"ok": True, "rows": n, "month": month, "code": code}
 
 @router.get("/api/derived/export")
 def api_derived_export(month: str | None = None):
-    db = dataio._require_db(_cfg())
+    db = dataio._require_db(runtime._cfg())
     target = month or (storage.derived_months(db) or [""])[0]
     df = storage.read_derived(db, target) if target else pd.DataFrame()
     if df.empty:
@@ -260,7 +258,7 @@ def api_derived_export(month: str | None = None):
 def api_trade_raw(table: str = "exchange", start: str | None = None,
                   end: str | None = None, limit: int = 200):
     """采集系统·日交易预览 Tab：预览 7 张交易原始表的落库数据（含原始单位）。"""
-    cfg = _cfg()
+    cfg = runtime._cfg()
     db = dataio._require_db(cfg)
     if table not in state.TRADE_RAW_TABLES:
         raise HTTPException(status_code=400,
@@ -273,14 +271,14 @@ def api_trade_raw(table: str = "exchange", start: str | None = None,
 @router.get("/api/trade/latest")
 def api_trade_latest():
     """数据处理·交易 Tab：11 指标最新值 + 原始数据覆盖概况 + 指标定义。"""
-    cfg = _cfg()
+    cfg = runtime._cfg()
     db = dataio._require_db(cfg)
     return trade_calc.latest_snapshot(db)
 
 @router.get("/api/trade/data")
 def api_trade_data(start: str | None = None, end: str | None = None):
     """交易计算宽表数据（供看板与导出），按交易日升序。"""
-    cfg = _cfg()
+    cfg = runtime._cfg()
     db = dataio._require_db(cfg)
     df = storage.read_trade(db, start, end)
     return {"total": len(df), "rows": dataio._frame_to_records(df)}
@@ -299,7 +297,7 @@ def api_trade_recompute(payload: dict | None = None):
     if payload.get("async"):
         task_id = tasks._submit(
             "trade_recompute",
-            lambda: tasks._recompute_trade(_cfg(), trigger="看板手动",
+            lambda: tasks._recompute_trade(runtime._cfg(), trigger="看板手动",
                                      trade_date=trade_date, full=full),
             name=f"交易指标重算（{trade_date or ('全量' if full else '缺失日')}）",
             params={"trade_date": trade_date, "full": full},
@@ -308,7 +306,7 @@ def api_trade_recompute(payload: dict | None = None):
         return {"ok": True, "task_id": task_id, "async": True,
                 "trade_date": trade_date, "full": full}
 
-    n = tasks._recompute_trade(_cfg(), trigger="看板手动", trade_date=trade_date, full=full)
+    n = tasks._recompute_trade(runtime._cfg(), trigger="看板手动", trade_date=trade_date, full=full)
     return {"ok": True, "rows": n, "trade_date": trade_date, "full": full}
 
 @router.post("/api/collect/trade")

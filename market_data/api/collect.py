@@ -1,7 +1,6 @@
 """采集触发、目录、ETF 导入、精确采集、数据清理与重试接口。
 
-由根目录 web_app.py 的对应部分演进而来。路由通过 ``router`` 挂到主应用；
-``web_app`` 门面保留同名符号，测试与外部引用不受影响。
+路由通过 ``router`` 挂到主应用（装配见 ``market_data/asgi.py``）。
 """
 from __future__ import annotations
 
@@ -21,7 +20,6 @@ from ..collectors.macro import catalog as macro_catalog
 router = APIRouter()
 
 from . import dataio, runtime, state, tasks  # 模块级引用：调用时才取属性，测试打桩才能穿透
-from .runtime import _cfg, _db_path, _history_path, _invalidate_dash_cache  # 导入期使用（装饰器等），必须直接绑定
 from .state import logger  # 导入期使用（装饰器等），必须直接绑定
 
 @router.post("/api/collect")
@@ -55,7 +53,7 @@ def api_catalog():
 
 def _build_catalog():
     """返回可精确采集的指标/基金清单，供前端下拉。"""
-    cfg = _cfg()
+    cfg = runtime._cfg()
     macro_items = macro_catalog()
     # 用最新数据补充每个指标的数据条数与日期范围，便于用户选择
     macro_df = dataio._read_csv("macro")
@@ -123,7 +121,7 @@ def _build_catalog():
         item.setdefault("last_date", "")
         item.setdefault("first_date", "")
         try:
-            dates = storage.trade_raw_dates(_db_path(cfg), it["code"])
+            dates = storage.trade_raw_dates(runtime._db_path(cfg), it["code"])
             if dates:
                 item["rows"] = len(dates) if it["code"] != "snapshot" else "—"
                 item["first_date"] = dates[0]
@@ -157,8 +155,8 @@ async def api_import_etf(files: list[UploadFile] = File(...)):
         check_file_limit(files)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    cfg = _cfg()
-    db_path = _db_path(cfg)
+    cfg = runtime._cfg()
+    db_path = runtime._db_path(cfg)
     if not db_path:
         raise HTTPException(status_code=400, detail="当前为文件模式，导入需要启用 SQLite 存储")
     # 文件导入仅允许已在 ETF 采样配置中的标的；文件名代码不在配置内时返回报错信息
@@ -169,7 +167,7 @@ async def api_import_etf(files: list[UploadFile] = File(...)):
     run_id = datetime.now().strftime("%Y%m%d_%H%M%S_import")
     # 导入计入接口监控：每个文件一条记录（成功/失败、行数、耗时、真实运行时刻）
     monitor = Monitor(state.MAIN_BASE, run_type="import",
-                      history_path=_history_path(cfg), db_path=db_path)
+                      history_path=runtime._history_path(cfg), db_path=db_path)
     monitor.run_id = run_id  # 与 ETF 数据行 run_id 保持一致，便于追溯
     logger.info("ETF 文件导入开始：run_id=%s，共 %d 个文件", run_id, len(files))
     # 文件名是标的代码的来源（份额与规模_<代码>.xlsx），临时目录内必须保留原名
@@ -271,7 +269,7 @@ def api_clean_preview(payload: dict | None = None):
     code = str(payload.get("code") or "").strip() or None
     start = str(payload.get("start") or "").strip() or None
     end = str(payload.get("end") or "").strip() or None
-    db = _db_path(_cfg())
+    db = runtime._db_path(runtime._cfg())
     if not db:
         raise HTTPException(status_code=400, detail="未配置 SQLite 主存储，无法清理")
     try:
@@ -291,7 +289,7 @@ def api_clean(payload: dict | None = None):
     code = str(payload.get("code") or "").strip() or None
     start = str(payload.get("start") or "").strip() or None
     end = str(payload.get("end") or "").strip() or None
-    db = _db_path(_cfg())
+    db = runtime._db_path(runtime._cfg())
     if not db:
         raise HTTPException(status_code=400, detail="未配置 SQLite 主存储，无法清理")
     try:
@@ -299,7 +297,7 @@ def api_clean(payload: dict | None = None):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     logger.warning("Web 触发数据清理：%s", result)
-    _invalidate_dash_cache()  # 清理改动了业务表，看板缓存失效
+    runtime._invalidate_dash_cache()  # 清理改动了业务表，看板缓存失效
     return result
 
 @router.post("/api/retry")

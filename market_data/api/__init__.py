@@ -12,8 +12,10 @@
 | 4 | ``auth`` ``system`` ``overview`` ``monitor`` ``data`` |
 | 4 | ``dashboard`` ``export`` ``taskapi`` ``collect`` ``settings`` | 各业务域路由 |
 
-``runtime`` 与 ``tasks`` 在运行期互相引用（调度器要提交任务、任务要读配置），
-两条边通过模块级的 ``_bind()`` 延迟注入打破导入环，不影响运行期调用。
+``runtime`` 与 ``tasks`` 在运行期互相引用（调度器要提交任务、任务要读配置）。
+两条边一律写成**模块级引用 + 调用时取属性**（``runtime._cfg()`` / ``tasks._submit_runner(...)``），
+不在导入期把函数对象绑成本地副本——副本会让 ``monkeypatch.setattr(runtime, "_cfg", fake)``
+穿不透，也会让「同一符号两份状态」的问题藏起来。
 """
 from __future__ import annotations
 
@@ -21,9 +23,8 @@ from fastapi import APIRouter
 
 from . import state, runtime, dataio, tasks, auth, system, overview, monitor, data, dashboard, export, taskapi, collect, settings  # noqa: F401  — 顺序即依赖顺序，不可调整
 
-# 打破 runtime <-> tasks 的导入环：全部模块导入完成后一次性注入跨层名字。
-runtime._bind(tasks=tasks, state=state)
-tasks._bind(runtime=runtime, state=state, dataio=dataio)
+# runtime 在 tasks 之前导入（tasks 依赖 runtime），这里把 tasks 模块对象补给它。
+runtime._bind_pkg_peers()
 
 # 汇总全部子模块的路由，供主应用一次性挂载。
 MODULES = (auth, system, overview, monitor, data, dashboard, export,

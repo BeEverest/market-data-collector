@@ -82,14 +82,17 @@ market_data_collector/
 │   ├── 技术方案.md          # 架构、口径、接口一览的权威文档
 │   ├── 变更说明-2026-11-29.md
 │   ├── 变更说明-2026-12-04-代码结构重构.md
+│   ├── 导入说明_Choice份额与规模.md
+│   ├── 修复说明-交易指标当日采集未完成.md
+│   ├── UI原型评审说明-v5.3.md   # 已落地的 UI 原型评审记录（原型静态资源不再入库）
 │   └── perf-verify/         # 性能验证记录
 ├── requirements.txt         # 运行依赖（pyproject.toml 为同一套依赖的规范来源）
 ├── Dockerfile               # 生产镜像（Python 3.11 slim + 时区 + 健康检查）
 ├── docker-compose.yml       # 一键部署：./data 挂载为 /app/output 持久化数据
 ├── docker/entrypoint.sh     # 容器入口：仅准备目录并启动，绝不清理数据
 ├── scripts/ops/export_db.py       # 一致性导出 SQLite（含 WAL）+ SQL dump + manifest
-├── backup/                  # 随代码提供的数据库备份包 + 新环境导入操作说明
-│   ├── market_data_export_20261128.tar.gz
+├── backup/                  # 数据库备份包（不入库，见 .gitignore）+ 新环境导入操作说明
+│   ├── market_data_export_20261128.tar.gz   # 本地留存，git 已忽略
 │   └── 导入操作说明.md
 └── output/                  # 运行结果
     ├── market_data.db                # SQLite 主库（业务数据/监控/ETF与指数配置）
@@ -105,6 +108,15 @@ market_data_collector/
 > `monkeypatch.setattr(web_app, "CONFIG_PATH", ...)` 等既有写法全部无需改动。
 > 门面对「赋值」做了广播（`auth.X = v` 会同步写回实现模块），避免门面与实现
 > 各持一份副本导致「改了不生效」。新代码请直接 `from market_data.xxx import ...`。
+
+**保持干净的约定**
+
+| 约定 | 说明 |
+|---|---|
+| 不写未使用的 import | 拆分 `web_app.py` 时曾一次性注入整段 import，累积出 860+ 处未使用项。提交前跑 `python3.11 -m pyflakes market_data/ *.py \| grep unused`，除包 `__init__.py` 的聚合 `import *` 外应为 0 |
+| 大文件不入库 | 数据库备份包（`backup/*.tar.gz`）、原型静态资源、`output/`、`data/` 均由 `.gitignore` 排除；一旦曾经入库，`.gitignore` 不再生效，需 `git rm --cached` |
+| 原型与设计稿归档到 `docs/` | 只保留评审说明文档，5 MB 级自包含 HTML、`assets/` 静态资源不再入库 |
+| 不保留一次性脚本 | 历史迁移脚本统一放 `scripts/ops/`，不再散落根目录 |
 
 ## 三、安装与运行
 

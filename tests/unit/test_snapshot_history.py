@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from market_data.collectors import snapshot_history as sh
+from market_data.collectors import snapshot as sh
 
 
 def test_to_mcp_code_migrates_beijing_legacy_codes():
@@ -31,8 +31,18 @@ def test_workdays_skips_weekend():
                     "2026-12-01", "2026-12-02"]
 
 
+def _history(db_path, start, end, **kwargs):
+    """调用统一的内部补数函数，只取 DataFrame 部分。"""
+    frame, _meta = sh._collect_history(
+        start, end, db_path=db_path, workers=kwargs.get("workers", 12),
+        retries=kwargs.get("retries", 3),
+        collected_at=kwargs.get("collected_at", "2026-12-04 00:00:00"),
+        min_rows=kwargs.get("min_rows"))
+    return frame
+
+
 def test_collect_snapshot_history_requires_db_and_codes(monkeypatch):
-    assert sh.collect_snapshot_history("", "2026-11-26", "2026-11-26").empty
+    assert _history("", "2026-11-26", "2026-11-26").empty
 
     class _Conn:
         def execute(self, sql):
@@ -45,7 +55,7 @@ def test_collect_snapshot_history_requires_db_and_codes(monkeypatch):
             return False
 
     monkeypatch.setattr(sh.storage, "connect", lambda path: _Conn())
-    assert sh.collect_snapshot_history("/tmp/x.db", "2026-11-26", "2026-11-26").empty
+    assert _history("/tmp/x.db", "2026-11-26", "2026-11-26").empty
 
 
 def test_collect_snapshot_history_builds_rows(monkeypatch):
@@ -66,8 +76,7 @@ def test_collect_snapshot_history_builds_rows(monkeypatch):
         "last_price": 10.26, "volume": 100000, "amount": 1026000.0, "pct_change": 0.5,
     })
 
-    out = sh.collect_snapshot_history("/tmp/x.db", "2026-11-26", "2026-11-26",
-                                      min_rows=1)
+    out = _history("/tmp/x.db", "2026-11-26", "2026-11-26", min_rows=1)
     assert len(out) == 2
     assert set(out["code"]) == {"600000", "000001"}
     assert set(out["trade_date"]) == {"2026-11-26"}
@@ -115,7 +124,7 @@ def test_collect_snapshot_history_discards_truncated_day(monkeypatch):
         "last_price": 10.26, "volume": 100000, "amount": 1026000.0, "pct_change": 0.5,
     })
     # 默认阈值 4800：2 只成功视为残缺，整日不落库。
-    assert sh.collect_snapshot_history("/tmp/x.db", "2026-11-26", "2026-11-26").empty
+    assert _history("/tmp/x.db", "2026-11-26", "2026-11-26").empty
 
 
 def test_fetch_history_uses_sina_source(monkeypatch):

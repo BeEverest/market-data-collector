@@ -21,13 +21,16 @@ import importlib
 import logging
 import sys
 import time
-from datetime import date, datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
 
 import market_data.storage as storage
 from . import ak_compat
+from ._shared import fetch_with_retry as _fetch_with_retry, report as _report
+from .snapshot import (SOURCE_SNAPSHOT, collect_snapshot,
+                       sina_snapshot_trade_date as _sina_snapshot_trade_date)
 from .trade_calendar import last_completed_trade_day
 from market_data.monitoring import describe_failure
 
@@ -48,7 +51,6 @@ logger = logging.getLogger(__name__)
 
 SOURCE_EXCHANGE = "上交所/深交所每日概况（akshare 封装）"
 SOURCE_MARGIN = "中国证券金融两融账户（akshare stock_margin_account_info）"
-SOURCE_SNAPSHOT = "新浪财经全A快照（akshare stock_zh_a_spot）"
 SOURCE_BREADTH_SINA = "新浪财经全A快照（MCP失败降级派生）"
 SOURCE_RISK_PREMIUM = "韭圈儿·股债性价比(FED风险溢价差值)"
 SOURCE_BOND_YIELD = "中债国债收益率曲线 + 中美国债收益率（akshare）"
@@ -86,34 +88,6 @@ def catalog() -> list[dict]:
          "unit": "%", "granularity": "交易日", "source": SOURCE_BOND_YIELD,
          "fields": "中国1/5/10/30年期（中债国债收益率曲线）、美国5/10/30年期（bond_zh_us_yield_em）、美国1年期（新浪，2023-01 起）"},
     ]
-
-
-def _fetch_with_retry(fn, *, retries: int, retry_interval: float):
-    last_exc = None
-    for attempt in range(1, retries + 1):
-        try:
-            df = fn()
-            if df is not None and not df.empty:
-                return df.copy()
-            last_exc = None
-        except Exception as exc:  # noqa: BLE001
-            last_exc = exc
-        if attempt < retries and retry_interval:
-            time.sleep(retry_interval)
-    if last_exc is not None:
-        raise last_exc
-    return pd.DataFrame()
-
-
-def _report(monitor, *, key: str, name: str, status: str, params: dict,
-            started: float, attempts: int, rows: int = 0, error: str = "") -> None:
-    if monitor is None:
-        return
-    monitor.record(
-        category="交易", interface_key=key, interface_name=name,
-        status=status, params=params, attempts=attempts, rows=rows,
-        error=error, duration_sec=time.time() - started,
-    )
 
 
 def _collect_exchange(start_date: str, end_date: str, *, retries: int,
@@ -236,121 +210,6 @@ def _collect_margin(start_date: str, end_date: str, *, retries: int,
             started=started, attempts=retries, rows=len(out))
     logger.info("[交易·两融] 采集 %d 行（%s ~ %s）", len(out), start_date, end_date)
     return out
-
-
-def _snapshot_market_closed(now: datetime | None = None) -> bool:
-    """本地是否已过收盘且为工作日；盘中/周末不调用实时快照接口。"""
-    now = now or datetime.now()
-    if now.date().weekday() >= 5:
-        return False
-    return now.hour > 15 or (now.hour == 15 and now.minute >= 0)
-
-
-def _snapshot_trade_date(df: pd.DataFrame, now: datetime | None = None) -> str:
-    """快照所属交易日。
-
-    新浪 `stock_zh_a_spot` 的时间戳多为纯时间（如 15:30:01），不含日期：
-    - 含完整日期时优先采用；
-    - 仅含时间时，必须确认本地已收盘（15:00 后）才标记为当天；
-    - 盘中/凌晨取到的是实时或不稳定快照，禁止回退并错标到上一交易日。
-
-    历史交易日请用 `scripts/backfill/backfill_trade_snapshot.py` 按明确日期补数。
-    """
-    now = now or datetime.now()
-    if "时间戳" in df.columns:
-        stamps = df["时间戳"].dropna().astype(str)
-        if not stamps.empty:
-            sample = stamps.iloc[0].strip()
-            if len(sample) >= 10 and sample[4] in "-/" and sample[:4].isdigit():
-                return sample[:10].replace("/", "-")
-    if (now.hour > 15 or (now.hour == 15 and now.minute >= 0)) and now.date().weekday() < 5:
-        return now.date().isoformat()
-    return ""
-
-
-def _collect_snapshot(start_date: str, end_date: str, *, retries: int,
-                      retry_interval: float, monitor, collected_at: str,
-                      db_path=None) -> pd.DataFrame:
-    """采集全A个股快照原始字段。
-
-    两类口径严格分开：
-    - 明确指定的历史交易日（end_date 早于今天）：走东财历史行情接口逐股补数，
-      不消耗实时快照接口、不触发收盘保护（实时接口本就无法回溯历史）；
-    - 当日/默认区间：仍走实时快照接口，且必须在收盘后才落库，避免盘中值错标交易日。
-    """
-    import akshare as ak
-
-    started = time.time()
-    today = datetime.now().date().isoformat()
-    if end_date and end_date < today:
-        from market_data.collectors.snapshot_history import collect_snapshot_history
-        hist = collect_snapshot_history(db_path, start_date, end_date,
-                                         collected_at=collected_at)
-        _report(monitor, key="trade.stock_snapshot", name="全A个股快照",
-                status="success",
-                params={"mode": "history", "start": start_date, "end": end_date,
-                        "skipped": hist.empty},
-                started=started, attempts=0, rows=len(hist))
-        logger.info("[交易·快照] 历史补数 %d 行（%s ~ %s）", len(hist), start_date, end_date)
-        return hist
-
-    if not _snapshot_market_closed():
-        # 盘中/周末的实时快照不稳定且不含日期；直接跳过，避免无效请求和错标交易日。
-        reason = "未收盘或周末，跳过实时快照；不回退错标到上一交易日"
-        _report(monitor, key="trade.stock_snapshot", name="全A个股快照",
-                status="success", params={"skipped": True, "reason": reason},
-                started=started, attempts=0, rows=0)
-        logger.info("[交易·快照] %s", reason)
-        return pd.DataFrame()
-    raw = _fetch_with_retry(ak_compat.resolve("stock_zh_a_spot"),
-                            retries=retries, retry_interval=retry_interval)
-    if raw.empty:
-        reason = "全A快照接口返回空数据"
-        _report(monitor, key="trade.stock_snapshot", name="全A个股快照",
-                status="failed", params={}, started=started, attempts=retries,
-                rows=0, error=reason)
-        logger.warning("[交易·快照] %s", reason)
-        return pd.DataFrame()
-    trade_date = _snapshot_trade_date(raw)
-    if not trade_date:
-        reason = "实时快照未收盘或时间戳无日期，禁止错标到上一交易日"
-        _report(monitor, key="trade.stock_snapshot", name="全A个股快照",
-                status="failed", params={}, started=started, attempts=retries,
-                rows=0, error=reason)
-        logger.warning("[交易·快照] %s", reason)
-        return pd.DataFrame()
-    # 快照只在落库日有效：若指定区间不含该交易日，跳过（不可回溯历史）
-    if not (start_date <= trade_date <= end_date):
-        _report(monitor, key="trade.stock_snapshot", name="全A个股快照",
-                status="success", params={"snapshot_date": trade_date, "in_range": False},
-                started=started, attempts=retries, rows=0)
-        logger.info("[交易·快照] 快照日 %s 不在区间 %s~%s，跳过", trade_date, start_date, end_date)
-        return pd.DataFrame()
-    rename = {"代码": "code", "名称": "name", "涨跌幅": "pct_change",
-              "成交量": "volume", "成交额": "amount", "最新价": "last_price"}
-    out = raw.rename(columns=rename)
-    keep = [c for c in rename.values() if c in out.columns]
-    out = out[keep].copy()
-    out["code"] = out["code"].astype(str).str.zfill(6)
-    for col in ("pct_change", "volume", "amount", "last_price"):
-        if col in out.columns:
-            out[col] = pd.to_numeric(out[col], errors="coerce")
-    out["trade_date"] = trade_date
-    out["source"] = SOURCE_SNAPSHOT
-    out["collected_at"] = collected_at
-    _report(monitor, key="trade.stock_snapshot", name="全A个股快照",
-            status="success", params={"snapshot_date": trade_date,
-                                      "interface": "stock_zh_a_spot"},
-            started=started, attempts=retries, rows=len(out))
-    logger.info("[交易·快照] 采集 %d 行（交易日 %s）", len(out), trade_date)
-    return out
-
-
-def _sina_snapshot_trade_date() -> str:
-    """推断新浪快照对应的交易日：收盘后取当日（含当日），否则取最近已结束交易日。"""
-    now = datetime.now()
-    ref = now.date() + timedelta(days=1) if now.hour >= 15 else now.date()
-    return last_completed_trade_day(ref)
 
 
 def _breadth_from_snapshot(start_date: str, end_date: str, *, db_path,
@@ -726,9 +585,9 @@ def collect_trade(codes: list[str] | None = None, start_date: str | None = None,
                                            retry_interval=retry_interval, monitor=monitor,
                                            collected_at=collected_at)
     if "snapshot" in selected:
-        result["snapshot"] = _collect_snapshot(start_date, end_date, retries=retries,
-                                               retry_interval=retry_interval, monitor=monitor,
-                                               collected_at=collected_at, db_path=db_path)
+        result["snapshot"] = collect_snapshot(
+            start_date, end_date, db_path=db_path, monitor=monitor,
+            retries=retries, retry_interval=retry_interval, collected_at=collected_at)
     if "breadth" in selected:
         result["breadth"] = _collect_breadth(start_date, end_date, monitor=monitor,
                                              collected_at=collected_at, db_path=db_path)

@@ -21,7 +21,7 @@ from datetime import datetime
 
 import pandas as pd
 
-from .macro import PBC, NBS, _normalize_month, _to_float
+from .macro import _normalize_month, _to_float
 
 logger = logging.getLogger(__name__)
 

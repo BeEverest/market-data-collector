@@ -52,4 +52,4 @@ sys.modules[__name__].__class__ = _Facade
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main())  # noqa: F821 — main 由包级门面 _impl 提供

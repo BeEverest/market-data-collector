@@ -1,7 +1,6 @@
 """历史交易日快照补数：代码迁移、K线解析与按日构建。"""
 from __future__ import annotations
 
-import pandas as pd
 
 from collectors import snapshot_history as sh
 

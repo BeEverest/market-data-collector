@@ -18,7 +18,6 @@ import logging
 import os
 import socket
 import time
-from datetime import datetime
 
 DOCKER_SOCKET = os.getenv("DOCKER_SOCKET", "/var/run/docker.sock")
 TARGETS = [x.strip() for x in os.getenv("WATCHDOG_TARGETS", "").split(",") if x.strip()]

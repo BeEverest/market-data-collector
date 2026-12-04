@@ -92,7 +92,7 @@ class TestLiveLogBuffer:
             logs = list(web_app._live_logs)
         assert len(logs) == limit
         # 保留最新的 limit 行：首行应为 line-50
-        assert logs[0]["message"] == f"line-50"
+        assert logs[0]["message"] == "line-50"
         assert logs[-1]["message"] == f"line-{limit + 49}"
 
     def test_seq_monotonic_increasing(self, clean_buffer):

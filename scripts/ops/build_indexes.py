@@ -117,7 +117,6 @@ def main() -> int:
         return 1
 
     print(f"目标库：{db}")
-    before = Path(db).stat().st_size
     t0 = time.time()
 
     storage.init_schema(db)  # 幂等：补齐 storage.py 中定义的全部索引
@@ -153,7 +152,7 @@ def main() -> int:
 
     if stats:
         idx_bytes = sum(v for k, v in stats.items() if k in {n for _, n, _ in indexes})
-        print(f"\n=== 体积 ===")
+        print("\n=== 体积 ===")
         print(f"  数据库文件：{Path(db).stat().st_size / 1048576:.1f} MB")
         print(f"  索引合计：  {idx_bytes / 1048576:.1f} MB")
 

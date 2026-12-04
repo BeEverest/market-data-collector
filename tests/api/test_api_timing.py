@@ -1,7 +1,6 @@
 """看板接口耗时监控：存储统计 + 中间件落库 + 查询/导出接口 + 前端视图。"""
 from __future__ import annotations
 
-import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 

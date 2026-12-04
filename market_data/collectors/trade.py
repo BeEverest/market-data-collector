@@ -131,7 +131,6 @@ def _collect_exchange(start_date: str, end_date: str, *, retries: int,
     frames = []
     for day in day_list:
         ymd = day.replace("-", "")
-        sse_ok = szse_ok = False
         row = {"trade_date": day, "source": SOURCE_EXCHANGE, "collected_at": collected_at}
         # 上交所
         started = time.time()
@@ -153,7 +152,6 @@ def _collect_exchange(start_date: str, end_date: str, *, retries: int,
                 "sse_float_mv": sse_val("流通市值"),
                 "sse_total_mv": sse_val("市价总值"),
             })
-            sse_ok = True
             _report(monitor, key="trade.sse_deal_daily", name="上交所每日概况",
                     status="success", params={"date": ymd}, started=started,
                     attempts=retries, rows=1)
@@ -177,7 +175,6 @@ def _collect_exchange(start_date: str, end_date: str, *, retries: int,
                 "szse_float_mv": pd.to_numeric(z.get("流通市值"), errors="coerce"),
                 "szse_total_mv": pd.to_numeric(z.get("总市值"), errors="coerce"),
             })
-            szse_ok = True
             _report(monitor, key="trade.szse_summary", name="深交所证券类别统计",
                     status="success", params={"date": ymd}, started=started,
                     attempts=retries, rows=1)

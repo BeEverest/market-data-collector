@@ -28,8 +28,8 @@ from ..collectors.index import catalog as index_catalog
 
 router = APIRouter()
 
-from .state import (  # noqa: F401
-    BASE_DIR, CONFIG_PATH, ETF_TAG_OPTIONS, FLOW_STAGES, LIVE_LOG_FILE, LIVE_LOG_LIMIT, LIVE_LOG_MAX_BYTES, PIPELINE_LABELS, PIPELINE_PRESETS, _CFG_CACHE, _CFG_LOCK, _live_file_lines, _live_loaded, _live_lock, _live_logs, _live_seq, logger
+from .state import (  # noqa: F401 — 共享状态：测试按名字 monkeypatch  # noqa: F401
+    BASE_DIR, CONFIG_PATH, ETF_TAG_OPTIONS, FLOW_STAGES, LIVE_LOG_FILE, LIVE_LOG_LIMIT, LIVE_LOG_MAX_BYTES, PIPELINE_LABELS, PIPELINE_PRESETS, _CFG_CACHE, _CFG_LOCK, _live_lock, _live_logs, _live_seq, logger
 )
 
 def _cfg() -> dict:
@@ -141,7 +141,7 @@ def _live_log_path() -> Path:
 
 def _load_live_logs() -> None:
     """首次使用时从文件恢复最近日志并续接序号；调用方需持有 _live_lock。"""
-    global _live_loaded, _live_seq, _live_file_lines
+    global _live_seq, _live_loaded, _live_file_lines
     if _live_loaded:
         return
     p = _live_log_path()
@@ -183,7 +183,7 @@ def _rotate_live_log(p: Path) -> None:
         pass  # 日志滚动失败不影响采集主流程
 
 def _append_live_log(entry: dict) -> None:
-    global _live_file_lines
+    global _live_file_lines  # 读-改-写计数器，需要写回模块级
     with _live_lock:
         _load_live_logs()
         _live_logs.append(entry)

@@ -1,7 +1,6 @@
 """AMAC 公募基金采集：解析纯函数与 collect_macro 注入路径（不联网）。"""
 from __future__ import annotations
 
-import pandas as pd
 
 from collectors import macro as macro_collector
 from collectors import macro_amac_fund as amac

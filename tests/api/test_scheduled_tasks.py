@@ -1,7 +1,6 @@
 """可管理的定时任务：存储 CRUD、API 校验、独立触发与冷却。"""
 from __future__ import annotations
 
-import json
 from datetime import datetime
 
 import pytest

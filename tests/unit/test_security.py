@@ -5,7 +5,6 @@ import time
 
 import pytest
 
-import security
 from security import (
     DEFAULT_SECURITY,
     KeyedBuckets,

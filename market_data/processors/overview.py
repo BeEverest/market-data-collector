@@ -12,7 +12,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import date, datetime, timedelta
+from datetime import datetime
 
 import storage
 from ..collectors.macro import IFACE_NAMES, catalog as macro_catalog
@@ -94,7 +94,6 @@ def build_overview_summary(db_path, config: dict, days: int = 14,
     macro_items = macro_catalog()
     macro_group = {str(it["code"]): IFACE_NAMES.get(it["iface"], str(it["iface"]))
                    for it in macro_items}
-    macro_names = {str(it["code"]): it["name"] for it in macro_items}
     index_names = {_zfill(it["code"]): it["name"] for it in index_catalog()}
 
     # 应收口径：目录/配置决定，不硬编码数量

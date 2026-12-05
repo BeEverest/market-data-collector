@@ -15,9 +15,8 @@ output/
 # Docker 部署的持久化数据卷（只放迁移过来的 market_data.db，绝不入库）
 data/
 
-# 数据库导出包（迁移用的 db/sql 快照，体积大且含业务数据，绝不入库）
+# 数据库导出包的临时解压目录（迁移包本身随仓库分发，见 backup/*.tar.gz）
 market_data_export/
-backup/*.tar.gz
 
 # 编辑器 / 系统
 .vscode/

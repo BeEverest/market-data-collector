@@ -293,7 +293,6 @@
     "sources": [
       "exchange",
       "margin",
-      "snapshot",
       "breadth",
       "congestion",
       "risk_premium",
@@ -301,7 +300,7 @@
     ],
     "start_date": "",
     "end_date": "",
-    "_sources_help": "交易原始数据源：exchange=沪深交易所概况 / margin=两融账户 / snapshot=全A个股快照（派生集中度与涨跌家数） / breadth=涨跌家数 / congestion=成交集中度 / risk_premium=沪深300风险溢价率（funddb） / bond_yield=国债收益率（中/美各1·5·10·30年）；总览完成度预期口径也以此为准",
+    "_sources_help": "交易原始数据源：exchange=沪深交易所概况 / margin=两融账户 / breadth=涨跌家数 / congestion=成交集中度 / risk_premium=沪深300风险溢价率（funddb） / bond_yield=国债收益率（中/美各1·5·10·30年）；snapshot=全A个股快照（派生集中度与涨跌家数）已由独立定时任务单独采集，不纳入全量采集以免重复抓取，需要时可在精确采集中临时勾选；总览完成度预期口径也以此为准",
     "_date_help": "交易默认不读取 start_date/end_date，始终按最近一个已结束交易日采集；精确采集请在前端表单临时填写日期；快照仅当日不可回溯"
   },
   "trade_policy": {

@@ -561,7 +561,7 @@ def _build_task_runner(kind: str, params: dict):
 SCHED_TASK_KINDS: dict[str, dict] = {
     "collect_trade": {
         "name": "交易数据采集", "category": "collect",
-        "params_hint": "sources: 交易源代码数组，如 ['margin']；为空采全部；window: t1/t2/custom（t2=最近第2个交易日=T-2），custom 需配 start/end",
+        "params_hint": "sources: 交易源代码数组，如 ['margin']；为空采全部；window: today/t1/t2/custom（today=当天，快照专用；t2=最近第2个交易日=T-2），custom 需配 start/end",
         "default_params": {"sources": []},
     },
     "collect_full": {
@@ -603,6 +603,8 @@ def _resolve_task_window(params: dict) -> dict:
 
     window:
       - 缺省 / 'default'：沿用采集层默认（最近一个已结束交易日，即 T-1）；
+      - 'today' / 't0'：解析为当天单日区间（start=end=今天）。快照只能当日采，
+        收盘后的定时任务必须用它，tN 是"严格早于今天"，t1 取不到当天；
       - 't1' / 't2' / 't3'…：解析为对应已结束交易日的单日区间，t2 = T-2；
       - 'custom'：使用 params 中显式填写的 start / end（YYYY-MM-DD）。
     """
@@ -610,6 +612,12 @@ def _resolve_task_window(params: dict) -> dict:
     mode = str(out.get("window") or "default").strip().lower()
     if mode in ("", "default", "auto"):
         out.pop("window", None)
+        return out
+    if mode in ("today", "t0"):
+        # 当天区间：必须先于 tN 分支判断，否则 "t0" 会被当成 T-0 交易日。
+        day = datetime.now().date().isoformat()
+        out["start"] = out["end"] = day
+        out["window"] = "today"
         return out
     if mode == "custom":
         start = str(out.get("start") or "").strip()
@@ -624,11 +632,13 @@ def _resolve_task_window(params: dict) -> dict:
         out["start"] = out["end"] = day
         out["window"] = mode
         return out
-    raise ValueError(f"未知采集窗口：{mode}（可用 default / t1 / t2 / custom）")
+    raise ValueError(f"未知采集窗口：{mode}（可用 default / today / t1 / t2 / custom）")
 
 def _window_desc(params: dict | None) -> str:
     """任务清单里展示的采集窗口口径（只做文案解析，不触发交易日历查询）。"""
     mode = str((params or {}).get("window") or "default").strip().lower()
+    if mode in ("today", "t0"):
+        return "当天"
     if mode == "custom":
         start = str((params or {}).get("start") or "—")
         end = str((params or {}).get("end") or "—")
@@ -656,7 +666,7 @@ def _validate_scheduled_task(payload: dict, *, partial: bool = False,
         params = payload.get("params") or {}
         if not isinstance(params, dict):
             raise ValueError("params 应为对象")
-        # 保存前预解析一次，非法窗口（如 t0 / custom 缺日期）在写入前就报错
+        # 保存前预解析一次，非法窗口（如 t9 / custom 缺日期）在写入前就报错
         if "window" in params:
             _resolve_task_window(params)
         # 耗时清理的保留天数必须在保存时就卡住：0 或负数会变成「清空全部」

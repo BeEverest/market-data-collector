@@ -102,6 +102,17 @@ class TestScheduledTaskWindow:
         assert got["start"] == got["end"] == "2026-12-01"
         assert got["window"] == "t2"
 
+    def test_resolve_today_to_current_date(self):
+        """window=today/t0 都解析为当天单日区间；快照只能当日采，tN 取不到当天。"""
+        today = tasks.datetime.now().date().isoformat()
+        got = tasks._resolve_task_window({"sources": ["snapshot"], "window": "today"})
+        assert got["start"] == got["end"] == today
+        assert got["window"] == "today"
+        t0 = tasks._resolve_task_window({"sources": ["snapshot"], "window": "t0"})
+        assert t0["start"] == t0["end"] == today
+        assert t0["window"] == "today"
+        assert tasks._window_desc({"window": "today"}) == "当天"
+
     def test_resolve_custom_and_default(self, monkeypatch):
         custom = tasks._resolve_task_window(
             {"window": "custom", "start": "2026-12-01", "end": "2026-12-02"})

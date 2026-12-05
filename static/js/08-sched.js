@@ -45,7 +45,7 @@ function openSchedTaskModal(task){
     <input class="prec-input" type="time" id="stTime" value="${esc(draft.time)}" style="width:120px">
     <label class="prec-field" style="margin-top:8px">采集窗口</label>
     <select class="form-select" id="stWindow" style="width:200px">
-      ${[['default','默认（T-1 最近交易日）'],['t1','T-1 最近一个交易日'],['t2','T-2 最近第二个交易日'],['t3','T-3 最近第三个交易日'],['custom','自定义日期区间']]
+      ${[['default','默认（T-1 最近交易日）'],['today','当天（快照专用）'],['t1','T-1 最近一个交易日'],['t2','T-2 最近第二个交易日'],['t3','T-3 最近第三个交易日'],['custom','自定义日期区间']]
         .map(([v,l])=>`<option value="${v}" ${v===winMode?'selected':''}>${l}</option>`).join('')}
     </select>
     <span id="stCustomWin" style="display:${winMode==='custom'?'inline':'none'}">

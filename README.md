@@ -559,6 +559,37 @@ curl http://localhost:8000/api/health
 | **时区** | 镜像内设为 `Asia/Shanghai`，确保定时调度按本地时间触发 |
 | **MCP** | `MCP_URL` 环境变量可覆盖内网默认地址；不可达时自动降级新浪，失败明细留痕 |
 
+### 更新部署（拉取新代码后重建）
+
+镜像里是 `COPY . .` 打进去的代码副本，不是挂载目录——所以**改了代码必须 `--build`**，`restart` 只会重启旧代码。
+
+```bash
+cd /path/to/market-data-collector
+git pull --ff-only                 # 有本地未提交改动会拒绝，先 git stash 或提交
+docker compose up -d --build       # 重建镜像 + 替换容器；./database、./data 是 bind mount，数据不动
+docker compose ps                  # market-data 应为 healthy
+curl -fsS http://localhost:8000/api/health
+```
+
+按改动范围选附加参数：
+
+```bash
+docker compose up -d --build market-data            # 只重建主服务，不碰 watchdog
+docker compose up -d --build --force-recreate       # 改了 compose/Dockerfile 或容器没换新镜像时
+docker compose up -d --build --build-arg PIP_INDEX_URL=https://pypi.org/simple   # 海外环境绕过腾讯源
+```
+
+回滚与清理：
+
+```bash
+git log --oneline -5               # 找到要回退的提交
+git checkout <commit>              # 或 git revert <commit>
+docker compose up -d --build       # 代码回退同样要重建
+docker image prune -f              # 清掉 <none> 悬空镜像，旧镜像不会自动删
+```
+
+> 数据库无需任何操作：`./database` 与 `./data` 全程挂在宿主机，`down` / `up` / 重建镜像都不影响；只有手动 `rm -rf database/ data/` 才会删数据。
+
 ### 常用运维命令
 
 ```bash

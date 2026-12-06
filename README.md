@@ -84,6 +84,7 @@ market_data_collector/
 ├── docker-compose.yml       # 一键部署：./data 挂载为 /app/output 持久化数据
 ├── docker/entrypoint.sh     # 容器入口：仅准备目录并启动，绝不清理数据
 ├── scripts/ops/export_db.py       # 一致性导出 SQLite（含 WAL）+ SQL dump + manifest
+├── scripts/ops/backup_daily.sh    # 日常备份：导出 → 三项校验 → 打包 → 14 天轮转（挂 cron 21:10）
 ├── backup/                  # 数据库备份包（不入库，见 .gitignore）+ 新环境导入操作说明
 │   ├── market_data_export_20261128.tar.gz   # 本地留存，git 已忽略
 │   └── 导入操作说明.md
@@ -555,6 +556,20 @@ docker compose down                             # 停止（不会删除 ./data�
 docker compose up -d                            # 再次启动
 docker compose exec market-data python3.11 -c "import sqlite3;c=sqlite3.connect('/app/output/market_data.db');print(c.execute('SELECT COUNT(*) FROM etf_observation').fetchone()[0])"
 ```
+
+### 日常备份（定时）
+
+`scripts/ops/backup_daily.sh` 把「一致性导出 → 三项校验 → 打包 → 轮转」串成一条命令，产物落在 `data/backups/`（已被 `.gitignore` 排除）：
+
+```bash
+scripts/ops/backup_daily.sh            # 手动跑一次；约 15 秒，产出 ~16 MB 包
+KEEP_DAYS=30 scripts/ops/backup_daily.sh   # 覆盖保留天数（默认 14）
+
+# 挂 cron（21:10，在 18:00 快照采集之后、03:30 清理之前）
+10 21 * * * /绝对路径/market-data-collector/scripts/ops/backup_daily.sh >> /绝对路径/market-data-collector/data/backups/backup.log 2>&1
+```
+
+脚本自带 `flock` 单实例锁、容器在线检查、sha256 + `integrity_check` + 行数三项校验，校验不过就不打包、不轮转（退出码 1）。完整说明、可调参数与退出码表见 [`backup/导入操作说明.md`](backup/导入操作说明.md) 第 7.5 节。
 
 ### 常驻服务与自愈
 

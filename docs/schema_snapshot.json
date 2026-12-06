@@ -1,10 +1,10 @@
 {
-  "generated_at": "2026-12-06 14:38:16",
+  "generated_at": "2026-12-06 16:07:04",
   "database": "/home/shaw/桌面/agents/workbuddy/market-data-collector/database/market_data.db",
   "file_bytes": 86011904,
   "page_size": 4096,
   "page_count": 20999,
-  "freelist_pages": 3467,
+  "freelist_pages": 3465,
   "journal_mode": "wal",
   "encoding": "UTF-8",
   "foreign_keys_on": false,
@@ -93,8 +93,8 @@
       }
     },
     "api_timing": {
-      "rows": 19819,
-      "size_bytes": 4956160,
+      "rows": 19843,
+      "size_bytes": 4964352,
       "columns": [
         {
           "cid": 0,
@@ -224,7 +224,7 @@
       }
     },
     "app_session": {
-      "rows": 25,
+      "rows": 33,
       "size_bytes": 12288,
       "columns": [
         {
@@ -277,7 +277,7 @@
       "span": {
         "column": "created_at",
         "min": "2026-12-06 11:17:08",
-        "max": "2026-12-06 14:33:29"
+        "max": "2026-12-06 16:06:36"
       }
     },
     "app_user": {

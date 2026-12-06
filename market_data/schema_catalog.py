@@ -560,6 +560,21 @@ TRADE_SOURCE_NAMES = {
     "bond_yield": "国债收益率",
 }
 
+# 采集指标「交易各源覆盖」的表清单与展示顺序：宽表在前，源表按业务顺序。
+# 显式列出而不是从 QUALITY_CHECKS 推导——质检清单只收录有质量要求的表，
+# 个股快照这种「历史短、18:00 单独采集」的表当初没进质检，
+# 跟着推导就会漏统计（页面上写着 8 张，实际只出 7 行）。
+TRADE_SOURCE_TABLES = [
+    "trade_observation",
+    "trade_exchange_raw",
+    "trade_margin_raw",
+    "trade_snapshot_raw",
+    "trade_breadth_raw",
+    "trade_congestion_raw",
+    "trade_risk_premium_raw",
+    "trade_bond_yield_raw",
+]
+
 # ---------------------------------------------------------------- 质量检查口径
 # 数据质量模块按这张表检查：每项声明「哪张表、哪个日期列、哪些关键列」，
 # 新鲜度 / 完整性 / 连续性全部由它驱动，不在 processor 里散落硬编码。
@@ -575,6 +590,11 @@ QUALITY_CHECKS: list[dict] = [
      "keys": ["cn_10y", "us_10y"], "freq": "daily"},
     {"table": "trade_margin_raw", "date_col": "trade_date", "label": "两融数据",
      "keys": ["financing_balance", "margin_ratio"], "freq": "daily_t1"},
+    # 个股快照：18:00 独立任务按 today 窗口采集，历史深度有限。
+    # `since` = 该表开始纳入采集的日期，完整性与连续性的窗口不早于它——
+    # 用「表内最早数据日」代替不行：那样会把「首日漏采」也当成入库前空白放过去。
+    {"table": "trade_snapshot_raw", "date_col": "trade_date", "label": "个股快照",
+     "keys": ["amount", "pct_change"], "freq": "daily", "since": "2026-11-24"},
     {"table": "trade_exchange_raw", "date_col": "trade_date", "label": "交易所成交",
      "keys": ["sse_amount", "szse_amount"], "freq": "daily"},
     {"table": "trade_breadth_raw", "date_col": "trade_date", "label": "涨跌家数",

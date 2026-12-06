@@ -242,10 +242,15 @@ function assetMetricsView(){
     esc(x.unit||'—'), String(x.periods), `${esc(x.oldest||'—')} → ${esc(x.latest||'—')}`,
   ]);
 
+  /* 备注只对口径特殊的源给一句说明，其余留空——表格里塞满「—」反而看不清重点 */
+  const TRADE_NOTE = {
+    margin: 'T+1 披露，晚一个交易日属正常',
+    snapshot: '18:00 单独采集，仅保留近期交易日',
+  };
   const tradeRows = (D.trade||[]).map(x=>[
     esc(x.name), `<code style="font-size:11.5px">${esc(x.table)}</code>`,
     fmt(x.rows), String(x.days), `${esc(x.oldest||'—')} → ${esc(x.latest||'—')}`,
-    x.code==='margin' ? '<span class="hint">T+1 披露，晚一个交易日属正常</span>' : '',
+    TRADE_NOTE[x.code] ? `<span class="hint">${TRADE_NOTE[x.code]}</span>` : '',
   ]);
 
   const staleTip = E.stale_count
@@ -267,7 +272,7 @@ function assetMetricsView(){
       + `<span class="hint">最新 ${esc(I.latest||'—')}，${I.stale_count?'<span style="color:var(--tblr-orange)">'+I.stale_count+' 个标的落后</span>':'全部标的已跟上'}</span></div>`
       + `</div></div></div>`
     + `<div class="card"><div class="card-header"><h3><i class="ti ti-scale" style="color:var(--orange)"></i> 交易各源覆盖</h3>`
-      + `<span class="sub">按表聚合 · 8 张交易表</span></div>`
+      + `<span class="sub">按表聚合 · ${(D.trade||[]).length} 张交易表</span></div>`
       + `<div class="card-body">${tbl(['数据源','表','行数','交易日','覆盖区间','备注'], tradeRows)}</div></div>`
     + `<div class="card"><div class="card-header"><h3><i class="ti ti-chart-area" style="color:var(--blue)"></i> 宏观采集值（${M.count}）</h3>`
       + `<span class="sub">接口直接采集的原始值 · 一行一个指标 · 期数即覆盖的统计期个数</span></div>`

@@ -18,6 +18,7 @@ import market_data.storage as storage
 from market_data import app as asgi_app
 from market_data.api import state
 from market_data.processors import assets as assets_proc
+from market_data.schema_catalog import TRADE_SOURCE_TABLES
 
 CAL_DATES = ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"]
 ETF_DATES = ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"]   # 故意缺 11-30
@@ -124,10 +125,12 @@ def test_metrics_aggregates_by_code_and_source(client, db_path):
     assert data["etf"]["code_count"] == 2
     assert data["etf"]["day_count"] == len(ETF_DATES)
     assert data["etf"]["row_count"] == 8
-    # 交易源清单：宽表排第一且不重复（trade_observation 同时出现在 QUALITY_CHECKS 里）
+    # 交易源清单来自 TRADE_SOURCE_TABLES，不再从 QUALITY_CHECKS 推导。
+    # 个股快照当初不在质检清单里，跟着推导就被漏统计了（页头写 8 张、实际 7 行）。
     trade = data["trade"]
     tables = [x["table"] for x in trade]
-    assert tables[0] == "trade_observation"
+    assert tables == list(TRADE_SOURCE_TABLES)
+    assert "trade_snapshot_raw" in tables
     assert len(tables) == len(set(tables))
     assert trade[0]["rows"] == 1
     # 接口健康：同一 interface_key 聚合，成功/失败各一条
@@ -152,6 +155,11 @@ def test_quality_flags_suppressed_trading_day(client, db_path, calendar):
 
     assert len(data["consistency"]) == 3
     assert isinstance(data["issues"], list)
+
+    # 个股快照已纳入质检：种子没给它插数据，应明确报「尚无数据」而不是被静默跳过
+    snap = next(c for c in data["freshness"] if c["table"] == "trade_snapshot_raw")
+    assert snap["empty"] is True and snap["status"] == "error"
+    assert any("个股快照" in i["msg"] for i in data["issues"])
 
 
 def test_quality_on_empty_database_does_not_crash(client):

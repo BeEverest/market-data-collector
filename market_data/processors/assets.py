@@ -36,6 +36,7 @@ from ..schema_catalog import (
     QUALITY_CHECKS,
     TABLES,
     TRADE_SOURCE_NAMES,
+    TRADE_SOURCE_TABLES,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -318,15 +319,10 @@ def _build_metrics(db_path, days: int) -> dict:
         etf = _series("etf_observation", True)
         index = _series("index_observation", True)
 
-        # 汇合宽表 + 各源原始表。QUALITY_CHECKS 里已经含 trade_observation，
-        # 直接追加会产生重复行，所以按表名去重后再把宽表排到最前。
-        trade_order = []
-        for t in [x["table"] for x in QUALITY_CHECKS if x["table"].startswith("trade_")]:
-            if t not in trade_order:
-                trade_order.append(t)
-        if "trade_observation" in trade_order:
-            trade_order.remove("trade_observation")
-        trade_order.insert(0, "trade_observation")
+        # 交易源清单来自 schema_catalog.TRADE_SOURCE_TABLES：显式声明、宽表在前。
+        # 早先是从 QUALITY_CHECKS 里挑 trade_* 推导的，结果漏掉了个股快照——
+        # 质检清单只收录有质量要求的表，两个清单的用途本来就不一样。
+        trade_order = list(TRADE_SOURCE_TABLES)
 
         trade_tables = []
         for t in trade_order:
@@ -441,6 +437,9 @@ def _build_quality(db_path, days: int) -> dict:
                 issues.append({"level": "error", "table": t, "msg": f"{label} 尚无数据"})
                 continue
             latest = str(conn.execute(f'SELECT MAX("{col}") FROM "{t}"').fetchone()[0] or "")
+            # 应收起点：后接进来的表在 QUALITY_CHECKS 里声明 since，
+            # 完整性与连续性的窗口不早于它；没声明的表按窗口原样检查。
+            t_start = str(ck.get("since") or "")
             tol = _FRESH_TOL.get(freq, 0)
             if freq == "monthly":
                 gap = _month_gap(expected, latest)
@@ -462,7 +461,10 @@ def _build_quality(db_path, days: int) -> dict:
             # ① 历史口径差异；② 美债在 A 股休市日仍有数据，汇合表里的非交易日行必然缺列。
             keys = ck.get("keys") or []
             if keys and freq != "monthly" and dates and expected in pos:
-                window = dates[max(0, pos[expected] - 59):pos[expected] + 1]
+                # 窗口下界不早于该表自身最早日期：个股快照这类「后接进来的表」，
+                # 入库前的空白不是缺口，按统一窗口算会把新表直接压成不及格。
+                window = [d for d in dates[max(0, pos[expected] - 59):pos[expected] + 1]
+                          if d >= t_start]
                 marks = ",".join("?" * len(window))
                 try:
                     total = int(conn.execute(
@@ -491,9 +493,10 @@ def _build_quality(db_path, days: int) -> dict:
                                              "rows": total, "columns": cols_detail,
                                              "score": round(sc, 1)})
 
-            # 连续性：近 250 个交易日里的缺口
+            # 连续性：近 250 个交易日里的缺口（同样从该表自身最早日期起算）
             if freq != "monthly" and dates and expected in pos:
-                window = dates[max(0, pos[expected] - 249):pos[expected] + 1]
+                window = [d for d in dates[max(0, pos[expected] - 249):pos[expected] + 1]
+                          if d >= t_start]
                 need = set(window)
                 try:
                     have = {str(r[0]) for r in conn.execute(

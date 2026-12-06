@@ -22,16 +22,22 @@ from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT))
+DEFAULT_DB_PATH = "database/market_data.db"
 
-import market_data.storage as storage
+
+def _db_path(config: dict, base_dir: Path) -> Path:
+    """与 market_data.storage.db_path 同口径；此处内联是为了让本脚本只依赖标准库，
+    没装 pandas 等应用依赖的机器（救援/迁移场景）也能直接跑。"""
+    raw = config.get("storage", {}).get("db_path", DEFAULT_DB_PATH)
+    path = Path(raw)
+    return path if path.is_absolute() else base_dir / path
 
 
 def _resolve_source(config_path: Path | None) -> Path:
     cfg = json.loads(config_path.read_text(encoding="utf-8")) if config_path else json.loads(
         (ROOT / "config.json").read_text(encoding="utf-8")
     )
-    return Path(storage.db_path(cfg, ROOT))
+    return _db_path(cfg, ROOT)
 
 
 def _sha256(path: Path) -> str:

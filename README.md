@@ -84,9 +84,11 @@ market_data_collector/
 ├── docker-compose.yml       # 一键部署：./database + ./data 两个挂载点持久化
 ├── docker/entrypoint.sh     # 容器入口：仅准备目录并启动，绝不清理数据
 ├── scripts/ops/export_db.py       # 一致性导出 SQLite（含 WAL）+ SQL dump + manifest
-├── scripts/ops/backup_daily.sh    # 日常备份：导出 → 三项校验 → 打包 → 14 天轮转（挂 cron 21:10）
+├── scripts/ops/backup_snapshot.sh # 标准备份 / --dist 分发版：导出 → 三项校验 → 打包 → 轮转（Docker 与裸机通用）
+├── scripts/ops/finalize_snapshot.py  # 校验（sha256/完整性/行数）、--dist 剔除敏感表 + VACUUM + 重算清单
+├── scripts/ops/backup_daily.sh    # cron 入口：只把 KEEP_DAYS/BACKUP_DIR 转给 backup_snapshot.sh
 ├── backup/                  # 新环境导入包与操作说明（包随仓库分发）
-│   ├── market_data_export_20261205.tar.gz   # 完整备份包（12 MB，随仓库分发）
+│   ├── market_data_export_20261206.tar.gz   # 完整备份包（13 MB，随仓库分发；--dist 的产物）
 │   └── 导入操作说明.md
 ├── database/                # 唯一库目录（不进 git，见 .gitignore）
 │   └── market_data.db              # SQLite 主库（业务数据/监控/ETF与指数配置）+ -wal/-shm
@@ -520,7 +522,7 @@ git clone https://github.com/BeEverest/market-data-collector.git
 cd market-data-collector
 
 # 2. 解压仓库自带的备份包，准备两个挂载目录并导入数据库
-tar -xzf backup/market_data_export_20261205.tar.gz
+tar -xzf backup/market_data_export_20261206.tar.gz
 mkdir -p database data
 cp market_data_export/market_data.db database/market_data.db
 # 校验：sha256 应与 manifest.json 中 snapshot_sha256 一致（详见 backup/导入操作说明.md）
@@ -553,24 +555,28 @@ curl http://localhost:8000/api/health
 ```bash
 docker compose logs -f market-data              # 查看实时日志
 docker compose restart market-data              # 重启（只读，不丢数据）
-docker compose down                             # 停止（不会删除 ./data）
+docker compose down                             # 停止（不会删除 ./database、./data）
 docker compose up -d                            # 再次启动
 docker compose exec market-data python3.11 -c "import sqlite3;c=sqlite3.connect('/app/database/market_data.db');print(c.execute('SELECT COUNT(*) FROM etf_observation').fetchone()[0])"
 ```
 
 ### 日常备份（定时）
 
-`scripts/ops/backup_daily.sh` 把「一致性导出 → 三项校验 → 打包 → 轮转」串成一条命令，产物落在 `data/backups/`（已被 `.gitignore` 排除）：
+`scripts/ops/backup_snapshot.sh` 一条命令做完「一致性导出 → 三项校验 → 打包 → 轮转」，产物落 `data/backups/`（已被 `.gitignore` 排除）。它自己判断在哪儿执行：容器在跑就走 `docker compose exec`，否则用宿主 `python3` 直接读 `database/market_data.db`——所以**裸机环境不用改命令**。
 
 ```bash
-scripts/ops/backup_daily.sh            # 手动跑一次；约 15 秒，产出 ~16 MB 包
-KEEP_DAYS=30 scripts/ops/backup_daily.sh   # 覆盖保留天数（默认 14）
+scripts/ops/backup_snapshot.sh              # 标准备份 → data/backups/market_data_export_<时间戳>.tar.gz
+scripts/ops/backup_snapshot.sh --dist       # 分发迁移包 → backup/（剔除凭据 + 收缩 + 包内导入说明）
+scripts/ops/backup_snapshot.sh --out /mnt/bak   # 输出到异地挂载点
+KEEP_DAYS=30 scripts/ops/backup_snapshot.sh     # 覆盖保留天数（默认 14）
 
-# 挂 cron（21:10，在 18:00 快照采集之后、03:30 清理之前）
+# 定时：backup_daily.sh 只是 cron 入口，逻辑全在 backup_snapshot.sh
 10 21 * * * /绝对路径/market-data-collector/scripts/ops/backup_daily.sh >> /绝对路径/market-data-collector/data/backups/backup.log 2>&1
 ```
 
-脚本自带 `flock` 单实例锁、容器在线检查、sha256 + `integrity_check` + 行数三项校验，校验不过就不打包、不轮转（退出码 1）。七步操作流程（7.1）、可调参数与退出码表（7.6）见 [`backup/导入操作说明.md`](backup/导入操作说明.md) 第七节。
+带 `flock` 单实例锁、镜像/脚本新鲜度检查、sha256 + `integrity_check` + 行数三项校验（不过就不打包、不轮转，退出码 1），失败只删自己的 `.part`、不动已校验成品。`--dist` 产出的包结构与 `backup/` 里那份一致（`market_data_export/` + 三个文件），解压后可直接按第三节导入。
+
+完整流程（7.1 七步）、手工等价命令（7.3）、参数与退出码表（7.6）、分发版注意事项（7.7）见 [`backup/导入操作说明.md`](backup/导入操作说明.md) 第七节。
 
 ### 常驻服务与自愈
 

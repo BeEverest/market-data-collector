@@ -2,13 +2,33 @@
  * 传统 script 顺序加载，共享 window 作用域；运行期状态见 00-state.js 的 State。
  */
 /* ---------------- 定时任务清单（可增删改查） ---------------- */
+/* 全部定时任务 = 主调度（整条流水线）+ 独立定时任务，统一按触发时刻排成一张表。
+   主调度仍由上方卡片维护（它比独立任务多了编排/范围/回溯月数），这里只做入口，
+   避免「同一条流水线在两处各配一遍」的口径分裂。 */
+function mainSchedRow(){
+  const S = State.S.scheduler||{};
+  if(!S.time) return null;
+  const preset = (S.presets||[]).find(p=>p.key===S.pipeline);
+  const pipe = preset ? preset.label : (S.pipeline || 'collect_process');
+  const scope = {full:'全量 full', macro:'仅宏观 macro', etf:'仅 ETF etf', index:'仅指数 index', trade:'仅交易 trade'}[S.run_type] || S.run_type || '—';
+  const params = [pipe, scope].join(' · ');
+  const lastRun = ((S.history||[])[0]||{}).run_time || '';
+  return [
+    `<b>整条流水线（主调度）</b><br><span class="hint" style="font-size:11px">采集 → 宏观指标 → 交易指标 → 数仓</span>`,
+    '主调度（内置）', esc(S.time),
+    `<span class="tag ${S.enabled?'success':'failed'}">${S.enabled?'启用':'停用'}</span>`,
+    '<span class="tag">按数据类别</span>',
+    esc(params), esc(S.next_run||'—'), esc(lastRun.slice(5) || '—'),
+    `<button class="btn btn-sm" data-act="sched-main-focus">在上方配置</button>`,
+  ];
+}
 function scheduledTaskTable(){
   const tasks = State.SCHED_TASKS.tasks||[];
-  if(!tasks.length) return '<div class="hint">暂无定时任务。点击右上角「新建任务」添加，例如单独排程两融账户采集。</div>';
   const kindName = k => (State.SCHED_TASKS.kinds||[]).find(x=>x.key===k)?.name || k;
+  const main = mainSchedRow();
   const rows = tasks.map(t=>{
     const params = Object.keys(t.params||{}).length ? JSON.stringify(t.params) : '—';
-    return [
+    return { time: t.time, row: [
       esc(t.name), esc(kindName(t.kind)), esc(t.time),
       `<span class="tag ${t.enabled?'success':'failed'}">${t.enabled?'启用':'停用'}</span>`,
       `<span class="tag">${esc(t.window_desc||'默认 T-1')}</span>`,
@@ -17,10 +37,16 @@ function scheduledTaskTable(){
        <button class="btn btn-sm" data-act="schedtask-toggle" data-id="${esc(t.id)}">${t.enabled?'停用':'启用'}</button>
        <button class="btn btn-sm" data-act="schedtask-run" data-id="${esc(t.id)}"><i class="ti ti-player-play"></i> 运行</button>
        <button class="btn btn-sm btn-danger" data-act="schedtask-del" data-id="${esc(t.id)}">删除</button>`,
-    ];
+    ]};
   });
-  return `<div class="hint" style="margin-bottom:8px">每条任务按自己的时刻/参数独立触发，与主调度并行；重复间隔 0=每天仅一次，补跑窗口内可触发。改动即时生效。</div>`
-    + tbl(['任务名称','类型','触发时刻','状态','采集窗口','参数','下次运行','最近触发','操作'], rows);
+  if(main) rows.push({ time: State.S.scheduler?.time || '00:00', row: main });
+  rows.sort((a,b)=>String(a.time).localeCompare(String(b.time)));
+
+  const total = rows.length;
+  const note = `<div class="hint" style="margin-bottom:8px">共 <b>${total}</b> 个定时任务（主调度 1 个 + 独立任务 ${tasks.length} 个），已按触发时刻排序。`
+    + `主调度一次跑完整条流水线，独立任务各自按自己的时刻/参数触发，两者并行；重复间隔 0=每天仅一次，补跑窗口内可触发。改动即时生效。</div>`;
+  if(!total) return `<div class="hint">暂无定时任务。点击右上角「新建任务」添加，例如单独排程两融账户采集。</div>`;
+  return note + tbl(['任务名称','类型','触发时刻','状态','采集窗口','参数','下次运行','最近触发','操作'], rows.map(r=>r.row));
 }
 function openSchedTaskModal(task){
   const isEdit = !!task;
@@ -118,3 +144,13 @@ function openSchedTaskModal(task){
     const h = byId('stHint'); if(h) h.textContent = hint;
   });
 }
+
+/* 清单里的「主调度」行是入口：滚到上方配置卡并高亮，配置仍只有一处 */
+document.addEventListener('click', e=>{
+  if(!e.target.closest('[data-act="sched-main-focus"]')) return;
+  const card = document.querySelector('#v-tasksched .trigger-card') || document.querySelector('.trigger-card');
+  if(!card) return;
+  card.scrollIntoView({behavior:'smooth', block:'center'});
+  card.classList.add('sched-hl');
+  setTimeout(()=>card.classList.remove('sched-hl'), 1800);
+});

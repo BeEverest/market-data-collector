@@ -71,6 +71,8 @@ market_data_collector/
 │                            #       旧版 CSV/JSONL → SQLite 一次性迁移
 ├── docs/                    # 技术文档、变更说明、导入说明与性能验证
 │   ├── 技术方案.md          # 架构、口径、接口一览的权威文档
+│   ├── 数据字典.md          # 28 张表的字段/索引/触发器 + 行数、体积、数据范围（脚本生成）
+│   ├── schema_snapshot.json # 同一份结构与统计的机读快照，可跨版本 diff
 │   ├── 变更说明-2026-11-29.md
 │   ├── 变更说明-2026-12-04-代码结构重构.md
 │   ├── 导入说明_Choice份额与规模.md
@@ -87,6 +89,7 @@ market_data_collector/
 ├── scripts/ops/backup_snapshot.sh # 标准备份 / --dist 分发版：导出 → 三项校验 → 打包 → 轮转（Docker 与裸机通用）
 ├── scripts/ops/finalize_snapshot.py  # 校验（sha256/完整性/行数）、--dist 剔除敏感表 + VACUUM + 重算清单
 ├── scripts/ops/backup_daily.sh    # cron 入口：只把 KEEP_DAYS/BACKUP_DIR 转给 backup_snapshot.sh
+├── scripts/ops/dump_schema.py     # 从运行库提取表结构与元数据，生成 docs/数据字典.md + schema_snapshot.json
 ├── backup/                  # 新环境导入包与操作说明（包随仓库分发）
 │   ├── market_data_export_20261206.tar.gz   # 完整备份包（13 MB，随仓库分发；--dist 的产物）
 │   └── 导入操作说明.md
@@ -198,6 +201,8 @@ python3 -m market_data.entrypoints.cli --retry-failed      # 重跑最近一个�
 | `meta` / `export_log` | key / id | 迁移标记与导出记录 |
 
 所有业务写入均使用 `ON CONFLICT(biz_key) DO UPDATE`，因此全量采集、精确采集、失败重跑都不会产生重复行。
+
+完整表结构（28 张表的字段类型、约束、索引、触发器，以及行数 / 体积 / 数据覆盖区间）见 [`docs/数据字典.md`](docs/数据字典.md)。它由 `python3 scripts/ops/dump_schema.py` 从运行库直接生成，改表后重跑一次同步，不要手改文档。
 
 ## 五、接口运维监控与失败重跑
 

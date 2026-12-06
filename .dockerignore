@@ -8,9 +8,10 @@ __pycache__/
 venv/
 env/
 
-# 运行产出（数据库由迁移包单独导入到挂载卷，不进镜像）
+# 运行产出（数据库由迁移包单独导入到挂载目录，不进镜像）
 output/
 data/
+database/
 backup/
 *.log
 *.db

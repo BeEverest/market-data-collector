@@ -92,7 +92,7 @@ def parse_amount_safe(data: dict) -> dict[str, float]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="东方财富 MCP 补沪市历史成交额")
-    parser.add_argument("--db", default=str(ROOT / "output" / "market_data.db"))
+    parser.add_argument("--db", default=str(ROOT / "database" / "market_data.db"))
     parser.add_argument("--config", default=str(ROOT / "config.json"))
     parser.add_argument("--start", default="2020-01-01")
     parser.add_argument("--end", default="2021-12-26")
@@ -159,7 +159,7 @@ def main() -> int:
         calc = recompute_trade(args.db, config=config, full=True)
     report = {"filled_days": filled, "mcp_days": len(amounts), "recomputed_days": calc,
               "source": SOURCE_ADD}
-    (ROOT / "output" / "trade_eastmoney_backfill_report.json").write_text(
+    (ROOT / "data" / "trade_eastmoney_backfill_report.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0

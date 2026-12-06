@@ -50,7 +50,7 @@ def _workdays(start: str, end: str) -> list[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="按日期范围从零补齐全A个股快照")
-    parser.add_argument("--db", default=str(ROOT / "output" / "market_data.db"))
+    parser.add_argument("--db", default=str(ROOT / "database" / "market_data.db"))
     parser.add_argument("--config", default=str(ROOT / "config.json"))
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--start", help="起始日期 YYYY-MM-DD")
@@ -183,7 +183,7 @@ def main() -> int:
             config = json.load(f)
         report["recomputed_days"] = recompute_trade(args.db, config=config, full=True)
 
-    out = ROOT / "output" / "trade_snapshot_daily_report.json"
+    out = ROOT / "data" / "trade_snapshot_daily_report.json"
     out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0

@@ -9,11 +9,14 @@ __pycache__/
 venv/
 env/
 
-# 采集运行输出（数据结果、监控历史、报告 —— 每次运行重新生成）
-output/
-
-# Docker 部署的持久化数据卷（只放迁移过来的 market_data.db，绝不入库）
+# 采集运行输出 / 非库数据（导出、监控历史、报告、实时日志、备份包 —— 每次运行重新生成）
 data/
+
+# SQLite 主库目录（market_data.db 及 -wal/-shm；迁移包走 backup/ 分发，绝不入库）
+database/
+
+# 历史目录名（旧版把库和数据都放这里），保留忽略防止误入库
+output/
 
 # 数据库导出包的临时解压目录（迁移包本身随仓库分发，见 backup/*.tar.gz）
 market_data_export/

@@ -21,7 +21,7 @@ from . import dataio, runtime, state  # 模块级引用：调用时才取属性�
 
 @router.get("/api/files")
 def api_files():
-    out_dir = state.BASE_DIR / runtime._cfg().get("output", {}).get("dir", "output")
+    out_dir = state.BASE_DIR / runtime._cfg().get("output", {}).get("dir", "data")
     files = []
     for path in sorted(out_dir.rglob("*")):
         # 导出文件由「导出」功能自动生成与下载，不在「输出文件」Tab 展示
@@ -39,7 +39,7 @@ def api_files():
 
 @router.get("/api/download")
 def api_download(name: str):
-    out_dir = (state.BASE_DIR / runtime._cfg().get("output", {}).get("dir", "output")).resolve()
+    out_dir = (state.BASE_DIR / runtime._cfg().get("output", {}).get("dir", "data")).resolve()
     target = (out_dir / name).resolve()
     if not str(target).startswith(str(out_dir)) or not target.is_file():
         raise HTTPException(status_code=404, detail="文件不存在")
@@ -128,7 +128,7 @@ def api_export_api_timing(start: str | None = None, end: str | None = None):
     config = runtime._cfg()
     db_path = dataio._require_db(config)
     df = storage.read_api_timing(db_path, start=start, end=end, limit=20000)
-    out_dir = (state.BASE_DIR / config.get("output", {}).get("dir", "output")).resolve()
+    out_dir = (state.BASE_DIR / config.get("output", {}).get("dir", "data")).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     path = out_dir / f"看板接口耗时_{stamp}.csv"

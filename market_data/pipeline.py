@@ -90,7 +90,7 @@ def _db_path(config: dict) -> Path | None:
 def _latest_csv(kind: str, config: dict) -> Path | None:
     """定位上一次导出的宏观 / ETF CSV，作为重跑合并的基准。"""
     output_cfg = config.get("output", {})
-    out_dir = BASE_DIR / output_cfg.get("dir", "output")
+    out_dir = BASE_DIR / output_cfg.get("dir", "data")
     prefix = output_cfg.get("filename_prefix", "market_data")
     label = "宏观数据" if kind == "macro" else "ETF规模"
     candidates = sorted(out_dir.glob(f"{prefix}_{label}_*.csv"))
@@ -568,7 +568,7 @@ def _finish(monitor: Monitor, macro_df: pd.DataFrame, etf_df: pd.DataFrame,
         if config.get("storage", {}).get("auto_export_on_collect", False):
             files = export_results(macro_df, etf_df, BASE_DIR, config, run_ts,
                                    monitor_records=monitor.records)
-            out_root = BASE_DIR / config.get("output", {}).get("dir", "output")
+            out_root = BASE_DIR / config.get("output", {}).get("dir", "data")
             files.append(str(monitor.export_report(BASE_DIR, run_ts, output_dir=out_root)))
             prune_snapshots(BASE_DIR, config)
         for file_path in files:
@@ -579,7 +579,7 @@ def _finish(monitor: Monitor, macro_df: pd.DataFrame, etf_df: pd.DataFrame,
     monitor.save()
     files = export_results(macro_df, etf_df, BASE_DIR, config, run_ts,
                            monitor_records=monitor.records)
-    out_root = BASE_DIR / config.get("output", {}).get("dir", "output")
+    out_root = BASE_DIR / config.get("output", {}).get("dir", "data")
     report = monitor.export_report(BASE_DIR, run_ts, output_dir=out_root)
     files.append(str(report))
     prune_snapshots(BASE_DIR, config)
@@ -595,7 +595,7 @@ def _retry_failed(config: dict, monitor_cfg: dict,
     tasks 为 None 时重跑最近批次的全部失败接口；传入任务列表时只重跑这些任务，
     供监控看板「失败明细」按条重跑使用。
     """
-    history_path = BASE_DIR / monitor_cfg.get("history_file", "output/monitor/interface_runs.jsonl")
+    history_path = BASE_DIR / monitor_cfg.get("history_file", "data/monitor/interface_runs.jsonl")
     db_path = _db_path(config)
     if tasks is None:
         history = Monitor.load(history_path, db_path)
@@ -766,7 +766,7 @@ def collect_interface(
     返回执行摘要文本，供 Web 任务展示。
     """
     monitor_cfg = config.get("monitor", {})
-    history_path = BASE_DIR / monitor_cfg.get("history_file", "output/monitor/interface_runs.jsonl")
+    history_path = BASE_DIR / monitor_cfg.get("history_file", "data/monitor/interface_runs.jsonl")
     db_path = _db_path(config)
     monitor = Monitor(BASE_DIR, run_type="interface", history_path=history_path, db_path=db_path)
     fetch_cfg = config.get("fetch", {})
@@ -915,11 +915,11 @@ def main(argv: list[str] | None = None) -> int:
         config["output"]["formats"] = ["csv", "excel"]
 
     monitor_cfg = config.get("monitor", {})
-    history_path = BASE_DIR / monitor_cfg.get("history_file", "output/monitor/interface_runs.jsonl")
+    history_path = BASE_DIR / monitor_cfg.get("history_file", "data/monitor/interface_runs.jsonl")
     db_path = _db_path(config)
 
     if args.monitor_report:
-        out_root = BASE_DIR / config.get("output", {}).get("dir", "output")
+        out_root = BASE_DIR / config.get("output", {}).get("dir", "data")
         report_path = Monitor(
             BASE_DIR, run_type="report", history_path=history_path, db_path=db_path
         ).export_report(BASE_DIR, output_dir=out_root)

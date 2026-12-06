@@ -330,14 +330,14 @@
   },
   "storage": {
     "backend": "sqlite",
-    "db_path": "output/market_data.db",
+    "db_path": "database/market_data.db",
     "auto_export_on_collect": false,
     "_backend_help": "sqlite=SQLite 为唯一实时主存储；file=旧 CSV/JSONL 模式（仅回滚用）",
-    "_db_path_help": "SQLite 数据库文件路径",
+    "_db_path_help": "SQLite 数据库文件路径。库单独放 database/，与 data/ 下的导出/日志/报告分离，便于整目录备份或挂盘",
     "_auto_export_help": "采集后是否自动生成 CSV/Excel 快照；默认关闭，改用按需导出全量数据"
   },
   "output": {
-    "dir": "output",
+    "dir": "data",
     "formats": [
       "csv",
       "excel"
@@ -363,7 +363,7 @@
     "szse_retry_interval_sec_help": "深交所专用重试退避基数（秒），按 2 的幂递增；沿用已落库兜底，不覆盖原数据"
   },
   "monitor": {
-    "history_file": "output/monitor/interface_runs.jsonl",
+    "history_file": "data/monitor/interface_runs.jsonl",
     "_history_file_help": "接口调用历史（JSONL 追加写），记录哪天/哪个接口/失败原因/重试次数；重跑命令读取此文件定位失败接口",
     "_retry_help": "运行 python main.py --retry-failed 重跑最近批次失败接口；--monitor-report 生成历史监控报告"
   },

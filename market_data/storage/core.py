@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = "1"
 
-DEFAULT_DB_PATH = "output/market_data.db"
+DEFAULT_DB_PATH = "database/market_data.db"
 
 MACRO_COLUMNS = [
     "指标代码", "指标名称", "日期", "数值", "单位",

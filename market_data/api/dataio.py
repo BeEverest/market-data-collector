@@ -106,7 +106,7 @@ def _paged(df: pd.DataFrame, page: int, page_size: int) -> dict:
     }
 
 def _export_names(files: list[str], config: dict) -> list[str]:
-    out_dir = (state.BASE_DIR / config.get("output", {}).get("dir", "output")).resolve()
+    out_dir = (state.BASE_DIR / config.get("output", {}).get("dir", "data")).resolve()
     return [str(Path(f).resolve().relative_to(out_dir)) for f in files]
 
 def _require_db(config: dict) -> Path:

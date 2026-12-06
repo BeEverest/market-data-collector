@@ -24,7 +24,7 @@
 2. `storage.COLLECTED_DATA_TABLES` 中的所有采集数据表不得进入 `CLEAR_TABLES`；`clear_all()` 只清理监控、配置、元信息、导出记录和采集统计。
 3. 观测表 `macro_observation` / `etf_observation` / `index_observation` 的按口径删除，只允许通过 Web「数据清理」在用户明确选择范围并二次确认后调用 `clean_data()`；AI 代理不得主动调用。
 4. 排查预览、看板、图表、指标异常时，优先检查前端列映射、查询条件、计算口径与索引；**不得通过清空原表、删除历史数据或重建采集数据来“修复”展示问题**。
-5. 测试必须使用 `tmp_path` 临时 SQLite，不得连接或改写 `output/market_data.db` 及任何生产库。
+5. 测试必须使用 `tmp_path` 临时 SQLite，不得连接或改写 `database/market_data.db` 及任何生产库。
 6. 补数、重跑、重算必须走幂等 upsert / 明确日期范围；不得先删后写。
 
 ## 2. 三层架构边界

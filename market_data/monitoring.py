@@ -9,7 +9,7 @@
    都有独立记录。
 2. 字段：运行ID / 运行日期 / 运行类型 / 接口键 / 接口名称 / 参数 / 状态 /
    尝试次数 / 数据行数 / 失败原因 / 耗时。回答「哪天、哪个接口、失败、为什么失败」。
-3. 持久化：追加写入 JSONL（output/monitor/interface_runs.jsonl），保留全部历史，
+3. 持久化：追加写入 JSONL（data/monitor/interface_runs.jsonl），保留全部历史，
    不覆盖。重跑批次以新的 run_id 记录，形成可追溯链路。
 4. 重跑：failed_tasks() 提取最近运行批次的失败接口及其参数，供 main.py 针对性重跑。
 """
@@ -124,7 +124,7 @@ class Monitor:
         self.history_path = (
             Path(history_path)
             if history_path
-            else Path(base_dir) / "output" / "monitor" / "interface_runs.jsonl"
+            else Path(base_dir) / "data" / "monitor" / "interface_runs.jsonl"
         )
         self.db_path = db_path
 
@@ -417,7 +417,7 @@ class Monitor:
                       output_dir: str | Path | None = None) -> Path:
         """导出运维监控报告 Excel，返回文件路径。output_dir 可覆盖输出根目录。"""
         report = self.build_report()
-        out_dir = Path(output_dir) if output_dir else Path(base_dir) / "output"
+        out_dir = Path(output_dir) if output_dir else Path(base_dir) / "data"
         out_dir = out_dir / "monitor"
         out_dir.mkdir(parents=True, exist_ok=True)
         stamp = run_ts or datetime.now().strftime("%Y%m%d_%H%M%S")

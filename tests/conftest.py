@@ -1,4 +1,4 @@
-"""公共测试夹具：全部使用临时目录，绝不污染真实 output/ 数据。"""
+"""公共测试夹具：全部使用临时目录，绝不污染真实 database/、data/ 数据。"""
 from __future__ import annotations
 
 import json
@@ -15,7 +15,7 @@ if str(ROOT) not in sys.path:
 
 @pytest.fixture(scope="session", autouse=True)
 def _isolate_live_log_file_for_all_tests(tmp_path_factory):
-    """全局隔离实时日志：任何测试的 logger 都不得写进生产 output/live_monitor.log。
+    """全局隔离实时日志：任何测试的 logger 都不得写进生产 data/live_monitor.log。
 
     LiveLogHandler 常驻 root logger，采集器测试里的模拟异常会经 root 写入实时日志，
     前端会把这些假失败展示成真实采集失败，但 interface_run 中并无对应记录。

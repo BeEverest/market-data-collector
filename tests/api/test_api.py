@@ -18,7 +18,7 @@ def client(base, config, config_file, db_path, macro_df, etf_df, run_records, mo
     storage.upsert_etf(db_path, etf_df, "test_run")
     storage.append_interface_runs(db_path, run_records)
     storage.save_etf_config(db_path, config["etf"])
-    # 所有路径重定向到临时目录，真实 output/ 不受影响
+    # 所有路径重定向到临时目录，真实 database/、data/ 不受影响
     monkeypatch.setattr(state, "CONFIG_PATH", config_file)
     monkeypatch.setattr(state, "BASE_DIR", base)
     # 避免 ETF 名称解析触发外部网络请求

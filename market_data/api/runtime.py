@@ -149,7 +149,7 @@ def _scheduler_cfg_view() -> dict:
 
 def _history_path(config: dict) -> Path:
     return state.BASE_DIR / config.get("monitor", {}).get(
-        "history_file", "output/monitor/interface_runs.jsonl"
+        "history_file", "data/monitor/interface_runs.jsonl"
     )
 
 def _db_path(config: dict) -> Path | None:

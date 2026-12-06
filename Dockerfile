@@ -24,8 +24,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
-# 数据目录由 docker-compose 挂载 ./data 持久化；此处仅保证目录存在
-RUN mkdir -p /app/output/monitor /app/output/exports \
+# 数据目录由 docker-compose 挂载 ./database 与 ./data 持久化；此处仅保证目录存在
+RUN mkdir -p /app/database /app/data/monitor /app/data/exports \
     && chmod +x /app/docker/entrypoint.sh
 
 EXPOSE 8000

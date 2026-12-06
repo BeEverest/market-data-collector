@@ -69,7 +69,7 @@ def parse_breadth(data: dict) -> dict[str, dict]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="MCP 补全A涨跌家数历史")
-    parser.add_argument("--db", default=str(ROOT / "output" / "market_data.db"))
+    parser.add_argument("--db", default=str(ROOT / "database" / "market_data.db"))
     parser.add_argument("--config", default=str(ROOT / "config.json"))
     parser.add_argument("--start", default="2015-01-01")
     parser.add_argument("--end", default=None, help="默认库中最后交易日")
@@ -128,7 +128,7 @@ def main() -> int:
     report = {"written": written, "mcp_days": len(breadth),
               "recomputed_days": calc, "source": SOURCE,
               "range": [args.start, end]}
-    (ROOT / "output" / "trade_breadth_backfill_report.json").write_text(
+    (ROOT / "data" / "trade_breadth_backfill_report.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0

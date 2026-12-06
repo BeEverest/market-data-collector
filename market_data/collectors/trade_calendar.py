@@ -10,7 +10,7 @@
 失败时回退到"昨天"（自然日），保证采集流程不中断。
 
 性能约定：`/api/status` 每 5 秒轮询一次并取「最近交易日」，而新浪日历接口需
-0.3~1.5s。因此日历结果落盘到 output/trade_calendar.json，进程内缓存 10 分钟；
+0.3~1.5s。因此日历结果落盘到 data/trade_calendar.json，进程内缓存 10 分钟；
 缓存过期后先用磁盘值立即返回，网络刷新交给后台线程，保证接口不阻塞。
 """
 from __future__ import annotations
@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 # 三级缓存：进程内存(10min) -> 磁盘文件(跨重启) -> 网络(仅首次/跨年)。
 _CAL_CACHE: dict[str, Any] = {"at": 0.0, "day": "", "dates": []}
 _CAL_TTL_SEC = 600.0
-_CAL_FILE = Path(__file__).resolve().parents[2] / "output" / "trade_calendar.json"
+_CAL_FILE = Path(__file__).resolve().parents[2] / "data" / "trade_calendar.json"
 
 _refresh_lock = threading.Lock()
 _fetch_lock = threading.Lock()

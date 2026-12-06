@@ -18,7 +18,7 @@ def _isolate_live_log_file(tmp_path, monkeypatch):
 
     LiveLogHandler 常驻挂载在 root logger，任何测试用 logger 产生的日志都会被写入
     LIVE_LOG_FILE 指向的文件。若不隔离，test_buffer_caps_at_limit 等会向上万条
-    line-N 假日志写进真实 output/live_monitor.log，前端监控面板会显示这些垃圾数据。
+    line-N 假日志写进真实 data/live_monitor.log，前端监控面板会显示这些垃圾数据。
     """
     monkeypatch.setattr(state, "LIVE_LOG_FILE", tmp_path / "live_monitor.log")
     monkeypatch.setattr(state, "LIVE_LOG_MAX_BYTES", 15 * 1024 * 1024)
@@ -52,7 +52,7 @@ class TestLiveLogBuffer:
 
     def test_global_isolation_keeps_production_file_untouched(self, clean_buffer):
         """任意测试 logger 写入临时日志，不得污染生产实时日志。"""
-        production = Path(state.BASE_DIR) / "output" / "live_monitor.log"
+        production = Path(state.LIVE_LOG_FILE)
         before = production.read_bytes() if production.exists() else b""
         logging.getLogger("collectors.trade").warning("全局日志隔离校验")
         after = production.read_bytes() if production.exists() else b""

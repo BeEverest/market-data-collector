@@ -1,12 +1,14 @@
 # 投研大盘数据采集系统 —— Docker Compose 部署
 #
 # 快速开始：
-#   mkdir -p data
-#   # 把迁移包中的 market_data.db 放到 data/market_data.db（可选，不放则新建空库）
+#   mkdir -p database data
+#   # 把迁移包中的 market_data.db 放到 database/market_data.db（可选，不放则新建空库）
 #   MCP_URL=https://你的MCP网关/mcp docker compose up -d --build
 #   curl http://localhost:8000/api/health
 #
-# 数据持久化：宿主机 ./data 挂载为容器内 /app/output。
+# 数据持久化（两个独立挂载点，互不干扰）：
+#   ./database -> /app/database  仅 SQLite 主库 market_data.db（含 -wal/-shm）
+#   ./data     -> /app/data      导出、监控历史、报告、实时日志、备份包
 # 升级/重建容器不会丢失采集原数据；详见 README「Docker 部署」章节。
 services:
   market-data:
@@ -18,7 +20,8 @@ services:
     ports:
       - "${HOST_PORT:-8000}:8000"
     volumes:
-      - ./data:/app/output
+      - ./database:/app/database
+      - ./data:/app/data
     environment:
       TZ: Asia/Shanghai
       PORT: "8000"

@@ -19,7 +19,7 @@ from market_data.task_center import CATEGORY_COLLECT, CATEGORY_PROCESS
 router = APIRouter()
 
 # 仓库根目录：本模块位于 market_data/api/ 下，需向上三级定位到项目根，
-# 保证 static/、config.json、output/ 等路径始终指向项目根下的真实目录。
+# 保证 static/、config.json、database/、data/ 等路径始终指向项目根下的真实目录。
 BASE_DIR = Path(__file__).resolve().parents[2]
 
 
@@ -144,7 +144,7 @@ LIVE_LOG_LIMIT = 10000
 
 LIVE_LOG_MAX_BYTES = 15 * 1024 * 1024
 
-LIVE_LOG_FILE = BASE_DIR / "output" / "live_monitor.log"
+LIVE_LOG_FILE = BASE_DIR / "data" / "live_monitor.log"
 
 _live_logs: deque[dict] = deque(maxlen=LIVE_LOG_LIMIT)
 

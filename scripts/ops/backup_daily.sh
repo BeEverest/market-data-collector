@@ -8,7 +8,7 @@
 #     "能备份、不能读" 的后续麻烦。
 #   * 校验不通过就中断：不打包、不轮转，暂存目录留在原地下供人工排查。
 #   * flock 单实例：cron 重叠时后来者直接退出，不会两个 backup API 同时抓库。
-#   * 只在容器在线时备份（数据卷挂在容器侧 /app/output）。
+#   * 只在容器在线时备份（数据卷挂在容器侧 /app/data）。
 #
 # 用法：
 #   scripts/ops/backup_daily.sh
@@ -29,8 +29,8 @@ cd "$ROOT"
 SERVICE="${SERVICE:-market-data}"
 KEEP_DAYS="${KEEP_DAYS:-14}"
 BACKUP_DIR="${BACKUP_DIR:-$ROOT/data/backups}"
-# 容器内与 BACKUP_DIR 等价的路径（compose 把 ./data 挂到 /app/output）
-CONTAINER_BACKUP_DIR="${CONTAINER_BACKUP_DIR:-/app/output/backups}"
+# 容器内与 BACKUP_DIR 等价的路径（compose 把 ./data 挂到 /app/data；./database 单独挂 /app/database）
+CONTAINER_BACKUP_DIR="${CONTAINER_BACKUP_DIR:-/app/data/backups}"
 
 STAMP="$(date +%Y%m%d_%H%M%S)"
 PKG_NAME="market_data_export_${STAMP}.tar.gz"

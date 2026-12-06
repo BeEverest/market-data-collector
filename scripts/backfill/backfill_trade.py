@@ -261,7 +261,7 @@ def coverage(db: str, start: str, end: str, days: list[str]) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="交易历史补数（2020 至今）")
-    parser.add_argument("--db", default=str(ROOT / "output" / "market_data.db"))
+    parser.add_argument("--db", default=str(ROOT / "database" / "market_data.db"))
     parser.add_argument("--config", default=str(ROOT / "config.json"))
     parser.add_argument("--start", default="2020-01-01")
     parser.add_argument("--end", default=None, help="默认最近已结束交易日")
@@ -300,7 +300,7 @@ def main() -> int:
         "recomputed_days": calc_days,
         "coverage": cov,
     }
-    report_path = ROOT / "output" / "trade_backfill_report.json"
+    report_path = ROOT / "data" / "trade_backfill_report.json"
     report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     logger.info("补数报告：%s", report_path)
     print(json.dumps(report, ensure_ascii=False, indent=2))

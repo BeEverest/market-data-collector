@@ -7,7 +7,7 @@
 - 全程只读源库，不修改、不清理任何采集原数据。
 
 用法：
-    python scripts/ops/export_db.py                      # 导出到 output/db_export
+    python scripts/ops/export_db.py                      # 导出到 data/db_export
     python scripts/ops/export_db.py --out /tmp/backup    # 指定输出目录
     python scripts/ops/export_db.py --no-sql             # 只导出 .db + manifest
 """
@@ -122,14 +122,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="一致性导出 SQLite 主库（含 WAL）")
     parser.add_argument("--source", default=None, help="源库路径，默认读 config.json")
     parser.add_argument("--config", default=None, help="config.json 路径")
-    parser.add_argument("--out", default=None, help="输出目录，默认 output/db_export")
+    parser.add_argument("--out", default=None, help="输出目录，默认 data/db_export")
     parser.add_argument("--no-sql", action="store_true", help="不生成 SQL dump")
     args = parser.parse_args()
 
     source = Path(args.source) if args.source else _resolve_source(
         Path(args.config) if args.config else None
     )
-    out_dir = Path(args.out) if args.out else ROOT / "output" / "db_export"
+    out_dir = Path(args.out) if args.out else ROOT / "data" / "db_export"
     manifest = export_database(source, out_dir, with_sql=not args.no_sql)
     print(json.dumps(manifest, ensure_ascii=False, indent=2))
     return 0

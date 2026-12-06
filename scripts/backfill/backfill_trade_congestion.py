@@ -228,7 +228,7 @@ def interpolate_gaps(days: list[str], values: dict[str, dict], enabled: bool) ->
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="乐咕大盘拥挤度历史补数")
-    parser.add_argument("--db", default=str(ROOT / "output" / "market_data.db"))
+    parser.add_argument("--db", default=str(ROOT / "database" / "market_data.db"))
     parser.add_argument("--config", default=str(ROOT / "config.json"))
     parser.add_argument("--start", default="2015-01-01")
     parser.add_argument("--end", default=None, help="默认库中最后交易日")
@@ -290,7 +290,7 @@ def main() -> int:
         "recomputed_days": calc,
         "run_id": run_id,
     }
-    (ROOT / "output" / "trade_congestion_backfill_report.json").write_text(
+    (ROOT / "data" / "trade_congestion_backfill_report.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0

@@ -3,7 +3,7 @@
 覆盖：页面初始化/全视图渲染、图1多序列 X 轴并集（2026-10 回归）、
 看板日期区间联动、数据预览筛选、运维监控筛选。
 
-用例使用临时 SQLite 与临时配置，不污染真实 output/，不触发任何采集/清理写操作。
+用例使用临时 SQLite 与临时配置，不污染真实 database/、data/，不触发任何采集/清理写操作。
 需要 Playwright 与 Chromium；缺少任一依赖时自动跳过。
 """
 from __future__ import annotations

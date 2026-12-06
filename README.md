@@ -81,20 +81,21 @@ market_data_collector/
 ├── pyproject.toml           # 打包 + 质量门禁：ruff / mypy 的规则集与豁免理由都在这里
 ├── .github/workflows/ci.yml # CI：ruff / mypy / pytest / 浏览器测试，另含每日 03:00 定时回归
 ├── Dockerfile               # 生产镜像（Python 3.11 slim + 时区 + 健康检查）
-├── docker-compose.yml       # 一键部署：./data 挂载为 /app/output 持久化数据
+├── docker-compose.yml       # 一键部署：./database + ./data 两个挂载点持久化
 ├── docker/entrypoint.sh     # 容器入口：仅准备目录并启动，绝不清理数据
 ├── scripts/ops/export_db.py       # 一致性导出 SQLite（含 WAL）+ SQL dump + manifest
 ├── scripts/ops/backup_daily.sh    # 日常备份：导出 → 三项校验 → 打包 → 14 天轮转（挂 cron 21:10）
 ├── backup/                  # 数据库备份包（不入库，见 .gitignore）+ 新环境导入操作说明
 │   ├── market_data_export_20261128.tar.gz   # 本地留存，git 已忽略
 │   └── 导入操作说明.md
-└── output/                  # 运行结果
-    ├── market_data.db                # SQLite 主库（业务数据/监控/ETF与指数配置）
-    ├── exports/                      # 按需导出：宏观/ETF/指数/接口监控 + 全量 ZIP
-    ├── market_data_*.xlsx / *.csv    # 旧版自动快照（回滚基线）
-    └── monitor/
-        ├── interface_runs.jsonl      # 旧版监控历史（迁移基线，只读保留）
-        └── 运维监控报告_*.xlsx        # 旧版监控报告
+├── database/                # 唯一库目录（不进 git，见 .gitignore）
+│   └── market_data.db              # SQLite 主库（业务数据/监控/ETF与指数配置）+ -wal/-shm
+└── data/                    # 非库数据（不进 git）：导出、监控历史、报告、日志、备份包
+    ├── exports/                    # 按需导出：宏观/ETF/指数/接口监控 + 全量 ZIP
+    ├── backups/                    # 日常备份包 market_data_export_YYYYMMDD_HHMMSS.tar.gz
+    ├── monitor/
+    │   └── interface_runs.jsonl    # 接口调用历史（监控面板数据源）
+    └── live_monitor.log            # 实时日志落盘
 ```
 
 > **根目录为什么一个 `.py` 都没有？** 入口与实现全部收进 `market_data`：
@@ -109,7 +110,7 @@ market_data_collector/
 | 约定 | 说明 |
 |---|---|
 | 不写未使用的 import | 早期拆分时曾一次性注入整段 import，累积出 860+ 处未使用项。提交前跑 `python3.11 -m pyflakes market_data/ \| grep unused`，除包 `__init__.py` 的聚合 `import *` 外应为 0 |
-| 大文件不入库 | 数据库备份包（`backup/*.tar.gz`）、原型静态资源、`output/`、`data/` 均由 `.gitignore` 排除；一旦曾经入库，`.gitignore` 不再生效，需 `git rm --cached` |
+| 大文件不入库 | 数据库备份包（`backup/*.tar.gz`）、原型静态资源、`database/`、`data/` 均由 `.gitignore` 排除；一旦曾经入库，`.gitignore` 不再生效，需 `git rm --cached` |
 | 原型与设计稿归档到 `docs/` | 只保留评审说明文档，5 MB 级自包含 HTML、`assets/` 静态资源不再入库 |
 | 不保留一次性脚本 | 历史迁移脚本统一放 `scripts/ops/`，不再散落根目录 |
 
@@ -161,12 +162,12 @@ python3 -m market_data.entrypoints.cli --retry-failed      # 重跑最近一个�
   "macro": { "start_date": "2026-11" },
   "storage": {
     "backend": "sqlite",
-    "db_path": "output/market_data.db",
+    "db_path": "database/market_data.db",
     "auto_export_on_collect": false
   },
   "output": { "formats": ["csv", "excel"], "keep_snapshots": 3 },
   "fetch": { "retry": 3, "retry_interval_sec": 2, "timeout_sec": 15 },
-  "monitor": { "history_file": "output/monitor/interface_runs.jsonl" }
+  "monitor": { "history_file": "data/monitor/interface_runs.jsonl" }
 }
 ```
 
@@ -380,7 +381,7 @@ python3 -m market_data.entrypoints.web --port 9000  # 覆盖端口
 - **数据看板**：装配逻辑在 `processors/dashboard.py`，只读 `derived_indicator` / `macro_observation` / `index_observation` / `etf_observation` 及 `trade_observation`，不写业务表。看板内「宏观维度 / ETF 维度 / 日交易 / 债券 / 估值」分 Tab 渲染，仅渲染当前 Tab，避免 ECharts 在隐藏容器中取不到宽度。基金行业图2 后端一次给全 7 类 × 净值/份额序列（带 `fund_type`/`value_kind`/`dash` 字段），前端「基金类型」多选只做显示层过滤（`localStorage` 键 `mdp_fund_types` 持久化，默认股票基金 + 债券基金），不改后端数据。国债收益率曲线由 `build_bond_charts()` 独立装配、挂「债券」导航项；后端返回全部 8 条期限序列与 `default_terms`，前端「期限」多选只做显示层过滤（`localStorage` 键 `mdp_bond_terms` 持久化，默认中国/美国 1 年与 10 年），不改后端数据。债券图 `dataZoom` 的默认窗口由 `renderChartNode(..., {fullRange})` 控制：显式选定时间区间时 `fullRange=true`（`start=0/end=100`，横轴覆盖区间全量），未选区间时才按近 250 个交易日截取。指数为日频，图⑤自动取**月末最后一个交易日收盘**；ETF 变化先在全量历史上按基金代码计算环比，再按标签（汇金/黄金）与交易日窗口汇总，避免窗口首日被误判为无基准。前端使用本地 `static/echarts.min.js`，无需外网。
 - **黄金当月新增换算**：央行黄金储备单位为**万盎司**，1 万盎司 = 10⁴ 盎司 × 31.1034768 克/盎司 ÷ 10⁶ 克/吨 = **0.311034768 吨**，即 `(当月−上月)万盎司 × 31.1034768 ÷ 100`；不可用 ÷10⁴（会缩小 100 倍）。2015-06 的 3389→5332 万盎司是一次性披露口径重述（+604 吨），非当月增持，规则中按 `|增量|≥100 吨` 视为口径跳变并剔除。
 - **长周期历史补全**：`macro_rmb_loan` / `macro_rmb_deposit` 接口仅返回近 30 个月，`collectors/macro_long_history.py` 用可回溯到 2008 的「新增信贷」（当月新增递推重建贷款余额）与可回溯到 1993 的「货币供应量表·储蓄存款」补全长周期；社零 1-2 月统计局合并发布、无当月值，用累计同比补同比、累计差分补当月值。补全后：**人民币贷款当月新增 / 社零同比回溯至 2008，居民存款同比多增回溯至 2001**，满足近 10 年看板需求。手动全量重算派生时 `replace_derived()` 全量替换，清理旧口径残留行；定时增量重算则按变更范围 upsert。
-- **SQLite 主存储**：业务数据、接口监控、ETF 配置与上市日期、指数配置均在 `output/market_data.db`；旧 CSV/JSONL 保留只读作为迁移与回滚基线。
+- **SQLite 主存储**：业务数据、接口监控、ETF 配置与上市日期、指数配置均在 `database/market_data.db`；旧 CSV/JSONL 保留只读作为迁移与回滚基线。
 - **分类导出**：采集只写库不生成文件；按需导出宏观 / ETF / 指数 / 接口监控，每个 Excel 都含「口径说明」Sheet，CSV 同步生成独立口径说明文件；全量导出打包 ZIP（含宏观/ETF/监控三类，指数可单独导出）。
 - **口径化清理**：`POST /api/clean/preview` 只读预览将删除的行数（含样本）；`POST /api/clean` 必须携带 `confirm=true` 才执行，按类别 / 细分代码 / 时间范围精确删除 `*_observation` 表行（宏观按 YYYY-MM、ETF/指数按 YYYY-MM-DD 比较，代码自动补零至 6 位）。删除不可撤销，但**不触发采集、不影响配置 / 监控 / 导出记录**，服务启动/重启也不会调用。
 - **监控清理**：`POST /api/monitor/clean/preview` 预览、`POST /api/monitor/clean`（需 `confirm=true`）执行，仅删 `interface_run` 表；支持时间 / 状态 / 运行类型 / 类别 / 关键词组合，不影响业务数据与配置。入口在接口监控看板「导出监控」按钮之后，需二次确认。
@@ -462,7 +463,7 @@ python3.11 -m pytest -m webui         # 只跑浏览器端 Web 页面测试
 python3.11 -m pytest -m "not webui"   # 只跑非浏览器测试
 ```
 
-用例覆盖宏观指标口径与**增量重算**、看板装配、API 端到端、存储幂等、口径化清理、指数、监控、采集范围、定时调度、**看板响应缓存（预序列化/ETag/304/LRU）**、**安全防护（限流/防爆破/注入拦截/安全头）**，以及前端 Web 页面。全部使用 `tmp_path` 临时目录与临时 SQLite，运行时不会污染真实 `output/` 数据，也不依赖外网接口。用例数随功能迭代变化，以 `python3.11 -m pytest` 实际结果为准。
+用例覆盖宏观指标口径与**增量重算**、看板装配、API 端到端、存储幂等、口径化清理、指数、监控、采集范围、定时调度、**看板响应缓存（预序列化/ETag/304/LRU）**、**安全防护（限流/防爆破/注入拦截/安全头）**，以及前端 Web 页面。全部使用 `tmp_path` 临时目录与临时 SQLite，运行时不会污染真实 `database/`、`data/` 数据，也不依赖外网接口。用例数随功能迭代变化，以 `python3.11 -m pytest` 实际结果为准。
 
 Web UI 测试基于 Playwright + Chromium，覆盖视图渲染、图1多序列 X 轴并集（2026-10 缺失回归）、看板日期区间联动、数据预览筛选与监控失败筛选。缺少 Playwright 或 Chromium 时自动跳过；需要启用时执行：
 
@@ -502,7 +503,7 @@ playwright install chromium        # 或使用系统已有 Chromium
 
 ### 为什么需要导出数据库
 
-`output/market_data.db` 是系统唯一实时主存储，且已被 `.gitignore` 排除（采集原数据不入库）。迁移到新环境时必须显式导出，不能只 clone 代码。生产库运行在 WAL 模式，直接 `cp` 会漏掉未 checkpoint 的数据，因此必须使用 SQLite 官方 backup API 导出一致性快照。
+`database/market_data.db` 是系统唯一实时主存储，且已被 `.gitignore` 排除（采集原数据不入库）。迁移到新环境时必须显式导出，不能只 clone 代码。生产库运行在 WAL 模式，直接 `cp` 会漏掉未 checkpoint 的数据，因此必须使用 SQLite 官方 backup API 导出一致性快照。
 
 ```bash
 # 在原环境导出（只读源库，不修改任何采集数据）
@@ -518,10 +519,10 @@ python3.11 scripts/ops/export_db.py --out /tmp/market_data_export
 git clone https://github.com/BeEverest/market-data-collector.git
 cd market-data-collector
 
-# 2. 解压仓库自带的备份包，创建持久化数据目录并导入数据库
+# 2. 解压仓库自带的备份包，准备两个挂载目录并导入数据库
 tar -xzf backup/market_data_export_20261128.tar.gz
-mkdir -p data
-cp market_data_export/market_data.db data/market_data.db
+mkdir -p database data
+cp market_data_export/market_data.db database/market_data.db
 # 校验：sha256 应与 manifest.json 中 snapshot_sha256 一致（详见 backup/导入操作说明.md）
 
 # 3. 配置 MCP 网关（东方财富）。若新环境无法解析内网地址，可省略，
@@ -539,7 +540,7 @@ curl http://localhost:8000/api/health
 
 | 项 | 说明 |
 | --- | --- |
-| **数据持久化** | 宿主机 `./data` 挂载为容器内 `/app/output`。数据库、日志、导出产物全部落在此目录；重建/升级容器不丢数据 |
+| **数据持久化** | 宿主机 `./database` → 容器 `/app/database`（仅主库），`./data` → `/app/data`（导出/日志/报告/备份）。重建/升级容器不丢数据 |
 | **启动只读** | 服务启动/重启不清空数据、不触发采集；数据仅在看板手动采集或定时调度到点时更新 |
 | **原数据保护** | 采集原表（`*_raw`/`*_observation`/`new_row_log`）只追加/幂等 upsert，不做清理删除覆盖 |
 | **配置真相源** | 调度时刻、ETF/指数配置以 SQLite 为准，`config.json` 仅作镜像/种子；新环境无需重新配置 |
@@ -554,7 +555,7 @@ docker compose logs -f market-data              # 查看实时日志
 docker compose restart market-data              # 重启（只读，不丢数据）
 docker compose down                             # 停止（不会删除 ./data）
 docker compose up -d                            # 再次启动
-docker compose exec market-data python3.11 -c "import sqlite3;c=sqlite3.connect('/app/output/market_data.db');print(c.execute('SELECT COUNT(*) FROM etf_observation').fetchone()[0])"
+docker compose exec market-data python3.11 -c "import sqlite3;c=sqlite3.connect('/app/database/market_data.db');print(c.execute('SELECT COUNT(*) FROM etf_observation').fetchone()[0])"
 ```
 
 ### 日常备份（定时）
@@ -573,15 +574,16 @@ KEEP_DAYS=30 scripts/ops/backup_daily.sh   # 覆盖保留天数（默认 14）
 
 ### 常驻服务与自愈
 
-`docker-compose.override.yml` 在本地部署时会在主服务之外额外启动两个容器：
+`docker-compose.override.yml` 在主服务之外额外启动一个守护容器：
 
 | 服务 | 容器名 | 作用 |
 |---|---|---|
-| `ngrok` | `market-data-ngrok` | 公网隧道。token 从 `./data/ngrok.env` 读取（`NGROK_AUTHTOKEN=...`，权限 600，已被 `.gitignore` 排除）。**不要用会话内后台进程启动隧道**，进程会随会话结束被清理，表现为公网 404 但本机正常 |
-| `watchdog` | `market-data-watchdog` | 每 30 秒通过 Docker socket 检查两个容器的运行状态与健康检查；连续 3 次异常自动重启，重启后冷却 120 秒防抖 |
+| `watchdog` | `market-data-watchdog` | 每 30 秒通过 Docker socket 检查主容器运行状态与健康检查；连续 3 次异常自动重启，重启后冷却 120 秒防抖 |
 
-三者都配置了 `restart: unless-stopped`，Docker 服务本身已开机自启，因此机器重启或容器异常退出都会自动恢复。日志启用轮转（主服务 20MB×3，其余 10MB×3），避免长期运行写满磁盘。
+两者都是 `restart: unless-stopped`，Docker 服务本身已开机自启，因此机器重启或容器异常退出都会自动恢复。日志启用轮转（主服务 20MB×3，守护 10MB×3），避免长期运行写满磁盘。
+
+> **公网访问**：本方案不再内置 ngrok 隧道，只监听宿主机端口（默认 8000）。需要外网访问时在宿主机做反向代理（caddy/nginx + 域名证书），或临时 `ngrok http 8000` 起会话内隧道——后者随会话结束失效，不要当常驻方案。
 
 临时关闭守护：`docker exec market-data-watchdog touch /app/.watchdog-disabled`；恢复：`docker exec market-data-watchdog rm -f /app/.watchdog-disabled`。手工停机维护前建议先暂停守护，否则会被自动拉起。
 
-> **注意**：`docker compose down -v` 会删除 volume，但本方案使用 bind mount（`./data`），即使误加 `-v` 也不会删除宿主机数据目录；真正删除数据需要手动 `rm -rf data/`，请谨慎。
+> **注意**：`docker compose down -v` 会删除 volume，但本方案两个挂载都是 bind mount（`./database`、`./data`），即使误加 `-v` 也不会删除宿主机目录；真正删除数据需要手动 `rm -rf database/ data/`，请谨慎。

@@ -42,7 +42,7 @@ def main() -> int:
         logger.info("ETF 数据迁移：%d 行 <- %s", n, etf_path.name)
 
     history_path = BASE_DIR / raw.get("monitor", {}).get(
-        "history_file", "output/monitor/interface_runs.jsonl")
+        "history_file", "data/monitor/interface_runs.jsonl")
     history = Monitor.load(history_path)
     if not history.empty:
         n = storage.append_interface_runs(db_path, history.to_dict("records"))

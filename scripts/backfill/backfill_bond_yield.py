@@ -45,7 +45,7 @@ def _default_db(root: Path) -> str:
     if cfg_path.exists():
         with open(cfg_path, encoding="utf-8") as f:
             return json.load(f)["storage"]["db_path"]
-    return str(root / "output" / "market_data.db")
+    return str(root / "database" / "market_data.db")
 
 
 def main() -> int:

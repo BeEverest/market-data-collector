@@ -62,7 +62,7 @@ def _stamp() -> str:
 
 
 def _export_dir(base_dir: Path, config: dict) -> Path:
-    out_dir = base_dir / config.get("output", {}).get("dir", "output") / "exports"
+    out_dir = base_dir / config.get("output", {}).get("dir", "data") / "exports"
     out_dir.mkdir(parents=True, exist_ok=True)
     return out_dir
 
@@ -203,7 +203,7 @@ def export_results(
 ) -> list[str]:
     """按配置导出 CSV / Excel，返回生成的文件路径列表。"""
     output_cfg = config.get("output", {})
-    out_dir = base_dir / output_cfg.get("dir", "output")
+    out_dir = base_dir / output_cfg.get("dir", "data")
     out_dir.mkdir(parents=True, exist_ok=True)
     prefix = output_cfg.get("filename_prefix", "market_data")
     formats = output_cfg.get("formats", ["csv", "excel"])
@@ -263,7 +263,7 @@ def prune_snapshots(base_dir: Path, config: dict) -> list[str]:
     N 由 output.keep_snapshots 配置，默认 3。返回被删除的文件路径列表。
     """
     output_cfg = config.get("output", {})
-    out_dir = base_dir / output_cfg.get("dir", "output")
+    out_dir = base_dir / output_cfg.get("dir", "data")
     if not out_dir.exists():
         return []
     prefix = output_cfg.get("filename_prefix", "market_data")

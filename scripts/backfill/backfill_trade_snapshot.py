@@ -177,7 +177,7 @@ def fetch_history(mcp_code: str, date: str, retries: int = 3) -> dict | None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="A股历史快照补数（MCP / 东方财富历史行情 API）")
-    parser.add_argument("--db", default=str(ROOT / "output" / "market_data.db"))
+    parser.add_argument("--db", default=str(ROOT / "database" / "market_data.db"))
     parser.add_argument("--config", default=str(ROOT / "config.json"))
     parser.add_argument("--date", required=True, help="明确交易日 YYYY-MM-DD")
     parser.add_argument("--source", choices=("mcp", "history"), default="mcp")
@@ -278,7 +278,7 @@ def main() -> int:
         "missing_codes": missing_codes, "recomputed_days": calc,
         "source": source, "run_id": run_id,
     }
-    (ROOT / "output" / "trade_snapshot_backfill_report.json").write_text(
+    (ROOT / "data" / "trade_snapshot_backfill_report.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps({**report, "missing_codes": len(missing_codes)},
                      ensure_ascii=False, indent=2))

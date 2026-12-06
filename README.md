@@ -85,8 +85,8 @@ market_data_collector/
 ├── docker/entrypoint.sh     # 容器入口：仅准备目录并启动，绝不清理数据
 ├── scripts/ops/export_db.py       # 一致性导出 SQLite（含 WAL）+ SQL dump + manifest
 ├── scripts/ops/backup_daily.sh    # 日常备份：导出 → 三项校验 → 打包 → 14 天轮转（挂 cron 21:10）
-├── backup/                  # 数据库备份包（不入库，见 .gitignore）+ 新环境导入操作说明
-│   ├── market_data_export_20261128.tar.gz   # 本地留存，git 已忽略
+├── backup/                  # 新环境导入包与操作说明（包随仓库分发）
+│   ├── market_data_export_20261205.tar.gz   # 完整备份包（12 MB，随仓库分发）
 │   └── 导入操作说明.md
 ├── database/                # 唯一库目录（不进 git，见 .gitignore）
 │   └── market_data.db              # SQLite 主库（业务数据/监控/ETF与指数配置）+ -wal/-shm
@@ -110,7 +110,7 @@ market_data_collector/
 | 约定 | 说明 |
 |---|---|
 | 不写未使用的 import | 早期拆分时曾一次性注入整段 import，累积出 860+ 处未使用项。提交前跑 `python3.11 -m pyflakes market_data/ \| grep unused`，除包 `__init__.py` 的聚合 `import *` 外应为 0 |
-| 大文件不入库 | 数据库备份包（`backup/*.tar.gz`）、原型静态资源、`database/`、`data/` 均由 `.gitignore` 排除；一旦曾经入库，`.gitignore` 不再生效，需 `git rm --cached` |
+| 大文件不入库 | 数据库目录（`database/`）与运行数据（`data/`）由 `.gitignore` 排除；`backup/*.tar.gz` 只保留一份随仓库分发的完整备份包，日常备份留在 `data/backups/` 走 14 天轮转，不提交 |
 | 原型与设计稿归档到 `docs/` | 只保留评审说明文档，5 MB 级自包含 HTML、`assets/` 静态资源不再入库 |
 | 不保留一次性脚本 | 历史迁移脚本统一放 `scripts/ops/`，不再散落根目录 |
 
@@ -520,7 +520,7 @@ git clone https://github.com/BeEverest/market-data-collector.git
 cd market-data-collector
 
 # 2. 解压仓库自带的备份包，准备两个挂载目录并导入数据库
-tar -xzf backup/market_data_export_20261128.tar.gz
+tar -xzf backup/market_data_export_20261205.tar.gz
 mkdir -p database data
 cp market_data_export/market_data.db database/market_data.db
 # 校验：sha256 应与 manifest.json 中 snapshot_sha256 一致（详见 backup/导入操作说明.md）

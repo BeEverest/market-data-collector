@@ -6,7 +6,7 @@
 
 用法：
     python3.11 scripts/ops/build_indexes.py                     # 用 config.json 里的库
-    python3.11 scripts/ops/build_indexes.py --db data/market_data.db
+    python3.11 scripts/ops/build_indexes.py --db database/market_data.db
     python3.11 scripts/ops/build_indexes.py --explain           # 附带关键查询执行计划
 
 设计说明：

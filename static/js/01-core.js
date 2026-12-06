@@ -63,7 +63,7 @@ const runId = () => `20261126_${now().replace(/:/g,'')}_manual`;
 /* 未登录自动降级为 preview：只见数据看板，且只能读白名单接口。
    开关由服务端按部署配置注入到页面；未启用鉴权时（AUTH_ON=false）所有模块照常可见。 */
 const AUTH_ON = window.__AUTH_ENABLED__ === true;
-const ALL_MODULES = ['overview','collect','derived','dashboard','ops','users'];
+const ALL_MODULES = ['overview','collect','derived','dashboard','assets','ops','users'];
 const authModules = () => AUTH_ON ? (State.AUTH.modules||[]) : ALL_MODULES;
 const canMod = mod => authModules().includes(mod);
 const isPreview = () => AUTH_ON && State.AUTH.role==='preview';

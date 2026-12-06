@@ -40,7 +40,8 @@ FULL_WOFF = FONTS / "tabler-icons.woff"
 SUB_WOFF2 = FONTS / "tabler-icons.subset.woff2"
 SUB_WOFF = FONTS / "tabler-icons.subset.woff"
 STYLE = BASE / "static" / "style.css"
-SOURCES = [BASE / "static" / "app.js", BASE / "static" / "index.html"]
+# 前端按职责拆成 static/js/*.js（app.js 已不存在），扫描源改为整个 js 目录 + index.html
+SOURCES = [BASE / "static" / "index.html", *sorted((BASE / "static" / "js").glob("*.js"))]
 
 
 def used_icons() -> set[str]:

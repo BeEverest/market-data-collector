@@ -35,6 +35,13 @@ const State = {
   INDEX_CFG: {codes:[],items:[],start_date:'',end_date:'',lookback_days:1},
   TRADE_CFG: {sources:[], start_date:'', end_date:'', catalog:[]},
 
+  /* ---------------- 数据资产（表 / 采集指标 / 数据质量） ---------------- */
+  /* 三块数据各自缓存，切页不重复请求；SORT/GROUP 是表清单的排序与分组筛选，
+     QDAYS 是质量页的采集健康窗口（天）。 */
+  ASSETS: { TABLES:null, METRICS:null, QUALITY:null,
+            ERR:{tables:'',metrics:'',quality:''},
+            GROUP:'', SORT:'size', QDAYS:7, MDAYS:30 },
+
   /* ---------------- 表格 / 分页 / 预览 ---------------- */
   DATA_TABS: {macro:[['日期','指标代码','指标名称','数值','单位','数据源','采集时间'],[]],
     etf:[['交易日期','基金代码','基金简称','份额(亿份)','单位净值(元)','净流入(亿元)','采集时间'],[]],

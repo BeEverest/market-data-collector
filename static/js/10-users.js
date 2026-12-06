@@ -157,6 +157,7 @@ function switchView(id, forceDash=false){
   if(id!=='tasks') stopTaskTimer();
   if(id==='tasksched') setTimeout(()=>Promise.all([loadScheduleWindows(),loadScheduledTasks()]).then(()=>rerenderView('tasksched')), 30);
   if(id==='etfcfg'||id==='tradecfg') setTimeout(()=>loadScheduleWindows().then(()=>rerenderView(id)), 30);
+  if(id.startsWith('assets-')) setTimeout(()=>loadAssetView(id), 30);
   if(id==='users') setTimeout(()=>loadUsers(), 30);
   window.scrollTo({top:0,behavior:'smooth'});
 }

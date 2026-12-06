@@ -30,6 +30,23 @@ ICON_RULE = re.compile(r'\.(ti-[a-z0-9-]+):before\{content:"\\([0-9a-fA-F]{2,6})
 # 字符串字面量（单引号 / 双引号 / 反引号内的简单片段）
 LITERAL = re.compile(r"""['"`]([A-Za-z0-9_-]{2,40})['"`]""")
 TI_CLASS = re.compile(r"\bti-([a-z0-9-]+)\b")
+VER_RULE = re.compile(r"(tabler-icons\.subset\.woff2?\?v=)subset(\d+)")
+
+
+def bump_css_version() -> int:
+    """递增 @font-face 上的 `?v=subsetN`，强制浏览器重新下载字体。
+
+    子集字形一变，旧缓存里的字体就缺字形，表现为「类名对、content 有值，
+    但图标是空白」——不报错、不 404，最难排查。所以只要重写了字体文件，
+    必须同时换版本号。
+    """
+    css = CSS.read_text(encoding="utf-8")
+    m = VER_RULE.search(css)
+    new_ver = (int(m.group(2)) + 1) if m else 1
+    css = VER_RULE.sub(rf"\g<1>subset{new_ver}", css)
+    CSS.write_text(css, encoding="utf-8")
+    return new_ver
+
 
 
 def parse_css_icons() -> dict[str, int]:
@@ -97,6 +114,9 @@ def main() -> int:
             print(res.stdout + res.stderr, file=sys.stderr)
             return 1
         print(f"{src.name} {src.stat().st_size // 1024}K -> {out.name} {out.stat().st_size // 1024}K")
+
+    ver = bump_css_version()
+    print(f"CSS 字体版本 -> subset{ver}（浏览器将重新拉取字体）")
     return 0
 
 

@@ -32,504 +32,17 @@ DEFAULT_DB = ROOT / "database" / "market_data.db"
 DEFAULT_MD = ROOT / "docs" / "数据字典.md"
 DEFAULT_JSON = ROOT / "docs" / "schema_snapshot.json"
 
-# 日期列探测顺序：第一个命中的列作为该表的数据覆盖区间
-DATE_COLUMNS = ("trade_date", "date", "run_date", "req_date", "period_start",
-                "queued_at", "export_ts", "created_at", "updated_at", "built_at")
+# 表用途、字段释义、索引用途全部来自包内单一真相源（与 Web「数据资产」模块共用）
+sys.path.insert(0, str(ROOT))
 
-# ---------------------------------------------------------------- 分组
-GROUPS: list[tuple[str, str, list[str]]] = [
-    ("采集观测层（ODS）", "按业务代码 + 日期落库的原始观测值，唯一来源是外部接口；不做二次计算。", [
-        "macro_observation", "etf_observation", "index_observation",
-    ]),
-    ("交易数据层", "交易所口径的日频交易指标，与采集观测层同为一手数据；trade_observation 是按交易日汇合的宽表。", [
-        "trade_exchange_raw", "trade_margin_raw", "trade_snapshot_raw",
-        "trade_breadth_raw", "trade_congestion_raw", "trade_risk_premium_raw",
-        "trade_bond_yield_raw", "trade_observation",
-    ]),
-    ("派生指标层", "由 API 或宏观原始值按公式计算出的一手指标，与采集值分表存放，互不覆盖。", [
-        "derived_indicator",
-    ]),
-    ("数仓汇总层（DWS）", "ETL 阶段用窗口函数算好的宽表；看板只按窗口取数，不再把全表读进 pandas 逐行 shift。", [
-        "dws_etf_code_daily", "dws_etf_period",
-    ]),
-    ("应用层（ADS）", "看板结果快照缓存，按参数签名 + 数据版本失效。", [
-        "ads_dashboard_snapshot",
-    ]),
-    ("运维与监控", "采集留痕、接口耗时、任务执行、导出记录、新增行流水。属于可清理的运行数据。", [
-        "interface_run", "collection_stat", "new_row_log", "api_timing",
-        "task_run", "export_log",
-    ]),
-    ("配置与调度", "键值配置与定时任务清单，是运行行为的真相源；不随代码发布覆盖。", [
-        "meta", "scheduler_config", "scheduled_task", "etf_config", "index_config",
-    ]),
-    ("权限与会话", "账号与登录令牌，与业务数据同库；密码只存 PBKDF2 派生值。", [
-        "app_user", "app_session",
-    ]),
-]
-
-# ---------------------------------------------------------------- 表释义
-TABLES: dict[str, dict] = {
-    "macro_observation": {
-        "purpose": "宏观月度观测值（CPI、M2、社融、A 股总市值等），一行一个「指标 × 统计期」。",
-        "note": "`date` 为统计期（`YYYY-MM`），不是采集日期；`biz_key` 由 `code|date` 派生，重复采集走 upsert 覆盖。",
-        "columns": {
-            "code": "指标代码，如 `A_SHARE_MC`、`CPI`",
-            "name": "指标名称",
-            "date": "统计期 `YYYY-MM`",
-            "value": "指标值，单位见 `unit` 列",
-            "unit": "值的单位，如 `亿元`、`%`",
-            "yoy_pct": "同比 %，数据源直接给出",
-            "mom_pct": "环比 %",
-        },
-    },
-    "etf_observation": {
-        "purpose": "ETF 日频份额、净值与规模，一行一个「基金 × 交易日」。",
-        "note": "份额折算日会出现环比断点，净流入等派生量在 DWS 层已按折算日置空处理。",
-        "columns": {
-            "code": "基金代码（6 位）",
-            "name": "基金简称，采集缺失时由 `meta.etf_name_map` 兜底",
-            "market": "市场，`SH` / `SZ`",
-            "trade_date": "交易日 `YYYY-MM-DD`",
-            "shares": "基金份额（亿份）",
-            "nav": "单位净值（元）",
-            "market_cap": "基金规模（亿元）",
-        },
-    },
-    "index_observation": {
-        "purpose": "指数日频行情，一行一个「指数 × 交易日」。",
-        "columns": {
-            "code": "指数代码，如 `000300`、`000905`",
-            "name": "指数名称",
-            "trade_date": "交易日 `YYYY-MM-DD`",
-            "open": "开盘点位",
-            "high": "最高点位",
-            "low": "最低点位",
-            "close": "收盘点位",
-            "volume": "成交量（源接口口径）",
-            "pct_change": "涨跌幅 %",
-        },
-    },
-    "trade_exchange_raw": {
-        "purpose": "交易所成交与市值：沪深两市成交额、流通市值、总市值。",
-        "columns": {
-            "trade_date": "交易日",
-            "sse_amount": "沪市成交额（亿元）",
-            "sse_volume": "沪市成交量（亿股）",
-            "sse_float_mv": "沪市流通市值（亿元）",
-            "sse_total_mv": "沪市总市值（亿元）",
-            "szse_amount": "深市成交额（亿元）",
-            "szse_float_mv": "深市流通市值（亿元）",
-            "szse_total_mv": "深市总市值（亿元）",
-        },
-    },
-    "trade_margin_raw": {
-        "purpose": "两融数据：融资余额、融券余额、担保比例、投资者与营业部数量。",
-        "note": "交易所 T+1 披露，采集窗口固定为 `t1`，因此比其它交易表晚一个交易日。",
-        "columns": {
-            "trade_date": "交易日",
-            "financing_balance": "融资余额（亿元）",
-            "securities_balance": "融券余额（亿元）",
-            "financing_buy": "融资买入额（亿元）",
-            "securities_sell": "融券卖出额（亿元）",
-            "margin_ratio": "两融担保比例 %",
-            "debt_investors": "有融资融券负债的投资者数",
-            "collateral_value": "担保物价值（亿元）",
-            "active_investors": "参与交易的投资者数",
-            "individual_investors": "个人投资者数",
-            "institutional_investors": "机构投资者数",
-            "broker_count": "证券公司数",
-            "branch_count": "营业部数",
-        },
-    },
-    "trade_snapshot_raw": {
-        "purpose": "个股当日快照：涨跌幅、成交额、最新价。用于当日市场结构分析。",
-        "note": "历史深度有限（仅近期交易日），由 18:00 的独立定时任务以 `today` 窗口采集。",
-        "columns": {
-            "trade_date": "交易日",
-            "code": "股票代码",
-            "name": "股票名称",
-            "pct_change": "涨跌幅 %",
-            "volume": "成交量（手）",
-            "amount": "成交额（元）",
-            "last_price": "最新价（元）",
-        },
-    },
-    "trade_breadth_raw": {
-        "purpose": "涨跌家数：上涨、下跌、平盘数量，刻画市场广度。",
-        "columns": {
-            "trade_date": "交易日",
-            "up_count": "上涨家数",
-            "down_count": "下跌家数",
-            "flat_count": "平盘家数",
-        },
-    },
-    "trade_congestion_raw": {
-        "purpose": "成交集中度：前 5 名成交额占比，反映资金拥挤程度。",
-        "columns": {
-            "trade_date": "交易日",
-            "close_price": "指数收盘点位",
-            "top5_amount_yi": "前 5 名成交额合计（亿元）",
-            "total_amount_yi": "全市场成交额（亿元）",
-            "concentration5": "前 5 名成交额占比 %",
-        },
-    },
-    "trade_risk_premium_raw": {
-        "purpose": "沪深 300 风险溢价（FED 模型口径）：风险溢价、比值与均值 ±1/2 倍标准差通道。",
-        "note": "数据源已算好指标，本项目原样落库、不二次计算。",
-        "columns": {
-            "trade_date": "交易日",
-            "risk_premium": "风险溢价率 %（1/PE − 10 年期国债）",
-            "ratio": "风险溢价 / 均值 的比值",
-            "close": "沪深 300 收盘",
-            "ma70": "70 日均线",
-            "avg": "风险溢价历史均值",
-            "upper1std": "+1 倍标准差上轨",
-            "lower1std": "−1 倍标准差下轨",
-            "upper2std": "+2 倍标准差上轨",
-            "lower2std": "−2 倍标准差下轨",
-        },
-    },
-    "trade_bond_yield_raw": {
-        "purpose": "中美国债收益率：两国各 1/5/10/30 年期。",
-        "note": "三个数据源按交易日合并为一行，缺失期限留 NULL，不做跨日插值或回填。",
-        "columns": {
-            "trade_date": "交易日",
-            "cn_1y": "中国 1 年期 %",
-            "cn_5y": "中国 5 年期 %",
-            "cn_10y": "中国 10 年期 %",
-            "cn_30y": "中国 30 年期 %",
-            "us_1y": "美国 1 年期 %",
-            "us_5y": "美国 5 年期 %",
-            "us_10y": "美国 10 年期 %",
-            "us_30y": "美国 30 年期 %",
-        },
-    },
-    "trade_observation": {
-        "purpose": "交易宽表：按交易日一行，把成交额、集中度、风险溢价、两融、国债收益率、涨跌家数汇合到一起。",
-        "note": ("看板与导出读这张表，而不是逐张原表 join。`source_set` 记录本行由哪些来源汇合而成；"
-                 "部分字段是比率派生（如 `financing_to_float_mv`），口径见 `processors/`。"),
-        "columns": {
-            "trade_date": "交易日",
-            "total_amount": "全市场成交额（亿元）",
-            "concentration5": "前 5 名成交占比 %",
-            "risk_premium": "沪深 300 风险溢价 %",
-            "margin_ratio": "两融担保比例 %",
-            "margin_financing_ratio": "融资余额 / 流通市值 %",
-            "margin_balance": "两融余额合计（亿元）",
-            "financing_balance": "融资余额（亿元）",
-            "securities_balance": "融券余额（亿元）",
-            "financing_to_float_mv": "融资余额 / 流通市值 %",
-            "financing_buy_pct": "融资买入额 / 成交额 %",
-            "debt_investors": "有负债的投资者数",
-            "active_investors": "参与交易的投资者数",
-            "cn_1y": "中国 1 年期国债 %",
-            "cn_5y": "中国 5 年期国债 %",
-            "cn_10y": "中国 10 年期国债 %",
-            "cn_30y": "中国 30 年期国债 %",
-            "us_1y": "美国 1 年期国债 %",
-            "us_5y": "美国 5 年期国债 %",
-            "us_10y": "美国 10 年期国债 %",
-            "us_30y": "美国 30 年期国债 %",
-            "up_count": "上涨家数",
-            "down_count": "下跌家数",
-            "flat_count": "平盘家数",
-            "source_set": "本行汇合来源集合（逗号分隔）",
-            "computed_at": "汇合计算时间",
-        },
-    },
-    "derived_indicator": {
-        "purpose": "派生指标：由宏观或交易原始值按公式算出（如 PMI 分项差、剪刀差），一行一个「指标 × 统计期」。",
-        "note": "与 `macro_observation` 分开存放，采集值不会被派生结果覆盖；`formula` 保留可追溯的计算式。",
-        "columns": {
-            "code": "指标代码",
-            "name": "指标名称",
-            "date": "统计期 `YYYY-MM`",
-            "value": "计算值",
-            "unit": "单位",
-            "formula": "计算公式说明",
-            "grp": "分组，用于看板分组展示",
-            "computed_at": "计算时间",
-        },
-    },
-    "dws_etf_code_daily": {
-        "purpose": "ETF 日频宽表：把「较上一交易日的份额/规模变化、变化率、申赎净流入」在 ETL 阶段算好。",
-        "note": ("口径与 `processors/etf_change.py` 一致，由 `processors/dw.py` 用 SQL 窗口函数生成。"
-                 "`net_inflow` 在份额折算日为空，SUM 会自动跳过，不会被算成真实申赎。"),
-        "columns": {
-            "code": "基金代码",
-            "trade_date": "交易日",
-            "name": "基金简称",
-            "market": "市场",
-            "shares": "份额（亿份）",
-            "nav": "单位净值（元）",
-            "market_cap": "规模（亿元）",
-            "prev_shares": "上一交易日份额",
-            "prev_nav": "上一交易日净值",
-            "prev_market_cap": "上一交易日规模",
-            "shares_chg": "份额变化（亿份）",
-            "shares_chg_pct": "份额变化率 %",
-            "market_cap_chg": "规模变化（亿元）",
-            "market_cap_chg_pct": "规模变化率 %",
-            "net_inflow": "净流入（亿元），折算日为空",
-        },
-    },
-    "dws_etf_period": {
-        "purpose": "ETF 周/月聚合：`period_type ∈ {week, month}`，日粒度直接复用 `dws_etf_code_daily`，不冗余复制。",
-        "note": ("`period_start` 周取周一、月取月初，便于与日表共用日期窗口过滤。变化类字段是该周期内各交易日环比之和"
-                 "（可 telescoping 成期末−期初）；存量类字段取周期最后一个交易日。"),
-        "columns": {
-            "code": "基金代码",
-            "period_type": "粒度：`week` / `month`",
-            "period_start": "周期起始日（周一或月初）",
-            "name": "基金简称",
-            "market": "市场",
-            "shares": "周期末份额（亿份）",
-            "nav": "周期末净值（元）",
-            "market_cap": "周期末规模（亿元）",
-            "shares_chg": "周期内份额变化合计（亿份）",
-            "shares_chg_pct": "周期内份额变化率 %",
-            "market_cap_chg": "周期内规模变化合计（亿元）",
-            "market_cap_chg_pct": "周期内规模变化率 %",
-            "net_inflow": "周期内净流入合计（亿元）",
-            "trading_days": "周期内交易日数",
-        },
-    },
-    "ads_dashboard_snapshot": {
-        "purpose": "看板结果快照：按「参数签名 + 数据版本」缓存整份图表 payload，避免每次请求重算。",
-        "note": "数据变更后 `meta.data_version` 自增，旧快照自然失效；进程重启也不丢，可随时整表清空重建。",
-        "columns": {
-            "cache_key": "缓存键：接口路径 + 参数签名 + 数据版本",
-            "data_version": "生成时的 `meta.data_version`",
-            "payload": "整份响应 JSON（已压缩前的原文）",
-            "payload_bytes": "payload 字节数",
-            "build_ms": "构建耗时（毫秒）",
-            "built_at": "构建时间",
-        },
-    },
-    "interface_run": {
-        "purpose": "接口调用留痕：每次外部接口请求一行，是采集监控面板的数据源。",
-        "note": "按 `run_id` 批次组织；看板请求耗时另存 `api_timing`，不混进来，免得污染运行总览与失败明细。",
-        "columns": {
-            "run_id": "采集批次 ID",
-            "run_type": "批次类型：`full` / `partial`",
-            "run_date": "批次日期",
-            "run_time": "调用时间",
-            "category": "分类：宏观 / ETF / 指数 / 交易",
-            "interface_key": "接口标识",
-            "interface_name": "接口名称",
-            "params": "请求参数 JSON",
-            "status": "结果：成功 / 失败 / 跳过",
-            "attempts": "尝试次数（含重试）",
-            "rows": "返回行数",
-            "error": "失败原因",
-            "duration_sec": "耗时（秒）",
-        },
-    },
-    "collection_stat": {
-        "purpose": "入库统计：每个批次、每个标的实际写入的行数。",
-        "note": "统计的是接口返回并落库的行数；真实新增行走 `new_row_log`（仅 AFTER INSERT）。",
-        "columns": {
-            "run_id": "采集批次 ID",
-            "run_type": "批次类型",
-            "run_date": "批次日期",
-            "category": "分类",
-            "code": "标的/指标代码",
-            "name": "名称",
-            "rows": "写入行数",
-        },
-    },
-    "new_row_log": {
-        "purpose": "真实新增行流水：用于统计「当日净新增」，区别于接口返回行数累计。",
-        "note": "只由 9 个 `trg_*_new_row` 触发器的 AFTER INSERT 分支写入，幂等 upsert 的 UPDATE 分支不计入。",
-        "columns": {
-            "run_id": "采集批次 ID",
-            "run_date": "业务日期",
-            "category": "分类：宏观 / ETF / 指数 / 交易",
-            "code": "标的代码；交易类为子口径名（`exchange`/`margin`/`snapshot` 等）",
-        },
-    },
-    "api_timing": {
-        "purpose": "看板接口耗时：每次 `/api/dashboard*` 只读请求一行。",
-        "note": "`cache_status` 区分 memory（进程内存）/ ads（快照）/ miss（实算）/ error；默认只保留 3 天，由 03:30 定时任务清理。",
-        "columns": {
-            "req_time": "请求时间 `YYYY-MM-DD HH:MM:SS`",
-            "req_date": "请求日期，便于按日筛选",
-            "path": "接口路径",
-            "method": "HTTP 方法",
-            "status_code": "响应状态码",
-            "duration_ms": "端到端耗时（毫秒，含缓存判定）",
-            "cache_status": "`memory` / `ads` / `miss` / `error`",
-            "build_ms": "实算时 payload 构建耗时",
-            "resp_bytes": "响应体字节数",
-            "params": "查询参数 JSON（截断）",
-        },
-    },
-    "task_run": {
-        "purpose": "任务中心执行记录：每次采集任务或数据处理任务一行。",
-        "note": "原先进程内存 dict 里的任务状态落库后可按状态/类别查询、失败可重试；`steps` 存编排任务的分步状态。",
-        "columns": {
-            "id": "任务 ID",
-            "kind": "任务类型：`collect_full` / `collect_partial` / `import_etf` / `derived_recompute` …",
-            "category": "`collect`（采集）/ `process`（数据处理）",
-            "name": "任务名称",
-            "trigger_type": "触发方式：`manual` / `schedule` / `retry` / `api`",
-            "params": "任务参数 JSON",
-            "status": "`queued` / `running` / `success` / `failed` / `cancelled`",
-            "queued_at": "入队时间",
-            "start_at": "开始时间",
-            "end_at": "结束时间",
-            "duration_ms": "耗时（毫秒）",
-            "result": "执行结果摘要",
-            "error": "失败原因",
-            "logs": "日志 JSON 数组（最近 N 条）",
-            "steps": "编排任务分步状态 JSON 数组",
-        },
-    },
-    "export_log": {
-        "purpose": "数据导出留痕：按需导出 CSV/Excel/ZIP 的每次记录。",
-        "columns": {
-            "id": "自增主键",
-            "export_ts": "导出时间",
-            "scope": "导出范围",
-            "file_path": "产物路径",
-            "row_counts": "各表行数 JSON",
-        },
-    },
-    "meta": {
-        "purpose": "键值元数据：schema 版本、数据版本水位、ETF 名称兜底映射。",
-        "note": ("`data_version` 是缓存失效的唯一水位（写入后自增）；`etf_data_version` 单独跟踪 ETF 口径变化；"
-                 "`etf_name_map` 是接口缺名称时的兜底字典。"),
-        "columns": {
-            "key": "键",
-            "value": "值（字符串；JSON 类字段自行解析）",
-        },
-    },
-    "scheduler_config": {
-        "purpose": "主调度配置：跑整条采集流水线的时刻与开关，唯一真相源。",
-        "note": ("`key='main'`，`value` 为 JSON，含 `enabled` / `time`(HH:MM) / `run_type` / `catch_up_minutes`。"
-                 "调度进程每 15 秒轮询，迟到超过补跑窗口即放弃当日。"),
-        "columns": {
-            "key": "固定为 `main`",
-            "value": "配置 JSON",
-            "updated_at": "更新时间",
-        },
-    },
-    "scheduled_task": {
-        "purpose": "可管理的独立定时任务清单，每条按时单独触发一个任务中心任务（如仅两融采集）。",
-        "note": "与主调度并存：主调度跑整条流水线，这里管单点任务。",
-        "columns": {
-            "id": "任务 ID",
-            "name": "任务名称",
-            "kind": "任务类型，对应任务中心的 kind",
-            "params": "任务参数 JSON（如 `{\"sources\":[\"margin\"],\"window\":\"t1\"}`）",
-            "enabled": "是否启用（1/0）",
-            "time": "每日触发时刻 `HH:MM`",
-            "catch_up_minutes": "补跑窗口（分钟），超出则当日放弃",
-            "repeat_minutes": "重复间隔（分钟），0 表示每天一次",
-            "created_at": "创建时间",
-            "updated_at": "更新时间",
-        },
-    },
-    "etf_config": {
-        "purpose": "ETF 采集配置：跟踪的基金代码清单、上市日期等。",
-        "note": "`key='main'` 的 `value` 是 JSON，含 `codes` 列表；改配置不需要改代码。",
-        "columns": {
-            "key": "配置键，如 `main`",
-            "value": "配置值（JSON 或标量字符串）",
-            "updated_at": "更新时间",
-        },
-    },
-    "index_config": {
-        "purpose": "指数采集配置：跟踪的指数代码清单。",
-        "note": "结构与 `etf_config` 相同；当前为空，采集走代码内默认列表。",
-        "columns": {
-            "key": "配置键",
-            "value": "配置值",
-            "updated_at": "更新时间",
-        },
-    },
-    "app_user": {
-        "purpose": "登录账号。",
-        "note": "密码只存 PBKDF2-SHA256 派生值，绝不存明文；`preview` 免登录模式不建账号。",
-        "columns": {
-            "id": "自增主键",
-            "username": "用户名（唯一）",
-            "display_name": "显示名",
-            "password_hash": "PBKDF2-SHA256 派生值",
-            "role": "角色：`admin` / `normal` / `ops`",
-            "disabled": "是否停用（1/0）",
-            "created_at": "创建时间",
-            "updated_at": "更新时间",
-        },
-    },
-    "app_session": {
-        "purpose": "登录会话令牌。",
-        "note": "令牌 24 小时过期；退出登录即删除对应行。",
-        "columns": {
-            "token": "会话令牌（主键）",
-            "user_id": "关联 `app_user.id`",
-            "created_at": "签发时间",
-            "expires_at": "过期时间",
-        },
-    },
-}
-
-# 未在表级 columns 里列出的通用字段
-COMMON_COLUMNS = {
-    "biz_key": "业务唯一键，由写入方按业务字段派生，用于幂等 upsert",
-    "source": "数据源标识",
-    "collected_at": "采集时间 `YYYY-MM-DD HH:MM:SS`",
-    "run_id": "采集批次 ID，串联 `interface_run` / `collection_stat` / `new_row_log`",
-    "id": "自增主键",
-    "key": "配置键",
-    "value": "配置值",
-    "updated_at": "更新时间",
-    "created_at": "创建时间",
-}
-
-INDEXES = {
-    "idx_macro_code_date": "按代码取时间序列（代码 + 日期倒序）",
-    "idx_macro_date_code": "日期优先：时间窗筛选、月度分组、去重日期",
-    "idx_macro_run": "派生指标按批次反查本次写入范围",
-    "idx_etf_code_date": "按代码取时间序列",
-    "idx_etf_date_code": "日期优先：列表默认按时间窗过滤",
-    "idx_index_code_date": "按代码取时间序列",
-    "idx_index_date_code": "日期优先：看板叠加指数与列表时间窗",
-    "idx_run_date_time": "按日筛选后按时间倒序（已覆盖原单列 `run_date` 索引）",
-    "idx_run_interface": "按接口看历史成功率与耗时",
-    "idx_run_status": "按状态筛失败批次",
-    "idx_cstat_run": "按批次 + 分类汇总写入行数",
-    "idx_cstat_date": "按日期倒序看最近批次",
-    "idx_derived_date": "按日期取一组指标",
-    "idx_derived_code": "按指标取时间序列",
-    "idx_derived_date_grp": "按月取数后按分组排序，避免临时 B 树",
-    "idx_tex_date": "按交易日倒序取最近若干天",
-    "idx_tmargin_date": "按交易日倒序取最近若干天",
-    "idx_tsnap_code_date": "按代码取快照时间序列",
-    "idx_tsnap_date_code": "按日取全市场快照后按代码排序（已覆盖原单列 `trade_date` 索引）",
-    "idx_tbreadth_date": "按交易日倒序",
-    "idx_tcongestion_date": "按交易日倒序",
-    "idx_trisk_date": "按交易日倒序",
-    "idx_tbond_date": "按交易日倒序",
-    "idx_tobs_date": "按交易日倒序（看板与导出主查询）",
-    "idx_newlog_date": "按日期 + 分类统计当日净新增",
-    "idx_dws_etf_date": "按交易日取全市场横截面",
-    "idx_dws_etf_date_code": "按交易日 + 代码定位单只",
-    "idx_dws_etf_period": "按粒度 + 周期起点取聚合结果",
-    "idx_ads_built": "按构建时间倒序清理旧快照",
-    "idx_api_timing_time": "按时间倒序看最近请求",
-    "idx_api_timing_date": "按日期清理（保留 N 天）",
-    "idx_api_timing_cache": "按缓存命中状态统计",
-    "idx_task_queued": "按入队时间倒序",
-    "idx_task_status": "按状态 + 时间筛任务列表",
-    "idx_task_category": "按类别 + 时间筛任务列表",
-    "idx_app_session_user": "按用户查会话（改密/停用时踢下线）",
-}
-
-TRIGGERS_NOTE = ("AFTER INSERT 时向 `new_row_log` 写一条流水，记录真实新增。"
-                 "幂等 upsert 命中已有行时走 UPDATE 分支，不触发，因此不会被算成新增。")
-
-
+from market_data.schema_catalog import (  # noqa: E402 - 需先把仓库根加入 sys.path
+    COMMON_COLUMNS,
+    DATE_COLUMNS,
+    GROUPS,
+    INDEXES,
+    TABLES,
+    TRIGGER_NOTE,
+)
 # ---------------------------------------------------------------- 提取
 def _index_detail(conn: sqlite3.Connection, table: str) -> list[dict]:
     out = []
@@ -673,7 +186,7 @@ def render_md(data: dict) -> str:
     L.append("# 数据库表结构与元数据")
     L.append("")
     L.append(f"> 由 `scripts/ops/dump_schema.py` 从运行库直接提取，生成于 **{today}**。"
-             "结构与统计每次现取，字段释义维护在脚本内；改表后重跑即可，不要手改本文件。")
+             "结构与统计每次现取，字段释义来自 `market_data/schema_catalog.py`（与「数据资产」模块共用）；改表后重跑即可，不要手改本文件。")
     L.append("")
     L.append(f"库文件 `{Path(data['database']).name}`，{_fmt_bytes(data['file_bytes'])}，"
              f"{len(tables)} 张表 / {data['index_count']} 个索引 / {len(data['triggers'])} 个触发器，"
@@ -699,7 +212,8 @@ def render_md(data: dict) -> str:
     L.append("")
     L.append("| 分组 | 表 | 行数 | 体积 |")
     L.append("|---|---|---:|---:|")
-    for gname, gdesc, glist in GROUPS:
+    for g in GROUPS:
+        gname, gdesc, glist = g["name"], g["desc"], g["tables"]
         present = [t for t in glist if t in tables]
         if not present:
             continue
@@ -720,7 +234,8 @@ def render_md(data: dict) -> str:
     L.append("")
     L.append("| 表 | 日期列 | 最早 | 最晚 | 行数 |")
     L.append("|---|---|---|---|---:|")
-    for gname, _d, glist in GROUPS:
+    for g in GROUPS:
+        gname, glist = g["name"], g["tables"]
         for t in glist:
             v = tables.get(t)
             if not v or not v["span"]:
@@ -748,7 +263,8 @@ def render_md(data: dict) -> str:
 
     L.append("## 三、逐表结构")
     L.append("")
-    for gname, gdesc, glist in GROUPS:
+    for g in GROUPS:
+        gname, gdesc, glist = g["name"], g["desc"], g["tables"]
         present = [t for t in glist if t in tables]
         if not present:
             continue
@@ -811,7 +327,7 @@ def render_md(data: dict) -> str:
     L.append("")
     L.append(f"{len(data['triggers'])} 个触发器全部是 AFTER INSERT 型，作用一致：把新增行记进 `new_row_log`。")
     L.append("")
-    L.append(TRIGGERS_NOTE)
+    L.append(TRIGGER_NOTE)
     L.append("")
     L.append("| 触发器 | 监听表 | 写入的分类 | code 取值 |")
     L.append("|---|---|---|---|")

@@ -1,0 +1,204 @@
+"""数据资产接口：表清单、采集指标、数据质量。
+
+覆盖三件事：
+1. 三个接口在空库与有数据两种情况下都能返回完整结构（不抛 500）；
+2. 统计口径正确：行数现场 COUNT、宏观按 code 聚合、ETF 按标的聚合；
+3. 质量评分能识别真实缺口（这里故意让 ETF 漏一个交易日）。
+"""
+from __future__ import annotations
+
+import json
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+import market_data.storage as storage
+from market_data import app as asgi_app
+from market_data.api import state
+from market_data.processors import assets as assets_proc
+
+CAL_DATES = ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"]
+ETF_DATES = ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"]   # 故意缺 11-30
+
+
+@pytest.fixture(autouse=True)
+def _clear_assets_cache():
+    """三个视图按 60 秒 TTL 缓存，跨用例必须清，否则读到上一个用例的库。"""
+    assets_proc.clear_cache()
+    yield
+    assets_proc.clear_cache()
+
+
+@pytest.fixture
+def calendar(tmp_path: Path, monkeypatch):
+    """隔离交易日历：默认实现会读仓库 data/trade_calendar.json（生产文件）。"""
+    path = tmp_path / "trade_calendar.json"
+    path.write_text(json.dumps({"updated": "2026-12-04T15:00:00", "dates": CAL_DATES},
+                               ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(assets_proc, "CAL_FILE", path)
+    return CAL_DATES
+
+
+@pytest.fixture
+def client(base, config, config_file, db_path, monkeypatch):
+    storage.init_schema(db_path)
+    monkeypatch.setattr(state, "CONFIG_PATH", config_file)
+    monkeypatch.setattr(state, "BASE_DIR", base)
+    with TestClient(asgi_app) as c:
+        yield c
+
+
+def _seed(db_path: Path) -> None:
+    with closing(storage.connect(db_path)) as conn:
+        conn.executemany(
+            "INSERT INTO etf_observation(biz_key, code, name, market, trade_date, shares, nav, "
+            "market_cap, source, collected_at, run_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            [(f"{code}_{d}", code, "测试ETF", "SH", d, 100.0, 1.0, 100.0, "test",
+              f"{d} 15:00:00", "r1")
+             for code in ("510050", "159915") for d in ETF_DATES],
+        )
+        conn.executemany(
+            "INSERT INTO macro_observation(biz_key, code, name, date, value, unit, source, "
+            "collected_at, run_id) VALUES (?,?,?,?,?,?,?,?,?)",
+            [("CPI_202611", "CPI", "居民消费价格指数", "2026-11", 101.2, "%", "test",
+              "2026-11-30 10:00:00", "r1"),
+             ("M2_202611", "M2", "广义货币供应量", "2026-11", 300000.0, "亿元", "test",
+              "2026-11-30 10:00:00", "r1"),
+             ("CPI_202610", "CPI", "居民消费价格指数", "2026-10", 100.8, "%", "test",
+              "2026-10-31 10:00:00", "r0")],
+        )
+        conn.execute(
+            "INSERT INTO trade_observation(biz_key, trade_date, total_amount, concentration5, "
+            "cn_10y, risk_premium, computed_at) VALUES ('20261204','2026-12-04',9000.0,35.5,2.1,4.8,'2026-12-04 18:00:00')")
+        conn.executemany(
+            "INSERT INTO interface_run(biz_key, run_id, run_type, run_date, run_time, category, "
+            "interface_key, interface_name, status, attempts, rows, duration_sec) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            [("i1", "r1", "full", "2026-12-04", "2026-12-04 07:15:00", "ETF", "etf.share",
+              "ETF份额", "success", 1, 2, 0.5),
+             ("i2", "r1", "full", "2026-12-04", "2026-12-04 07:16:00", "ETF", "etf.share",
+              "ETF份额", "failed", 3, 0, 8.2)],
+        )
+        conn.commit()
+
+
+# ---------------------------------------------------------------- 接口
+def test_tables_reports_structure_and_counts(client, db_path):
+    _seed(db_path)
+    data = client.get("/api/assets/tables").json()
+    assert data["totals"]["table_count"] >= 28          # init_schema 建的全量表
+    assert data["totals"]["row_count"] >= 9             # 2 ETF × 4 天 + 3 宏观 + 1 交易 + 2 接口
+    by_name = {t["name"]: t for t in data["tables"]}
+    assert by_name["etf_observation"]["rows"] == 8
+    assert by_name["etf_observation"]["span"]["latest"] == "2026-12-04"
+    assert by_name["macro_observation"]["rows"] == 3
+    assert by_name["etf_observation"]["index_count"] >= 2
+    # 分组必须覆盖业务与运行两类，否则前端「分层概览」会缺块
+    keys = {g["key"] for g in data["groups"]}
+    assert {"ods", "trade", "dws", "ops", "config"} <= keys
+    assert data["totals"]["index_count"] >= 36
+
+    # 表明细元数据：字段带类型与释义、索引带列与用途，供前端弹窗直接渲染
+    etf = by_name["etf_observation"]
+    col = {c["name"]: c for c in etf["columns"]}
+    assert col["trade_date"]["type"].upper().startswith("TEXT")
+    assert col["trade_date"]["comment"]                  # 业务字段必须有释义
+    assert col["biz_key"]["comment"]                     # 没单列的字段回退到公共词典
+    assert any(i["name"] == "idx_etf_code_date" and "code" in i["columns"] for i in etf["indexes"])
+    assert etf["indexes"] and all(i["purpose"] for i in etf["indexes"])
+    assert isinstance(etf["triggers"], list)
+    assert [i["name"] for i in etf["indexes"]] == [
+        n for n in [i["name"] for i in etf["indexes"]] if not n.startswith("sqlite_autoindex_")]
+    # 分组名：派生计算那层对外称「宏观指标层」
+    assert by_name["derived_indicator"]["group_name"] == "宏观指标层"
+
+
+def test_metrics_aggregates_by_code_and_source(client, db_path):
+    _seed(db_path)
+    data = client.get("/api/assets/metrics?days=30").json()
+    assert data["macro"]["count"] == 2                   # CPI / M2
+    assert data["macro"]["periods"] == 3                 # CPI 两期 + M2 一期
+    assert data["macro"]["latest"] == "2026-11"
+    assert data["etf"]["code_count"] == 2
+    assert data["etf"]["day_count"] == len(ETF_DATES)
+    assert data["etf"]["row_count"] == 8
+    # 交易源清单：宽表排第一且不重复（trade_observation 同时出现在 QUALITY_CHECKS 里）
+    trade = data["trade"]
+    tables = [x["table"] for x in trade]
+    assert tables[0] == "trade_observation"
+    assert len(tables) == len(set(tables))
+    assert trade[0]["rows"] == 1
+    # 接口健康：同一 interface_key 聚合，成功/失败各一条
+    iface = next(x for x in data["interfaces"] if x["key"] == "etf.share")
+    assert iface["calls"] == 2 and iface["success"] == 1 and iface["failed"] == 1
+    assert iface["success_rate"] == 50.0
+
+
+def test_quality_flags_suppressed_trading_day(client, db_path, calendar):
+    _seed(db_path)
+    data = client.get("/api/assets/quality?days=30").json()
+    assert data["calendar_ready"] is True
+    assert len(data["dimensions"]) == 5
+    assert abs(sum(d["weight"] for d in data["dimensions"]) - 1.0) < 1e-6
+    assert 0 <= data["score"] <= 100
+
+    etf_cont = next(c for c in data["continuity"] if c["table"] == "etf_observation")
+    assert etf_cont["window_days"] == len(CAL_DATES)
+    assert etf_cont["missing_days"] == 1                 # 缺 2026-11-30
+    assert "2026-11-30" in etf_cont["missing_sample"]
+    assert etf_cont["score"] < 100
+
+    assert len(data["consistency"]) == 3
+    assert isinstance(data["issues"], list)
+
+
+def test_quality_on_empty_database_does_not_crash(client):
+    """刚部署、还没采集时页面也要能打开：空表记为「尚无数据」，不能 500。"""
+    data = client.get("/api/assets/quality").json()
+    assert data["score"] >= 0
+    empty = [f for f in data["freshness"] if f.get("empty")]
+    assert empty, "空表应标记 empty 并给出「尚无数据」"
+    assert any("尚无数据" in i["msg"] for i in data["issues"])
+
+
+def test_refresh_parameter_accepted(client, db_path):
+    _seed(db_path)
+    assert client.get("/api/assets/tables?refresh=1").status_code == 200
+    assert client.get("/api/assets/metrics?refresh=1").status_code == 200
+    assert client.get("/api/assets/quality?refresh=1").status_code == 200
+
+
+def test_days_parameter_validated(client):
+    assert client.get("/api/assets/metrics?days=0").status_code == 422
+    assert client.get("/api/assets/quality?days=999").status_code == 422
+
+
+# ---------------------------------------------------------------- 权限与装配
+def test_module_registered_for_roles():
+    from market_data.security.accounts import PATH_ROLES, ROLE_MODULES
+    for role in ("admin", "normal", "ops"):
+        assert "assets" in ROLE_MODULES[role]
+    assert "assets" not in ROLE_MODULES["preview"]
+    assert PATH_ROLES["/api/assets/"] == ("admin", "normal", "ops")
+
+
+def test_routes_mounted(client):
+    """三个接口都必须真的能路由到。
+
+    不能断言 ``api_router.routes`` 里的 path：FastAPI 0.165 起 include_router
+    把子路由包成 ``_IncludedRouter`` 延迟展开，那里的子路由没有 path 属性。
+    直接从 HTTP 层验证，反而更贴近用户实际路径。
+    """
+    for path in ("/api/assets/tables", "/api/assets/metrics", "/api/assets/quality"):
+        assert client.get(path).status_code == 200, path
+
+
+# ---------------------------------------------------------------- 前端接线
+def test_frontend_wires_assets_module(frontend_js_source):
+    """视图函数挂在 14-assets.js，NAV 与 VIEWS 必须都接上，否则导航点了白屏。"""
+    assert "'assets-tables': assetTablesView" in frontend_js_source
+    assert "assets-tables" in frontend_js_source
+    assert "data-mod=\"assets\"" in (Path(__file__).resolve().parents[2] / "static" / "index.html").read_text(encoding="utf-8")
+    assert "loadAssetView" in frontend_js_source

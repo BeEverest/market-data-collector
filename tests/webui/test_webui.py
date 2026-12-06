@@ -389,7 +389,7 @@ class TestWebPage:
         assert page._js_errors == []
 
     def test_all_views_render_without_js_errors(self, page):
-        """23 个视图均可渲染，切换过程中不产生未捕获 JS 异常。"""
+        """全部视图均可渲染，切换过程中不产生未捕获 JS 异常。"""
         view_ids = page.evaluate("Object.keys(VIEWS)")
         assert len(view_ids) >= 20
         for view_id in view_ids:

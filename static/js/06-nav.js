@@ -37,6 +37,15 @@ const NAV = {
       {id:'dashval',name:'估值',icon:'gauge'},
     ]},
   ]},
+  assets:{name:'数据资产',groups:[
+    {cap:'资产盘点',items:[
+      {id:'assets-tables',name:'数据表',icon:'database'},
+      {id:'assets-metrics',name:'采集指标',icon:'list-details'},
+    ]},
+    {cap:'质量管理',items:[
+      {id:'assets-quality',name:'数据质量',icon:'shield-check'},
+    ]},
+  ]},
   ops:{name:'运维监控',groups:[
     {cap:'接口监控',items:[
       {id:'mon-overview',name:'运行总览',icon:'activity'},

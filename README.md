@@ -51,7 +51,8 @@ market_data_collector/
 │   ├── security/            # 安全领域：accounts（账号·角色·会话）、guard（限流·防爆破·审计）
 │   ├── transfer/            # 导入导出：exporter、importer
 │   ├── collectors/          # 采集器（按数据源分文件：macro / etf / index / trade / snapshot / 基金业协会等）
-│   ├── processors/          # 计算层：派生指标、DWS 宽表、看板数据装配
+│   ├── processors/          # 计算层：派生指标、DWS 宽表、看板数据装配、数据资产汇总（assets）
+│   ├── schema_catalog.py    # 表释义与质量口径的单一真相源（数据字典脚本与「数据资产」模块共用）
 │   ├── monitoring.py        # 接口运维监控：状态记录、失败追踪、重跑任务、报告
 │   ├── task_center.py       # 任务中心：提交、并发闸门、状态与历史
 │   └── dash_cache.py        # 看板响应缓存：预序列化 + 预压缩 + ETag
@@ -59,6 +60,7 @@ market_data_collector/
 │   ├── index.html
 │   ├── style.css
 │   └── js/                  # 00-state（状态容器）→ 13-init（启动），按职责分文件
+│                            # 其中 14-assets.js 为「数据资产」三视图，须在 13-init 前加载
 ├── tests/                   # 测试：按被测层镜像分组
 │   ├── conftest.py          # 全局夹具（临时目录隔离、鉴权关闭、缓存重置）
 │   ├── unit/                # 纯模块单测：storage / collectors / processors / security / transfer …
@@ -382,10 +384,11 @@ python3 -m market_data.entrypoints.web --port 9000  # 覆盖端口
 - **日期区间兼容**：采集数据默认近一个月（近1月/近1年/近5年快捷切换），其余日期控件默认当天；前端统一传 YYYY-MM-DD，宏观采集与查询自动按月截取为 YYYY-MM。
 - **交易日期排序**：采集数据的「日期 / 交易日期」表头可点击切换升序（▲）/降序（▼），默认降序（最新在前）；排序在后端分页层完成，`/api/data/{macro,etf,index}` 支持 `order=asc|desc` 参数。
 - **定时调度**：服务运行时按 SQLite 的 `scheduler_config`（`config.json` 为镜像/种子）每日指定时刻自动触发；在补跑窗口内可按 `repeat_minutes` 冷却间隔重复触发（默认 30 分钟，0=每天仅一次），避免 15 秒轮询堆积任务；可在看板实时开关/改时间；采集完成后自动触发宏观指标**增量**重算（步骤 6/6），任务与失败会在看板突出显示。
-- **可管理的定时任务**：真相源为 SQLite `scheduled_task`（`config.json` 不参与），任务清单在任务调度页可视化增删改查；每条任务独立记录 `enabled/time/kind/params/catch_up_minutes/repeat_minutes`，到点后复用任务中心执行体提交一个独立任务，冷却按任务名独立判定（内存 + `task_run` 留痕双保险，跨重启不重复）。采集窗口写在 `params.window`：`default`/`t1`/`t2`/`t3`/`custom`（`custom` 配 `start`/`end`），执行前由 `last_completed_trade_day_n()` 解析成具体交易日，显式日期始终最高优先。种子任务「两融账户采集」把发布偏晚的两融数据从主调度 09:25 中拆出，默认 12:00 触发、**采集窗口 T-2**、180 分钟补跑窗口、30 分钟冷却；存量库旧参数会自动升级到 T-2，用户自定义过的配置不覆盖。相关接口：`GET/POST /api/scheduled-tasks`、`PUT/DELETE /api/scheduled-tasks/{id}`、`POST /api/scheduled-tasks/{id}/run`。新增类型 `api_timing_cleanup`（看板接口耗时清理）：`keep_days` 默认 3、范围 1~3650，**以数据最新日为锚点**回推而非自然今天，避免服务停机后一次性清空全部历史；最多删到只剩最新一天，不会清空整表。
+- **可管理的定时任务**：真相源为 SQLite `scheduled_task`（`config.json` 不参与），任务清单在任务调度页可视化增删改查；清单里**同时列出主调度（整条流水线）**，与独立任务一起按触发时刻排序，主调度那行只作入口（点「在下方配置」滚动到上方配置卡），配置仍只有一处，避免同一套编排在两地各配一遍；每条任务独立记录 `enabled/time/kind/params/catch_up_minutes/repeat_minutes`，到点后复用任务中心执行体提交一个独立任务，冷却按任务名独立判定（内存 + `task_run` 留痕双保险，跨重启不重复）。采集窗口写在 `params.window`：`default`/`t1`/`t2`/`t3`/`custom`（`custom` 配 `start`/`end`），执行前由 `last_completed_trade_day_n()` 解析成具体交易日，显式日期始终最高优先。种子任务「两融账户采集」把发布偏晚的两融数据从主调度 09:25 中拆出，默认 12:00 触发、**采集窗口 T-2**、180 分钟补跑窗口、30 分钟冷却；存量库旧参数会自动升级到 T-2，用户自定义过的配置不覆盖。相关接口：`GET/POST /api/scheduled-tasks`、`PUT/DELETE /api/scheduled-tasks/{id}`、`POST /api/scheduled-tasks/{id}/run`。新增类型 `api_timing_cleanup`（看板接口耗时清理）：`keep_days` 默认 3、范围 1~3650，**以数据最新日为锚点**回推而非自然今天，避免服务停机后一次性清空全部历史；最多删到只剩最新一天，不会清空整表。
 - **派生重算 · 增量优先**：定时调度步骤 6/6 按本次 `run_id` 写入 `macro_observation` 的原始 `(代码, 月份)` 识别变更范围，经依赖映射（差分需上月、同比需去年同月、二阶差分需去年同月新增）推导受影响的派生 `(指标, 月份)`，只对这些目标计算并按 `biz_key` 幂等 **upsert**，不删全表、不对全量历史重复计算；派生表为空（首次）时自动回退全量建立基线。看板「重新计算」按钮为**手动兜底**：不带参数时仍全量重算 + `replace_derived()` 整表替换（清理陈旧口径行），可带 `month`/`code` 做局部重算。
 - **数据处理模块**：派生结果写入 `derived_indicator` 表，`biz_key = derived_<code>+<YYYYMM>` 幂等 upsert；计算规则集中在 `processors/derived.py`，只读 `macro_observation`。主触发为**定时调度（增量）**，看板「重新计算」按钮仅为手动兜底（全量/局部）。顶部导航切换「采集系统 / 数据处理 / 数据看板」，三模块共用实时日志与存储。
 - **数据看板**：装配逻辑在 `processors/dashboard.py`，只读 `derived_indicator` / `macro_observation` / `index_observation` / `etf_observation` 及 `trade_observation`，不写业务表。看板内「宏观维度 / ETF 维度 / 日交易 / 债券 / 估值」分 Tab 渲染，仅渲染当前 Tab，避免 ECharts 在隐藏容器中取不到宽度。基金行业图2 后端一次给全 7 类 × 净值/份额序列（带 `fund_type`/`value_kind`/`dash` 字段），前端「基金类型」多选只做显示层过滤（`localStorage` 键 `mdp_fund_types` 持久化，默认股票基金 + 债券基金），不改后端数据。国债收益率曲线由 `build_bond_charts()` 独立装配、挂「债券」导航项；后端返回全部 8 条期限序列与 `default_terms`，前端「期限」多选只做显示层过滤（`localStorage` 键 `mdp_bond_terms` 持久化，默认中国/美国 1 年与 10 年），不改后端数据。债券图 `dataZoom` 的默认窗口由 `renderChartNode(..., {fullRange})` 控制：显式选定时间区间时 `fullRange=true`（`start=0/end=100`，横轴覆盖区间全量），未选区间时才按近 250 个交易日截取。指数为日频，图⑤自动取**月末最后一个交易日收盘**；ETF 变化先在全量历史上按基金代码计算环比，再按标签（汇金/黄金）与交易日窗口汇总，避免窗口首日被误判为无基准。前端使用本地 `static/echarts.min.js`，无需外网。
+- **数据资产模块**：顶部导航「数据资产」下三个只读视图——**数据表**（8 个分层的 28 张表，行数/体积/列·索引·触发器数/数据范围，体积用 `dbstat` 逐表归属到表与索引；**点表名弹出明细**，展示表用途、备注、全部字段及类型·约束·释义、索引与其用途、触发器）、**采集指标**（宏观采集值 / 宏观指标 / ETF / 指数 / 交易的覆盖度，含每个交易源表的行数·交易日数·最新日，以及接口调用成功率）、**数据质量**（新鲜度 30% + 完整性 25% + 连续性 20% + 一致性 15% + 采集健康 10% 的加权总分与明细清单）。表释义、分组与质量检查口径全部来自 `market_data/schema_catalog.py`，与 `scripts/ops/dump_schema.py` 生成的《数据字典》共用同一份定义，改表后重跑一次即同步。口径要点：日期差按**交易日**算（读 `data/trade_calendar.json`，不联网），15:30 前不把当天算作应收日；完整性只在窗口内的 A 股交易日上统计，`trade_observation` 里美债在 A 股休市日仍更新的行单独列为「说明」而非告警。结果按 60 秒 TTL 缓存，`refresh=1` 强制重算。后端 `processors/assets.py` + `api/assets.py`，前端 `static/js/14-assets.js`。
 - **黄金当月新增换算**：央行黄金储备单位为**万盎司**，1 万盎司 = 10⁴ 盎司 × 31.1034768 克/盎司 ÷ 10⁶ 克/吨 = **0.311034768 吨**，即 `(当月−上月)万盎司 × 31.1034768 ÷ 100`；不可用 ÷10⁴（会缩小 100 倍）。2015-06 的 3389→5332 万盎司是一次性披露口径重述（+604 吨），非当月增持，规则中按 `|增量|≥100 吨` 视为口径跳变并剔除。
 - **长周期历史补全**：`macro_rmb_loan` / `macro_rmb_deposit` 接口仅返回近 30 个月，`collectors/macro_long_history.py` 用可回溯到 2008 的「新增信贷」（当月新增递推重建贷款余额）与可回溯到 1993 的「货币供应量表·储蓄存款」补全长周期；社零 1-2 月统计局合并发布、无当月值，用累计同比补同比、累计差分补当月值。补全后：**人民币贷款当月新增 / 社零同比回溯至 2008，居民存款同比多增回溯至 2001**，满足近 10 年看板需求。手动全量重算派生时 `replace_derived()` 全量替换，清理旧口径残留行；定时增量重算则按变更范围 upsert。
 - **SQLite 主存储**：业务数据、接口监控、ETF 配置与上市日期、指数配置均在 `database/market_data.db`；旧 CSV/JSONL 保留只读作为迁移与回滚基线。
@@ -396,7 +399,7 @@ python3 -m market_data.entrypoints.web --port 9000  # 覆盖端口
 
 ### API 一览
 
-`GET /api/status`、`/api/catalog`、`/api/monitor/report`、`/api/monitor/failed`、`/api/monitor/api-timing`、`/api/security/status`、`/api/data/macro`、`/api/data/etf`、`/api/data/index`、`/api/derived`（`?month=YYYY-MM`）、`/api/derived/export`（`?month=YYYY-MM`）、`/api/dashboard`（`?months=12&etf_months=12&val_months=12`，宏观 8 图 + ETF 7 图含宽基 + 估值 2 图 + 交易 3 图）、`/api/etf/config`、`/api/index/config`、`/api/files`、`/api/download?name=...`、`/api/jobs`、`/api/jobs/{id}`、`/api/scheduler`、`/api/scheduled-tasks`、`/api/health`；
+`GET /api/status`、`/api/catalog`、`/api/monitor/report`、`/api/monitor/failed`、`/api/monitor/api-timing`、`/api/security/status`、`/api/data/macro`、`/api/data/etf`、`/api/data/index`、`/api/derived`（`?month=YYYY-MM`）、`/api/derived/export`（`?month=YYYY-MM`）、`/api/dashboard`（`?months=12&etf_months=12&val_months=12`，宏观 8 图 + ETF 7 图含宽基 + 估值 2 图 + 交易 3 图）、`/api/etf/config`、`/api/index/config`、`/api/files`、`/api/download?name=...`、`/api/jobs`、`/api/jobs/{id}`、`/api/scheduler`、`/api/scheduled-tasks`、`/api/assets/tables`（`?refresh=1` 强制重算）、`/api/assets/metrics`（`?days=30`）、`/api/assets/quality`（`?days=7`）、`/api/health`；
 `POST /api/collect`（支持 `index_only` + `start`/`end`）、`/api/collect/interface`（category 支持 `macro|etf|index`）、`/api/derived/recompute`（手动兜底重算）、`/api/clean/preview`（只读预览）、`/api/clean`（需 `confirm=true`）、`/api/monitor/clean/preview`（只读预览）、`/api/monitor/clean`（需 `confirm=true`）、`/api/retry`、`/api/scheduler`、`POST /api/scheduled-tasks`、`PUT/DELETE /api/scheduled-tasks/{id}`、`POST /api/scheduled-tasks/{id}/run`、`/api/etf/config`、`/api/index/config`；
 `POST /api/export/macro`、`/api/export/etf`、`/api/export/index`、`/api/export/monitor`、`/api/export/full`。交互式 API 文档见 `http://127.0.0.1:8000/docs`。点击看板上的导出按钮后，浏览器会自动下载对应的 ZIP 包（含数据 CSV、口径说明 CSV、Excel）。完整接口清单（含全部分组接口、ETF 维度与日明细拆分）以 `docs/技术方案.md#第五篇-前后端交互接口一览表` 为准，本篇 API 一览仅作速查。
 
@@ -484,7 +487,7 @@ playwright install chromium        # 或使用系统已有 Chromium
 | 目录 | 归属 | 跑法 |
 | --- | --- | --- |
 | `tests/unit/` | 纯模块单测（storage / collectors / processors / security / transfer / 脚本） | `pytest tests/unit` |
-| `tests/api/` | HTTP 接口与装配（TestClient 端到端、看板、调度、定时任务） | `pytest tests/api` |
+| `tests/api/` | HTTP 接口与装配（TestClient 端到端、看板、数据资产、调度、定时任务） | `pytest tests/api` |
 | `tests/webui/` | 真实浏览器（Playwright + Chromium） | `pytest tests/webui` |
 
 | 测试文件 | 覆盖范围 |
@@ -500,7 +503,8 @@ playwright install chromium        # 或使用系统已有 Chromium
 | `tests/api/test_scheduler.py` | 定时调度 run_type 合法取值与持久化、启用/时刻往返、`repeat_minutes` 配置校验与持久化；冷却式重复触发判定（首次/冷却内/冷却后/重启回退/每日一次）；定时采集完成后以增量模式触发派生重算并传入 run_id，手动/普通采集不触发 |
 | `tests/api/test_scheduled_tasks.py` | 定时任务清单：种子幂等与保留用户改动、存量参数自动迁移到 T-2、存储 CRUD 往返；API 增删改查与非法载荷校验、非法采集窗口拒绝、手动运行；窗口解析（t2 / custom / default）；独立触发（未到点/超补跑窗口不触发）、每日一次去重、`repeat_minutes` 冷却、停用任务不触发 |
 | `tests/api/test_dashboard.py` | 宏观 8 图（GDP 次轴、贷款当月新增）、ETF 汇金/黄金/细分/累计图、叠加上证等指数切换、按天明细、精确日期范围与图表网格线口径 |
-| `tests/webui/test_webui.py` | 真实浏览器 Web 页面测试：23 视图渲染与 JS 异常、图1季度/月度多序列 X 轴并集（2026-10 回归）、看板日期区间联动、数据预览筛选、运维监控失败筛选 |
+| `tests/api/test_assets_api.py` | 数据资产三接口：表清单结构/行数/日期范围、指标按代码聚合与接口成功率、交易源清单去重且宽表居首、连续性缺口识别、空库不 500、`refresh`/`days` 参数、角色与路由挂载、前端接线 |
+| `tests/webui/test_webui.py` | 真实浏览器 Web 页面测试：全部视图（当前 34 个，含数据资产三视图）渲染与 JS 异常、图1季度/月度多序列 X 轴并集（2026-10 回归）、看板日期区间联动、数据预览筛选、运维监控失败筛选 |
 
 测试过程中发现并修复了 `exporter._notes_for()` 的表头过滤缺陷：此前表头行被分类条件误过滤，导致导出口径说明的 CSV/Excel 首行数据被当作列名且丢失第一条说明；现已固定使用 `_NOTES[0]` 作为列名。
 

@@ -10,7 +10,7 @@
 | 2 | ``dataio`` | 数据读取与公共件：分页、DataFrame 转记录、导出路径校验 |
 | 3 | ``tasks`` | 任务执行体：采集 / 派生 / 交易计算 / 编排 / 重试 |
 | 4 | ``auth`` ``system`` ``overview`` ``monitor`` ``data`` |
-| 4 | ``dashboard`` ``export`` ``taskapi`` ``collect`` ``settings`` | 各业务域路由 |
+| 4 | ``dashboard`` ``export`` ``taskapi`` ``collect`` ``settings`` ``assets`` | 各业务域路由 |
 
 ``runtime`` 与 ``tasks`` 在运行期互相引用（调度器要提交任务、任务要读配置）。
 两条边一律写成**模块级引用 + 调用时取属性**（``runtime._cfg()`` / ``tasks._submit_runner(...)``），
@@ -21,18 +21,18 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
-from . import state, runtime, dataio, tasks, auth, system, overview, monitor, data, dashboard, export, taskapi, collect, settings  # noqa: F401  — 顺序即依赖顺序，不可调整
+from . import state, runtime, dataio, tasks, auth, system, overview, monitor, data, dashboard, export, taskapi, collect, settings, assets  # noqa: F401  — 顺序即依赖顺序，不可调整
 
 # runtime 在 tasks 之前导入（tasks 依赖 runtime），这里把 tasks 模块对象补给它。
 runtime._bind_pkg_peers()
 
 # 汇总全部子模块的路由，供主应用一次性挂载。
 MODULES = (auth, system, overview, monitor, data, dashboard, export,
-           taskapi, collect, settings)
+           taskapi, collect, settings, assets)
 api_router = APIRouter()
 for _m in MODULES:
     api_router.include_router(_m.router)
 
 __all__ = ["api_router", "MODULES", "state", "runtime", "security", "dataio",
            "tasks", "auth", "system", "overview", "monitor", "data",
-           "dashboard", "export", "taskapi", "collect", "settings"]
+           "dashboard", "export", "taskapi", "collect", "settings", "assets"]

@@ -37,9 +37,9 @@ _MISS = object()  # can_access 的「未命中规则」哨兵
 
 # 模块级权限：前端据此过滤顶部模块与侧栏，后端 /api/auth/me 原样下发。
 ROLE_MODULES = {
-    "admin": ["overview", "collect", "derived", "dashboard", "ops", "users"],
-    "normal": ["overview", "collect", "derived", "dashboard"],
-    "ops": ["overview", "dashboard", "ops"],
+    "admin": ["overview", "collect", "derived", "dashboard", "assets", "ops", "users"],
+    "normal": ["overview", "collect", "derived", "dashboard", "assets"],
+    "ops": ["overview", "dashboard", "assets", "ops"],
     "preview": ["dashboard"],
 }
 
@@ -52,6 +52,7 @@ PATH_ROLES = {
     "/api/status": None,
     "/api/dashboard": None,
     "/api/catalog": None,
+    "/api/assets/": ("admin", "normal", "ops"),
     "/api/overview/summary": ("admin", "normal", "ops"),
     "/api/overview/flow-windows": ("admin", "normal", "ops"),
     "/api/dw/status": ("admin", "normal", "ops"),

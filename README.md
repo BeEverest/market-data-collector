@@ -569,7 +569,7 @@ KEEP_DAYS=30 scripts/ops/backup_daily.sh   # 覆盖保留天数（默认 14）
 10 21 * * * /绝对路径/market-data-collector/scripts/ops/backup_daily.sh >> /绝对路径/market-data-collector/data/backups/backup.log 2>&1
 ```
 
-脚本自带 `flock` 单实例锁、容器在线检查、sha256 + `integrity_check` + 行数三项校验，校验不过就不打包、不轮转（退出码 1）。完整说明、可调参数与退出码表见 [`backup/导入操作说明.md`](backup/导入操作说明.md) 第 7.5 节。
+脚本自带 `flock` 单实例锁、容器在线检查、sha256 + `integrity_check` + 行数三项校验，校验不过就不打包、不轮转（退出码 1）。七步操作流程（7.1）、可调参数与退出码表（7.6）见 [`backup/导入操作说明.md`](backup/导入操作说明.md) 第七节。
 
 ### 常驻服务与自愈
 

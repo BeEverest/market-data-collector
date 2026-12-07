@@ -300,12 +300,53 @@ function renderChartNode(node, chart, months, opts){
   const maxIdx = Math.max(0,...series.map(s=>s.yAxisIndex));
   const ax = (chart.y_axes||[]).slice();
   while(ax.length<=maxIdx) ax.push({name:'占比 (%)',position:ax.length%2?'right':'left'});
+  // 图3 两融资金流：双轴 0 刻度对齐 + 数值保留两位小数。
+  // 做法：每轴取对称范围 [-M, M]（M 为该轴数据绝对最大值的 nice 上取整），
+  // 这样 0 恒在两轴正中、像素高度一致；固定 interval/splitNumber 使正中恰有 0 刻度线。
+  const isMarginFlow = chart.id==='trade_margin_flow';
+  // 向上取到「半档」整齐数：2736→3000、480→500，既留出余量又不把内容压成一小条。
+  const niceCeil = v=>{
+    if(!(v>0)) return 1;
+    const step = Math.pow(10,Math.floor(Math.log10(v)))/2;
+    return Math.ceil(v/step)*step;
+  };
+  const marginM = ax.map((_,i)=>{
+    let m=0;
+    series.forEach(s=>{
+      if((s.yAxisIndex||0)!==i) return;
+      (s.data||[]).forEach(d=>{
+        const raw=(d && typeof d==='object' && 'value' in d) ? d.value : d;
+        if(raw==null||raw==='') return;
+        const n=Number(raw);
+        if(Number.isFinite(n)) m=Math.max(m,Math.abs(n));
+      });
+    });
+    return niceCeil(m);
+  });
   // tooltip 立即隐藏（无淡出残影）+ 不透明背景 + 清晰文字，避免遮住图表文字/曲线
   const tooltip = {trigger:'axis',axisPointer:{type:'cross'},confine:true,
     transitionDuration:0,backgroundColor:'rgba(14,22,38,.97)',borderColor:'#2b3a52',borderWidth:1,
     textStyle:{color:'#e9eef7',fontSize:11},
     extraCssText:'box-shadow:0 8px 24px rgba(0,0,0,.45);border-radius:6px;'};
   if(chart.id==='us_prices') tooltip.formatter = macroUsTooltipFormatter;
+  // 图3 两融资金流：两条序列单位都是亿元，tooltip 固定两位小数（后端已 round(2)，
+  // 这里统一补零，避免 1750.7 与 1750.70 混排）；color_by_sign 的柱值在 p.value.value。
+  if(isMarginFlow){
+    tooltip.formatter = params => {
+      const rows = Array.isArray(params) ? params : (params ? [params] : []);
+      if(!rows.length) return '';
+      const title = esc(rows[0]?.axisValueLabel ?? rows[0]?.name ?? '');
+      const body = rows.map(p=>{
+        const raw = (p.value && typeof p.value==='object' && 'value' in p.value) ? p.value.value : p.value;
+        const val = (raw==null||raw==='') ? '—'
+          : Number(raw).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2}) + ' 亿元';
+        return `<div style="display:flex;justify-content:space-between;gap:18px;align-items:center;margin-top:3px">`
+          + `<span style="display:inline-flex;align-items:center;gap:5px">${p.marker||''}${esc(p.seriesName??'')}</span>`
+          + `<b style="color:#fff;margin-left:auto">${val}</b></div>`;
+      }).join('');
+      return `<div style="min-width:200px"><div style="font-weight:600;margin-bottom:4px">${title}</div>${body}</div>`;
+    };
+  }
   // 国债收益率：所有序列均为百分比，tooltip 统一带 %
   if(chart.id==='trade_bond'){
     tooltip.formatter = params => {
@@ -380,6 +421,13 @@ function renderChartNode(node, chart, months, opts){
       if(isBond) opt.axisLabel.formatter = v => (v==null?'':`${v}%`);
       // 基金图刻度保留两位小数，名称与刻度不重叠
       if(isFund) opt.axisLabel.formatter = v => (v==null||v==='')?'':Number(v).toFixed(2);
+      // 图3 两轴取对称范围 [-M, M]，0 落在正中同一水平线；刻度两位小数并补零。
+      // interval 固定为 M/2（即 5 段），保证两轴分段数一致、0 刻度线重合。
+      if(isMarginFlow){
+        const M = marginM[i] || 1;
+        opt.min = -M; opt.max = M; opt.interval = M/2; opt.splitNumber = 5;
+        opt.axisLabel.formatter = v => (v==null||v==='')?'':Number(v).toFixed(2);
+      }
       return opt;
     }), series, ...zoomOpt,
   },{notMerge:true});

@@ -1509,3 +1509,45 @@ class TestDashboardGroups:
         assert first["charts"] == second["charts"]
         assert second["group"] == "fund" and second["params"]["months"] == 12
         assert isinstance(second["cached"], bool)
+
+
+class TestOverviewMarginWindows:
+    """总览两融余额净增卡片：相邻有值披露日 diff + day/week 窗口汇总。"""
+
+    @staticmethod
+    def _build(build):
+        from market_data.processors.dashboard import build_overview_margin_windows
+        return build_overview_margin_windows(build)
+
+    def test_adjacent_disclosure_diff_skips_nan_rows(self):
+        """两融 T+1、节假日 NaN：增量必须按相邻有值披露日相减，首个披露日为 0。"""
+        df = pd.DataFrame({
+            "trade_date": ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05"],
+            "margin_balance": [1000.0, None, 1015.5, 1010.0, 1020.0],
+        })
+        out = self._build(df)
+        by_key = {w["key"]: w for w in out["windows"]}
+        assert out["latest"] == "2026-12-05"
+        # day = 最新日 1020 - 上一有值日 1010
+        assert by_key["day"]["net"] == pytest.approx(10.0)
+        assert by_key["day"]["from"] == "2026-12-05"
+        # week 含 12-01~12-05：0 + 15.5 + (-5.5) + 10 = 20，等价于 1020-1000
+        assert by_key["week"]["net"] == pytest.approx(20.0)
+        assert by_key["week"]["days"] == 4
+
+    def test_empty_and_missing_column(self):
+        """空表 / 缺 margin_balance 列时返回空结构，不抛异常。"""
+        assert self._build(pd.DataFrame())["windows"] == []
+        assert self._build(pd.DataFrame({"trade_date": ["2026-12-04"]}))["windows"] == []
+
+    def test_flow_endpoint_carries_margin(self, client, db_path):
+        """总览卡片接口一次带出申赎 dims 与两融净增 margin。"""
+        storage.upsert_trade(db_path, pd.DataFrame([
+            {"trade_date": "2026-12-03", "margin_balance": 1000.0},
+            {"trade_date": "2026-12-04", "margin_balance": 1012.5},
+        ]), "margin_card_test")
+        data = client.get("/api/overview/flow-windows").json()
+        assert "dims" in data and "margin" in data
+        by_key = {w["key"]: w for w in data["margin"]["windows"]}
+        assert set(by_key) == {"day", "week"}
+        assert by_key["day"]["net"] == pytest.approx(12.5)

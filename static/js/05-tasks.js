@@ -427,6 +427,11 @@ function ovFlowSkeleton(){
   return OV_FLOW_DIMS.map(([dim,label])=>`<div class="ov-flow-row" data-ov-flow-dim="${dim}">
     <span class="ov-flow-nm">${label}</span><span class="ov-flow-v muted-inline">—</span><span class="ov-flow-date">…</span></div>`).join('');
 }
+/* 两融余额净增卡骨架：与申赎卡同款布局，单行显示「两融余额 / 净增亿元 / 日期」。 */
+function ovMarginSkeleton(){
+  return `<div class="ov-flow-row" data-ov-margin-row>
+    <span class="ov-flow-nm">两融余额</span><span class="ov-flow-v muted-inline">—</span><span class="ov-flow-date">…</span></div>`;
+}
 /* 把数据写进当前 DOM：渲染时重新查节点，不持有 await 之前的引用。
  * 这样无论初始化 60ms 钩子、fillDeferredData 末尾补跑，还是切页回来，
  * 只要拿到数据就能落到当下的节点上，不受 renderViews 重建影响。 */
@@ -445,6 +450,20 @@ function paintOverviewFlow(data){
       return `<div class="ov-flow-row"><span class="ov-flow-nm">${label}</span><span class="ov-flow-v">${net}</span><span class="ov-flow-date">${esc(span)} · ${w.days}日</span></div>`;
     }).join('');
   });
+  paintOverviewMargin(data.__margin);
+}
+/* 两融余额净增：net 为窗口内余额净变化（亿元），红增绿减沿用 signed() 口径。 */
+function paintOverviewMargin(margin){
+  const view = byId('v-ovCollect'); if(!view) return;
+  ['day','week'].forEach(key=>{
+    const box = view.querySelector(`[data-ov-margin="${key}"]`); if(!box) return;
+    const w = (margin?.windows||[]).find(x=>x.key===key);
+    const sub = view.querySelector(`[data-ov-margin-sub="${key}"]`);
+    if(sub) sub.textContent = w ? (key==='day' ? w.to : `${w.from} ~ ${w.to}`) : '—';
+    if(!w || !w.days){ box.innerHTML = `<div class="ov-flow-row"><span class="ov-flow-nm">两融余额</span><span class="ov-flow-v muted-inline">—</span><span class="ov-flow-date">暂无数据</span></div>`; return; }
+    const span = w.from===w.to ? w.from : `${w.from} ~ ${w.to}`;
+    box.innerHTML = `<div class="ov-flow-row"><span class="ov-flow-nm">两融余额</span><span class="ov-flow-v">${signed(w.net,'亿元')}</span><span class="ov-flow-date">${esc(span)} · ${w.days}日</span></div>`;
+  });
 }
 async function loadOverviewFlow(force){
   // 有缓存先落旧值再决定是否刷新；DOM 刚被重建时也能立刻看到数字
@@ -457,12 +476,16 @@ async function loadOverviewFlow(force){
       const res = await apiRetry('/api/overview/flow-windows', {}, 3, 15000);
       if(seq !== State.OV_FLOW_SEQ) return;
       State.OV_FLOW_DATA = res.dims || {};
+      // 两融余额净增与申赎卡片同接口返回，挂在 dims 上随缓存一起回填。
+      State.OV_FLOW_DATA.__margin = res.margin || null;
       paintOverviewFlow(State.OV_FLOW_DATA);
     }catch(e){
       if(seq !== State.OV_FLOW_SEQ) return;
       const view = byId('v-ovCollect'); if(!view) return;
       $$('[data-ov-flow]',view).forEach(box=>box.innerHTML=`<div class="hint">资金流卡片加载失败：${esc(e.message||e)}</div>`);
       $$('[data-ov-flow-sub]',view).forEach(sub=>sub.textContent='加载失败');
+      $$('[data-ov-margin]',view).forEach(box=>box.innerHTML=`<div class="hint">两融余额净增加载失败：${esc(e.message||e)}</div>`);
+      $$('[data-ov-margin-sub]',view).forEach(sub=>sub.textContent='加载失败');
     }finally{
       State.OV_FLOW_PROMISE = null;
     }

@@ -11,7 +11,7 @@ from fastapi import APIRouter
 
 # 业务层依赖（单向，不反向引用上层）
 import market_data.storage as storage
-from ..processors.dashboard import build_overview_flow_windows
+from ..processors.dashboard import build_overview_flow_windows, build_overview_margin_windows
 from ..processors.overview import build_overview_summary
 
 router = APIRouter()
@@ -50,8 +50,11 @@ def _overview_flow_payload(db) -> dict:
             return cached["data"]
         _, etf_df = storage.read_etf_with_changes(db, limit=None, window_months=0)
         dims = build_overview_flow_windows(etf_df, tags)
+        # 两融余额净增：与申赎卡片共用 data_version 缓存键，一次请求带出，避免前端二次拉取。
+        margin = build_overview_margin_windows(storage.read_trade(db))
         payload = {
             "dims": dims,
+            "margin": margin,
             "latest": next((v.get("latest") for v in dims.values() if v.get("latest")), ""),
         }
         _OVERVIEW_FLOW_CACHE.update({"key": key, "data": payload})

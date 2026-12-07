@@ -3,15 +3,19 @@
  */
 const VIEWS = {
   /* ---------------- 总览 ---------------- */
-  ovCollect:()=>statRow(
+  ovCollect:()=>`<div class="grid-2 ov-flow-grid">
+      <div class="card"><div class="card-header"><h3><i class="ti ti-calendar-event" style="color:var(--blue)"></i> 最近一个交易日 · 合计申赎净流入</h3><span class="sub" data-ov-flow-sub="day">加载中…</span></div><div class="card-body" data-ov-flow="day">${ovFlowSkeleton()}</div></div>
+      <div class="card"><div class="card-header"><h3><i class="ti ti-calendar-week" style="color:var(--ok)"></i> 近一周 · 合计申赎净流入</h3><span class="sub" data-ov-flow-sub="week">加载中…</span></div><div class="card-body" data-ov-flow="week">${ovFlowSkeleton()}</div></div>
+    </div>`
+    +`<div class="grid-2 ov-flow-grid">
+      <div class="card"><div class="card-header"><h3><i class="ti ti-calendar-event" style="color:var(--blue)"></i> 最近一个交易日 · 两融余额净增</h3><span class="sub" data-ov-margin-sub="day">加载中…</span></div><div class="card-body" data-ov-margin="day">${ovMarginSkeleton()}</div></div>
+      <div class="card"><div class="card-header"><h3><i class="ti ti-calendar-week" style="color:var(--ok)"></i> 近一周 · 两融余额净增</h3><span class="sub" data-ov-margin-sub="week">加载中…</span></div><div class="card-body" data-ov-margin="week">${ovMarginSkeleton()}</div></div>
+    </div>`
+    +statRow(
     statCard('database','ic-blue',fmt(State.S.macro_rows),'宏观观测',fmt(State.S.macro_indicators)+' 指标','t-blue')+
     statCard('coins','ic-green',fmt(State.S.etf_rows),'ETF 日频',fmt(State.S.etf_codes)+' 标的','t-blue')+
     statCard('chart-line','ic-purple',fmt(State.S.index_rows),'指数日线',fmt(State.S.index_codes)+' 指数','t-blue')+
     statCard('scale','ic-orange',fmt(State.S.trade_rows),'交易观测','7 张原始表','t-green'))
-    +`<div class="grid-2 ov-flow-grid">
-      <div class="card"><div class="card-header"><h3><i class="ti ti-calendar-event" style="color:var(--blue)"></i> 最近一个交易日 · 合计申赎净流入</h3><span class="sub" data-ov-flow-sub="day">加载中…</span></div><div class="card-body" data-ov-flow="day">${ovFlowSkeleton()}</div></div>
-      <div class="card"><div class="card-header"><h3><i class="ti ti-calendar-week" style="color:var(--ok)"></i> 近一周 · 合计申赎净流入</h3><span class="sub" data-ov-flow-sub="week">加载中…</span></div><div class="card-body" data-ov-flow="week">${ovFlowSkeleton()}</div></div>
-    </div>`
     +`<div class="card"><div class="card-header"><h3><i class="ti ti-target" style="color:var(--blue)"></i> 当日采集完成度</h3><span class="sub">基准日 ${esc(State.OV_SUMMARY?.as_of||State.LAST||'—')} · 实际/预期按去重标的数统计</span></div><div class="card-body" data-ov-today>${ovTodayCards()}</div></div>
     <div class="grid-2"><div class="card"><div class="card-header"><h3><i class="ti ti-chart-area" style="color:var(--blue)"></i> 数据资产分布 · 细分口径</h3><span class="sub">按观测表存量行数</span></div><div class="card-body"><div id="ovAssetChart" style="height:430px"></div></div></div>
       <div class="card"><div class="card-header"><h3><i class="ti ti-clock" style="color:var(--ok)"></i> 最近运行</h3><span class="sub">任务中心最近 8 条</span></div><div class="card-body" data-recent-runs>${recentRunsTable()}</div></div></div>

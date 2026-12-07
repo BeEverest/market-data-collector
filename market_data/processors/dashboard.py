@@ -1186,6 +1186,53 @@ def build_overview_flow_windows(etf_df, tag_map: dict | None,
     return out
 
 
+def build_overview_margin_windows(trade_df) -> dict:
+    """总览「两融余额净增」卡片：最近一个交易日 / 近一周两窗口。
+
+    口径与日交易看板图3「当日新增两融余额」一致：两融余额（margin_balance，亿元）
+    按相邻两个「有值披露日」相减（两融 T+1 披露、节假日整行 NaN，不能直接 diff）。
+    窗口口径复用 FLOW_WINDOW_SPECS：day=最新披露日，week=回推 6 个自然日（含端点）；
+    「净增」取窗口内各披露日增量之和（期初余额→期末余额的净变化）。
+    """
+    empty = {"windows": [], "latest": ""}
+    if trade_df is None or trade_df.empty or "margin_balance" not in trade_df.columns:
+        return empty
+    df = trade_df.copy()
+    df["trade_date"] = df["trade_date"].astype(str).str[:10]
+    mb = pd.to_numeric(df["margin_balance"], errors="coerce")
+    valid = mb.notna()
+    if not valid.any():
+        return empty
+    sub = df.loc[valid, ["trade_date"]].copy()
+    sub["balance"] = mb[valid].to_numpy(dtype="float64")
+    sub = sub.sort_values("trade_date").reset_index(drop=True)
+    # 相邻有值披露日求差：首个披露日无前值，增量为 0。
+    sub["chg"] = sub["balance"].diff().fillna(0.0)
+    dates = sub["trade_date"].tolist()
+    latest = dates[-1]
+
+    def summarize(key: str, low: str, high: str) -> dict:
+        idx = [i for i, d in enumerate(dates) if low <= d <= high]
+        total = float(sum(float(sub["chg"].iloc[i]) for i in idx))
+        return {
+            "key": key,
+            "from": dates[idx[0]] if idx else low,
+            "to": high,
+            "net": round(total, 4),
+            "days": len(idx),
+            "last": dates[idx[-1]] if idx else "",
+        }
+
+    cards = []
+    for key in ("day", "week"):
+        months, days = FLOW_WINDOW_SPECS[key]
+        if not months and not days:
+            cards.append(summarize(key, latest, latest))
+        else:
+            cards.append(summarize(key, _shift_ymd(latest, months=-months, days=-days), latest))
+    return {"windows": cards, "latest": latest}
+
+
 # ---------------- 交易看板（3 图；风险溢价率已迁至「估值」维度、国债收益率已迁至「债券」维度） ----------------
 TRADE_CHART_SPECS: list[dict[str, Any]] = [
     {

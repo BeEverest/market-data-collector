@@ -381,16 +381,15 @@ body,.app-shell,.layout,.main,#views{background:var(--bg)!important;color:var(--
 .ov-flow-grid{margin-top:2px}
 /* 卡片头部日期钉在首行右端，避免只跟在标题后面看起来像副标题 */
 .ov-flow-grid .card-header .sub{margin-left:auto;text-align:right;white-space:nowrap}
-/* 标签靠左、数字精确居中于整行、日期靠右；左内边距加大让标签与标题文字对齐，
-   避免「汇金/黄金/宽基」「两融余额」贴着卡片边框显得局促 */
-.ov-flow-row{position:relative;display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding:9px 2px 9px 22px;
+/* 标签/日期各占等宽（1fr），数字居中于两者之间：两侧留白相等，视觉真正居中；
+   左右内边距对称，标签与标题文字对齐，日期也离右边框留白，避免贴边 */
+.ov-flow-row{display:flex;align-items:baseline;gap:8px;padding:9px 22px;
   border-bottom:1px dashed rgba(155,176,204,.22)}
 .ov-flow-row:last-child{border-bottom:0}
-.ov-flow-nm{font-size:12px;font-weight:600;color:var(--ink);text-align:left;flex:0 0 auto}
-/* 数字用绝对定位钉在整行水平中心，不受左右两侧文案宽度影响 */
-.ov-flow-v{position:absolute;left:50%;transform:translateX(-50%);white-space:nowrap;
+.ov-flow-nm{font-size:12px;font-weight:600;color:var(--ink);text-align:left;flex:1 1 0;min-width:0}
+.ov-flow-v{flex:0 0 auto;white-space:nowrap;
   font-size:18px;font-weight:700;color:var(--ink);font-variant-numeric:tabular-nums;text-align:center}
-.ov-flow-date{font-size:10.5px;color:var(--muted);white-space:nowrap;text-align:right;flex:0 0 auto;margin-left:auto}
+.ov-flow-date{font-size:10.5px;color:var(--muted);white-space:nowrap;text-align:right;flex:1 1 0;min-width:0}
 @media(max-width:680px){.ov-flow-v{font-size:15px}.ov-flow-date{font-size:9px}.ov-flow-nm{font-size:11px}}
 
 

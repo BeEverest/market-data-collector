@@ -17,7 +17,7 @@ function applyIdentity(){
   if(bar){
     bar.innerHTML = `<div class="hd-auth">` + (isPreview()
       ? `<div class="hd-chip"><i class="ti ti-eye" style="font-size:13px"></i> 预览模式</div><button class="btn btn-sm" data-act="auth-login">登录</button>`
-      : `<div class="hd-chip"><i class="ti ti-user" style="font-size:13px"></i> ${esc(State.AUTH.display_name||State.AUTH.username)} · ${esc(State.AUTH.role_name||State.AUTH.role)}</div><button class="btn btn-sm" data-act="auth-logout">退出</button>`) + `</div>`;
+      : `<div class="hd-chip"><i class="ti ti-user" style="font-size:13px"></i> ${esc(State.AUTH.display_name||State.AUTH.username)} · ${esc(State.AUTH.role_name||State.AUTH.role)}</div><button class="btn btn-sm" data-act="auth-change-password">改密</button><button class="btn btn-sm" data-act="auth-logout">退出</button>`) + `</div>`;
   }
   $$('#topMods .mod').forEach(el=>{ el.style.display = canMod(el.dataset.mod) ? '' : 'none'; });
   if(isPreview() && !canMod(State.curMod)){ State.curMod = 'dashboard'; State.curView = 'dashmacro'; }

@@ -377,9 +377,15 @@ def client_ip(headers: dict, peer: str | None, trust_forwarded: bool,
     if not trust_forwarded:
         return peer_clean
 
+    nets = _trusted_nets(trusted_proxies)
+    # 关键护栏：只有「直连对端本身就是可信反代」时才解析 XFF。
+    # 否则服务直接暴露公网时，攻击者自带 X-Forwarded-For 就能伪造任意客户端 IP，
+    # 换一个假 IP 就换一个全新令牌桶，按 IP 的限流与登录锁定全部失效。
+    if not _is_trusted(peer_clean, nets):
+        return peer_clean
+
     xff = headers.get("x-forwarded-for") or ""
     if xff:
-        nets = _trusted_nets(trusted_proxies)
         parts = [p for p in (s.strip() for s in xff.split(",")) if p]
         if parts:
             # 从右往左：跳过可信反代，第一个不可信的就是真实客户端

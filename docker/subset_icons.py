@@ -21,6 +21,7 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent.parent
 CSS = BASE / "static" / "style.css"
 FONT_DIR = BASE / "static" / "fonts"
+FULL = BASE / "docker" / "tabler-icons.full.css"
 SRC_WOFF2 = FONT_DIR / "tabler-icons.woff2"
 SRC_WOFF = FONT_DIR / "tabler-icons.woff"
 OUT_WOFF2 = FONT_DIR / "tabler-icons.subset.woff2"
@@ -50,7 +51,9 @@ def bump_css_version() -> int:
 
 
 def parse_css_icons() -> dict[str, int]:
-    text = CSS.read_text(encoding="utf-8", errors="ignore")
+    """图标名 -> 码点。优先读全量源文件：style.css 已按用量裁剪，不含未用图标。"""
+    source = FULL if FULL.exists() else CSS
+    text = source.read_text(encoding="utf-8", errors="ignore")
     icons: dict[str, int] = {}
     for name, code in ICON_RULE.findall(text):
         icons.setdefault(name, int(code, 16))

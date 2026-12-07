@@ -194,6 +194,16 @@ class TestClientIp:
         """关闭信任时，伪造头完全无效。"""
         assert client_ip({"x-forwarded-for": "9.9.9.9"}, "10.0.0.5", False) == "10.0.0.5"
 
+    def test_public_direct_peer_ignores_xff_even_when_trust_on(self):
+        """**直连公网 + 误开 trust_forwarded_for**：XFF 一律不采信。
+
+        这是最常见的 XFF 绕过场景：服务直接监听公网端口，攻击者自带
+        `X-Forwarded-For: 1.2.3.4` 就能换 IP。直连对端不在可信段内时必须忽略该头。
+        """
+        assert client_ip({"x-forwarded-for": "1.2.3.4"}, "8.8.8.8", True) == "8.8.8.8"
+        # 连 X-Real-IP 也不能作为兜底被采信
+        assert client_ip({"x-real-ip": "1.2.3.4"}, "8.8.8.8", True) == "8.8.8.8"
+
 
 class TestMergeConfig:
     def test_defaults_when_empty(self):

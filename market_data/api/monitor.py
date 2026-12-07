@@ -18,11 +18,17 @@ from . import runtime, dataio, state  # 模块级引用：调用时才取属性�
 from .state import logger  # 导入期使用（装饰器等），必须直接绑定
 
 @router.get("/api/monitor/report")
-def api_monitor_report(section: str | None = None):
-    """监控报表：section 为空时返回全部分片；传 overview/failures/... 时只算所需分片。"""
+def api_monitor_report(section: str | None = None, all: bool = False):
+    """监控报表：默认只返回「运行总览」（几 KB）；按 Tab 传 section 只算所需分片。
+
+    section 取 overview/failures/health/detail/stats，可用逗号组合；
+    ``all=1`` 或 ``section=all`` 返回全部分片（约 1.26MB，仅供导出）。
+    """
     only = None
-    if section:
-        wanted = {s.strip() for s in section.split(",") if s.strip()}
+    if all or (section or "").strip().lower() == "all":
+        only = None
+    else:
+        wanted = {s.strip() for s in (section or "overview").split(",") if s.strip()}
         only = {state._MONITOR_SECTIONS.get(s, s) for s in wanted}
     cfg = runtime._cfg()
     db_path = runtime._db_path(cfg)

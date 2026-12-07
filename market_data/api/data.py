@@ -294,12 +294,28 @@ def api_trade_latest():
     return trade_calc.latest_snapshot(db)
 
 @router.get("/api/trade/data")
-def api_trade_data(start: str | None = None, end: str | None = None):
-    """交易计算宽表数据（供看板与导出），按交易日升序。"""
+def api_trade_data(start: str | None = None, end: str | None = None,
+                   page: int = 1, page_size: int = 200, all: bool = False):
+    """交易计算宽表数据（供看板与导出），按交易日升序、分页返回。
+
+    宽表单日约数百行，全量可达 5000+ 行 / 3MB：默认按页返回，避免一次拉全表。
+    ``all=1`` 仅供导出/批处理显式取全量（上限 20000 行兜底）。
+    """
     cfg = runtime._cfg()
     db = dataio._require_db(cfg)
     df = storage.read_trade(db, start, end)
-    return {"total": len(df), "rows": dataio._frame_to_records(df)}
+    total = len(df)
+    if all:
+        rows = dataio._frame_to_records(df, limit=20000)
+        return {"total": total, "page": 1, "page_size": total or 0,
+                "pages": 1, "all": True, "rows": rows}
+    page_size = max(1, min(int(page_size or 200), 1000))
+    pages = max(1, (total + page_size - 1) // page_size)
+    page = max(1, min(int(page or 1), pages))
+    begin = (page - 1) * page_size
+    window = df.iloc[begin:begin + page_size]
+    return {"total": total, "page": page, "page_size": page_size,
+            "pages": pages, "rows": dataio._frame_to_records(window, limit=page_size)}
 
 @router.post("/api/trade/recompute")
 def api_trade_recompute(payload: dict | None = None):

@@ -231,7 +231,7 @@ class TestReadOnlyApis:
         assert m_asc["rows"][0]["日期"] == "2026-09"
 
     def test_monitor_report_and_failed(self, client):
-        report = client.get("/api/monitor/report").json()
+        report = client.get("/api/monitor/report", params={"all": 1}).json()
         assert set(report) == {"运行总览", "失败明细", "接口健康度", "调用明细", "采集量统计"}
         assert len(report["调用明细"]) == 4
         times = [row["运行时间"] for row in report["运行总览"]]
@@ -242,7 +242,7 @@ class TestReadOnlyApis:
         assert tasks[0]["interface_key"] == "etf.sse_shares"
 
     def test_monitor_failure_detail_has_task_id(self, client):
-        fails = client.get("/api/monitor/report").json()["失败明细"]
+        fails = client.get("/api/monitor/report", params={"section": "failures"}).json()["失败明细"]
         assert all("任务ID" in row for row in fails)
         assert all("运行时间" in row for row in fails)
         tid = next(row["任务ID"] for row in fails
@@ -633,3 +633,44 @@ class TestLiveLogs:
         lines = [ln for ln in log_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
         assert len(lines) == 20
         assert "row-29" in lines[-1]
+
+
+class TestPerfRectification:
+    """性能整改回归：分页、分片与 HEAD 探针。"""
+
+    def test_trade_data_paginated_by_default(self, client, db_path):
+        import pandas as pd
+        import market_data.storage as storage
+        storage.upsert_trade(db_path, pd.DataFrame([
+            {"trade_date": f"2026-11-0{i+1}", "total_amount": 100.0 + i} for i in range(5)
+        ]), "t")
+        first = client.get("/api/trade/data", params={"page_size": 2}).json()
+        assert first["total"] == 5 and first["page"] == 1 and first["page_size"] == 2
+        assert first["pages"] == 3 and len(first["rows"]) == 2
+
+        last = client.get("/api/trade/data", params={"page": 3, "page_size": 2}).json()
+        assert last["page"] == 3 and len(last["rows"]) == 1
+
+        full = client.get("/api/trade/data", params={"all": 1}).json()
+        assert full["all"] is True and len(full["rows"]) == 5
+
+    def test_trade_data_page_out_of_range_clamped(self, client):
+        r = client.get("/api/trade/data", params={"page": 999, "page_size": 50}).json()
+        assert r["page"] == r["pages"]
+
+    def test_monitor_report_defaults_to_overview_only(self, client):
+        body = client.get("/api/monitor/report").json()
+        assert set(body) == {"运行总览"}
+
+    def test_monitor_report_section_slices(self, client):
+        body = client.get("/api/monitor/report", params={"section": "detail"}).json()
+        assert set(body) == {"调用明细"}
+        multi = client.get("/api/monitor/report", params={"section": "overview,failures"}).json()
+        assert set(multi) == {"运行总览", "失败明细"}
+
+    def test_head_returns_same_status_as_get(self, client):
+        """HEAD 探针不能被 405 挡住（部分可用性监控只发 HEAD）。"""
+        for path in ("/api/health", "/api/status"):
+            head = client.head(path)
+            assert head.status_code == 200, path
+            assert head.content == b""

@@ -1089,6 +1089,8 @@ function handleAction(act, btn, e){
     /* 权限管理 */
     case 'auth-login': showLoginModal(); break;
     case 'auth-login-submit': submitLogin(); break;
+    case 'auth-change-password': showChangePasswordModal(); break;
+    case 'auth-change-password-submit': submitChangePassword(); break;
     case 'auth-logout':
       api('/api/auth/logout',{method:'POST'}).catch(()=>{}).finally(()=>location.reload());
       break;

@@ -49,6 +49,8 @@ def _disable_auth_for_legacy_tests(monkeypatch):
     """
     from market_data.api import security
 
+    # 首启管理员默认走随机密码，测试固定为 admin123 以便既有用例登录
+    monkeypatch.setenv("MDC_ADMIN_PASSWORD", "admin123")
     monkeypatch.setattr(security, "_auth_enabled", lambda: False)
 
 

@@ -79,6 +79,28 @@ def api_auth_logout(request: Request):
     resp.delete_cookie("mdp_session")
     return resp
 
+@router.post("/api/auth/change-password")
+def api_auth_change_password(body: dict, request: Request):
+    """当前登录用户自助改密：校验旧密码，成功后其它会话一并失效。"""
+    db = _auth_db()
+    if not db:
+        raise HTTPException(status_code=503, detail="数据库不可用")
+    token = request.cookies.get("mdp_session", "")
+    user = auth.resolve_session(db, token) if token else None
+    if not user:
+        raise HTTPException(status_code=401, detail="请先登录")
+    old_password = str(body.get("old_password") or "")
+    new_password = str(body.get("new_password") or "")
+    if not auth.check_password(db, user["id"], old_password):
+        raise HTTPException(status_code=400, detail="原密码不正确")
+    if len(new_password) < 8:
+        raise HTTPException(status_code=400, detail="新密码至少 8 位")
+    if new_password == old_password:
+        raise HTTPException(status_code=400, detail="新密码不能与原密码相同")
+    auth.reset_password(db, user["id"], new_password)
+    return {"ok": True, "message": "密码已修改，请重新登录"}
+
+
 @router.get("/api/auth/me")
 def api_auth_me(request: Request):
     if not security._auth_enabled():

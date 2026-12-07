@@ -28,6 +28,9 @@ services:
       # 东方财富 MCP 网关。新环境若无法解析内网地址，请改为可达地址；
       # 未配置或不可达时，涨跌家数采集自动降级为新浪全A快照派生，不影响系统启动。
       MCP_URL: ${MCP_URL:-http://mx-ds-mcp.agent-gateway.auth-proxy.local/mxds/v2/mcp}
+      # 首个管理员初始密码（仅在库里没有任何用户时生效）。不设置则自动生成随机密码，
+      # 写入 ./database/initial_admin_password.txt（0600），首次登录后请立即改密并删除。
+      MDC_ADMIN_PASSWORD: ${MDC_ADMIN_PASSWORD:-}
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/api/health || exit 1"]

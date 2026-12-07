@@ -363,8 +363,11 @@ python3 -m market_data.entrypoints.web --port 9000  # 覆盖端口
 ### 关键机制
 
 - **性能（单机 2 核目标 TPS 300）**：看板响应采用**预序列化 + 预压缩 + ETag** 缓存——实算时序列化并 gzip 一次，命中时直接回缓存字节，不重复 `json.dumps`/`gzip`；带 `If-None-Match` 且内容未变时回 **304**，不发正文。鉴权查库走线程池，**不阻塞事件循环**；`_cfg()` 带 mtime 感知的内存缓存；看板接口耗时走**内存队列 + 后台批量落库**。同参数并发实算会**合并（single-flight）**只算一次，并用并发闸门（`MDC_MAX_BUILD`，默认 2）限制同时实算数，超出返 **503 + Retry-After** 防止缓存被打穿时雪崩。实测（`taskset -c 0,1` 限 2 核）：改造前 TPS 恒为 **16.7**（不随并发增长），改造后 **820 TPS / P95 14 ms / 0 错误**。压测脚本：`python3 scripts/bench/bench_dashboard.py --sweep 1,8,16,32 --login`。
-- **安全防护**：`security.py` 提供分级限流（全站 / 单 IP / 重接口，超限 429 + `Retry-After`）、登录防爆破（按 `IP+用户名` 计数，超阈值锁定且锁定期间不查库）、请求准入检查（尺寸限制 + URL 解码后的注入/XSS/路径穿越/扫描器 UA 拦截）、安全响应头（CSP / nosniff / X-Frame-Options 等）、全局异常兜底（不泄露堆栈）、审计日志。`X-Forwarded-For` 默认不信任；部署在可信反代后可置 `trust_forwarded_for: true`，此时**从右往左**跳过 `trusted_proxies`（默认含回环与私有网段，配置项为追加）内的可信跳，取第一个不可信地址作为客户端 IP，伪造该头无法换取新令牌桶。配置见 `config.json` 的 `security` 段，热更新；运行状态查 `GET /api/security/status`（限流配置、审计计数、看板缓存**命中率**、实算闸门 `shared_hits`/`shed_total`、耗时队列积压）。
-- **权限管理**：四种角色——**管理员**（全部模块 + 用户管理）、**普通用户**（总览 / 数据采集 / 数据处理 / 数据看板）、**运维用户**（总览 / 数据看板 / 运维监控）、**预览用户**（免登录，仅数据看板）。未登录访问自动降级为预览用户，前端只显示看板模块、只走看板只读接口；顶栏提供登录/退出。账号与会话落在同一 SQLite（`app_user` / `app_session`），密码用 PBKDF2-SHA256 派生串存储、绝不落明文，会话令牌 24 小时过期。首次启动自动建 `admin / admin123`，**上线后请立即改密**。角色按模块级控制导航并按接口前缀控制后端：预览只读看板白名单，运维用户不能采集/改配置，普通用户不能进运维监控，用户管理仅管理员可见。权限开关由 `config.json` 的 `auth.enabled` 控制（默认开启）。
+- **大响应接口分页/分片**：`/api/trade/data` 默认按页返回（`page`/`page_size`，默认 200 行、上限 1000，响应含 `total/page/pages`），仅 `all=1` 取全量供导出，避免一次 5583 行 / 3MB / 8.7s；`/api/monitor/report` 默认只回「运行总览」（约 13KB），各监控 Tab 按 `section=overview|failures|health|detail|stats` 分片请求，`all=1` 才回全量（约 1.2MB，供导出）。
+- **前端资源体积**：`static/echarts.min.js` 由 `docker/build_echarts.sh` 按需构建（仅 line/bar + 常规组件，1006KB→580KB，gzip 326KB→193KB）；`style.css` 的 Tabler 图标类按实际用量裁剪（`docker/prune_icons_css.py`，5936 条→87 条，gzip 115KB→76KB），全量图标源留在 `docker/tabler-icons.full.css`，新增图标后重跑 `prune_icons_css.py` + `subset_icons.py`；页面 script 统一加 `defer`，HTTP/1.1 下并行下载、按序执行。
+- **HEAD 探针**：全局中间件把 HEAD 改写为 GET 并丢弃响应体，保留状态码与响应头，修掉首页/接口 HEAD 返回 405 导致监控误判的问题。
+- **安全防护**：`security.py` 提供分级限流（全站 / 单 IP / 重接口，超限 429 + `Retry-After`）、登录防爆破（按 `IP+用户名` 计数，超阈值锁定且锁定期间不查库）、请求准入检查（尺寸限制 + URL 解码后的注入/XSS/路径穿越/扫描器 UA 拦截）、安全响应头（CSP / nosniff / X-Frame-Options 等）、全局异常兜底（不泄露堆栈）、审计日志。`X-Forwarded-For` 默认不信任（`trust_forwarded_for: false`）；即使误开为 `true`，代码也会先校验**直连对端**是否落在 `trusted_proxies`（默认含回环与私有网段，配置项为追加）内——对端不可信时直接忽略该头与 `X-Real-IP`，因此服务直接暴露公网时伪造 XFF 换 IP 的绕过路径已封死。确在可信反代之后才置 `true`，且要求反代**覆盖**而非追加 XFF（nginx: `proxy_set_header X-Forwarded-For $remote_addr;`），解析时从右往左跳过可信跳、取第一个不可信地址。登录校验对「用户不存在」也执行一次等成本 PBKDF2 伪哈希，消除响应时间差导致的**用户名枚举**。配置见 `config.json` 的 `security` 段，热更新；运行状态查 `GET /api/security/status`（限流配置、审计计数、看板缓存**命中率**、实算闸门 `shared_hits`/`shed_total`、耗时队列积压）。
+- **权限管理**：四种角色——**管理员**（全部模块 + 用户管理）、**普通用户**（总览 / 数据采集 / 数据处理 / 数据看板）、**运维用户**（总览 / 数据看板 / 运维监控）、**预览用户**（免登录，仅数据看板）。未登录访问自动降级为预览用户，前端只显示看板模块、只走看板只读接口；顶栏提供登录/退出。账号与会话落在同一 SQLite（`app_user` / `app_session`），密码用 PBKDF2-SHA256 派生串存储、绝不落明文，会话令牌 24 小时过期。首次启动时，若环境变量 `MDC_ADMIN_PASSWORD` 未设置，会生成**随机强密码**并写入 `database/initial_admin_password.txt`（0600，仅属主可读），登录后请立即在顶栏「改密」修改并删除该文件；不再使用固定默认凭据。仍在使用历史默认密码的实例，`/api/security/status` 会返回 `default_admin_password: true`，登录后前端会弹安全提醒。角色按模块级控制导航并按接口前缀控制后端：预览只读看板白名单，运维用户不能采集/改配置，普通用户不能进运维监控，用户管理仅管理员可见。权限开关由 `config.json` 的 `auth.enabled` 控制（默认开启）。
 - **异步任务**：采集/重跑在后台线程执行，同一时刻只允许一个任务（避免并发写同一批文件），前端轮询 `/api/jobs/{id}` 判断状态；日志由全局实时流统一渲染，避免重复。
 - **任务中心留痕管理**：任务中心按状态/类别分页展示任务，详情可查看分步进度与执行日志；**最近一周（按入队时间）的任务留痕保留不删，删除按钮置灰**；超过一周的已结束任务可在列表或详情页二次确认后删除（只删 `task_run` 留痕，不动任何采集原数据），运行/排队中的任务须先取消；页面已移除「执行数据处理批任务」按钮，重算统一在「数据处理」模块按口径发起。任务调度页的「最近调度记录」紧跟定时调度卡之后。
 - **顶部时钟**：系统顶栏时钟显示完整 `YYYY-MM-DD HH:MM:SS`（日期 + 时间），每秒刷新，与实时监控日志共用 `nowStamp()` 同一口径；旁边的「交易日」chip 仍显示数据的最新交易日，两者互不混淆。
@@ -399,7 +402,7 @@ python3 -m market_data.entrypoints.web --port 9000  # 覆盖端口
 
 ### API 一览
 
-`GET /api/status`、`/api/catalog`、`/api/monitor/report`、`/api/monitor/failed`、`/api/monitor/api-timing`、`/api/security/status`、`/api/data/macro`、`/api/data/etf`、`/api/data/index`、`/api/derived`（`?month=YYYY-MM`）、`/api/derived/export`（`?month=YYYY-MM`）、`/api/dashboard`（`?months=12&etf_months=12&val_months=12`，宏观 8 图 + ETF 7 图含宽基 + 估值 2 图 + 交易 3 图）、`/api/etf/config`、`/api/index/config`、`/api/files`、`/api/download?name=...`、`/api/jobs`、`/api/jobs/{id}`、`/api/scheduler`、`/api/scheduled-tasks`、`/api/assets/tables`（`?refresh=1` 强制重算）、`/api/assets/metrics`（`?days=30`）、`/api/assets/quality`（`?days=7`）、`/api/health`；
+`GET /api/status`、`/api/catalog`、`/api/monitor/report`（`?section=` 分片，`all=1` 全量）、`/api/trade/data`（`?page=&page_size=` 分页，`all=1` 全量）、`/api/monitor/failed`、`/api/monitor/api-timing`、`/api/security/status`、`/api/data/macro`、`/api/data/etf`、`/api/data/index`、`/api/derived`（`?month=YYYY-MM`）、`/api/derived/export`（`?month=YYYY-MM`）、`/api/dashboard`（`?months=12&etf_months=12&val_months=12`，宏观 8 图 + ETF 7 图含宽基 + 估值 2 图 + 交易 3 图）、`/api/etf/config`、`/api/index/config`、`/api/files`、`/api/download?name=...`、`/api/jobs`、`/api/jobs/{id}`、`/api/scheduler`、`/api/scheduled-tasks`、`/api/assets/tables`（`?refresh=1` 强制重算）、`/api/assets/metrics`（`?days=30`）、`/api/assets/quality`（`?days=7`）、`/api/health`；
 `POST /api/collect`（支持 `index_only` + `start`/`end`）、`/api/collect/interface`（category 支持 `macro|etf|index`）、`/api/derived/recompute`（手动兜底重算）、`/api/clean/preview`（只读预览）、`/api/clean`（需 `confirm=true`）、`/api/monitor/clean/preview`（只读预览）、`/api/monitor/clean`（需 `confirm=true`）、`/api/retry`、`/api/scheduler`、`POST /api/scheduled-tasks`、`PUT/DELETE /api/scheduled-tasks/{id}`、`POST /api/scheduled-tasks/{id}/run`、`/api/etf/config`、`/api/index/config`；
 `POST /api/export/macro`、`/api/export/etf`、`/api/export/index`、`/api/export/monitor`、`/api/export/full`。交互式 API 文档见 `http://127.0.0.1:8000/docs`。点击看板上的导出按钮后，浏览器会自动下载对应的 ZIP 包（含数据 CSV、口径说明 CSV、Excel）。完整接口清单（含全部分组接口、ETF 维度与日明细拆分）以 `docs/技术方案.md#第五篇-前后端交互接口一览表` 为准，本篇 API 一览仅作速查。
 
@@ -539,6 +542,10 @@ cp market_data_export/market_data.db database/market_data.db
 # 3. 配置 MCP 网关（东方财富）。若新环境无法解析内网地址，可省略，
 #    涨跌家数会自动降级为新浪全A快照派生，不影响启动。
 export MCP_URL=https://你的MCP网关/mcp
+
+# 3.1 首个管理员初始密码（可选）。不设置时自动生成随机密码并写入
+#     ./database/initial_admin_password.txt，首次登录后请立即改密并删除该文件。
+export MDC_ADMIN_PASSWORD='换成你自己的强密码'
 
 # 4. 构建并启动
 docker compose up -d --build

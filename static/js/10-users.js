@@ -43,12 +43,40 @@ function showLoginModal(){
   </div></div>`;
   setTimeout(()=>byId('authPass')?.focus(), 50);
 }
+function showChangePasswordModal(){
+  byId('modalRoot').innerHTML = `<div class="modal-mask"><div class="modal-box">
+    <div class="modal-head"><i class="ti ti-key" style="color:var(--blue)"></i> 修改密码</div>
+    <div class="modal-body">
+      <div style="margin-bottom:10px"><label>原密码</label><input id="cpOld" type="password" class="form-control" autocomplete="current-password"></div>
+      <div style="margin-bottom:10px"><label>新密码 <span class="muted-inline">至少 8 位</span></label><input id="cpNew" type="password" class="form-control" autocomplete="new-password"></div>
+      <div><label>确认新密码</label><input id="cpNew2" type="password" class="form-control" autocomplete="new-password"></div>
+      <div class="hint" style="margin-top:8px">修改成功后当前会话将退出，需要用新密码重新登录。</div>
+    </div>
+    <div class="modal-foot"><button class="btn btn-sm" data-act="modal-cancel">取消</button><button class="btn btn-primary btn-sm" data-act="auth-change-password-submit">确认修改</button></div>
+  </div></div>`;
+  setTimeout(()=>byId('cpOld')?.focus(), 50);
+}
+async function submitChangePassword(){
+  const oldPwd = byId('cpOld')?.value||'', newPwd = byId('cpNew')?.value||'', again = byId('cpNew2')?.value||'';
+  if(newPwd !== again) return toast('两次输入的新密码不一致','err');
+  try{
+    await api('/api/auth/change-password',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({old_password:oldPwd, new_password:newPwd})});
+    closeModal();
+    toast('密码已修改，请重新登录','ok');
+    setTimeout(()=>location.reload(), 1200);
+  }catch(e){ toast('修改失败：'+e.message,'err'); }
+}
 async function submitLogin(){
   try{
     await api('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({username:byId('authUser')?.value||'', password:byId('authPass')?.value||''})});
     toast('登录成功，正在加载…','ok');
     closeModal();
+    // 默认密码仍在用时，登录后立即提醒改密（安全基线）
+    api('/api/security/status').then(s=>{
+      if(s && s.default_admin_password) setTimeout(()=>toast('安全提醒：管理员仍在使用默认密码，请立即修改','warn'), 900);
+    }).catch(()=>{});
     setTimeout(()=>location.reload(), 300);
   }catch(e){ toast('登录失败：'+e.message,'err'); }
 }
@@ -152,7 +180,11 @@ function switchView(id, forceDash=false){
   if(id==='etfcalc'){ syncEtfCalcDimTabs(byId('v-etfcalc')); setTimeout(()=>loadEtfCalc(), 30); }
   if(id.startsWith('prev-')) setTimeout(()=>loadPreview(id.replace('prev-','')).then(()=>rerenderView(id)), 30);
   if(id==='mon-timing') setTimeout(()=>loadApiTiming().then(()=>{ rerenderView(id); renderTimingTable(); }), 30);
-  else if(id.startsWith('mon-')) setTimeout(()=>loadMonitor().then(()=>rerenderView(id)), 30);
+  else if(id.startsWith('mon-')){
+    // 按当前 Tab 只拉对应分片：调用明细/采集量统计近 1MB，不再整包拉取
+    const sec = id.replace('mon-','');
+    setTimeout(()=>loadMonitor([sec]).then(()=>rerenderView(id)), 30);
+  }
   if(id==='tasks') setTimeout(()=>{ loadTasks(); startTaskTimer(); }, 30);
   if(id!=='tasks') stopTaskTimer();
   if(id==='tasksched') setTimeout(()=>Promise.all([loadScheduleWindows(),loadScheduledTasks()]).then(()=>rerenderView('tasksched')), 30);

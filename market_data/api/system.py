@@ -57,6 +57,16 @@ def index():
 def api_health():
     return {"status": "ok", "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
 
+def _default_admin_password_in_use() -> bool:
+    """管理员是否仍在用历史默认密码 admin123（安全基线告警）。"""
+    try:
+        from ..security import accounts
+        db = runtime._db_path(runtime._cfg())
+        return bool(db) and accounts.has_default_password(db)
+    except Exception:  # noqa: BLE001 - 只读探测，失败不阻断安全状态接口
+        return False
+
+
 @router.get("/api/security/status")
 def api_security_status():
     """安全防护运行状态：限流配置、审计事件统计、看板缓存与实算闸门状态。
@@ -85,6 +95,7 @@ def api_security_status():
             "max_url_len": guard.cfg.get("max_url_len"),
         },
         "trust_forwarded_for": guard.trust_forwarded,
+        "default_admin_password": _default_admin_password_in_use(),
         "audit_counts": guard.audit.counts(),
         "audit_recent": guard.audit.recent(limit=50),
         "dashboard_cache": runtime._DASH_RESP_CACHE.stats(),
@@ -217,6 +228,33 @@ class _NoCacheStaticFiles(StaticFiles):
         return response
 
 
+class _HeadAsGetMiddleware:
+    """HEAD 请求按 GET 处理并丢弃响应体，保持响应头（含 Content-Length）一致。
+
+    FastAPI 默认只为 GET 注册路由，HEAD 会返回 405，导致部分可用性探针误判；
+    这里在 ASGI 层统一改写方法，避免给每个路由单独补 ``@router.head``。
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http" or scope.get("method") != "HEAD":
+            return await self.app(scope, receive, send)
+
+        head_scope = dict(scope)
+        head_scope["method"] = "GET"
+
+        async def _send(message):
+            if message["type"] == "http.response.body":
+                # 只清空 body，保留 more_body 原值：上游可能是多段流式响应，
+                # 全部改成 False 会让后续分段变成「已完成后再发 body」而报错。
+                message = {**message, "body": b""}
+            await send(message)
+
+        await self.app(head_scope, receive, _send)
+
+
 def install(app: FastAPI) -> None:
     """把非路由类扩展挂到主应用：异常兜底、中间件、静态资源。
 
@@ -230,6 +268,9 @@ def install(app: FastAPI) -> None:
 
     app.add_exception_handler(Exception, _unhandled_exc_handler)
     app.add_middleware(AuthGuardMiddleware)  # 鉴权 + 安全响应头 + 看板耗时
+
+    # HEAD → GET（丢弃 body）：最外层，先于鉴权/压缩，探针可拿到 200 与响应头
+    app.add_middleware(_HeadAsGetMiddleware)
 
     # 字体 MIME 类型：Python 默认未注册 woff/woff2，会退化为 octet-stream。
     mimetypes.add_type("font/woff2", ".woff2")

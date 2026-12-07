@@ -16,6 +16,8 @@ from typing import cast
 
 import hashlib
 import hmac
+import logging
+import os
 import secrets
 import sqlite3
 from datetime import datetime, timedelta
@@ -132,16 +134,54 @@ def _public(row: sqlite3.Row | dict) -> dict:
 
 
 def ensure_default_admin(db_path: str | Path) -> None:
-    """库里一个用户都没有时创建默认管理员 admin/admin123，不覆盖任何已有账号。"""
+    """库里一个用户都没有时创建首个管理员，不覆盖任何已有账号。
+
+    初始密码优先取环境变量 ``MDC_ADMIN_PASSWORD``；未设置时生成随机强密码，
+    写入同目录 ``initial_admin_password.txt``（0600）并在日志中提示路径，
+    避免历史默认凭据 admin/admin123 被直接利用。
+    """
     with _conn(db_path) as conn:
         if conn.execute("SELECT COUNT(*) FROM app_user").fetchone()[0]:
             return
+        password = os.environ.get("MDC_ADMIN_PASSWORD", "").strip()
+        generated = not password
+        if generated:
+            password = secrets.token_urlsafe(12)
         ts = _now()
         conn.execute(
             "INSERT INTO app_user (username, display_name, password_hash, role, disabled, created_at, updated_at) "
             "VALUES (?, ?, ?, 'admin', 0, ?, ?)",
-            ("admin", "管理员", hash_password("admin123"), ts, ts),
+            ("admin", "管理员", hash_password(password), ts, ts),
         )
+    if generated:
+        _write_initial_password(db_path, password)
+
+
+def _write_initial_password(db_path: str | Path, password: str) -> None:
+    """首启随机密码落盘：仅属主可读，用于首次登录，改密后应删除。"""
+    target = Path(db_path).resolve().parent / "initial_admin_password.txt"
+    try:
+        target.write_text(
+            "username=admin\n"
+            f"password={password}\n"
+            "# 首次登录后请立即在「运维监控 → 用户管理」修改密码，并删除本文件。\n",
+            encoding="utf-8",
+        )
+        os.chmod(target, 0o600)
+        logging.getLogger(__name__).warning(
+            "已生成随机初始管理员密码，请查看 %s 并尽快修改", target
+        )
+    except OSError as exc:  # noqa: BLE001 - 落盘失败不应阻断建号
+        logging.getLogger(__name__).error("初始密码写入失败：%s", exc)
+
+
+def has_default_password(db_path: str | Path) -> bool:
+    """管理员是否仍在使用历史默认密码 admin123（用于安全状态告警）。"""
+    with _conn(db_path) as conn:
+        row = conn.execute(
+            "SELECT password_hash FROM app_user WHERE username='admin'"
+        ).fetchone()
+    return bool(row) and verify_password("admin123", row["password_hash"])
 
 
 def list_users(db_path: str | Path) -> list[dict]:
@@ -150,10 +190,34 @@ def list_users(db_path: str | Path) -> list[dict]:
     return [_public(r) for r in rows]
 
 
+def check_password(db_path: str | Path, user_id: int, password: str) -> bool:
+    """校验指定用户的密码（自助改密时验证旧密码）。"""
+    with _conn(db_path) as conn:
+        row = conn.execute(
+            "SELECT password_hash, disabled FROM app_user WHERE id=?", (user_id,)
+        ).fetchone()
+    return bool(row) and not row["disabled"] and verify_password(password, row["password_hash"])
+
+
+_DUMMY_HASH: str | None = None
+
+
+def _dummy_hash() -> str:
+    """等成本伪哈希：用户不存在时也跑一次同参数 PBKDF2，消除时序差异。"""
+    global _DUMMY_HASH
+    if _DUMMY_HASH is None:
+        _DUMMY_HASH = hash_password(secrets.token_urlsafe(16))
+    return _DUMMY_HASH
+
+
 def authenticate(db_path: str | Path, username: str, password: str) -> dict | None:
     with _conn(db_path) as conn:
         row = conn.execute("SELECT * FROM app_user WHERE username=?", (username,)).fetchone()
-    if not row or row["disabled"] or not verify_password(password, row["password_hash"]):
+    if not row:
+        # 防用户名枚举：不存在用户也做一次等成本校验，避免响应时间差暴露账号是否存在
+        verify_password(password, _dummy_hash())
+        return None
+    if row["disabled"] or not verify_password(password, row["password_hash"]):
         return None
     return _public(row)
 

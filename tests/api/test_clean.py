@@ -160,7 +160,7 @@ class TestMonitorCleanApi:
     def test_preview_readonly(self, client):
         r = client.post("/api/monitor/clean/preview", json={"status": "failed"})
         assert r.status_code == 200 and r.json()["matched"] == 2
-        assert client.get("/api/monitor/report").json()["调用明细"]
+        assert client.get("/api/monitor/report", params={"section": "detail"}).json()["调用明细"]
 
     def test_execute_requires_confirm(self, client):
         r = client.post("/api/monitor/clean", json={"status": "failed"})

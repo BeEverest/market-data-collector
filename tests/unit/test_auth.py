@@ -141,3 +141,68 @@ class TestRoleMatrix:
         assert "ops" in auth.ROLE_MODULES["ops"]
         assert "collect" not in auth.ROLE_MODULES["ops"]
         assert "users" in auth.ROLE_MODULES["admin"]
+
+
+class TestUsernameEnumeration:
+    """V3：登录校验必须对「用户不存在」与「密码错误」保持等成本，防用户名枚举。"""
+
+    def test_missing_user_still_runs_hash_verification(self, db, monkeypatch):
+        auth.ensure_default_admin(db)
+        calls = []
+        real = auth.verify_password
+
+        def _spy(password, stored):
+            calls.append(stored)
+            return real(password, stored)
+
+        monkeypatch.setattr(auth, "verify_password", _spy)
+        assert auth.authenticate(db, "no-such-user", "whatever") is None
+        assert len(calls) == 1, "用户不存在时也必须执行一次等成本校验"
+        # 伪哈希不能是用户真实哈希，否则等于拿库里的账号做比对
+        assert calls[0] == auth._dummy_hash()
+
+    def test_wrong_password_same_call_count(self, db, monkeypatch):
+        auth.ensure_default_admin(db)
+        calls = []
+        real = auth.verify_password
+        monkeypatch.setattr(auth, "verify_password",
+                            lambda p, s: (calls.append(s), real(p, s))[1])
+        assert auth.authenticate(db, "admin", "definitely-wrong") is None
+        assert len(calls) == 1
+
+
+class TestInitialAdminPassword:
+    """高危整改：不再使用固定默认凭据 admin/admin123。"""
+
+    def test_random_password_when_env_missing(self, db, tmp_path, monkeypatch):
+        monkeypatch.delenv("MDC_ADMIN_PASSWORD", raising=False)
+        auth.ensure_default_admin(db)
+        assert auth.authenticate(db, "admin", "admin123") is None, "不得再创建 admin123 默认密码"
+        pwd_file = tmp_path / "initial_admin_password.txt"
+        assert pwd_file.exists(), "随机密码需落盘供首次登录"
+        text = pwd_file.read_text(encoding="utf-8")
+        password = next(l.split("=", 1)[1] for l in text.splitlines() if l.startswith("password="))
+        assert len(password) >= 12
+        assert auth.authenticate(db, "admin", password) is not None
+        assert oct(pwd_file.stat().st_mode)[-3:] == "600"
+
+    def test_env_password_respected(self, db, tmp_path, monkeypatch):
+        monkeypatch.setenv("MDC_ADMIN_PASSWORD", "S3cure-Initial-Pwd")
+        auth.ensure_default_admin(db)
+        assert auth.authenticate(db, "admin", "S3cure-Initial-Pwd") is not None
+        assert not (tmp_path / "initial_admin_password.txt").exists()
+
+    def test_default_password_detection(self, db, monkeypatch):
+        monkeypatch.setenv("MDC_ADMIN_PASSWORD", "admin123")
+        auth.ensure_default_admin(db)
+        assert auth.has_default_password(db) is True
+
+    def test_change_password_flow(self, db, monkeypatch):
+        monkeypatch.setenv("MDC_ADMIN_PASSWORD", "initpass123")
+        auth.ensure_default_admin(db)
+        uid = auth.authenticate(db, "admin", "initpass123")["id"]
+        assert auth.check_password(db, uid, "initpass123") is True
+        assert auth.check_password(db, uid, "wrong") is False
+        auth.reset_password(db, uid, "newpass1234")
+        assert auth.authenticate(db, "admin", "initpass123") is None
+        assert auth.authenticate(db, "admin", "newpass1234") is not None

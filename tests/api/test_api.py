@@ -409,8 +409,10 @@ class TestTradeRawApi:
         d = "2026-11-24"
         storage.upsert_trade_exchange(db_path, pd.DataFrame([
             {"trade_date": d, "sse_amount": 5000.0, "szse_amount": 6e11}]), "t")
+        # 两融金额的真实单位是亿元（akshare stock_margin_account_info 原值，
+        # 与东财「融资融券账户统计」页面同口径），这里按亿元造数
         storage.upsert_trade_margin(db_path, pd.DataFrame([
-            {"trade_date": d, "financing_balance": 1.8e12,
+            {"trade_date": d, "financing_balance": 18000.0,
              "debt_investors": 1966531, "active_investors": 540230}]), "t")
         storage.upsert_trade_snapshot(db_path, pd.DataFrame([
             {"trade_date": d, "code": "000001", "name": "平安银行", "pct_change": 1.2}]), "t")
@@ -436,10 +438,22 @@ class TestTradeRawApi:
         assert raw_margin["debt_investors"] == 1966531
         assert raw_margin["active_investors"] == 540230
         view_margin = client.get("/api/data/trade?code=margin").json()["rows"][0]
-        assert view_margin["有负债投资者数(万名)"] == 196.65
-        assert view_margin["参与交易投资者数(万名)"] == 54.02
+        # 两融表按东财「融资融券账户统计」口径：列名与单位逐列对齐，
+        # 金额直接给亿元原值（不再除 1e4 标成万亿），投资者数量区分万名与家数
+        assert view_margin["有融资融券负债的投资者数量(万名)"] == 196.65
+        assert view_margin["参与交易的投资者数量(万名)"] == 54.02
         assert "有负债投资者数(人)" not in view_margin
         assert "参与交易投资者数(人)" not in view_margin
+        assert "融资余额(万亿)" not in view_margin
+        margin_balance = view_margin["融资余额(亿)"]
+        assert 1000 < margin_balance < 100000        # 亿元量级，不是 2.x 万亿
+        assert "证券公司数量(家)" in view_margin and "营业部数量(家)" in view_margin
+        assert "个人投资者数量(万名)" in view_margin and "机构投资者数量(家)" in view_margin
+        assert "担保物总价值(亿)" in view_margin and "平均维持担保比例" in view_margin
+        # 列顺序按东财页面：日期打头，12 个指标列在溯源列之前
+        keys = list(view_margin)
+        assert keys[0] == "日期"
+        assert keys.index("平均维持担保比例") < keys.index("数据来源")
         breadth = client.get("/api/trade/raw?table=breadth").json()["rows"][0]
         assert breadth["up_count"] == 3000
         cong = client.get("/api/trade/raw?table=congestion").json()["rows"][0]

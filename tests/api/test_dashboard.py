@@ -754,7 +754,7 @@ class TestDashboardApi:
 
 
 class TestTradeDashboardLayout:
-    """交易看板：市场图 + 两融上下联动双 grid 图。"""
+    """交易看板：市场图 + 两融上下联动双 grid 图 + 两融资金流单图。"""
 
     def setup_method(self):
         dates = [f"2026-11-{d:02d}" for d in range(10, 20)]
@@ -773,12 +773,15 @@ class TestTradeDashboardLayout:
             "active_investors": [540000 + i for i in range(len(dates))],
         })
 
-    def test_two_charts_with_margin_split_layout(self):
+    def test_three_charts_with_split_layout(self):
         charts = build_trade_charts(self.df, days=60)
         # 风险溢价率已迁至「估值」维度，国债收益率已迁至「债券」维度
-        assert [c["id"] for c in charts] == ["trade_market", "trade_margin"]
+        assert [c["id"] for c in charts] == ["trade_market", "trade_margin", "trade_margin_flow"]
         assert charts[0]["layout"] == "trade_market_split"
         assert charts[1]["layout"] == "trade_margin_split"
+        # 图3 是单图，靠 wide 与上面两张上下分图对齐成同宽
+        assert "layout" not in charts[2]
+        assert charts[2]["wide"] is True
         # 图1成交额按万亿元、两位小数展示：1000 亿元 -> 0.1 万亿元。
         amount = charts[0]["series"][0]
         assert amount["data"][0] == ["2026-11-10", 0.1]
@@ -789,6 +792,36 @@ class TestTradeDashboardLayout:
         assert charts[1]["y_axes"][0]["name"] == "亿元 / 万名"
         investors = next(s for s in charts[1]["series"] if s["name"] == "参与交易投资者数")
         assert investors["data"][0] == ["2026-11-10", 54.0]
+
+    def test_margin_flow_chart_derives_delta_and_buy_amount(self):
+        """图3：当日新增按相邻披露日求差，融资买入额按占比×成交额反推回亿元。"""
+        flow = build_trade_charts(self.df, days=60)[2]
+        # 两者量级差约 10 倍，分左右轴：柱走左轴、线走右轴
+        assert [a["name"] for a in flow["y_axes"]] == ["当日新增 (亿元)", "融资买入额 (亿元)"]
+        assert flow["y_axes"][1]["position"] == "right"
+        by = {s["name"]: s for s in flow["series"]}
+        chg = by["当日新增两融余额"]
+        assert chg["type"] == "bar" and chg["color_by_sign"] is True
+        assert chg["y_axis_index"] == 0
+        # 首日没有前值可比，不出点；其余每天 +1 亿元
+        assert chg["data"][0] == ["2026-11-11", 1.0]
+        assert len(chg["data"]) == len(self.df) - 1
+        buy = by["融资买入额"]
+        assert buy["type"] == "line" and buy["y_axis_index"] == 1
+        assert buy["color"] == "#2563eb"   # 固定蓝色，避免撞上「跌」的绿
+        # 1000 亿元 × 8.5% = 85 亿元
+        assert buy["data"][0] == ["2026-11-10", 85.0]
+
+    def test_margin_flow_skips_undisclosed_days(self):
+        """两融 T+1 披露：中间某天整行为空时，增量按相邻有值日求差，不能连锁变空。"""
+        df = self.df.copy()
+        df.loc[df["trade_date"] == "2026-11-12", "margin_balance"] = None
+        by = {s["name"]: s for s in build_trade_charts(df, days=60)[2]["series"]}
+        chg = dict((d, v) for d, v in by["当日新增两融余额"]["data"])
+        assert "2026-11-12" not in chg          # 当日无披露，不产点
+        # 11-13 直接对上 11-11：18003 - 18001 = 2，跨过缺口而不是变成 NaN
+        assert chg["2026-11-13"] == 2.0
+        assert chg["2026-11-19"] == 1.0
 
     def test_margin_series_keep_axis_index_for_split(self):
         charts = build_trade_charts(self.df, days=60)
@@ -805,11 +838,12 @@ class TestTradeDashboardLayout:
         assert margin["融资余额占流通市值比"]["y_axis_index"] == 3
         assert margin["融资买入额占比"]["y_axis_index"] == 3
 
-    def test_empty_df_still_returns_two_charts(self):
+    def test_empty_df_still_returns_three_charts(self):
         charts = build_trade_charts(pd.DataFrame(), days=60)
-        assert len(charts) == 2
+        assert len(charts) == 3
         assert charts[1]["layout"] == "trade_margin_split"
-        assert charts[0]["series"] == []
+        assert charts[2]["wide"] is True
+        assert charts[0]["series"] == [] and charts[2]["series"] == []
 
     def _dates(self, charts):
         return sorted({p[0] for s in charts[0]["series"] for p in s["data"]})
@@ -1471,7 +1505,7 @@ class TestDashboardGroups:
         runtime._invalidate_dash_cache()
         first = client.get("/api/dashboard/fund").json()
         second = client.get("/api/dashboard/fund").json()
-        assert state.DASH_GROUP_REV >= 1
+        assert state.DASH_GROUP_REV
         assert first["charts"] == second["charts"]
         assert second["group"] == "fund" and second["params"]["months"] == 12
         assert isinstance(second["cached"], bool)

@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import itertools
 import logging
 import threading
@@ -112,6 +113,33 @@ TRADE_RAW_TABLES = ("exchange", "margin", "snapshot", "breadth", "congestion",
 # 仅影响展示，原始表与计算宽表仍按「人」存储，不回写。
 TRADE_RAW_COUNT_DIVISOR = {"debt_investors": 1e4, "active_investors": 1e4}
 
+# 两融账户表的列名按东方财富「融资融券账户统计」口径逐列对齐（列名 + 单位）。
+# 库内金额本来就是亿元，此前错标成「万亿」还额外除了 1e4，导致 22074.79 亿元
+# 显示成 2.21；这里直接以亿元原值展示，与源页面数值一致、可逐列核对。
+# 投资者数量区分万人与机构家数，避免 849 万个人投资者被读成 849 人。
+TRADE_MARGIN_COLUMNS_CN = {
+    "trade_date": "日期",
+    "financing_balance": "融资余额(亿)",
+    "securities_balance": "融券余额(亿)",
+    "financing_buy": "融资买入额(亿)",
+    "securities_sell": "融券卖出额(亿)",
+    "broker_count": "证券公司数量(家)",
+    "branch_count": "营业部数量(家)",
+    "individual_investors": "个人投资者数量(万名)",
+    "institutional_investors": "机构投资者数量(家)",
+    "active_investors": "参与交易的投资者数量(万名)",
+    "debt_investors": "有融资融券负债的投资者数量(万名)",
+    "collateral_value": "担保物总价值(亿)",
+    "margin_ratio": "平均维持担保比例",
+}
+
+# 两融表里需要保留两位小数的字段（金额/比例/万人），家数为整数原样展示。
+TRADE_MARGIN_ROUND2 = (
+    "financing_balance", "securities_balance", "financing_buy", "securities_sell",
+    "collateral_value", "margin_ratio", "individual_investors",
+    "institutional_investors", "active_investors", "debt_investors",
+)
+
 app = FastAPI(title="投研大盘数据采集系统", version="1.0")
 
 
@@ -181,8 +209,21 @@ CRT_DIM_OPTIONS = ("all", "huijin", "gold", "broad") + tuple(
 # 只做内存缓存、不写 ADS 快照的分组：单日明细按日期无限增殖，落盘会让快照表膨胀。
 DASH_GROUPS_NO_PERSIST = ("etf_daily_day",)
 
-# 分组接口的 ADS 快照结构版本；结构性改动时 +1。
-DASH_GROUP_REV = 2
+# 分组接口的 ADS 快照结构版本。
+# 快照落在 ads_dashboard_snapshot 表，按 (rev, group, data_version, params) 命中，
+# 命中时直接回放旧 payload、不重算 —— 所以改了图的数量/顺序/y_axes/序列名
+# 却没有换 rev，页面会一直显示升级前的结构（本次「图3」就踩了这个坑：
+# 代码已生效、带 days 的请求是新结构，带 start/end 的请求命中了旧快照）。
+# 原先靠人工 +1，极易漏；改为取图表装配源码的内容指纹，改任何图定义自动失效。
+def _dash_source_rev() -> str:
+    try:
+        src = (Path(__file__).resolve().parents[1] / "processors" / "dashboard.py").read_bytes()
+        return "v" + hashlib.blake2b(src, digest_size=6).hexdigest()
+    except OSError:  # 源码不可读（如被裁剪的部署包）时退回固定值，仍可用
+        return "v0"
+
+
+DASH_GROUP_REV = _dash_source_rev()
 
 
 # 看板接口耗时统计：全部分组接口 + ETF 日明细 + 总览窗口聚合，统一走 api_timing 表。

@@ -287,7 +287,7 @@ async function etfRenderCalcDetailPage(date, tableBox, rangeParams, st, kind){
 function dashCardHtml(c){
   // pair 图由外层 chart-row-pair 并排承载，自身不再跨整行
   const wide = !!c.wide || (!c.pair && (c.layout==='etf_overlay' || c.layout==='etf_rank' || c.layout==='trade_margin_split' || c.layout==='trade_market_split' || c.layout==='trade_bond_yield'));
-  const tall = c.layout==='trade_margin_split' || c.layout==='trade_market_split' || c.layout==='etf_rank';
+  const tall = c.layout==='trade_margin_split' || c.layout==='trade_market_split' || c.layout==='etf_rank' || c.tall;
   // 汇金专属明细卡片只挂在汇金主图，避免其他叠加指数图重复出现汇金明细
   const extra = (c.id==='etf_huijin' && c.layout==='etf_overlay') ? `<div class="card extra-detail-card" data-extra="daily">
       <div class="card-header"><h3 style="font-size:12.5px">汇金维度 · 按天流通份额 / 申赎净流入明细</h3><span class="hint" style="margin-left:auto">点击某天展开当日各 ETF 明细</span></div>
@@ -828,11 +828,24 @@ function handleAction(act, btn, e){
       break;
     }
     /* 预览 */
+    case 'trade-tab': {
+      // 日交易表名标签：切表只换 code 重取，不重建视图（保留滚动位置与筛选条件）
+      const table = btn.dataset.table || 'exchange';
+      const st = State.PREVIEW_STATE.trade; if(!st) break;
+      st.code = table; st.page = 1;
+      document.querySelectorAll('[data-trade-tabs] .em-tab')
+        .forEach(b=>b.classList.toggle('active', b.dataset.table===table));
+      loadPreview('trade',{page:1,page_size:st.size,code:table,start:st.start,end:st.end,order:st.order})
+        .then(()=>{ renderPreviewTable('trade'); renderPreviewPager('trade'); });
+      break;
+    }
     case 'filter': {
       const bar=view?.querySelector('[data-preview-filter]'); if(!bar) break;
       const kind=bar.dataset.kind||State.curView.replace('prev-','');
       const st=State.PREVIEW_STATE[kind]; if(!st) break;
-      st.code=bar.querySelector('[data-filter-code]')?.value?.trim()||'';
+      // 日交易没有代码输入框（表名由标签条切换），沿用当前表，别让「筛选」把表切回默认
+      const codeEl=bar.querySelector('[data-filter-code]');
+      st.code = codeEl ? (codeEl.value||'').trim() : (st.code||'exchange');
       st.start=bar.querySelector('[data-filter-start]')?.value||'';
       st.end=bar.querySelector('[data-filter-end]')?.value||'';
       st.size=Number(bar.querySelector('[data-filter-size]')?.value)||st.size;
@@ -846,9 +859,9 @@ function handleAction(act, btn, e){
       const bar=view?.querySelector('[data-preview-filter]'); if(!bar) break;
       const kind=bar.dataset.kind||State.curView.replace('prev-','');
       const st=State.PREVIEW_STATE[kind]; if(!st) break;
-      Object.assign(st,{page:1,code:'',start:State.LAST,end:State.LAST});
+      Object.assign(st,{page:1,code:kind==='trade'?'exchange':'',start:State.LAST,end:State.LAST});
       st.order='desc';
-      loadPreview(kind,{page:st.page,page_size:st.size,code:'',start:State.LAST,end:State.LAST,order:st.order}).then(()=>{
+      loadPreview(kind,{page:st.page,page_size:st.size,code:st.code,start:State.LAST,end:State.LAST,order:st.order}).then(()=>{
         rerenderView(State.curView); toast('已恢复默认区间','info');
       });
       break;

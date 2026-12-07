@@ -281,15 +281,20 @@ function renderChartNode(node, chart, months, opts){
   const dataOf = s=>{ const m=new Map(s.data||[]); return categories.map(c=>m.has(c)?m.get(c):null); };
   const series = (chart.series||[]).map((s,i)=>{
     const values = dataOf(s);
-    // 增量类柱状图按数值正负着色：正=红，负=绿；其他序列沿用调色板
+    // 序列色优先级：后端指定 > 调色板轮转；增量柱的图例固定用「涨」色（红），
+    // 柱体本身按每根的正负红绿着色，图例只表达「这是净增/净减」这一类。
+    const base = s.color || (s.color_by_sign ? SIGN_UP : CLR[i%CLR.length]);
     const data = s.color_by_sign
       ? values.map(v=>v==null ? null : ({value:v, itemStyle:{color:Number(v)>=0?SIGN_UP:SIGN_DOWN}}))
       : values;
     return {
       name:s.name, type:s.type||'line', data, yAxisIndex:s.y_axis_index||0,
       smooth:true, showSymbol:false, connectNulls:true,
-      lineStyle:{width:2,color:CLR[i%CLR.length],...(s.dash?{type:'dashed'}:{})},
-      itemStyle:{color:CLR[i%CLR.length]},
+      lineStyle:{width:2,color:base,...(s.dash?{type:'dashed'}:{})},
+      itemStyle:{color:base},
+      // 增量柱日频一年 300 根：按类目宽度取 55%，避免柱子挤成色块盖住折线；
+      // 用百分比而非固定像素，放大（dataZoom）后柱子会随类目自动变宽。
+      ...(s.color_by_sign ? {barWidth:'55%'} : {}),
     };
   });
   const maxIdx = Math.max(0,...series.map(s=>s.yAxisIndex));
@@ -342,15 +347,17 @@ function renderChartNode(node, chart, months, opts){
   const zoomStart = categories.length>250 ? Math.round((1-250/categories.length)*100) : 0;
   // fullRange=true：显式区间场景，横轴覆盖区间全量（isFund 一直以来就是全量展示）
   const bondStart = fullRange ? 0 : zoomStart;
-  const zoomOpt = (isBond||isFund) ? {dataZoom:[
+  // 日频长窗口单图（两融资金流）也走缩放条：与债券图同一套交互，默认近 250 个交易日
+  const zoomed = isBond || isFund || !!chart.zoom;
+  const zoomOpt = zoomed ? {dataZoom:[
     {type:'inside',start:isFund?0:bondStart,end:100},
     {type:'slider',height:16,bottom:8,brushSelect:false,showDetail:true,start:isFund?0:bondStart,end:100},
   ]} : {};
-  const gridBottom = isBond ? 76 : isFund ? 66 : 52;
+  const gridBottom = isBond ? 76 : isFund ? 66 : chart.zoom ? 72 : 52;
   const xLabel = {fontSize:9, hideOverlap:true, rotate:categories.length>18?30:0, margin:8};
-  if(isBond){
-    // 债券横轴铺满整个区间后点位可达数千：改水平短日期（近半年 MM-DD / 更长 YYYY-MM）并自动抽稀，
-    // 避免斜排标签挤成一团；放大（dataZoom）后 ECharts 会自动加密标签。
+  if(isBond || chart.zoom){
+    // 长窗口横轴改水平短日期并自动抽稀，避免斜排标签挤成一团；
+    // 放大（dataZoom）后 ECharts 会自动加密标签。
     const shortSpan = categories.length<=180;
     Object.assign(xLabel, {rotate:0, interval:'auto', margin:10,
       formatter: v=>{

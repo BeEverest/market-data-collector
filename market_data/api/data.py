@@ -130,9 +130,11 @@ def api_data_index(code: str | None = None, start: str | None = None,
 def api_data_trade(code: str | None = None, start: str | None = None,
                    end: str | None = None, page: int = 1, page_size: int = 25,
                    order: str = "desc"):
-    """采集数据·日交易 Tab：分页预览 6 张交易原始表（code 选表）。
+    """采集数据·日交易 Tab：分页预览 7 张交易原始表（code 选表）。
 
-    金额字段统一换算为万亿、保留两位小数；其它字段原样。表头中文化，隐藏 run_id。
+    默认金额换算为万亿、投资者数量换算为万名并保留两位小数；表头中文化，隐藏 run_id。
+    两融账户表例外：按东财「融资融券账户统计」口径，金额原样以亿元展示
+    （见 state.TRADE_MARGIN_COLUMNS_CN）。
     """
     page = max(1, page)
     page_size = min(max(1, page_size), 100)
@@ -156,19 +158,35 @@ def api_data_trade(code: str | None = None, start: str | None = None,
     if page > pages:
         page = pages
     chunk = df.iloc[(page - 1) * page_size: page * page_size]
+    # 两融账户表按东财口径：金额直接给亿元原值（库内本就是亿元），列顺序也按
+    # 「融资融券账户统计」页面排一遍，12 个指标列连续、溯源列垫底；
+    # 其余表沿用「金额换算万亿、投资者换算万名」的既有展示规则。
+    is_margin = table == "margin"
     rows = []
     for record in dataio._frame_to_records(chunk, page_size):
-        item = {}
-        for k, v in record.items():
-            if k == "run_id":  # 内部采集批次号，不对预览暴露
-                continue
-            if k in state.TRADE_RAW_AMOUNT_DIVISOR and isinstance(v, (int, float)):
-                # 金额统一换算为万亿并保留两位小数；非金额字段原样
-                v = round(v / state.TRADE_RAW_AMOUNT_DIVISOR[k], 2)
-            if k in state.TRADE_RAW_COUNT_DIVISOR and isinstance(v, (int, float)):
-                # 投资者数量按「人 → 万名」换算，仅影响预览展示
-                v = round(v / state.TRADE_RAW_COUNT_DIVISOR[k], 2)
-            item[state.TRADE_RAW_COLUMNS_CN.get(k, k)] = v
+        vals = {k: v for k, v in record.items() if k != "run_id"}  # 内部采集批次号不对外
+        if is_margin:
+            for k, v in vals.items():
+                if not isinstance(v, (int, float)):
+                    continue
+                if k in state.TRADE_RAW_COUNT_DIVISOR:
+                    v = v / state.TRADE_RAW_COUNT_DIVISOR[k]   # 人 → 万名
+                if k in state.TRADE_MARGIN_ROUND2:
+                    v = round(v, 2)
+                vals[k] = v
+            order = list(state.TRADE_MARGIN_COLUMNS_CN) + [k for k in vals if k not in state.TRADE_MARGIN_COLUMNS_CN]
+            item = {state.TRADE_MARGIN_COLUMNS_CN.get(k) or state.TRADE_RAW_COLUMNS_CN.get(k, k): vals[k]
+                    for k in order if k in vals}
+        else:
+            item = {}
+            for k, v in vals.items():
+                if k in state.TRADE_RAW_AMOUNT_DIVISOR and isinstance(v, (int, float)):
+                    # 金额统一换算为万亿并保留两位小数；非金额字段原样
+                    v = round(v / state.TRADE_RAW_AMOUNT_DIVISOR[k], 2)
+                if k in state.TRADE_RAW_COUNT_DIVISOR and isinstance(v, (int, float)):
+                    # 投资者数量按「人 → 万名」换算，仅影响预览展示
+                    v = round(v / state.TRADE_RAW_COUNT_DIVISOR[k], 2)
+                item[state.TRADE_RAW_COLUMNS_CN.get(k, k)] = v
         rows.append(item)
     return {
         "total": total, "pages": pages, "page": page, "page_size": page_size,

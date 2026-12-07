@@ -477,3 +477,29 @@ body,.app-shell,.layout,.main,#views{background:var(--bg)!important;color:var(--
 
 /* ===== 任务调度 · 主调度卡片定位高亮 ===== */
 .trigger-card.sched-hl{box-shadow:0 0 0 2px rgba(91,155,255,.55),0 8px 28px rgba(11,26,51,.18)!important;transition:box-shadow .2s}
+
+/* ===== 数据预览 · 日交易（表名标签条 + 东财式表头） =====
+ * 表名从「选择或输入代码」输入框改为 7 个标签并排，当前表一眼可见；
+ * 表头/网格参考东方财富数据中心（浅蓝底 + 细网格 + 居中），
+ * 颜色用 --blue 的透明度叠加，深色主题下自动落成深蓝底，浅色主题下即浅蓝。 */
+.em-tabs{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
+.em-tab{font-size:12.5px;line-height:1.4;padding:6px 14px;border-radius:5px;cursor:pointer;
+  border:1px solid rgba(91,155,255,.26);background:rgba(91,155,255,.07);color:var(--muted);
+  transition:background .15s,color .15s,border-color .15s;white-space:nowrap}
+.em-tab:hover{background:rgba(91,155,255,.16);color:var(--ink);border-color:rgba(91,155,255,.45)}
+.em-tab.active{background:rgba(91,155,255,.22);border-color:rgba(91,155,255,.66);color:var(--ink);
+  font-weight:650;box-shadow:inset 0 -2px 0 var(--blue)}
+.em-table .table{border-collapse:collapse}
+.em-table .table thead th{background:rgba(91,155,255,.14);color:var(--ink);
+  border:1px solid rgba(91,155,255,.24);text-align:center;text-transform:none;
+  letter-spacing:0;font-size:11.5px;font-weight:600;padding:9px 10px;vertical-align:middle}
+.em-table .table tbody td{border:1px solid rgba(91,155,255,.13);text-align:center;padding:7px 10px}
+/* 首列（交易日期）保留左对齐并带虚线下划线，呼应东财日期列的视觉锚点；
+ * 排序入口在表头，这里不加 pointer 光标，避免误以为可点。 */
+.em-table .table thead th:first-child,.em-table .table tbody td:first-child{text-align:left}
+.em-table .table tbody td:first-child .cell-clip{border-bottom:1px dashed rgba(91,155,255,.32);
+  display:inline-block}
+.em-table .table tbody tr:hover td{background:rgba(91,155,255,.06)}
+/* 表头单位行：与名称同字号、稍淡，两行等高排列（东财两行表头观感） */
+.em-table .table thead th .em-unit{font-weight:400;font-size:10.5px;color:var(--muted);line-height:1.5}
+.em-table .table thead th{line-height:1.45}

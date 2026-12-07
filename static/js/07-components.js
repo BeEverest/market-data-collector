@@ -63,14 +63,23 @@ function paginate(rows, page, size){
 }
 
 const tbl = (cols, rows, opts={}) => {
+  // breakUnit：把「融资余额(亿)」拆成两行显示（名称 / 单位），
+  // 与东方财富数据中心的表头一致；只在需要窄列整齐的页面开启。
+  const unitRe = opts.breakUnit ? /^(.+?)\(([^()]+)\)$/ : null;
+  const headLabel = (c, withIcon=false) => {
+    const text = esc(c);
+    const m = unitRe && text.match(unitRe);
+    const body = m ? `${m[1]}<br><span class="em-unit">(${m[2]})</span>` : text;
+    return withIcon ? `${body} ` : body;
+  };
   const headCells = [...(opts.expand?['<th></th>']:[]), ...cols.map((c,ci)=>{
     if(opts.sortFirst && ci===0){
       const ord = opts.sortOrder||'desc';
       const icon = ord==='asc'?'↑':'↓';
       const next = ord==='asc'?'降序':'升序';
-      return `<th><button class="th-sort" data-act="sort-date" data-kind="${esc(opts.sortFirst)}" title="点击切换日期${next}">${esc(c)} <span class="sort-ico">${icon}</span></button></th>`;
+      return `<th><button class="th-sort" data-act="sort-date" data-kind="${esc(opts.sortFirst)}" title="点击切换日期${next}">${headLabel(c,true)}<span class="sort-ico">${icon}</span></button></th>`;
     }
-    return `<th>${esc(c)}</th>`;
+    return `<th>${headLabel(c)}</th>`;
   }), ...(opts.action?['<th>操作</th>']:[])];
   const h = `<thead><tr>${headCells.join('')}</tr></thead>`;
   const b = rows.map((r,i)=>{
@@ -114,13 +123,25 @@ function precCodeOptionsHtml(kind){
   return `<option value="">全部（该类别全部）</option>` +
     opts.map(o=>`<option value="${esc(o.v)}">${esc(o.l)}</option>`).join('');
 }
+/* 日交易 7 张原始表的表名标签条：显式列出「有哪些表、当前在第几张」。
+ * 原来只有一个「选择或输入代码」输入框，不展开下拉根本看不出可选范围，
+ * 也看不出当前在看哪张表。样式沿用东财数据中心的浅蓝表头配色。 */
+function tradeTableTabs(current){
+  const cur = String(current||'exchange').toLowerCase();
+  return `<div class="em-tabs" data-trade-tabs>` + previewCodeOptions('trade').map(o=>
+    `<button class="em-tab ${o.v===cur?'active':''}" data-act="trade-tab" data-table="${esc(o.v)}">${esc(o.l)}</button>`
+  ).join('') + `</div>`;
+}
 const filterBar = (kind='macro') => {
   const st = State.PREVIEW_STATE[kind] || {code:'',start:'',end:'',size:25,total:0};
   const opts = previewCodeOptions(kind);
   const listId = `filterCodeOptions-${esc(kind)}`;
+  // 日交易的表名已由上方标签条承担，这里不再重复放代码输入框
+  const codeCtrl = kind==='trade' ? ''
+    : `<input class="prec-input" list="${listId}" data-filter-code placeholder="选择或输入代码" style="width:150px" value="${esc(st.code)}">`+
+      `<datalist id="${listId}">${opts.map(o=>`<option value="${esc(o.v)}">${esc(o.l)}</option>`).join('')}</datalist>`;
   return `<div class="ctl-params" data-preview-filter data-kind="${esc(kind)}">`+
-    `<input class="prec-input" list="${listId}" data-filter-code placeholder="选择或输入代码" style="width:150px" value="${esc(st.code)}">`+
-    `<datalist id="${listId}">${opts.map(o=>`<option value="${esc(o.v)}">${esc(o.l)}</option>`).join('')}</datalist>`+
+    codeCtrl+
     `<input class="prec-input" type="date" data-filter-start style="width:130px" value="${esc(st.start||State.LAST)}">`+
     `<span class="hint">~</span>`+
     `<input class="prec-input" type="date" data-filter-end style="width:130px" value="${esc(st.end||State.LAST)}">`+
@@ -136,9 +157,10 @@ const filterBar = (kind='macro') => {
  * ========================================================================== */
 function previewView(kind){
   const names = {macro:'宏观数据',etf:'ETF 日频',index:'指数日线',trade:'日交易',files:'输出文件'};
+  const tabs = kind==='trade' ? tradeTableTabs(State.PREVIEW_STATE.trade.code) : '';
   return `<div class="card"><div class="card-header"><h3><i class="ti ti-table" style="color:var(--blue)"></i> ${names[kind]}</h3></div>
-    <div class="card-body"><div style="margin-bottom:10px">${filterBar(kind)}</div>
-    <div data-preview-table="${kind}"></div><div data-preview-pager="${kind}"></div></div></div>`;
+    <div class="card-body">${tabs}<div style="margin-bottom:10px">${filterBar(kind)}</div>
+    <div class="${kind==='trade'?'em-table':''}" data-preview-table="${kind}"></div><div data-preview-pager="${kind}"></div></div></div>`;
 }
 /* 采集量统计：采集指标选项（按采集类型级联，来自真实 collection_stat 行） */
 function subcodeOptionsHtml(cat, current){
@@ -280,7 +302,9 @@ function renderPreviewTable(kind){
   const box=document.querySelector(`[data-preview-table="${kind}"]`); if(!box) return;
   const [cols,rows]=State.DATA_TABS[kind]||[[],[]];
   const sortOpts = kind==='files' ? {} : {sortFirst:kind, sortOrder:State.PREVIEW_STATE[kind]?.order||'desc'};
-  box.innerHTML=rows.length ? tbl(cols,rows,{...sortOpts,action:kind==='files'?'download':null,actionLabel:'下载'})
+  // 两融表列名都带单位（融资余额(亿) 这类），按东财页面拆成「名称 / 单位」两行
+  const breakUnit = kind==='trade' && (State.PREVIEW_STATE.trade?.code||'exchange')==='margin';
+  box.innerHTML=rows.length ? tbl(cols,rows,{...sortOpts, breakUnit, action:kind==='files'?'download':null,actionLabel:'下载'})
     : '<p class="hint">暂无数据，请调整筛选条件</p>';
 }
 function renderPreviewPager(kind){

@@ -799,6 +799,13 @@ async function loadPreview(kind, opts={}){
       Object.assign(State.PREVIEW_STATE.files,{page:1,pages:1,total:fileRows.length,page_size:fileRows.length||25});
       return;
     }
+    // 视图切换走的是无参调用：沿用上次的表名/区间/排序，
+    // 否则切走再回来会被重置成默认表（日交易尤其明显：明明在看两融，回来变交易所概况）
+    if(opts.page===undefined && opts.code===undefined){
+      const prev = State.PREVIEW_STATE[kind] || {};
+      opts = {...opts, page:prev.page||1, page_size:prev.size||25,
+              code:prev.code, start:prev.start, end:prev.end, order:prev.order};
+    }
     const params = new URLSearchParams({page:String(opts.page||1), page_size:String(opts.page_size||25)});
     if(opts.code) params.set('code', opts.code);
     if(opts.start) params.set('start', opts.start);
@@ -816,9 +823,11 @@ async function loadPreview(kind, opts={}){
     };
     // 日交易 7 张原始表列集合不同：按接口实际返回字段动态渲染，不能沿用 exchange 固定列。
     // 业务键是内部主键，不进入预览；首列保持交易日期以兼容日期排序入口。
+    // 两融账户的列名与单位已在后端按东财「融资融券账户统计」逐列对齐（见 state.TRADE_MARGIN_COLUMNS_CN），
+    // 这里的 fallback 只在接口没返回行时兜底，文案与后端保持一致。
     const tradeColsFallback = {
       exchange:['交易日期','沪市成交额(万亿)','沪市成交量(手)','沪市流通市值(万亿)','沪市总市值(万亿)','深市成交额(万亿)','深市流通市值(万亿)','深市总市值(万亿)','数据来源','采集时间'],
-      margin:['交易日期','融资余额(万亿)','融券余额(万亿)','融资买入额(万亿)','融券卖出额(万亿)','平均维持担保比例(%)','有负债投资者数(万名)','担保物总价值(万亿)','参与交易投资者数(万名)','个人投资者数(人)','机构投资者数(人)','证券公司数(家)','营业部数(家)','数据来源','采集时间'],
+      margin:['日期','融资余额(亿)','融券余额(亿)','融资买入额(亿)','融券卖出额(亿)','证券公司数量(家)','营业部数量(家)','个人投资者数量(万名)','机构投资者数量(家)','参与交易的投资者数量(万名)','有融资融券负债的投资者数量(万名)','担保物总价值(亿)','平均维持担保比例','数据来源','采集时间'],
       snapshot:['交易日期','代码','名称','涨跌幅(%)','成交量(手)','成交额(百万)','最新价','数据来源','采集时间'],
       breadth:['交易日期','上涨家数','下跌家数','平盘家数','数据来源','采集时间'],
       congestion:['交易日期','收盘价','前5%成交额(万亿)','全A成交额(万亿)','成交集中度前5%(%)','数据来源','采集时间'],

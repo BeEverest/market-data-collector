@@ -372,6 +372,11 @@ def _chart(spec: dict, series: list[dict]) -> dict:
         "y_axes": spec["y_axes"],
         "series": [s for s in series if s["data"]],
         **({"layout": spec["layout"]} if spec.get("layout") else {}),
+        # wide：单图也占满整行，与同组上下分图的视觉宽度对齐（见前端 dashCardHtml）
+        **({"wide": True} if spec.get("wide") else {}),
+        # tall / zoom：日频长窗口单图抬高图区并给横轴缩放条
+        **({"tall": True} if spec.get("tall") else {}),
+        **({"zoom": True} if spec.get("zoom") else {}),
     }
 
 
@@ -1181,7 +1186,7 @@ def build_overview_flow_windows(etf_df, tag_map: dict | None,
     return out
 
 
-# ---------------- 交易看板（2 图；风险溢价率已迁至「估值」维度、国债收益率已迁至「债券」维度） ----------------
+# ---------------- 交易看板（3 图；风险溢价率已迁至「估值」维度、国债收益率已迁至「债券」维度） ----------------
 TRADE_CHART_SPECS: list[dict[str, Any]] = [
     {
         "id": "trade_market", "title": "图1：市场成交与集中度",
@@ -1201,6 +1206,21 @@ TRADE_CHART_SPECS: list[dict[str, Any]] = [
             {"name": "亿元 / 万名", "position": "left"},
             {"name": "比例 (%)", "position": "right", "offset": 0},
             {"name": "两融余额 (亿元)", "position": "right", "offset": 52},
+        ],
+    },
+    {
+        "id": "trade_margin_flow", "title": "图3：两融资金流",
+        "note": "柱 当日新增两融余额（较上一披露日的增量，左轴，红增绿减）；"
+                "线 融资买入额（当日融资买入成交金额，右轴）。两者量级差约 10 倍，故分轴："
+                "柱看杠杆资金净增/净减，线看买入强度；柱高长期低于线属正常，差额大致是融资偿还额。",
+        "wide": True,
+        # 日频一年约 300 个点，全塞进 290px 里横轴标签必然糊成一片：
+        # 开缩放条（与图2 同款）并抬高图区，默认展示近 250 个交易日。
+        "tall": True,
+        "zoom": True,
+        "y_axes": [
+            {"name": "当日新增 (亿元)", "position": "left"},
+            {"name": "融资买入额 (亿元)", "position": "right", "offset": 0},
         ],
     },
 ]
@@ -1330,7 +1350,7 @@ def build_valuation_charts(rp_df: pd.DataFrame, months: int = 12,
 def build_trade_charts(trade_df: pd.DataFrame, days: int | None = None,
                        months: int = 12, start: str | None = None,
                        end: str | None = None) -> list[dict]:
-    """装配交易 2 图，日期口径与 ETF 维度一致。
+    """装配交易 3 图，日期口径与 ETF 维度一致。
 
     - start/end（YYYY-MM-DD）任一给出即按精确区间过滤，优先于 months 与 days。
     - 否则按近 months 个月（基于最大交易日回推，0=全部）——与 ETF 完全同口径。
@@ -1351,6 +1371,21 @@ def build_trade_charts(trade_df: pd.DataFrame, days: int | None = None,
         ma_valid = valid.rolling(20, min_periods=20).mean()
         df["total_amount_ma20"] = amt.copy()
         df.loc[valid.index, "total_amount_ma20"] = ma_valid
+    # 图3 两条派生序列，同样必须在截取窗口之前算（窗口首日要有前值才能求增量）。
+    # ① 当日新增两融余额：两融数据 T+1 披露，节假日与未披露日整行为 NaN，
+    #    所以增量必须按「相邻两个有值的披露日」相减，不能直接 diff（遇 NaN 会连锁失效）。
+    if "margin_balance" in df.columns:
+        mb = pd.to_numeric(df["margin_balance"], errors="coerce")
+        mb_valid = mb.dropna()
+        df["margin_balance_chg"] = mb.copy()
+        df.loc[mb_valid.index, "margin_balance_chg"] = mb_valid.diff()
+    # ② 融资买入额：宽表只落「融资买入额占全A成交额比」的百分比，绝对值没入库。
+    #    按 pct × 全A成交额反推回亿元；pct 存 4 位小数，反推误差在 0.01 亿元量级
+    #    （实测 16305.78 × 10.7367% = 1750.70 亿元，与原始 1750.707 吻合）。
+    if "financing_buy_pct" in df.columns and "total_amount" in df.columns:
+        fb_pct = pd.to_numeric(df["financing_buy_pct"], errors="coerce")
+        total_amt = pd.to_numeric(df["total_amount"], errors="coerce")
+        df["financing_buy"] = fb_pct * total_amt / 100
     if start or end:
         df, _, _, _ = _date_window(df, 0, start, end, "trade_date")
     elif days is not None:
@@ -1373,9 +1408,17 @@ def build_trade_charts(trade_df: pd.DataFrame, days: int | None = None,
             out.append([dates[i], round(transform(num), 2) if transform else num])
         return out
 
-    def series(name: str, col: str, axis: int, chart_type: str = "line", transform=None):
-        return {"name": name, "data": pairs(col, transform),
+    def series(name: str, col: str, axis: int, chart_type: str = "line",
+               transform=None, color_by_sign: bool = False, color: str | None = None):
+        item = {"name": name, "data": pairs(col, transform),
                 "y_axis_index": axis, "type": chart_type}
+        # 增量类柱状图按正负着色（红增绿减），前端 renderChartNode 识别该标记
+        if color_by_sign:
+            item["color_by_sign"] = True
+        # 指定序列色：不进调色板轮转，避免与其他语义色（如「跌」的绿）撞车
+        if color:
+            item["color"] = color
+        return item
 
     grouped = {
         "trade_market": [
@@ -1396,6 +1439,12 @@ def build_trade_charts(trade_df: pd.DataFrame, days: int | None = None,
             series("融资买入额占比", "financing_buy_pct", 3),
             series("两融余额", "margin_balance", 0),
             series("参与交易投资者数", "active_investors", 2, transform=lambda v: v / 1e4),
+        ],
+        "trade_margin_flow": [
+            # 双轴：柱（当日净增，±数百亿）走左轴，线（融资买入额，数千亿）走右轴，
+            # 否则同轴下柱子被压缩到只剩几个像素。折线固定蓝色，避免撞上「跌」的绿色。
+            series("当日新增两融余额", "margin_balance_chg", 0, "bar", color_by_sign=True),
+            series("融资买入额", "financing_buy", 1, "line", color="#2563eb"),
         ],
     }
     return [_chart(spec, grouped[spec["id"]]) for spec in TRADE_CHART_SPECS]

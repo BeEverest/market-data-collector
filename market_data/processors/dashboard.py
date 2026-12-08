@@ -761,6 +761,9 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
                         f"逐日累加（末值为区间净流入）；{scope}",
                 "etf_count": len(codes),
                 "codes": sorted(codes),
+                # 左轴是存量（恒正）、右轴是累计净流入（可正可负），两轴各自自适应时
+                # 0 点一个贴底一个居中/贴顶，同一张图出现两条 0 线；打标强制共用 0 点。
+                "zero_align": True,
                 "y_axes": [
                     {"name": "每日总份额 (亿份)", "position": "left"},
                     {"name": "累计申赎净流入 (亿元)", "position": "right"},
@@ -860,6 +863,9 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
                             f"申赎净流入(亿元)；{scope}",
                     "etf_count": len(codes_k),
                     "codes": sorted(codes_k),
+                    # 同累计图：左轴流通份额是存量（恒正）、右轴申赎净流入正负都有，
+                    # 两轴必须共用同一 0 点，否则净流入的 0 线会浮在份额轴的半腰。
+                    "zero_align": True,
                     "y_axes": [{"name": "流通份额 (亿份)", "position": "left"},
                                {"name": "申赎净流入 (亿元)", "position": "right"}],
                     "series": [

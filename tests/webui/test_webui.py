@@ -638,6 +638,57 @@ class TestWebPage:
             assert all(0 < f < 1 for f in fractions), f"{dim} 0 点不在轴内：{fractions}"
         assert page._js_errors == []
 
+    def test_etf_broad_level_charts_zero_axis_aligned(self, page):
+        """宽基累计图 + 六类「合计流通份额/申赎净流入」图：两轴 0 点必须同一像素高度。
+
+        这两类图左轴是份额存量（恒正）、右轴是净流入（正负都有），
+        自然自适应时存量轴 0 点贴底、流轴 0 点居中，同一张图出现两条 0 线。
+        """
+        _switch(page, "dashetf")
+        res = page.evaluate("""async () => {
+            const jobs = [{dim:'broad', id:'etf_broad_cumulative'}];
+            for(const s of ['hs300','kc50','cyb','sz50','a500','a1000'])
+                jobs.push({dim:'broad-'+s, id:'etf_'+s+'_stock'});
+            const out = {};
+            for(const job of jobs){
+                const r = await fetch('/api/dashboard/etf?months=12&dim='+job.dim);
+                const data = await r.json();
+                const chart = (data.charts||[]).find(c => c.id === job.id);
+                if(!chart){ out[job.id] = {error:'chart missing'}; continue; }
+                const hasData = (chart.series||[]).some(s => (s.data||[]).length);
+                if(!hasData){ out[job.id] = {zero_align: chart.zero_align === true, empty: true}; continue; }
+                const node = document.createElement('div');
+                node.style.cssText = 'width:900px;height:360px;position:absolute;left:-9999px;top:0';
+                document.body.appendChild(node);
+                const ins = renderEtfChartNode(node, chart, 12);
+                const opts = ins.getOption().yAxis;
+                // 只取参与对齐的数值轴：存量/净流入两轴显式给了 min，指数轴(scale)没有
+                const picked = [];
+                opts.forEach((a, i) => {
+                    if(a.min === undefined || a.min === null) return;
+                    picked.push({
+                        min: Number(a.min), max: Number(a.max),
+                        y: ins.convertToPixel({yAxisIndex:i}, 0),
+                    });
+                });
+                out[job.id] = {zero_align: chart.zero_align === true, axes: picked};
+                ins.dispose(); node.remove();
+            }
+            return out;
+        }""")
+        for cid, got in res.items():
+            assert "error" not in got, f"{cid}: {got}"
+            assert got["zero_align"] is True, f"{cid} 缺少 zero_align 标记"
+            if got.get("empty"):
+                continue      # 种子库无该宽基标签的标的，只能验标记
+            axes = got["axes"]
+            assert len(axes) == 2, f"{cid} 应有两条数值轴：{axes}"
+            assert abs(axes[0]["y"] - axes[1]["y"]) < 0.5, f"{cid} 两轴 0 点像素不一致：{axes}"
+            fractions = [-a["min"] / (a["max"] - a["min"]) for a in axes]
+            assert abs(fractions[0] - fractions[1]) < 1e-6, f"{cid} 两轴 0 点不重合：{fractions}"
+            assert all(0 < f < 1 for f in fractions), f"{cid} 0 点不在轴内：{fractions}"
+        assert page._js_errors == []
+
     def test_etf_dash_flow_cards_icons_render(self, page):
         """四个窗口图标必须真实渲染。
 

@@ -1052,6 +1052,27 @@ class TestBroadEtfDashboard:
         assert cum["series"][1]["data"] == [
             ["2026-11-20", 1.0], ["2026-11-21", 4.0]]
 
+    def test_broad_level_charts_zero_align(self):
+        """宽基的存量图（累计图 + 六类合计图）必须打 zero_align 标记。
+
+        左轴是所有份额存量（恒正）、右轴是净流入（正负都有）：两轴各自自适应时
+        0 点一个贴底一个居中，同一张图出现两条 0 线。前端只有看到该标记才会
+        把两轴 0 点算到同一格位，故此处守在数据源头。
+        """
+        tags = {"588000": ["科创50", "宽基"], "588080": ["科创50", "宽基"]}
+        cum = next(c for c in build_etf_charts(self._df(), tags, months=1, dim="broad")
+                   if c["id"] == "etf_broad_cumulative")
+        stocks = {}
+        for slug in ("hs300", "kc50", "cyb", "sz50", "a500", "a1000"):
+            charts = build_etf_charts(self._df(), tags, months=1, dim=f"broad-{slug}")
+            stocks[slug] = next(c for c in charts if c["id"] == f"etf_{slug}_stock")
+        assert cum.get("zero_align") is True
+        assert len(cum["y_axes"]) == 2
+        for slug, chart in stocks.items():
+            assert chart.get("zero_align") is True, f"etf_{slug}_stock 缺少 zero_align"
+            # 左轴存量、右轴净流入，两轴都要参与对齐
+            assert len(chart["y_axes"]) == 2, slug
+
     def test_huijin_total_view_has_scale_and_cumulative(self):
         """汇金「每个交易日总份额」新增总规模与累计申赎净流入。"""
         df = pd.DataFrame([

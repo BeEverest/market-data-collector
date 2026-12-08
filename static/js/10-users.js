@@ -780,8 +780,14 @@ function renderEtfChartNode(node, chart, months){
     const N = 5;   // 每轴 5 格
     const ratios = valid.map(s => (s.pos+s.neg)>0 ? s.neg/(s.pos+s.neg) : 0.5);
     const avg = Math.min(0.9, Math.max(0.1, ratios.reduce((a,b)=>a+b,0)/ratios.length));
+    // 存量轴（只有正值、没有负值）与正负流轴并存时，两轴「自然的 0 点」方向相反：
+    // 存量轴想贴底（0 在最低格），流轴想居中。此时若仍按平均比例取格位，
+    // 存量轴的正值会被挤进 1 格，step 被放大到 -10000 这类无意义量级。
+    // 故混合方向时固定 0 点在第 2 格（40% 高度）：两轴各自按自身幅度定 step，0 线仍重合。
+    const isLevelAxis = s => s.neg === 0 && s.pos > 0;
+    const mixedLevel = valid.some(isLevelAxis) && valid.some(s => !isLevelAxis(s));
     // 0 点所在格位：两轴必须一致，否则 0 线又错开
-    const slot = Math.min(N-1, Math.max(1, Math.round(avg*N)));
+    const slot = mixedLevel ? 2 : Math.min(N-1, Math.max(1, Math.round(avg*N)));
     // 向上取到 1/2/2.5/5/10×10^k，保证标签是整数倍、位数可控
     const niceCeil = v => {
       if(!(v>0)) return 0;

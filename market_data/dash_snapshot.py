@@ -326,9 +326,13 @@ def pick_window(months: int, start: str | None, end: str | None,
     if not s and not e:
         return (int(months or 0), "", "")
     m = int(months or 0)
-    if not (s and e and m and last_date):
+    if not (s and e and m):
         return (0, s, e)
-    last = str(last_date)[:10]
+    # `last_date` 来自快照册（构建期才知道）。空表示「快照还没建好」——启动预热那 8 秒里
+    # 每个请求都会走到这里，若此时直接放弃归一化，键就退化成 ...|0 且带 start/end，
+    # 缓存永远命中不了，同一份数据被反复现算（实测 300–1200ms/次）。因此缺 last_date
+    # 时改用「请求终点」作为参照：跨度校验仍然有效，自定义区间照样能识别出来。
+    last = str(last_date or e)[:10]
     # 终点必须贴近最新日（10 天容差）：早于它的就是用户自己选的区间
     try:
         from datetime import date as _date

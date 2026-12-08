@@ -98,3 +98,15 @@ class TestSnapshotBook:
         book.invalidate()
         book.ensure(7, lambda: (7, {"k2": {"charts": []}}, {}), background=False)
         assert book.get("k2") is not None and book.version == 7
+
+
+def test_pick_window_without_last_date_still_normalises():
+    """快照未构建时 `last_date` 为空，仍要把「近一年」归一成窗口。
+
+    否则启动预热的 8 秒里每个请求都退化成现算（实测 300–1200ms/次）。
+    """
+    assert dash_snapshot.pick_window(12, "2025-12-07", "2026-12-07", None) == (12, "", "")
+    assert dash_snapshot.pick_window(12, "2025-12-07", "2026-12-07", "") == (12, "", "")
+    # 自定义区间在缺 last_date 时也不能被误判成整年窗口
+    assert dash_snapshot.pick_window(12, "2026-09-01", "2026-10-31", None) == (
+        0, "2026-09-01", "2026-10-31")

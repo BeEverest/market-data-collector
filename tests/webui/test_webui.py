@@ -638,17 +638,18 @@ class TestWebPage:
             assert all(0 < f < 1 for f in fractions), f"{dim} 0 点不在轴内：{fractions}"
         assert page._js_errors == []
 
-    def test_etf_broad_level_charts_zero_axis_aligned(self, page):
-        """宽基累计图 + 六类「合计流通份额/申赎净流入」图：两轴 0 点必须同一像素高度。
+    def test_etf_broad_level_charts_axis_plan(self, page):
+        """宽基累计图两轴 0 点重合；六类合计图的份额叠到指数格、净流入独立成格。
 
-        这两类图左轴是份额存量（恒正）、右轴是净流入（正负都有），
-        自然自适应时存量轴 0 点贴底、流轴 0 点居中，同一张图出现两条 0 线。
+        累计图：左轴总份额（恒正）+ 右轴累计净流入（正负都有），必须共用 0 点。
+        合计图：份额与指数同属点位/存量量纲，走 share_on_index —— 上格指数（左轴）+
+        份额（右轴），下格净流入（单轴），两格各自自适应，曲线不再被压平。
         """
         _switch(page, "dashetf")
         res = page.evaluate("""async () => {
-            const jobs = [{dim:'broad', id:'etf_broad_cumulative'}];
+            const jobs = [{dim:'broad', id:'etf_broad_cumulative', kind:'cum'}];
             for(const s of ['hs300','kc50','cyb','sz50','a500','a1000'])
-                jobs.push({dim:'broad-'+s, id:'etf_'+s+'_stock'});
+                jobs.push({dim:'broad-'+s, id:'etf_'+s+'_stock', kind:'stock'});
             const out = {};
             for(const job of jobs){
                 const r = await fetch('/api/dashboard/etf?months=12&dim='+job.dim);
@@ -656,37 +657,52 @@ class TestWebPage:
                 const chart = (data.charts||[]).find(c => c.id === job.id);
                 if(!chart){ out[job.id] = {error:'chart missing'}; continue; }
                 const hasData = (chart.series||[]).some(s => (s.data||[]).length);
-                if(!hasData){ out[job.id] = {zero_align: chart.zero_align === true, empty: true}; continue; }
+                if(!hasData){ out[job.id] = {kind:job.kind, empty:true, flag:chart.share_on_index === true || chart.zero_align === true}; continue; }
                 const node = document.createElement('div');
-                node.style.cssText = 'width:900px;height:360px;position:absolute;left:-9999px;top:0';
+                node.style.cssText = 'width:900px;height:600px;position:absolute;left:-9999px;top:0';
                 document.body.appendChild(node);
                 const ins = renderEtfChartNode(node, chart, 12);
-                const opts = ins.getOption().yAxis;
-                // 只取参与对齐的数值轴：存量/净流入两轴显式给了 min，指数轴(scale)没有
+                const opt = ins.getOption();
                 const picked = [];
-                opts.forEach((a, i) => {
+                opt.yAxis.forEach((a, i) => {
                     if(a.min === undefined || a.min === null) return;
-                    picked.push({
-                        min: Number(a.min), max: Number(a.max),
-                        y: ins.convertToPixel({yAxisIndex:i}, 0),
-                    });
+                    picked.push({min: Number(a.min), max: Number(a.max),
+                                 y: ins.convertToPixel({yAxisIndex:i}, 0)});
                 });
-                out[job.id] = {zero_align: chart.zero_align === true, axes: picked};
+                out[job.id] = {
+                    kind: job.kind,
+                    zero_align: chart.zero_align === true,
+                    share_on_index: chart.share_on_index === true,
+                    axes: picked,
+                    axisGrids: opt.yAxis.map(a => a.gridIndex),
+                    seriesPlan: opt.series.map(s => ({x: s.xAxisIndex, y: s.yAxisIndex, name: s.name})),
+                };
                 ins.dispose(); node.remove();
             }
             return out;
         }""")
         for cid, got in res.items():
             assert "error" not in got, f"{cid}: {got}"
-            assert got["zero_align"] is True, f"{cid} 缺少 zero_align 标记"
+            if got["kind"] == "cum":
+                assert got["zero_align"] is True, f"{cid} 缺少 zero_align 标记"
+                if got.get("empty"):
+                    continue
+                axes = got["axes"]
+                assert len(axes) == 2, f"{cid} 应有两条数值轴：{axes}"
+                assert abs(axes[0]["y"] - axes[1]["y"]) < 0.5, f"{cid} 两轴 0 点像素不一致：{axes}"
+                fractions = [-a["min"] / (a["max"] - a["min"]) for a in axes]
+                assert all(0 < f < 1 for f in fractions), f"{cid} 0 点不在轴内：{fractions}"
+                continue
+            # 六类合计图：份额与指数同框（grid 0），净流入独占 grid 1
+            assert got.get("empty") or got["share_on_index"] is True, f"{cid} 缺少 share_on_index 标记"
             if got.get("empty"):
-                continue      # 种子库无该宽基标签的标的，只能验标记
-            axes = got["axes"]
-            assert len(axes) == 2, f"{cid} 应有两条数值轴：{axes}"
-            assert abs(axes[0]["y"] - axes[1]["y"]) < 0.5, f"{cid} 两轴 0 点像素不一致：{axes}"
-            fractions = [-a["min"] / (a["max"] - a["min"]) for a in axes]
-            assert abs(fractions[0] - fractions[1]) < 1e-6, f"{cid} 两轴 0 点不重合：{fractions}"
-            assert all(0 < f < 1 for f in fractions), f"{cid} 0 点不在轴内：{fractions}"
+                continue
+            assert got["axisGrids"] == [0, 0, 1], f"{cid} 轴的分格不对：{got['axisGrids']}"
+            plan = {(s["name"]): (s["x"], s["y"]) for s in got["seriesPlan"]}
+            share = next(v for k, v in plan.items() if "合计流通份额" in k)
+            flow = next(v for k, v in plan.items() if "合计申赎净流入" in k)
+            assert share == (0, 1), f"{cid} 份额应叠在指数格右轴：{share}"
+            assert flow == (1, 2), f"{cid} 净流入应独占下格：{flow}"
         assert page._js_errors == []
 
     def test_etf_dash_flow_cards_icons_render(self, page):
@@ -1991,7 +2007,11 @@ class TestDashboardNewViews:
         assert view.locator('[data-chart-card="etf_kc50_top5"]').count() == 0
         # 切到宽基：主图 + 每日总份额/累计申赎净流入整行图 + 六大宽基各 2 图，六组图各自并作一排
         view.locator('[data-etf-dim="broad"]').click()
-        page.wait_for_timeout(300)
+        # 六大宽基是切到宽基后按需串行补齐的（每个子维度一次请求），
+        # 固定 sleep 会在慢机器上读到只补了一半的 DOM（曾出现 3~4 组就断言 6 组）。
+        page.wait_for_function(
+            "() => document.querySelectorAll('#v-dashetf .chart-row-pair').length === 6",
+            timeout=30000)
         assert view.locator('[data-chart-card="etf_broad"]').count() == 1
         assert view.locator('[data-chart-card="etf_broad_cumulative"]').count() == 1
         assert view.locator('[data-chart-card="etf_broad_cumulative"].wide-card').count() == 1

@@ -812,6 +812,9 @@ function renderEtfChartNode(node, chart, months){
     const idxName = chart.index_name || '上证指数 (点)';
     const idxLookup = new Map(chart.index_data||[]);
     const idxValues = categories.map(c=>idxLookup.has(c)?idxLookup.get(c):null);
+    const idxAxis = {type:'value',name:idxName,position:'left',gridIndex:0,scale:true,
+      nameTextStyle:{fontSize:9},axisLabel:{fontSize:9,formatter:v=>Number(v).toFixed(0)},
+      splitLine:{show:true,lineStyle:{color:'#e6eaf0'}}};
     const lowerAxes = (chart.y_axes||[]).map((a,i)=>({
       type:'value', name:a.name||'', position:a.position||'left', offset:a.offset||0, gridIndex:1,
       ...(zeroRanges[i]||{}),
@@ -819,9 +822,45 @@ function renderEtfChartNode(node, chart, months){
       nameTextStyle:{fontSize:9,padding:[0,0,0,a.offset?32:0]}, axisLabel:{fontSize:9},
       splitLine:{show:true,lineStyle:{color:i===0?'#e6eaf0':'#eef1f6',type:i===0?'solid':'dashed'}},
     }));
+    // 「存量 + 净流入」图（宽基六类合计图）：份额与指数同属点位/存量量纲，
+    // 把份额叠到上格、与指数分列左右轴，下格只留净流入单轴。
+    // 这样两格各自按数据自适应，不必为「0 线重合」在份额轴下方留负半区，曲线不会被压平。
+    const shareOnIndex = chart.share_on_index === true && (chart.series||[]).length >= 2;
+    if(shareOnIndex){
+      const share = chart.series[0], flow = chart.series[1];
+      ins.setOption({animation:false,color:CLR,
+        grid:[{left:62,right:62,top:52,height:'32%'},
+              {left:62,right:34,top:'48%',bottom:96}],
+        axisPointer:{link:[{xAxisIndex:'all'}]},
+        legend:{top:4,type:'scroll',textStyle:{fontSize:10}},
+        tooltip:{trigger:'axis',axisPointer:{type:'cross'},confine:true},
+        xAxis:[
+          {type:'category',gridIndex:0,data:categories,boundaryGap:hasBar,axisLabel:{show:false},axisTick:{show:false},splitLine:{show:true,lineStyle:{color:'#eef1f6',type:'dashed'}}},
+          {type:'category',gridIndex:1,data:categories,boundaryGap:hasBar,splitLine:{show:true,lineStyle:{color:'#eef1f6',type:'dashed'}},axisLabel:{fontSize:9,hideOverlap:true,rotate:30,margin:14}},
+        ],
+        yAxis:[idxAxis,
+          {type:'value',name:(chart.y_axes[0]||{}).name||'',position:'right',gridIndex:0,scale:true,
+           nameTextStyle:{fontSize:9},axisLabel:{fontSize:9},splitLine:{show:false}},
+          {type:'value',name:(chart.y_axes[1]||{}).name||'',position:'left',gridIndex:1,
+           nameTextStyle:{fontSize:9},axisLabel:{fontSize:9},
+           splitLine:{show:true,lineStyle:{color:'#e6eaf0'}}},
+        ],
+        dataZoom:[{type:'inside',xAxisIndex:[0,1]},{type:'slider',xAxisIndex:[0,1],height:20,bottom:8,brushSelect:false,showDetail:true,handleSize:'110%',dataBackground:{lineStyle:{opacity:.3},areaStyle:{opacity:.1}}}],
+        series:[
+          {name:idxName,type:'line',xAxisIndex:0,yAxisIndex:0,data:idxValues,smooth:true,showSymbol:false,connectNulls:true,lineStyle:{width:2,color:'#3b5bdb'},itemStyle:{color:'#3b5bdb'},areaStyle:{color:'#3b5bdb',opacity:.08}},
+          {name:share.name,type:'line',xAxisIndex:0,yAxisIndex:1,data:dataOf(share),smooth:false,showSymbol:false,connectNulls:true,
+           lineStyle:{width:2,color:CLR[1]},itemStyle:{color:CLR[1]}},
+          {name:flow.name,type:'line',xAxisIndex:1,yAxisIndex:2,data:dataOf(flow),smooth:false,showSymbol:false,connectNulls:true,
+           lineStyle:{width:2,color:CLR[2]},itemStyle:{color:CLR[2]}},
+        ],
+      },{notMerge:true});
+      return ins;
+    }
     ins.setOption({animation:false,color:CLR,
-      grid:[{left:62,right:34+(lowerAxes.length-1)*62,top:52,height:'30%'},
-            {left:62,right:34+(lowerAxes.length-1)*62,top:'50%',bottom:96}],
+      // 上格指数图只需看趋势，给 28% 即可；下格是份额/净流入主图，分到 50% 左右，
+      // 否则图区加高后仍会被上格挤住，曲线起伏还是压在一条窄带里。
+      grid:[{left:62,right:34+(lowerAxes.length-1)*62,top:52,height:'28%'},
+            {left:62,right:34+(lowerAxes.length-1)*62,top:'44%',bottom:96}],
       axisPointer:{link:[{xAxisIndex:'all'}]},
       legend:{top:4,type:'scroll',textStyle:{fontSize:10}},
       tooltip:{trigger:'axis',axisPointer:{type:'cross'},confine:true},
@@ -829,7 +868,7 @@ function renderEtfChartNode(node, chart, months){
         {type:'category',gridIndex:0,data:categories,boundaryGap:hasBar,axisLabel:{show:false},axisTick:{show:false},splitLine:{show:true,lineStyle:{color:'#eef1f6',type:'dashed'}}},
         {type:'category',gridIndex:1,data:categories,boundaryGap:hasBar,splitLine:{show:true,lineStyle:{color:'#eef1f6',type:'dashed'}},axisLabel:{fontSize:9,hideOverlap:true,rotate:30,margin:14}},
       ],
-      yAxis:[{type:'value',name:idxName,position:'left',gridIndex:0,scale:true,nameTextStyle:{fontSize:9},axisLabel:{fontSize:9,formatter:v=>Number(v).toFixed(0)},splitLine:{show:true,lineStyle:{color:'#e6eaf0'}}},...lowerAxes],
+      yAxis:[idxAxis,...lowerAxes],
       dataZoom:[{type:'inside',xAxisIndex:[0,1]},{type:'slider',xAxisIndex:[0,1],height:20,bottom:8,brushSelect:false,showDetail:true,handleSize:'110%',dataBackground:{lineStyle:{opacity:.3},areaStyle:{opacity:.1}}}],
       series:[
         {name:idxName,type:'line',xAxisIndex:0,yAxisIndex:0,data:idxValues,smooth:true,showSymbol:false,connectNulls:true,lineStyle:{width:2,color:'#3b5bdb'},itemStyle:{color:'#3b5bdb'},areaStyle:{color:'#3b5bdb',opacity:.08}},

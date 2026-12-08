@@ -30,7 +30,7 @@ class TestIndexCollector:
         from market_data.processors.dashboard import BROAD_INDEX_SPECS
         catalog_codes = {it["code"] for it in idx_mod.catalog()}
         spec_codes = {code for _, _, code in BROAD_INDEX_SPECS}
-        assert spec_codes == {"000016", "000300", "000510", "000852", "000688", "399006"}
+        assert spec_codes == {"000016", "000300", "000905", "000852", "000688", "399006"}
         assert spec_codes <= catalog_codes
 
     def test_output_columns_include_pct_change(self):

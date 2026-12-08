@@ -823,7 +823,7 @@ function renderEtfChartNode(node, chart, months){
       splitLine:{show:true,lineStyle:{color:i===0?'#e6eaf0':'#eef1f6',type:i===0?'solid':'dashed'}},
     }));
     // 「存量 + 净流入」图（宽基六类合计图）：份额与指数同属点位/存量量纲，
-    // 把份额叠到上格、与指数分列左右轴，下格只留净流入单轴。
+    // 把份额叠到上格、与指数分列左右轴；下格只留净流入单轴，并用柱状图表达每日增减。
     // 这样两格各自按数据自适应，不必为「0 线重合」在份额轴下方留负半区，曲线不会被压平。
     const shareOnIndex = chart.share_on_index === true && (chart.series||[]).length >= 2;
     if(shareOnIndex){
@@ -836,7 +836,8 @@ function renderEtfChartNode(node, chart, months){
         tooltip:{trigger:'axis',axisPointer:{type:'cross'},confine:true},
         xAxis:[
           {type:'category',gridIndex:0,data:categories,boundaryGap:hasBar,axisLabel:{show:false},axisTick:{show:false},splitLine:{show:true,lineStyle:{color:'#eef1f6',type:'dashed'}}},
-          {type:'category',gridIndex:1,data:categories,boundaryGap:hasBar,splitLine:{show:true,lineStyle:{color:'#eef1f6',type:'dashed'}},axisLabel:{fontSize:9,hideOverlap:true,rotate:30,margin:14}},
+          // 下格是柱状图：类目轴必须留 boundaryGap，否则首尾两根柱子会被网格边缘切掉一半。
+          {type:'category',gridIndex:1,data:categories,boundaryGap:true,splitLine:{show:true,lineStyle:{color:'#eef1f6',type:'dashed'}},axisLabel:{fontSize:9,hideOverlap:true,rotate:30,margin:14}},
         ],
         yAxis:[idxAxis,
           {type:'value',name:(chart.y_axes[0]||{}).name||'',position:'right',gridIndex:0,scale:true,
@@ -850,8 +851,10 @@ function renderEtfChartNode(node, chart, months){
           {name:idxName,type:'line',xAxisIndex:0,yAxisIndex:0,data:idxValues,smooth:true,showSymbol:false,connectNulls:true,lineStyle:{width:2,color:'#3b5bdb'},itemStyle:{color:'#3b5bdb'},areaStyle:{color:'#3b5bdb',opacity:.08}},
           {name:share.name,type:'line',xAxisIndex:0,yAxisIndex:1,data:dataOf(share),smooth:false,showSymbol:false,connectNulls:true,
            lineStyle:{width:2,color:CLR[1]},itemStyle:{color:CLR[1]}},
-          {name:flow.name,type:'line',xAxisIndex:1,yAxisIndex:2,data:dataOf(flow),smooth:false,showSymbol:false,connectNulls:true,
-           lineStyle:{width:2,color:CLR[2]},itemStyle:{color:CLR[2]}},
+          // 净流入是有正有负的每日流量，用柱状图表达增减；颜色沿用该系列原有的橙色，
+          // 与宽基主图、Top5 里的「申赎净流入」保持同一视觉标识。
+          {name:flow.name,type:'bar',xAxisIndex:1,yAxisIndex:2,data:dataOf(flow),barWidth:'60%',
+           itemStyle:{color:CLR[2]}},
         ],
       },{notMerge:true});
       return ins;

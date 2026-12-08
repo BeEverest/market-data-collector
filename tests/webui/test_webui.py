@@ -643,7 +643,7 @@ class TestWebPage:
 
         累计图：左轴总份额（恒正）+ 右轴累计净流入（正负都有），必须共用 0 点。
         合计图：份额与指数同属点位/存量量纲，走 share_on_index —— 上格指数（左轴）+
-        份额（右轴），下格净流入（单轴），两格各自自适应，曲线不再被压平。
+        份额（右轴），下格净流入（单轴柱状图），两格各自自适应，曲线不再被压平。
         """
         _switch(page, "dashetf")
         res = page.evaluate("""async () => {
@@ -675,7 +675,9 @@ class TestWebPage:
                     share_on_index: chart.share_on_index === true,
                     axes: picked,
                     axisGrids: opt.yAxis.map(a => a.gridIndex),
-                    seriesPlan: opt.series.map(s => ({x: s.xAxisIndex, y: s.yAxisIndex, name: s.name})),
+                    xBoundary: opt.xAxis.map(a => a.boundaryGap),
+                    seriesPlan: opt.series.map(s => ({x: s.xAxisIndex, y: s.yAxisIndex,
+                                                      name: s.name, type: s.type})),
                 };
                 ins.dispose(); node.remove();
             }
@@ -698,11 +700,14 @@ class TestWebPage:
             if got.get("empty"):
                 continue
             assert got["axisGrids"] == [0, 0, 1], f"{cid} 轴的分格不对：{got['axisGrids']}"
-            plan = {(s["name"]): (s["x"], s["y"]) for s in got["seriesPlan"]}
+            plan = {s["name"]: s for s in got["seriesPlan"]}
             share = next(v for k, v in plan.items() if "合计流通份额" in k)
             flow = next(v for k, v in plan.items() if "合计申赎净流入" in k)
-            assert share == (0, 1), f"{cid} 份额应叠在指数格右轴：{share}"
-            assert flow == (1, 2), f"{cid} 净流入应独占下格：{flow}"
+            assert (share["x"], share["y"]) == (0, 1), f"{cid} 份额应叠在指数格右轴：{share}"
+            assert share["type"] == "line", f"{cid} 份额应是折线：{share}"
+            assert (flow["x"], flow["y"]) == (1, 2), f"{cid} 净流入应独占下格：{flow}"
+            assert flow["type"] == "bar", f"{cid} 净流入应为柱状图：{flow}"
+            assert got["xBoundary"][1] is True, f"{cid} 柱状图所在类目轴需留 boundaryGap：{got['xBoundary']}"
         assert page._js_errors == []
 
     def test_etf_dash_flow_cards_icons_render(self, page):

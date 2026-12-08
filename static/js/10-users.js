@@ -286,28 +286,72 @@ function axisOpt(ax,i){
     nameTextStyle:{fontSize:9,color:'#8a97ac'},axisLabel:{fontSize:9,color:'#8a97ac'},
     splitLine:{show:i===0,lineStyle:{color:'#edf1f7'}},axisLine:{show:i===0}};
 }
-// 美国宏观图2：CPI/核心CPI/PPI 是同比（%），非农是千人，tooltip 不能统一写死单位。
-function macroUsTooltipFormatter(params){
-  const rows = Array.isArray(params) ? params : (params ? [params] : []);
-  if(!rows.length) return '';
-  const title = esc(rows[0]?.axisValueLabel ?? rows[0]?.name ?? '');
-  const body = rows.map(p=>{
-    const name = esc(p.seriesName ?? '');
-    const unit = name.includes('非农') ? '千人' : '%';
-    const raw = p.value;
-    const val = (raw==null||raw==='') ? '—'
-      : (Number.isFinite(Number(raw))
-          ? Number(raw).toLocaleString('zh-CN',{maximumFractionDigits:2})
-          : esc(raw)) + ' ' + unit;
-    return `<div style="display:flex;justify-content:space-between;gap:18px;align-items:center;margin-top:3px">`
-      + `<span style="display:inline-flex;align-items:center;gap:5px">${p.marker||''}${name}</span>`
-      + `<b style="color:#fff;margin-left:auto">${val}</b></div>`;
-  }).join('');
-  return `<div style="min-width:180px"><div style="font-weight:600;margin-bottom:4px">${title}</div>${body}</div>`;
+/* ===== 宏观图表数值展示：统一保留两位小数 =====
+ * 后端保留原始精度（便于核对与重算），展示层四舍五入，避免 tooltip / 刻度出现
+ * 359.62897000000004 这类浮点噪声，也让 5.0 与 4.55 不再混排成两种位数。 */
+const MACRO_CHART_IDS = new Set([
+  'gdp_trade','price','credit','money_gap','m2_market','hh_deposit','gold','loan_new_chart',  // 中国宏观 8 图
+  'us_gdp','us_prices','us_rates',                                                            // 美国宏观 3 图
+]);
+// 轴名里的单位：优先取括号内（「同比 (%)」→ %、「非农就业人数 (千人)」→ 千人）；
+// 无括号时仅当轴名本身是纯单位（如「万亿元」）才当作单位，避免把「% / 百分点」当单位拼接。
+const MACRO_PURE_UNITS = ['万亿元','万亿份','亿元','亿份','万吨','千只','万人','吨','点','元','%'];
+function macroAxisUnit(name){
+  const s = String(name||'').trim();
+  if(!s) return '';
+  const m = s.match(/[（(]([^）)]+)[）)]/);
+  if(m) return m[1].trim();
+  return MACRO_PURE_UNITS.includes(s) ? s : '';
+}
+// 单个数值 → 两位小数（千分位 + 固定两位），无值给占位符
+function macroNumText(raw, unit){
+  if(raw==null || raw==='') return '—';
+  const n = Number(raw);
+  if(!Number.isFinite(n)) return esc(raw);
+  return n.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2})
+    + (unit ? ' '+unit : '');
+}
+// 刻度文字：最多两位小数，去掉无意义的尾零（50000.00→50000、356.80→356.8），
+// 避免亿元级轴上全是「50000.00」这种噪声，同时保留 356.81 这类真实两位精度。
+function macroAxisText(v, unit){
+  if(v==null || v==='') return '';
+  const n = Number(v);
+  if(!Number.isFinite(n)) return String(v);
+  return String(Number(n.toFixed(2))) + (unit==='%' ? '%' : '');
+}
+// 宏观 tooltip：每个系列按自己所属 Y 轴的单位补后缀（CPI 用 %、非农用千人、M2 用万亿元）
+function macroTooltipFormatter(chart){
+  const series = chart.series||[], axes = chart.y_axes||[];
+  const unitOf = p=>{
+    const s = Number.isInteger(p.seriesIndex) ? series[p.seriesIndex] : series.find(x=>x.name===p.seriesName);
+    const axisName = (axes[(s && s.y_axis_index)||0] || {}).name || '';
+    const unit = macroAxisUnit(axisName);
+    if(unit) return unit;
+    // 「% / 百分点」这类混合口径轴拿不到单一单位：剪刀差按百分点、其余按 %
+    if(String(p.seriesName||'').includes('剪刀差')) return '百分点';
+    return String(axisName).includes('%') ? '%' : '';
+  };
+  return params => {
+    const rows = Array.isArray(params) ? params : (params ? [params] : []);
+    if(!rows.length) return '';
+    const title = esc(rows[0]?.axisValueLabel ?? rows[0]?.name ?? '');
+    const body = rows.map(p=>{
+      const raw = (p.value && typeof p.value==='object' && 'value' in p.value) ? p.value.value : p.value;
+      const val = macroNumText(raw, unitOf(p));
+      return `<div style="display:flex;justify-content:space-between;gap:18px;align-items:center;margin-top:3px">`
+        + `<span style="display:inline-flex;align-items:center;gap:5px">${p.marker||''}${esc(p.seriesName??'')}</span>`
+        + `<b style="color:#fff;margin-left:auto">${val}</b></div>`;
+    }).join('');
+    return `<div style="min-width:190px"><div style="font-weight:600;margin-bottom:4px">${title}</div>${body}</div>`;
+  };
 }
 function renderChartNode(node, chart, months, opts){
   if(!node) return;
   const fullRange = !!(opts && opts.fullRange);
+  // 宏观维度（中国 / 美国）：数值一律两位小数。group 由 renderDash 透传；
+  // 未传 group 的复用场景（单测）按图表 id 兜底，保证同一套格式化生效。
+  const isMacroDim = !!(opts && (opts.group==='macro' || opts.group==='macro_us'))
+    || MACRO_CHART_IDS.has(chart.id);
   const ins = initChart(node);
   const categories = filteredData(chart, months);
   const dataOf = s=>{ const m=new Map(s.data||[]); return categories.map(c=>m.has(c)?m.get(c):null); };
@@ -360,7 +404,7 @@ function renderChartNode(node, chart, months, opts){
     transitionDuration:0,backgroundColor:'rgba(14,22,38,.97)',borderColor:'#2b3a52',borderWidth:1,
     textStyle:{color:'#e9eef7',fontSize:11},
     extraCssText:'box-shadow:0 8px 24px rgba(0,0,0,.45);border-radius:6px;'};
-  if(chart.id==='us_prices') tooltip.formatter = macroUsTooltipFormatter;
+  // 宏观图（中国 8 图 / 美国 3 图）的 tooltip 在下方统一挂载：两位小数 + 各轴单位。
   // 图3 两融资金流：两条序列单位都是亿元，tooltip 固定两位小数（后端已 round(2)，
   // 这里统一补零，避免 1750.7 与 1750.70 混排）；color_by_sign 的柱值在 p.value.value。
   if(isMarginFlow){
@@ -417,6 +461,8 @@ function renderChartNode(node, chart, months, opts){
       return `<div style="min-width:190px"><div style="font-weight:600;margin-bottom:4px">${title}</div>${body}</div>`;
     };
   }
+  // 宏观维度：所有系列统一两位小数，单位按系列所属 Y 轴名解析（% / 亿元 / 万亿元 / 千人 / 吨…）
+  if(isMacroDim) tooltip.formatter = macroTooltipFormatter(chart);
   const zoomStart = categories.length>250 ? Math.round((1-250/categories.length)*100) : 0;
   // fullRange=true：显式区间场景，横轴覆盖区间全量（isFund 一直以来就是全量展示）
   const bondStart = fullRange ? 0 : zoomStart;
@@ -448,7 +494,11 @@ function renderChartNode(node, chart, months, opts){
     yAxis:ax.map((a,i)=>{
       const opt = axisOpt(a,i);
       if(isFund) opt.nameTextStyle = {fontSize:9,color:'#8a97ac',padding:[0,0,3,0]};
-      if(chart.id==='us_prices' && i===0) opt.axisLabel.formatter = v => (v==null?'':`${v}%`);
+      // 宏观（中国/美国）：刻度最多两位小数，百分比轴补 %，与 tooltip 口径一致
+      if(isMacroDim){
+        const unit = macroAxisUnit(a.name);
+        opt.axisLabel.formatter = v => macroAxisText(v, unit);
+      }
       // 国债收益率两个轴都是 %，刻度统一加百分号
       if(isBond) opt.axisLabel.formatter = v => (v==null?'':`${v}%`);
       // 基金图刻度保留两位小数，名称与刻度不重叠

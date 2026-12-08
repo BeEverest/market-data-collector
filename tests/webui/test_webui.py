@@ -1994,10 +1994,62 @@ class TestDashboardNewViews:
         }""")
         assert "3.35 %" in out["html"]
         assert "12.79 %" in out["html"]
-        assert "250 千人" in out["html"]
+        # 宏观数值统一两位小数（保留两位，不足补零），非农千人同样补零
+        assert "250.00 千人" in out["html"]
         assert "3.35 千人" not in out["html"]
         assert "250 %" not in out["html"]
         assert out["axis"] == "3.35%"
+        assert page._js_errors == []
+
+    def test_macro_charts_use_two_decimals(self, page):
+        """宏观图表数值保留两位小数：消除 359.62897000000004 浮点噪声，tooltip 带轴单位。"""
+        out = page.evaluate("""() => {
+          const chart = {
+            id:'m2_market',
+            y_axes:[{name:'万亿元',position:'left'},
+                    {name:'A股总市值/M2 (%)',position:'right'},
+                    {name:'上证指数 (点)',position:'right',offset:52}],
+            series:[
+              {name:'M2',type:'line',y_axis_index:0,data:[['2026-09',359.62897000000004]]},
+              {name:'A股总市值/M2',type:'line',y_axis_index:1,data:[['2026-09',30.7695]]},
+              {name:'上证指数',type:'line',y_axis_index:2,data:[['2026-09',3674.492]]},
+            ],
+          };
+          const mk = () => {
+            const node = document.createElement('div');
+            node.style.cssText = 'width:600px;height:320px;position:absolute;left:-9999px;top:0';
+            document.body.appendChild(node);
+            return node;
+          };
+          const ins = renderChartNode(mk(), chart, 6);
+          // group 透传路径与 id 兜底路径必须产生同一结果
+          const insByGroup = renderChartNode(mk(), {...chart, id:'custom_macro'}, 6, {group:'macro'});
+          const tip = ins.getOption().tooltip;
+          const f = Array.isArray(tip) ? tip[0].formatter : tip.formatter;
+          const rows = [
+            {axisValueLabel:'2026-09', seriesIndex:0, seriesName:'M2', value:359.62897000000004, marker:'<span>●</span>'},
+            {axisValueLabel:'2026-09', seriesIndex:1, seriesName:'A股总市值/M2', value:30.7695, marker:'<span>●</span>'},
+            {axisValueLabel:'2026-09', seriesIndex:2, seriesName:'上证指数', value:3674.492, marker:'<span>●</span>'},
+          ];
+          const grpTip = insByGroup.getOption().tooltip;
+          const grpF = Array.isArray(grpTip) ? grpTip[0].formatter : grpTip.formatter;
+          return {
+            html:f(rows),
+            htmlByGroup:grpF(rows),
+            axes:ins.getOption().yAxis.map(a=>a.axisLabel.formatter(359.62897000000004)),
+            trim:ins.getOption().yAxis[0].axisLabel.formatter(50000),
+            pctAxis:ins.getOption().yAxis[1].axisLabel.formatter(30.7695),
+          };
+        }""")
+        html = out["html"]
+        assert "359.63 万亿元" in html            # 万亿级补两位小数
+        assert "30.77 %" in html                   # 百分比带单位
+        assert "3,674.49 点" in html                # 点位两位小数（千分位）
+        assert "359.62897000000004" not in html
+        assert out["htmlByGroup"] == html
+        assert out["axes"][0] == "359.63"
+        assert out["trim"] == "50000"               # 刻度去掉无意义尾零，避免「50000.00」噪声
+        assert out["pctAxis"] == "30.77%"
         assert page._js_errors == []
 
     def test_etf_period_tabs_switch_time_dimension(self, page):
@@ -2285,7 +2337,10 @@ class TestDashboardNewViews:
         _switch(page, "dashetf")
         view = page.locator("#v-dashetf")
         view.locator('[data-etf-dim="broad"]').click()
-        page.wait_for_timeout(400)
+        # 宽基六大类各自 2 图由后台串行补齐，固定 sleep 会读到只渲染了一部分的半成品 DOM
+        page.wait_for_function(
+            "() => document.querySelectorAll('#v-dashetf [data-detail-for$=\"_top5\"]').length === 6",
+            timeout=30000)
         assert view.locator('[data-detail-for$="_top5"]').count() == 6
         panel = view.locator('[data-detail-for="etf_hs300_top5"]')
         assert panel.is_hidden()
@@ -2846,7 +2901,7 @@ class TestDashboardGroupSplit:
 
         expected = {
             "dashmacro": 8, "dashmacro_us": 3, "dashfund": 2,
-            "dashtrade": 2, "dashbond": 1, "dashval": 2,
+            "dashtrade": 3, "dashbond": 1, "dashval": 2,
         }
         for view, count in expected.items():
             _switch(page, view)

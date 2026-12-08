@@ -395,7 +395,7 @@ function renderDash(){
       else if(c.layout==='valuation_percentile') ins = renderValuationPercentileNode(target,c,renderMonths);
       else if(c.layout==='trade_margin_split') ins = renderMarginSplitNode(target,c,renderMonths);
       else if(c.layout==='trade_market_split') ins = renderTradeMarketSplitNode(target,c,renderMonths);
-      else ins = renderChartNode(target,c,renderMonths,{fullRange:explicitRange});
+      else ins = renderChartNode(target,c,renderMonths,{fullRange:explicitRange, group:grp});
     });
     // ETF 明细数据加载（防抖：快速切换/连续筛选时合并为一次，避免请求风暴）
     if(grp==='etf') scheduleEtfDetailLoad();

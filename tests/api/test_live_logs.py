@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import itertools
 import logging
+import uuid
 from collections import deque
 from datetime import datetime
 from pathlib import Path
@@ -51,12 +52,26 @@ class TestLiveLogBuffer:
         assert any(isinstance(h, runtime.LiveLogHandler) for h in runtime._root_logger.handlers)
 
     def test_global_isolation_keeps_production_file_untouched(self, clean_buffer):
-        """任意测试 logger 写入临时日志，不得污染生产实时日志。"""
-        production = Path(state.LIVE_LOG_FILE)
-        before = production.read_bytes() if production.exists() else b""
-        logging.getLogger("collectors.trade").warning("全局日志隔离校验")
-        after = production.read_bytes() if production.exists() else b""
-        assert after == before
+        """任意测试 logger 写入临时日志，不得污染生产实时日志。
+
+        断言方式的两个坑（上一版都踩了）：
+          1. 不能用 `state.LIVE_LOG_FILE` 取「生产路径」——autouse 夹具已经把它指向
+             tmp_path，这样比对的其实是隔离文件自身，日志一写进去必然不等；
+          2. 不能逐字节比对生产文件——真实环境里常驻服务可能同时在写，比对会因为
+             别的进程追加日志而随机失败。改成「我们这条带唯一标记的记录是否出现」，
+             既能证明隔离有效，也不受并发写入影响。
+        """
+        production = state.BASE_DIR / "data" / "live_monitor.log"
+        marker = f"全局日志隔离校验-{uuid.uuid4().hex[:8]}"
+        logging.getLogger("collectors.trade").warning(marker)
+
+        # 生产文件里不能出现这条记录（文件不存在也视为未污染）
+        prod_text = production.read_text(encoding="utf-8", errors="ignore") if production.exists() else ""
+        assert marker not in prod_text
+        # 反向确认：日志确实落进了被隔离的临时文件，否则「没污染」可能只是没写成功
+        isolated = Path(state.LIVE_LOG_FILE)
+        assert isolated != production
+        assert marker in isolated.read_text(encoding="utf-8")
 
     def test_emit_captures_all_threads_logger(self, clean_buffer):
         # 用任意 logger 名（模拟采集器子 logger），都应传播到 root 被捕获

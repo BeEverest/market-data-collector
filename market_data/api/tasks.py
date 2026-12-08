@@ -276,8 +276,7 @@ def _do_process_batch(handle=None) -> str:
         handle.check()
     logger.info("【数据处理任务】步骤 3/3 开始：数仓分层重建")
     result = dw_etl.rebuild_all(dataio._require_db(runtime._cfg()))
-    logger.info("【数据处理任务】步骤 3/3 完成：DWS %d 行，快照清理 %d 份",
-                result["dws"]["rows"], result["ads_cleared"])
+    logger.info("【数据处理任务】步骤 3/3 完成：DWS %d 行", result["dws"]["rows"])
     return (f"宏观指标 {derived_rows} 行 / 交易指标 {trade_rows} 行 / "
             f"DWS {result['dws']['rows']} 行")
 
@@ -367,7 +366,7 @@ def _flow_runners() -> dict:
         from market_data.processors import dw as dw_etl
 
         result = dw_etl.rebuild_all(dataio._require_db(runtime._cfg()))
-        return f"DWS {result['dws']['rows']} 行 / 清理快照 {result['ads_cleared']} 份"
+        return f"DWS {result['dws']['rows']} 行"
 
     return {"collect": _collect_stage, "derived": _derived_stage,
             "trade": _trade_stage, "dw": _dw_stage}
@@ -521,7 +520,7 @@ def _build_task_runner(kind: str, params: dict):
         from market_data.processors import dw as dw_etl
 
         result = dw_etl.rebuild_all(dataio._require_db(runtime._cfg()))
-        return f"DWS {result['dws']['rows']} 行，清理快照 {result['ads_cleared']} 份"
+        return f"DWS {result['dws']['rows']} 行"
 
     def _orchestration(handle=None):
         # 编排必须拿到真实句柄（用于逐步骤落库状态与取消检查），参数里带着步骤定义

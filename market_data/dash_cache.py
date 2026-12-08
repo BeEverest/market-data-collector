@@ -26,9 +26,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
-import threading
 import time
-from collections import OrderedDict
 from typing import Any
 
 # 正文中 generated_at 的占位值；真实时间走响应头 x-dash-generated-at。

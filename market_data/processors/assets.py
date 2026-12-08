@@ -530,9 +530,9 @@ def _build_quality(db_path, days: int) -> dict:
                 elif mode == "date_cover":
                     lset = {str(r[0]) for r in conn.execute(f'SELECT DISTINCT trade_date FROM "{left}"')}
                     rset = {str(r[0]) for r in conn.execute(f'SELECT DISTINCT trade_date FROM "{right}"')}
-                    gap = sorted(rset - lset)
-                    ok = not gap
-                    detail = f"{right} 的 {len(rset)} 个交易日中，{left} 缺 {len(gap)} 天"
+                    missing = sorted(rset - lset)
+                    ok = not missing
+                    detail = f"{right} 的 {len(rset)} 个交易日中，{left} 缺 {len(missing)} 天"
                 elif mode == "version_sync":
                     ver = conn.execute("SELECT value FROM meta WHERE key='data_version'").fetchone()
                     ver = int(ver[0]) if ver else 0

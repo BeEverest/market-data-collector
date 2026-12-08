@@ -7,7 +7,7 @@
 | ODS 贴源层 | 采集原貌，不加工、不换算 | `etf_observation` / `index_observation` / `macro_observation` / `trade_*_raw` |
 | DWD 明细层 | 去重、字段标准化后的明细 | 由采集层落库时按 `biz_key` 幂等写入，**不另存一份**，避免双写与口径漂移 |
 | DWS 汇总层 | 跨行加工的宽表（环比、净流入、聚合） | `dws_etf_code_daily`（日）、`dws_etf_period`（周/月）、`derived_indicator`、`trade_observation` |
-| ADS 应用层 | 面向看板的成品结果 | `ads_dashboard_snapshot`（整份图表 payload） |
+| ADS 应用层 | 面向看板的成品结果 | 进程内快照册 `market_data/dash_snapshot.py`（按 `data_version` 整本替换，不落盘） |
 
 ## 为什么需要 DWS
 
@@ -221,9 +221,6 @@ def dws_status(path: str | Path) -> dict:
             "MIN(period_start) AS first_date, MAX(period_start) AS last_date "
             "FROM dws_etf_period"
         ).fetchone()
-        snapshot_rows = int(conn.execute(
-            "SELECT COUNT(*) FROM ads_dashboard_snapshot"
-        ).fetchone()[0])
     dws_version = int(mark["value"]) if mark and str(mark["value"]).isdigit() else -1
     return {
         "etf_code_daily": {
@@ -240,15 +237,16 @@ def dws_status(path: str | Path) -> dict:
         "data_version": storage.data_version(path),
         "up_to_date": (dws_version == src_version and int(row["rows"]) > 0
                        and int(period_row["rows"]) > 0),
-        "ads_snapshots": snapshot_rows,
     }
 
 
 def rebuild_all(path: str | Path) -> dict:
-    """DWS + ADS 全量重建：先刷 DWS，再清掉已失效的看板快照。"""
+    """DWS 全量重建。
+
+    看板侧不再有「ADS 落盘快照」需要清理：`refresh_dws` 会 bump `data_version`，
+    进程内的快照册据此自动整本重建（见 ``market_data/dash_snapshot.py``）。
+    """
     started = time.perf_counter()
     dws = refresh_dws(path, force=True)
-    cleared = storage.clear_dashboard_snapshots(path)
     total = int((time.perf_counter() - started) * 1000)
-    return {"dws": dws, "ads_cleared": cleared, "total_ms": total,
-            "status": dws_status(path)}
+    return {"dws": dws, "total_ms": total, "status": dws_status(path)}

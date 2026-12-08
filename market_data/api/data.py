@@ -174,9 +174,10 @@ def api_data_trade(code: str | None = None, start: str | None = None,
                 if k in state.TRADE_MARGIN_ROUND2:
                     v = round(v, 2)
                 vals[k] = v
-            order = list(state.TRADE_MARGIN_COLUMNS_CN) + [k for k in vals if k not in state.TRADE_MARGIN_COLUMNS_CN]
+            cols = list(state.TRADE_MARGIN_COLUMNS_CN) + [
+                k for k in vals if k not in state.TRADE_MARGIN_COLUMNS_CN]
             item = {state.TRADE_MARGIN_COLUMNS_CN.get(k) or state.TRADE_RAW_COLUMNS_CN.get(k, k): vals[k]
-                    for k in order if k in vals}
+                    for k in cols if k in vals}
         else:
             item = {}
             for k, v in vals.items():

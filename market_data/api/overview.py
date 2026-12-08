@@ -68,7 +68,7 @@ def api_overview_flow_windows():
 
 @router.get("/api/dw/status")
 def api_dw_status():
-    """数据仓库分层状态：DWS 宽表行数/覆盖区间、数据版本、ADS 快照数量。"""
+    """数据仓库分层状态：DWS 宽表行数/覆盖区间、数据版本、看板快照版本。"""
     from market_data.processors import dw as dw_etl
 
     db = dataio._require_db(runtime._cfg())
@@ -76,12 +76,16 @@ def api_dw_status():
 
 @router.post("/api/dw/rebuild")
 def api_dw_rebuild():
-    """强制重建 DWS 并清空 ADS 快照（口径调整或排障时使用）。"""
+    """强制重建 DWS（口径调整或排障时使用）。
+
+    `refresh_dws` 会 bump `data_version`，进程内看板快照据此自动重建，
+    因此这里只额外调一次 `_invalidate_dash_cache()` 让当前进程立刻看到新数据。
+    """
     from market_data.processors import dw as dw_etl
 
     db = dataio._require_db(runtime._cfg())
     result = dw_etl.rebuild_all(db)
     runtime._invalidate_dash_cache()
-    logger.warning("手动重建数仓分层：DWS %s 行，清理快照 %s 份",
-                   result["dws"]["rows"], result["ads_cleared"])
+    logger.warning("手动重建数仓分层：DWS %s 行（data_version 已变，看板快照将自动重建）",
+                   result["dws"]["rows"])
     return result

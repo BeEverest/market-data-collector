@@ -64,7 +64,7 @@ def _default_admin_password_in_use() -> bool:
     try:
         from ..security import accounts
         db = runtime._db_path(runtime._cfg())
-        return bool(db) and accounts.has_default_password(db)
+        return db is not None and accounts.has_default_password(db)
     except Exception:  # noqa: BLE001 - 只读探测，失败不阻断安全状态接口
         return False
 

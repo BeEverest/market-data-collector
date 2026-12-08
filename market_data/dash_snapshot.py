@@ -163,6 +163,10 @@ class SnapshotBook:
         self._checked_at = 0.0
         self._last_build_ms = 0
         self._build_failures = 0
+        # 代数：每次 invalidate() 自增。构建开始时记下代数，完成时若已变化就丢弃结果，
+        # 否则「后台构建还在跑 → 竞态清空（测试换库 / 写操作）→ 旧结果落地」会把
+        # 过期数据装回来（真实踩过：全量跑测试时 etf-daily 用例偶发读到上一个库的快照）。
+        self._gen = 0
 
     # ---- 读路径（无锁） ---------------------------------------------------
     def get(self, key: str) -> CachedResponse | None:
@@ -208,7 +212,8 @@ class SnapshotBook:
         self._last_build_ms = int(build_ms)
 
     def invalidate(self) -> None:
-        """丢弃当前版本，下一次 `ensure()` 会重建（测试与写操作后使用）。"""
+        """丢弃当前版本，并让进行中的后台构建作废（测试与写操作后使用）。"""
+        self._gen += 1
         self._entries = {}
         self._raw = {}
         self._extras = {}
@@ -258,18 +263,25 @@ class SnapshotBook:
             if self._building:
                 return
             self._building = True
-        threading.Thread(target=self._build_now, args=(builder,),
+            token = self._gen
+        threading.Thread(target=self._build_now, args=(builder, token),
                          name="dash-snapshot-build", daemon=True).start()
 
-    def _build_now(self, builder) -> None:
+    def _build_now(self, builder, token: int | None = None) -> None:
         with self._lock:
             if not self._building:
                 self._building = True
+            if token is None:
+                token = self._gen
         started = time.perf_counter()
         try:
             built = builder()
             version, payloads = int(built[0]), built[1]
             extras = built[2] if len(built) > 2 else {}
+            if token != self._gen:
+                # 构建期间被 invalidate（换库 / 写操作）：结果已过期，丢弃比装回去安全
+                logger.debug("丢弃过期快照构建：token=%s → gen=%s", token, self._gen)
+                return
             self.replace(version, payloads, int((time.perf_counter() - started) * 1000), extras)
             self._build_failures = 0
             logger.debug("看板快照重建完成：version=%s，%d 条（含窗口副本），%dms",
@@ -297,7 +309,7 @@ class SnapshotBook:
 
 
 def pick_window(months: int, start: str | None, end: str | None,
-                last_date: str | None) -> tuple[int, str, str] | None:
+                last_date: str | None) -> tuple[int, str, str]:
     """把 (months, start, end) 归一成窗口签名。
 
     返回 `(window, '', '')` 表示命中预生成窗口；返回 `(0, start, end)` 表示自定义区间。

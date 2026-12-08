@@ -64,3 +64,37 @@ class TestSnapshotBook:
         book.replace(3, {"new": {"a": 2}}, 5, {})
         assert book.version == 3
         assert book.get("old") is None and book.get("new") is not None
+
+    def test_stale_build_discarded_after_invalidate(self):
+        """构建期间被 invalidate（换库/写操作）时，过期结果必须丢弃。
+
+        真实故障：全量跑测试时，上一个库触发的后台构建在换库后才完成，
+        把旧数据整本装回去，`etf-daily` 用例偶发读到上个库的口径。
+        """
+        import threading
+
+        book = dash_snapshot.SnapshotBook()
+        started, release = threading.Event(), threading.Event()
+
+        def builder():
+            started.set()
+            release.wait(5)          # 卡住构建，模拟耗时构建
+            return 1, {"k": {"charts": []}}, {}
+
+        book.ensure(1, builder, background=True)
+        assert started.wait(5)
+        book.invalidate()             # 构建还没完成就换库
+        release.set()
+        for _ in range(200):          # 等后台线程收尾
+            if not book.stats()["building"]:
+                break
+            threading.Event().wait(0.01)
+        assert book.get("k") is None, "过期构建把旧快照装回去了"
+        assert book.version == -1
+
+    def test_build_after_invalidate_is_applied(self):
+        """换库后新建的构建必须正常落地，不能被代数保护误杀。"""
+        book = dash_snapshot.SnapshotBook()
+        book.invalidate()
+        book.ensure(7, lambda: (7, {"k2": {"charts": []}}, {}), background=False)
+        assert book.get("k2") is not None and book.version == 7

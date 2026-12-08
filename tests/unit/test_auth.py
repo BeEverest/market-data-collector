@@ -181,7 +181,8 @@ class TestInitialAdminPassword:
         pwd_file = tmp_path / "initial_admin_password.txt"
         assert pwd_file.exists(), "随机密码需落盘供首次登录"
         text = pwd_file.read_text(encoding="utf-8")
-        password = next(l.split("=", 1)[1] for l in text.splitlines() if l.startswith("password="))
+        password = next(line.split("=", 1)[1] for line in text.splitlines()
+                        if line.startswith("password="))
         assert len(password) >= 12
         assert auth.authenticate(db, "admin", password) is not None
         assert oct(pwd_file.stat().st_mode)[-3:] == "600"

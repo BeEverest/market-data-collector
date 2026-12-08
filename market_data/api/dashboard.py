@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import json
-import time
 from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, Request
@@ -27,7 +26,8 @@ router = APIRouter()
 from . import dataio, runtime, state  # 模块级引用：调用时才取属性，测试打桩才能穿透
 from .state import logger  # 导入期使用（装饰器等），必须直接绑定
 
-def _dash_respond(request: Request, response: Response, cached: dash_cache.CachedResponse,
+def _dash_respond(request: Request, response: Response,
+                  cached: dash_cache.CachedResponse | dash_cache.CachedBytes,
                   cache_status: str):
     """把预序列化+预压缩的响应直接下发：304 命中则连字节都不发。"""
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")

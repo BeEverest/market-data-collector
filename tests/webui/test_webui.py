@@ -1602,6 +1602,27 @@ class TestDashboardNewViews:
         assert view.locator('[data-chart-card="trade_risk"]').count() == 0
         assert page._js_errors == []
 
+    def test_trade_margin_balance_axis_is_scale(self, page):
+        """图2 两融余额轴按数据自适应，不从 0 起（存量指标从 0 起会把曲线压平）。"""
+        _switch(page, "dashtrade")
+        page.wait_for_function(
+            """() => {
+                 const card = document.querySelector('[data-chart-card="trade_margin"]');
+                 if (!card) return false;
+                 const dom = card.querySelector('.chart-box');
+                 return !!dom && !!window.echarts && !!echarts.getInstanceByDom(dom);
+               }""", timeout=15000)
+        got = page.evaluate("""() => {
+          const dom = document.querySelector('[data-chart-card="trade_margin"] .chart-box');
+          const ins = echarts.getInstanceByDom(dom);
+          const ax = ins.getModel().getComponent('yAxis', 0).axis;
+          return {name: ax.name, scale: ins.getOption().yAxis[0].scale === true,
+                  extent: ax.scale.getExtent()};
+        }""")
+        assert got["scale"] is True, f"两融余额轴未开启自适应：{got}"
+        assert got["extent"][0] > 0, f"两融余额轴仍从 0 起：{got}"
+        assert page._js_errors == []
+
     def test_bond_nav_item_exists(self, page):
         """看板左侧导航新增「债券」入口，位于日交易与估值之间。"""
         ids = page.evaluate("""() => NAV.dashboard.groups.flatMap(g=>g.items).map(x=>x.id)""")

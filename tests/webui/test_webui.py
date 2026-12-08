@@ -994,6 +994,21 @@ class TestWebPage:
         assert any("000688" in t for t in rows.all_inner_texts())
         assert page._js_errors == []
 
+    def test_index_config_adds_unknown_ashare_index(self, page):
+        """新增目录外 A 股指数（深证100 399330）：不再被目录白名单拦掉。"""
+        _switch(page, "idxcfg")
+        before = page.locator('#v-idxcfg tbody tr').count()
+        page.locator('#v-idxcfg [data-act="idx-add"]').click()
+        page.wait_for_selector('#modalRoot .etf-add-form')
+        page.locator('#modalRoot [data-i-code]').fill("399330")
+        page.locator('#modalRoot [data-i-name]').fill("深证100")
+        page.locator('#modalRoot [data-act="modal-ok"]').click()
+        page.wait_for_timeout(900)
+        rows = page.locator('#v-idxcfg tbody tr')
+        assert rows.count() == before + 1
+        assert any("399330" in t and "深证100" in t for t in rows.all_inner_texts())
+        assert page._js_errors == []
+
     def test_etf_config_pagination_and_query(self, page):
         """ETF 配置：分页展示 + 代码/名称关键字与标签多条件查询。"""
         page.evaluate("() => { State.ETF_CFG_STATE.keyword=''; State.ETF_CFG_STATE.tag=''; State.ETF_CFG_STATE.page=1; }")

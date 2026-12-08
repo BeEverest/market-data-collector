@@ -95,6 +95,10 @@ def build_overview_summary(db_path, config: dict, days: int = 14,
     macro_group = {str(it["code"]): IFACE_NAMES.get(it["iface"], str(it["iface"]))
                    for it in macro_items}
     index_names = {_zfill(it["code"]): it["name"] for it in index_catalog()}
+    # 目录外新增的指数（如 399330 深证100）名称只在配置里，覆盖目录查不到的空名
+    index_names.update({_zfill(k): str(v).strip()
+                        for k, v in (index_cfg.get("names") or {}).items()
+                        if str(v).strip()})
 
     # 应收口径：目录/配置决定，不硬编码数量
     expected: dict[str, defaultdict[str, int]] = {

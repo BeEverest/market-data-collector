@@ -377,10 +377,15 @@ def _index_config_view() -> dict:
     idx = storage.get_index_config(db_path, cfg.get("index", {})) if db_path else cfg.get("index", {})
     codes = [str(c).strip().zfill(6) for c in idx.get("codes", []) if str(c).strip()]
     name_map = {it["code"]: it["name"] for it in index_catalog()}
-    items = [{"code": c, "name": name_map.get(c, "")} for c in codes]
+    # 目录外新增的指数（如 399330 深证100）目录里没有名称，用配置里保存的自定义名，
+    # 都没有时回退代码本身，避免配置表出现空白名称。
+    custom_names = idx.get("names") or {}
+    items = [{"code": c, "name": custom_names.get(c) or name_map.get(c, "") or c}
+             for c in codes]
     return {
         "codes": codes,
         "items": items,
+        "names": {c: custom_names[c] for c in codes if custom_names.get(c)},
         "start_date": idx.get("start_date", ""),
         "end_date": idx.get("end_date", ""),
         "lookback_days": idx.get("lookback_days", storage.DEFAULT_INDEX_CONFIG["lookback_days"]),

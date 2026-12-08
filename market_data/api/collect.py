@@ -16,6 +16,7 @@ from fastapi import APIRouter, File, HTTPException, UploadFile
 import market_data.storage as storage
 from market_data.monitoring import Monitor
 from ..collectors.index import catalog as index_catalog
+from ..collectors.index import resolve_meta as resolve_index_meta
 from ..collectors.macro import catalog as macro_catalog
 
 router = APIRouter()
@@ -102,10 +103,12 @@ def _build_catalog():
     index_items = []
     for it in index_view["items"]:
         code = it["code"]
-        meta = index_meta.get(code, {})
+        # 目录外新增的指数（如 399330 深证100）不在 catalog 里，按代码前缀回退推断，
+        # 否则精确采集下拉会显示成 index.399330 这种不存在的接口名。
+        meta = index_meta.get(code) or (resolve_index_meta(code) or {})
         item = {
             "code": code, "name": it.get("name", ""),
-            "iface": meta.get("iface", f"index.{code}"),
+            "iface": meta.get("iface_key") or meta.get("iface") or f"index.{code}",
             "unit": meta.get("unit", "点"), "granularity": "交易日",
             "source": meta.get("source", "新浪财经（akshare）"),
         }

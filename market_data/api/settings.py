@@ -12,6 +12,7 @@ from fastapi import APIRouter, HTTPException
 # 业务层依赖（单向，不反向引用上层）
 import market_data.storage as storage
 from ..collectors.index import catalog as index_catalog
+from ..collectors.index import resolve_meta as resolve_index_meta
 from ..collectors.trade_calendar import last_completed_trade_day
 
 router = APIRouter()
@@ -296,13 +297,36 @@ def api_index_config_set(payload: dict):
             if not s.isdigit() or len(s) > 6:
                 raise HTTPException(status_code=400, detail=f"无效的指数代码：{c}")
             s = s.zfill(6)
-            if s not in known:
-                raise HTTPException(status_code=400, detail=f"不支持的指数代码：{s}")
+            # 目录内的常用指数 + 目录外可按前缀推断的新浪 A 股指数（000/399 开头）
+            # 都允许配置；其它代码没有可用采集接口，写进配置只会让每次调度白跑。
+            if s not in known and resolve_index_meta(s) is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"不支持的指数代码：{s}；目前支持目录内标的及 000/399 开头的 A 股指数",
+                )
             if s not in codes:
                 codes.append(s)
         if len(codes) > 20:
             raise HTTPException(status_code=400, detail="指数标的数量上限 20 个")
         idx["codes"] = codes
+        updated = True
+
+    # 自定义指数名称：目录里没有的代码（如 399330 深证100）名称只能由前端填写，
+    # 不改采集元数据，只用于配置表/看板下拉展示，采集入库后以接口名称覆盖。
+    if "names" in payload:
+        raw_names = payload.get("names") or {}
+        if not isinstance(raw_names, dict):
+            raise HTTPException(status_code=400, detail="names 应为 {代码: 名称} 对象")
+        kept = set(idx.get("codes", []))
+        names = {}
+        for k, v in raw_names.items():
+            code = str(k).strip()
+            if code.isdigit() and len(code) <= 6:
+                code = code.zfill(6)
+            name = str(v or "").strip()
+            if code in kept and name:
+                names[code] = name
+        idx["names"] = names
         updated = True
 
     for key in ("start_date", "end_date"):

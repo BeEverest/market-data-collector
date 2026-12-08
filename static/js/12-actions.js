@@ -55,16 +55,21 @@ async function saveEtfConfigUI(view, quiet){
   try { const res=await postJSON('/api/etf/config', payload); if(res.config) State.ETF_CFG=res.config; loadCatalog(); if(!quiet)toast('ETF 配置已保存','ok'); return true; }
   catch(e){ if(!quiet)toast('保存失败：'+e.message,'err'); return false; }
 }
-async function saveIndexConfigUI(view, quiet){
+async function saveIndexConfigUI(view, quiet, onFail){
   const valOr = (sel, fallback) => { const el=view?.querySelector(sel); return el ? el.value.trim() : (fallback||''); };
+  // 名称映射：目录外新增的指数（如 399330 深证100）目录里查不到名称，
+  // 必须由这里回传，否则配置表与看板叠加下拉只剩一串代码。
+  const names = {};
+  (State.INDEX_CFG.items||[]).forEach(x=>{ if(x.name) names[x.code] = String(x.name).trim(); });
   const payload = {
     codes:(State.INDEX_CFG.items||[]).map(x=>x.code),
+    names,
     start_date:valOr('[data-idx-start]', State.INDEX_CFG.start_date),
     end_date:valOr('[data-idx-end]', State.INDEX_CFG.end_date),
     lookback_days:Number(valOr('[data-idx-lookback]', State.INDEX_CFG.lookback_days)) || Number(State.INDEX_CFG.lookback_days||1),
   };
   try { const res=await postJSON('/api/index/config', payload); if(res.config) State.INDEX_CFG=res.config; loadCatalog(); if(!quiet)toast('指数配置已保存','ok'); return true; }
-  catch(e){ if(!quiet)toast('保存失败：'+e.message,'err'); return false; }
+  catch(e){ if(!quiet) toast('保存失败：'+e.message,'err'); else if(onFail) onFail(e); return false; }
 }
 function bindEvents(){
   document.addEventListener('click', e=>{

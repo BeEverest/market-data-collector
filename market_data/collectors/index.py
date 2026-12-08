@@ -69,6 +69,52 @@ OUTPUT_COLUMNS = [
 DEFAULT_LOOKBACK_DAYS = 365
 
 
+def infer_meta(code: str) -> dict | None:
+    """目录外的 A 股指数：按代码前缀推断交易所与新浪 symbol。
+
+    目录（INDEX_CATALOG）只预置常用标的，但配置页允许用户自由新增指数。
+    新浪指数接口按 ``sh000905`` / ``sz399006`` 这类 symbol 取数，
+    因此 000 开头归上交所、399 开头归深交所；其余代码（北证 8/4 开头、
+    港股/美股、非 6 位数字）没有稳定的新浪指数 symbol，返回 None 表示不支持。
+    """
+    s = str(code).strip()
+    if not s.isdigit() or len(s) != 6:
+        return None
+    if s.startswith("399"):
+        prefix = "sz"
+    elif s.startswith("000"):
+        prefix = "sh"
+    else:
+        return None
+    return {
+        "name": s,
+        "symbol": f"{prefix}{s}",
+        "iface": "index_zh_daily_sina",
+        "iface_key": f"index.{prefix}{s}",
+        "source": SOURCE,
+    }
+
+
+def resolve_meta(code: str, name: str | None = None) -> dict | None:
+    """把任意代码解析成采集元数据：目录优先，其次按前缀推断 A 股指数。
+
+    返回 None 表示该代码没有可用的采集接口，调用方应据此报错（配置接口 400、
+    采集直接跳过），避免把无法取数的代码写进配置后每次调度都白跑一遍。
+    """
+    s = str(code).strip()
+    if s.isdigit() and len(s) < 6:
+        s = s.zfill(6)
+    meta = INDEX_CATALOG.get(s)
+    if meta:
+        return dict(meta)  # 复制，避免调用方改名污染全局目录
+    inferred = infer_meta(s)
+    if inferred is None:
+        return None
+    if name and str(name).strip():
+        inferred["name"] = str(name).strip()
+    return inferred
+
+
 def catalog() -> list[dict]:
     """返回指数目录（含代码/名称/数据源），供 Web 精确采集下拉。"""
     return [
@@ -108,17 +154,30 @@ def collect_index(
     monitor=None,
     retries: int = 1,
     retry_interval: float = 0.0,
+    names: dict[str, str] | None = None,
 ) -> pd.DataFrame:
     """采集主要指数日频数据，返回统一 schema 的 DataFrame。
 
     codes       : 指数代码列表（6 位）；留空采集全部目录标的
     start/end   : YYYY-MM-DD；两者留空时默认采集最近一个已结束交易日
                   （凌晨运行时"今天"行情未生成，锚定 T-1 交易日）
+    names       : 目录外新增指数的自定义名称（配置里的 index.names），
+                  如 399330 -> 深证100；目录内标的仍以目录名称为准
     """
     targets = [str(c).strip().zfill(6) for c in (codes or list(INDEX_CATALOG)) if str(c).strip()]
-    targets = [c for c in dict.fromkeys(targets) if c in INDEX_CATALOG]
-    if not targets:
-        logger.warning("指数代码为空或均不在目录中，未采集")
+    # 目录内 + 目录外按前缀推断的 A 股指数都可采集；无法推断的代码跳过并告警，
+    # 不再静默丢弃（配置页放行后会走到这里，用户能立刻从监控看到哪个代码不支持）。
+    metas: dict[str, dict] = {}
+    custom_names = {str(k).strip().zfill(6): str(v).strip()
+                    for k, v in (names or {}).items() if str(v).strip()}
+    for c in dict.fromkeys(targets):
+        meta = resolve_meta(c, custom_names.get(c))
+        if meta is None:
+            logger.warning("指数代码 %s 无可用采集接口，已跳过", c)
+            continue
+        metas[c] = meta
+    if not metas:
+        logger.warning("指数代码为空或均不受支持，未采集")
         return pd.DataFrame(columns=OUTPUT_COLUMNS)
 
     if not start_date and not end_date:
@@ -134,8 +193,7 @@ def collect_index(
     collected_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     frames: list[pd.DataFrame] = []
-    for code in targets:
-        meta = INDEX_CATALOG[code]
+    for code, meta in metas.items():
         symbol = meta["symbol"]
         iface = meta.get("iface", "index_zh_daily_sina")
         source = meta.get("source", SOURCE)

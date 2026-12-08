@@ -407,6 +407,7 @@ def _collect(config: dict, monitor: Monitor, *, macro_only=False, etf_only=False
                 retries=retries,
                 retry_interval=retry_interval,
                 monitor=monitor,
+                names=index_cfg.get("names") or {},
             )
             logger.info("[指数] 采集完成：%d 行（覆盖 %d 个标的）",
                         len(index_df), index_df["指数代码"].nunique() if not index_df.empty else 0)
@@ -714,6 +715,10 @@ def _retry_failed(config: dict, monitor_cfg: dict,
                 index_codes.add(symbol_to_code[symbol])
             elif symbol.isdigit():
                 index_codes.add(str(symbol).zfill(6))
+            elif symbol[:2].lower() in ("sh", "sz") and symbol[2:].isdigit():
+                # 目录外新增的指数（如 sz399330 深证100）：接口 key 带交易所前缀，
+                # 直接取后 6 位，失败重跑才不会漏掉这些标的
+                index_codes.add(symbol[2:].zfill(6))
     index_patch = pd.DataFrame()
     if index_codes:
         logger.info("重跑指数接口：%s", sorted(index_codes))
@@ -725,6 +730,7 @@ def _retry_failed(config: dict, monitor_cfg: dict,
             end_date=None,
             lookback_days=index_cfg.get("lookback_days", _INDEX_DEFAULT_DAYS),
             retries=retries, retry_interval=retry_interval, monitor=retry_monitor,
+            names=index_cfg.get("names") or {},
         )
 
     # ---- 合并到最新数据 ----
@@ -856,6 +862,7 @@ def collect_interface(
             codes=target_codes, start_date=s_date, end_date=e_date,
             lookback_days=index_cfg.get("lookback_days", _INDEX_DEFAULT_DAYS),
             retries=retries, retry_interval=retry_interval, monitor=monitor,
+            names=index_cfg.get("names") or {},
         )
         if not patch.empty:
             patch["指数代码"] = patch["指数代码"].astype(str).str.zfill(6)

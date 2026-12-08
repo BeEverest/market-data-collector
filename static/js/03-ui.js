@@ -128,26 +128,49 @@ function openMacroAddModal(){
 const INDEX_PRESETS = [
   ['000001','上证指数'], ['000300','沪深300'], ['000688','科创50'], ['399006','创业板指'],
   ['000905','中证500'], ['000852','中证1000'], ['000016','上证50'],
+  ['399001','深证成指'], ['399330','深证100'],
 ];
+function indexPresetOptions(){
+  // 常用预设 + 后端目录里尚未配置的标的（如新增的 COMEX）；已配置的不再重复列出。
+  // 目录外代码仍可手填，后端按 000/399 前缀推断交易所后即可采集。
+  const used = new Set((State.INDEX_CFG.items||[]).map(x=>String(x.code).padStart(6,'0')));
+  const seen = new Set();
+  const out = [];
+  (INDEX_PRESETS||[]).forEach(([c,n])=>{ if(!used.has(c)&&!seen.has(c)){ seen.add(c); out.push([c,n]); } });
+  ((State.CATALOG&&State.CATALOG.index)||[]).forEach(x=>{
+    const c = String(x.code||'').padStart(6,'0');
+    if(c && !used.has(c) && !seen.has(c)){ seen.add(c); out.push([c, x.name||c]); }
+  });
+  return out.map(([c,n])=>`<option value="${c}|${n}">${c} ${n}</option>`).join('');
+}
 function openIndexAddModal(){
   State.INDEX_ADD_DRAFT = {code:'', name:''};
   const body = `<div class="etf-add-form" style="display:grid;gap:10px;padding:2px 0">
     <label style="display:flex;align-items:center;gap:8px;font-size:13px"><span style="width:64px">常用</span>
-      <select class="form-select" data-idx-preset style="flex:1"><option value="">— 自定义 —</option>${INDEX_PRESETS.map(([c,n])=>`<option value="${c}|${n}">${c} ${n}</option>`).join('')}</select></label>
-    <label style="display:flex;align-items:center;gap:8px;font-size:13px"><span style="width:64px">指数代码</span><input class="prec-input" data-i-code placeholder="6 位代码" style="flex:1"></label>
-    <label style="display:flex;align-items:center;gap:8px;font-size:13px"><span style="width:64px">名称</span><input class="prec-input" data-i-name placeholder="如：上证指数" style="flex:1"></label>
+      <select class="form-select" data-idx-preset style="flex:1"><option value="">— 自定义 —</option>${indexPresetOptions()}</select></label>
+    <label style="display:flex;align-items:center;gap:8px;font-size:13px"><span style="width:64px">指数代码</span><input class="prec-input" data-i-code placeholder="6 位代码，如 399330" style="flex:1"></label>
+    <label style="display:flex;align-items:center;gap:8px;font-size:13px"><span style="width:64px">名称</span><input class="prec-input" data-i-name placeholder="如：深证100" style="flex:1"></label>
+    <p class="hint" style="margin:0">支持 000 / 399 开头的 A 股指数（新浪日线）；新增后到「采集控制台 · 精确采集」补历史，看板叠加下拉随数据出现。</p>
   </div>`;
   modal('新增指数标的', body, ()=>{
     const d = State.INDEX_ADD_DRAFT;
     const code = (d.code||'').trim(), name = (d.name||'').trim();
     if(!/^\d{1,6}$/.test(code)){ toast('请输入 1~6 位数字的指数代码','warn'); return; }
     const normalized = code.padStart(6,'0');
+    if(!/^(000|399)/.test(normalized)){ toast('仅支持 000 / 399 开头的 A 股指数代码','warn'); return; }
     if((State.INDEX_CFG.items||[]).some(x=>x.code===normalized)){ toast(`${normalized} 已存在`,'warn'); return; }
     State.INDEX_CFG.items = State.INDEX_CFG.items||[];
     State.INDEX_CFG.items.push({code:normalized, name:name||normalized, tags:[]});
-    saveIndexConfigUI(byId('v-idxcfg'), true).then(ok=>{
+    State.INDEX_CFG.names = Object.assign({}, State.INDEX_CFG.names||{}, {[normalized]: name||''});
+    // quiet=true 避免与「已新增」重复提示；失败用 onFail 单独弹后端原因，
+    // 不能像以前那样静默回滚——用户只会看到列表没变，无从判断是代码不支持还是网络问题。
+    saveIndexConfigUI(byId('v-idxcfg'), true, e=>toast('新增失败：'+e.message, 'err')).then(ok=>{
       if(ok){ rerenderView('idxcfg'); toast(`已新增 ${normalized} ${name||''}`,'ok'); }
-      else { State.INDEX_CFG.items = State.INDEX_CFG.items.filter(x=>x.code!==normalized); rerenderView('idxcfg'); }
+      else {
+        State.INDEX_CFG.items = State.INDEX_CFG.items.filter(x=>x.code!==normalized);
+        delete State.INDEX_CFG.names?.[normalized];
+        rerenderView('idxcfg');
+      }
     });
   }, '确认新增');
   const root = byId('modalRoot');

@@ -101,6 +101,41 @@ class TestIndexCollector:
         df = idx_mod.collect_index(codes=["999999"])
         assert df.empty and list(df.columns) == idx_mod.OUTPUT_COLUMNS
 
+    def test_resolve_meta_infers_exchange_for_unknown_index(self):
+        """目录外的 A 股指数按前缀推断交易所：399→sz、000→sh、其它不支持。"""
+        meta = idx_mod.resolve_meta("399330", "深证100")
+        assert meta["symbol"] == "sz399330"
+        assert meta["name"] == "深证100"
+        assert meta["iface"] == "index_zh_daily_sina"
+        # 目录内标的仍以目录为准（名称不被覆盖）
+        assert idx_mod.resolve_meta("000905")["symbol"] == "sh000905"
+        assert idx_mod.resolve_meta("000905")["name"] == "中证500"
+        # 北证 / 非法代码没有稳定的新浪指数 symbol
+        assert idx_mod.resolve_meta("899050") is None
+        assert idx_mod.resolve_meta("999999") is None
+
+    def test_collect_unknown_ashare_index(self, monkeypatch):
+        """新增的深证100（399330）能按 sz399330 取数并入库，不再被目录白名单拦掉。"""
+        raw = pd.DataFrame({
+            "date": ["2026-11-18", "2026-11-19", "2026-11-20"],
+            "open": [10, 11, 12], "high": [11, 12, 13],
+            "low": [9, 10, 11], "close": [10, 11, 12], "volume": [100, 110, 120],
+        })
+        seen = {}
+
+        def fake(symbol, **kw):
+            seen["symbol"] = symbol
+            return raw.copy()
+
+        monkeypatch.setattr(idx_mod, "_fetch_index", fake)
+        df = idx_mod.collect_index(codes=["399330"], start_date="2026-11-19",
+                                   end_date="2026-11-20", names={"399330": "深证100"})
+        assert seen["symbol"] == "sz399330"
+        assert df["指数代码"].tolist() == ["399330", "399330"]
+        # 配置里的自定义名称随采集入库，看板叠加下拉才显示「深证100」而不是代码
+        assert df["指数名称"].tolist() == ["深证100", "深证100"]
+        assert round(df.iloc[0]["涨跌幅(%)"], 2) == 10.0
+
     def test_default_range_is_last_completed_trade_day(self, monkeypatch):
         """两端日期留空时，默认采集最近一个已结束交易日（单日）。"""
         raw = pd.DataFrame({
@@ -293,6 +328,19 @@ class TestIndexApi:
     def test_index_config_rejects_unknown_code(self, index_client):
         res = index_client.post("/api/index/config", json={"codes": ["999999"]})
         assert res.status_code == 400
+
+    def test_index_config_accepts_unknown_ashare_code(self, index_client):
+        """目录外 A 股指数（深证100 399330）可新增，名称随配置回显。"""
+        res = index_client.post("/api/index/config", json={
+            "codes": ["000001", "399330"],
+            "names": {"399330": "深证100"},
+        })
+        assert res.status_code == 200
+        cfg = index_client.get("/api/index/config").json()
+        assert "399330" in cfg["codes"]
+        names = {it["code"]: it["name"] for it in cfg["items"]}
+        assert names["399330"] == "深证100"
+        assert names["000001"] == "上证指数"  # 目录内名称不受自定义映射影响
 
     def test_export_index_download(self, index_client):
         res = index_client.post("/api/export/index")

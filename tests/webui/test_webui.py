@@ -2845,6 +2845,36 @@ class TestAuthWebUI:
         assert page.evaluate("() => State.curMod") == "dashboard"
         assert page._js_errors == []
 
+    def test_header_status_single_line_and_no_change_pwd_button(self, auth_page):
+        """顶栏状态必须单行，且不再有「改密」按钮（改由用户胶囊触发）。
+
+        回归背景：`.status` 是 Tabler 的 inline-flex 胶囊，没有 nowrap/flex-shrink 约束，
+        顶栏变窄时会被挤成「系统正 / 常」两行并撑出胶囊（线上截图复现）；
+        同时顶栏按钮过多，「改密」从顶栏移除、能力保留在用户名胶囊上。
+        """
+        page = auth_page
+        self._login(page, "admin", "admin123", "admin")
+
+        # 1) 单行：文本高度应等于一行行高（两行会翻倍）
+        box = page.evaluate("""() => {
+          const pill = document.querySelector('.status');
+          const span = document.getElementById('hdStatus');
+          const lh = parseFloat(getComputedStyle(pill).lineHeight) || 12;
+          return {text: span.textContent.trim(), pillH: pill.getBoundingClientRect().height,
+                  ratio: span.getBoundingClientRect().height / lh};
+        }""")
+        assert box["text"] in ("系统正常", "任务正在运行")
+        assert box["ratio"] <= 1.2, f"状态标签折行了：{box}"
+        assert box["pillH"] <= 28, f"胶囊被两行文字撑高：{box}"
+
+        # 2) 顶栏不再有「改密」按钮，但改密能力仍在（用户胶囊）
+        assert page.locator('#hdAuth button:has-text("改密")').count() == 0
+        chip = page.locator('#hdAuth .hd-chip[data-act="auth-change-password"]')
+        assert chip.count() == 1 and chip.get_attribute("title") == "修改密码"
+        chip.click()
+        page.wait_for_selector("#modalRoot .modal-box", timeout=5000)
+        assert "修改密码" in page.locator("#modalRoot .modal-head").inner_text()
+
     def test_admin_sees_user_management(self, auth_page):
         page = auth_page
         self._login(page, "admin", "admin123", "admin")

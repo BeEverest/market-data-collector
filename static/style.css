@@ -510,3 +510,14 @@ body,.app-shell,.layout,.main,#views{background:var(--bg)!important;color:var(--
 /* 表头单位行：与名称同字号、稍淡，两行等高排列（东财两行表头观感） */
 .em-table .table thead th .em-unit{font-weight:400;font-size:10.5px;color:var(--muted);line-height:1.5}
 .em-table .table thead th{line-height:1.45}
+
+/* ===== 顶栏：状态标签必须单行 =====
+ * Tabler 的 .status 是 inline-flex + 固定高度，但没有 white-space/flex-shrink 约束；
+ * 顶栏变窄时它会被挤成「系统正 / 常」两行并撑出胶囊（截图复现）。 */
+.status{white-space:nowrap;flex:0 0 auto}
+.status>span{white-space:nowrap}
+/* 用户胶囊承载「修改密码」入口（原顶栏「改密」按钮已移除）：可点 + 悬停反馈 */
+.hd-chip[data-act="auth-change-password"]{cursor:pointer;user-select:none;
+  border:0;font:inherit;color:inherit}
+.hd-chip[data-act="auth-change-password"]:hover{background:rgba(255,255,255,.18)}
+.hd-chip[data-act="auth-change-password"]:focus-visible{outline:2px solid rgba(91,155,255,.65);outline-offset:2px}

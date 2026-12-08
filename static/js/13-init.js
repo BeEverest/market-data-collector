@@ -17,7 +17,9 @@ function applyIdentity(){
   if(bar){
     bar.innerHTML = `<div class="hd-auth">` + (isPreview()
       ? `<div class="hd-chip"><i class="ti ti-eye" style="font-size:13px"></i> 预览模式</div><button class="btn btn-sm" data-act="auth-login">登录</button>`
-      : `<div class="hd-chip"><i class="ti ti-user" style="font-size:13px"></i> ${esc(State.AUTH.display_name||State.AUTH.username)} · ${esc(State.AUTH.role_name||State.AUTH.role)}</div><button class="btn btn-sm" data-act="auth-change-password">改密</button><button class="btn btn-sm" data-act="auth-logout">退出</button>`) + `</div>`;
+      // 「改密」不再占用顶栏按钮位：整块用户信息就是入口（title + 键盘可达），
+      // 既保留改密能力，又让窄屏顶栏少一个按钮（原先会把状态标签挤成两行）。
+      : `<button type="button" class="hd-chip" data-act="auth-change-password" title="修改密码"><i class="ti ti-user" style="font-size:13px"></i> ${esc(State.AUTH.display_name||State.AUTH.username)} · ${esc(State.AUTH.role_name||State.AUTH.role)}</button><button class="btn btn-sm" data-act="auth-logout">退出</button>`) + `</div>`;
   }
   $$('#topMods .mod').forEach(el=>{ el.style.display = canMod(el.dataset.mod) ? '' : 'none'; });
   if(isPreview() && !canMod(State.curMod)){ State.curMod = 'dashboard'; State.curView = 'dashmacro'; }

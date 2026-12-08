@@ -31,11 +31,18 @@ from dataclasses import dataclass, field
 DEFAULT_SECURITY = {
     "enabled": True,
     # 限流：每分钟允许次数（None/0 表示不限）
+    # 阈值来自 2026-12-08 实测（2 核容器，快照命中路径，见 docs/变更说明-2026-12-08.md）：
+    #   macro(7KB) 122–154 TPS，etf-broad(29KB) 130–145 TPS，bundle 7 组(140KB) 51–61 TPS；
+    #   150 TPS 时 p95 已到 144ms，140 TPS 时 p95 52ms —— 拐点在 ~140 TPS。
+    # global 取 6600/min（110 TPS）= 拐点的 ~78%：既不让 2 核打满（打满后 p95 翻倍），
+    # 又给「快照重建占满一个核」的窗口留出余量。旧值 3000/min 只有 50 TPS，比单条
+    # 最重的 bundle 饱和值（51–61 TPS）还低，正常并发一上来就误伤。
     "rate_limit": {
-        "global_per_min": 3000,        # 全站总量（2 核目标 300 TPS ≈ 18000/min，留余量给内部调用）
-        "ip_per_min": 600,             # 单 IP（正常用户点点页面远低于此）
-        "ip_burst": 120,               # 单 IP 允许的瞬时突发
-        "heavy_per_min": 300,          # 重接口单 IP
+        "global_per_min": 6600,        # 全站总量 110 TPS（实测拐点 ~140 TPS 的 78%）
+        "ip_per_min": 1200,            # 单 IP 20 TPS：正常用户一个视图 1–3 次请求，远低于此；
+                                       # 团队共用出口 IP 时也不会互相误伤
+        "ip_burst": 200,               # 单 IP 瞬时突发（首屏 + 连点几个视图不会触发）
+        "heavy_per_min": 600,          # 重接口（/api/dashboard 等）单 IP 10 TPS
         "login_per_5min": 10,          # 登录尝试（含失败计数）
     },
     # 登录防爆破

@@ -655,15 +655,23 @@ function etfFlowCardsHtml(windows, label){
  * 切维度还要重拉一遍；现在响应约 2KB，聚合在服务端一次完成。
  * 仍保留 2 分钟内存缓存，切维度或切回页面不重复请求；「刷新图表」时整体清空。 */
 const ETF_FLOW_TTL = 120000;
+const _flowInflight = new Map();
 async function etfFlowData(dim, force){
   const now = Date.now();
   const hit = State.ETF_FLOW_CACHE.get(dim);
   if(!force && hit && now - hit.at < ETF_FLOW_TTL) return hit.data;
-  const qs = new URLSearchParams({months:'6', dim});
-  const res = await apiRetry('/api/dashboard/etf-flow?'+qs.toString(), {}, 3, 15000);
-  const data = (res.dims||{})[dim] || {windows:[], latest:''};
-  State.ETF_FLOW_CACHE.set(dim, {at:now, data});
-  return data;
+  if(!force && _flowInflight.has(dim)) return _flowInflight.get(dim);
+  const task = (async ()=>{
+    try{
+      const qs = new URLSearchParams({months:'6', dim});
+      const res = await apiRetry('/api/dashboard/etf-flow?'+qs.toString(), {}, 3, 15000);
+      const data = (res.dims||{})[dim] || {windows:[], latest:''};
+      State.ETF_FLOW_CACHE.set(dim, {at:Date.now(), data});
+      return data;
+    } finally { _flowInflight.delete(dim); }
+  })();
+  _flowInflight.set(dim, task);
+  return task;
 }
 async function loadEtfFlowCards(box, force){
   if(!box || box.hidden) return;
@@ -912,9 +920,20 @@ function dashGroupParams(group){
   if(range.end) q.set('end', range.end);
   return q.toString();
 }
-async function loadDashboardGroup(group, force){
+/* 同参数请求去重：switchView / 维度切换 / 刷新可能在同一帧里都调到这里，
+ * 实测一次进入宏观会发两次 /api/dashboard/macro（内容完全一样）。
+ * 用 in-flight 表把并发调用折叠成一次，后来者直接复用同一 Promise。 */
+const _dashGroupInflight = new Map();
+function loadDashboardGroup(group, force){
   const key = dashGroupParams(group);
-  if(!force && State.DASH_GROUP_KEYS[group] === key && State.DB[group]){ renderDash(); return; }
+  if(!force && State.DASH_GROUP_KEYS[group] === key && State.DB[group]){ renderDash(); return Promise.resolve(); }
+  if(!force && _dashGroupInflight.has(key)) return _dashGroupInflight.get(key);
+  const task = _loadDashboardGroupOnce(group, key, force)
+    .finally(()=>{ if(_dashGroupInflight.get(key) === task) _dashGroupInflight.delete(key); });
+  _dashGroupInflight.set(key, task);
+  return task;
+}
+async function _loadDashboardGroupOnce(group, key, force){
   const seq = ++State.dashLoadSeq;
   try{
     const path = DASH_GROUP_PATH[group] || group;
@@ -951,19 +970,33 @@ function etfSubParams(dim){
   return q.toString();
 }
 async function loadEtfBroadSubDims(force){
+  /* 宽基六大子维度：一次 bundle 取回 6 组，取代原先「一组一个请求」的串行瀑布。
+   * 实测改造前 6 个请求依次发出（8849→10033ms），服务端每次只要 24–100ms，
+   * 1.18s 全花在往返排队上；合并后一次 40–60ms。 */
+  const view0 = State.curView, dim0 = State.etfDim, period0 = State.etfPeriod;
   const seq = ++State.ETF_SUB_SEQ;
-  const view0 = State.curView, dim0 = State.etfDim;
+  const needFetch = force || ETF_BROAD_SUB_DIMS.some(d => !State.ETF_SUB_CACHE.get(d));
+  if(!needFetch){
+    ETF_BROAD_SUB_DIMS.forEach(d => appendEtfSubCharts(State.ETF_SUB_CACHE.get(d)));
+    return;
+  }
+  const view = activeView();
+  const range = chartRange(view);
+  const overlay = view?.querySelector('[data-act="overlay-index"]')?.value || '000001';
+  const months = String(readQuickMonths(view, 12));
+  const parts = ETF_BROAD_SUB_DIMS.map(d => `etf:${d}:${period0}:${overlay}`);
+  const qs = new URLSearchParams({ months, parts: parts.join(',') });
+  if(range.start) qs.set('start', range.start);
+  if(range.end) qs.set('end', range.end);
+  let payloads = {};
+  try{
+    const res = await apiRetry('/api/dashboard/bundle?' + qs.toString(), {}, 3, 20000);
+    payloads = res.parts || {};
+  }catch(e){ console.warn('etf broad bundle', e); return; }
   for(const dim of ETF_BROAD_SUB_DIMS){
     if(seq !== State.ETF_SUB_SEQ || State.curView!==view0 || State.etfDim!==dim0) return;  // 已切走，丢弃
-    let charts = State.ETF_SUB_CACHE.get(dim);
-    if(!charts || force){
-      try{
-        const res = await api('/api/dashboard/etf?' + etfSubParams(dim));
-        charts = res.charts||[];
-        State.ETF_SUB_CACHE.set(dim, charts);
-      }catch(e){ console.warn('etf sub ' + dim, e); continue; }
-    }
-    if(seq !== State.ETF_SUB_SEQ || State.curView!==view0 || State.etfDim!==dim0) return;
+    const charts = payloads[`etf:${dim}:${period0}:${overlay}`]?.charts || [];
+    if(charts.length){ State.ETF_SUB_CACHE.set(dim, charts); }
     appendEtfSubCharts(charts);
   }
 }
@@ -983,7 +1016,7 @@ function appendEtfSubCharts(charts){
     : fresh.map(dashCardHtml).join('');
   box.insertAdjacentHTML('beforeend', html);
   const months = readQuickMonths(view, 12);
-  setTimeout(()=>{ fresh.forEach(c=>paintEtfChart(box, c, months)); }, 30);
+  scheduleChartPaint(box, fresh, months);
   const meta = view.querySelector('[data-dash-meta]');
   if(meta){
     const dimLabel = ETF_DIMS.find(x=>x[0]===State.etfDim)?.[1]||'';

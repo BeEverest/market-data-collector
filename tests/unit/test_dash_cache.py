@@ -12,7 +12,7 @@ import time
 import pytest
 
 import market_data.dash_cache as dash_cache
-from market_data.dash_cache import CachedResponse, DashboardCache, accepts_gzip, etag_matches
+from market_data.dash_cache import CachedResponse, accepts_gzip, etag_matches
 
 
 def _payload(**extra):
@@ -59,71 +59,6 @@ class TestCachedResponse:
         a = CachedResponse(_payload(months=12))
         b = CachedResponse(_payload(months=6))
         assert a.etag != b.etag
-
-
-class TestDashboardCache:
-    def test_put_get_roundtrip(self):
-        cache = DashboardCache(max_entries=4, ttl=60)
-        cache.put(("k1",), _payload())
-        assert cache.get(("k1",)) is not None
-        assert cache.get(("nope",)) is None
-
-    def test_ttl_expiry(self, monkeypatch):
-        cache = DashboardCache(max_entries=4, ttl=0.01)
-        cache.put(("k",), _payload())
-        import time
-        time.sleep(0.02)
-        assert cache.get(("k",)) is None
-
-    def test_lru_evicts_one_not_all(self):
-        """关键回归：旧实现是 len>=MAX 就 clear()，新实现只淘汰最久未用的。"""
-        cache = DashboardCache(max_entries=3, ttl=60)
-        for i in range(3):
-            cache.put((i,), _payload())
-        cache.get((0,))          # 让 0 变成最近使用
-        cache.put((3,), _payload())  # 触发淘汰，应淘汰 1（最久未用）
-        assert cache.get((0,)) is not None
-        assert cache.get((1,)) is None
-        assert cache.get((3,)) is not None
-        assert len(cache) == 3
-
-    def test_clear(self):
-        cache = DashboardCache(max_entries=4, ttl=60)
-        cache.put(("a",), _payload())
-        cache.clear()
-        assert len(cache) == 0
-
-    def test_stats(self):
-        cache = DashboardCache(max_entries=4, ttl=60)
-        cache.put(("a",), _payload())
-        s = cache.stats()
-        assert s["entries"] == 1 and s["max_entries"] == 4
-        assert s["gz_bytes"] > 0 and s["raw_bytes"] > s["gz_bytes"]
-
-    def test_stats_hit_rate(self):
-        """命中率是运维最关心的指标，口径必须是 命中/(命中+未命中)。"""
-        cache = DashboardCache(max_entries=4, ttl=60)
-        cache.put(("a",), _payload())
-        for _ in range(3):
-            assert cache.get(("a",)) is not None
-        for _ in range(1):
-            assert cache.get(("nope",)) is None
-        s = cache.stats()
-        assert (s["hits"], s["misses"], s["builds"]) == (3, 1, 1)
-        assert s["hit_rate"] == 75.0
-
-    def test_stats_hit_rate_empty_is_zero(self):
-        """一次查询都没有时不能除零。"""
-        assert DashboardCache().stats()["hit_rate"] == 0.0
-
-    def test_stats_expired_counts_as_miss(self):
-        """过期条目被取用时算未命中，不能算命中，否则命中率虚高。"""
-        cache = DashboardCache(max_entries=4, ttl=0.01)
-        cache.put(("a",), _payload())
-        time.sleep(0.05)
-        assert cache.get(("a",)) is None
-        s = cache.stats()
-        assert s["hits"] == 0 and s["misses"] == 1
 
 
 class TestAcceptEncoding:

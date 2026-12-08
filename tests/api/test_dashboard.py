@@ -1,6 +1,8 @@
 """数据看板：宏观 7 图 + ETF 标签变化 2 图的装配与接口测试。"""
 from __future__ import annotations
 
+import json
+
 import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
@@ -1604,3 +1606,30 @@ class TestOverviewMarginWindows:
         by_key = {w["key"]: w for w in data["margin"]["windows"]}
         assert set(by_key) == {"day", "week"}
         assert by_key["day"]["net"] == pytest.approx(12.5)
+
+
+class TestDashSnapshotServing:
+    """快照册对外行为：命中即零计算、bundle 结构合法、未知分组不拖垮整包。"""
+
+    @pytest.mark.parametrize("dim", ["huijin", "gold", "broad"])
+    def test_etf_request_hits_snapshot_without_requery(self, client, dim):
+        params = {"months": 12, "period": "day", "overlay_index": "000001", "dim": dim}
+        client.get("/api/dashboard/etf", params=params)
+        res = client.get("/api/dashboard/etf", params=params)
+        assert res.headers.get("x-dash-cache") == "snapshot"
+
+    def test_bundle_returns_valid_json(self, client):
+        """bundle 用字节拼接组装，少一个括号就是无效 JSON（真实踩过）。"""
+        res = client.get("/api/dashboard/bundle", params={
+            "months": 12, "parts": "macro,etf:broad:day:000001",
+        })
+        assert res.status_code == 200
+        data = json.loads(res.content)
+        assert set(data["parts"]) == {"macro", "etf:broad:day:000001"}
+        assert isinstance(data["parts"]["macro"], dict)
+
+    def test_bundle_unknown_group_isolated(self, client):
+        res = client.get("/api/dashboard/bundle", params={"parts": "macro,not-a-group"})
+        data = json.loads(res.content)
+        assert "error" in data["parts"]["not-a-group"]
+        assert "charts" in data["parts"]["macro"]

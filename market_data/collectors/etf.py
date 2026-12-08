@@ -21,6 +21,7 @@ from typing import Any
 import io
 import logging
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 import pandas as pd
@@ -29,6 +30,7 @@ import requests
 from market_data.monitoring import describe_failure, describe_http_failure
 from market_data.storage import ETF_FALLBACK_SOURCE
 from ._shared import report
+from . import rate_limit
 from .rate_limit import wait as throttle_wait, wait_szse as szse_throttle_wait
 from .trade_calendar import resolve_default_end
 
@@ -458,8 +460,15 @@ def fetch_nav(
     session: requests.Session | None = None,
     *,
     monitor=None,
+    limiter: "rate_limit.RateLimiter | None" = None,
 ) -> pd.DataFrame:
-    """获取单只基金在日期区间内的每日单位净值。"""
+    """获取单只基金在日期区间内的每日单位净值。
+
+    `limiter` 为空时用全局通用节流（串行语义）；并发采集时传入 nav 专用节流器，
+    由它同时承担「限速 + 并发上限 + 失败降速」，并在成功/失败后回报结果。
+    """
+    lim = limiter or rate_limit.get_limiter()
+    use_global = limiter is None
     sess = session or requests.Session()
     # 查询参数是 str/int 混合包，且 pageIndex*pageSize 需要按数值算，故用 Any
     params: dict[str, Any] = {
@@ -476,7 +485,7 @@ def fetch_nav(
         try:
             records: list[dict] = []
             while True:
-                throttle_wait()
+                lim.wait() if not use_global else throttle_wait()
                 query = sess.get(NAV_URL, params=params, headers=NAV_HEADERS, timeout=timeout)
                 query.raise_for_status()
                 payload = query.json()
@@ -513,9 +522,13 @@ def fetch_nav(
             report(monitor, category="ETF", key=f"etf.nav.{code}", name=f"天天基金日净值({code})",
                    status="success", params=nav_params,
                    started=started, attempts=attempt, rows=len(df))
+            if not use_global:
+                lim.report(True)
             return df
         except Exception as exc:  # noqa: BLE001 - 采集重试循环：捕获后按 attempt 重试，最终失败会 report 并抛出
             last_exc = exc
+            if not use_global:
+                lim.report(False)
             if attempt < retries:
                 time.sleep(retry_interval * (2 ** (attempt - 1)))
 
@@ -670,19 +683,39 @@ def collect_etf(
 
     # 净值：按基金代码拉取区间日净值（部分重跑时只取指定基金）
     nav_target_codes = sorted(nav_codes) if nav_codes is not None else sorted(shares["基金代码"].unique())
-    logger.info("  ├ 天天基金净值：逐只拉取 %d 只（%s ~ %s）",
-                len(nav_target_codes), start, end)
-    nav_frames = []
-    for nav_idx, code in enumerate(nav_target_codes, start=1):
+    nav_limiter = rate_limit.get_nav_limiter()
+    nav_workers = max(1, min(nav_limiter.concurrency, len(nav_target_codes) or 1))
+    logger.info("  ├ 天天基金净值：%d 只，并发 %d，间隔 %.2fs（%s ~ %s）",
+                len(nav_target_codes), nav_workers,
+                nav_limiter.stats["min_interval"], start, end)
+
+    def _fetch_one(code: str) -> tuple[str, pd.DataFrame, str]:
+        """取一只基金的净值：占用一个并发槽位，限速与失败降速由 limiter 统一负责。
+
+        注意不能传共享 session：requests.Session 非线程安全，并发共用会出现
+        连接池错乱与偶发 SSL 错误，这里每只自建（同一只内部的多页仍复用）。
+        """
         nav_start = start
         listing = listing_dates.get(code)
         if listing and start and listing > start:
             nav_start = listing  # 净值只从上市/成立日起取
-        frame = fetch_nav(code, nav_start, end, retries, retry_interval, timeout, session, monitor=monitor)
-        if not frame.empty:
-            nav_frames.append(frame)
-        logger.info("  │ 净值 %d/%d：%s -> %d 条（起点 %s）",
-                    nav_idx, len(nav_target_codes), code, len(frame), nav_start)
+        with nav_limiter.slot():
+            frame = fetch_nav(code, nav_start, end, retries, retry_interval, timeout, None,
+                              monitor=monitor, limiter=nav_limiter)
+        return code, frame, nav_start
+
+    frames_by_code: dict[str, pd.DataFrame] = {}
+    if nav_workers == 1:
+        for code in nav_target_codes:
+            c, frame, _ = _fetch_one(code)
+            frames_by_code[c] = frame
+    else:
+        with ThreadPoolExecutor(max_workers=nav_workers, thread_name_prefix="nav") as pool:
+            for c, frame, _ in pool.map(_fetch_one, nav_target_codes):
+                frames_by_code[c] = frame
+    nav_frames = [frames_by_code[c] for c in nav_target_codes
+                  if c in frames_by_code and not frames_by_code[c].empty]
+    logger.info("  ├ 净值并发完成：%d/%d 只有数据", len(nav_frames), len(nav_target_codes))
     nav_all = pd.concat(nav_frames, ignore_index=True) if nav_frames else _empty_nav()
     logger.info("  └ 净值拉取完成：%d/%d 只有净值数据，合计 %d 条",
                 len(nav_frames), len(nav_target_codes), len(nav_all))

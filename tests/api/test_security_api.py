@@ -134,10 +134,11 @@ class TestSecurityStatus:
         assert resp.status_code == 200
         data = resp.json()
         for key in ("enabled", "rate_limit", "login_guard", "limits",
-                    "audit_counts", "dashboard_cache", "build_gate"):
+                    "audit_counts", "dashboard_snapshot"):
             assert key in data
         assert data["enabled"] is True
-        assert data["dashboard_cache"]["max_entries"] > 0
+        # 看板快照状态：版本 / 条目数 / 构建耗时 / 失败次数（单飞闸门指标已随锁下线）
+        assert data["dashboard_snapshot"]["entries"] >= 0
 
     def test_audit_counts_attack_attempts(self, client):
         client.get("/api/health", headers={"User-Agent": "sqlmap/1.7"})

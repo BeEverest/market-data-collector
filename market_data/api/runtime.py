@@ -393,24 +393,18 @@ def _index_config_view() -> dict:
 
 
 
-# ---- 看板响应缓存 -----------------------------------------------------------
-# /api/dashboard 每次都要把 ETF(6 万+)/指数(3 万+)/宏观全量读进 pandas 再逐图聚合，
-# 单次约 2 秒；切换 Tab、重复刷新会反复付这份成本，在 2 核机器上直接表现为「系统卡」。
-# 按请求参数缓存结果，两个失效入口：
-#   1) 采集/重跑/导入等写操作结束后主动失效（见 _invalidate_dash_cache），下次刷新立即读到新数据；
-#   2) TTL 兜底，防止漏掉的写路径长期返回旧值。
-# 不用数据库文件 mtime 做版本戳：WAL 在 checkpoint 后会被删除重建，mtime 反复变化，
-# 会导致缓存几乎永不命中。
-_DASH_CACHE_TTL = 120.0
-
-# 预序列化 + 预压缩缓存：命中时零 json/gzip 计算，直接回字节（见 dash_cache.py）。
-# 旧实现缓存的是 dict，命中时仍要 json.dumps(5.4ms) + gzip level6(12.9ms)，
-# 2 核下这是主要成本；新缓存把这两步挪到实算时做一次。
-_DASH_RESP_CACHE = dash_cache.DashboardCache(max_entries=64, ttl=_DASH_CACHE_TTL)
-
+# ---- 看板快照失效入口 ---------------------------------------------------
+# 改造后不再有「按参数缓存 + TTL + 单飞锁 + 并发闸门」这一套：
+# 看板快照按 data_version 整本替换（见 market_data/dash_snapshot.py），
+# 数据变化时后台重建、旧本继续服务，请求路径不持锁也不读表。
+# 保留本函数名是因为它是「写操作之后让看板立即看到新数据」的统一语义入口，
+# 8 处写接口都在调它；语义没变，实现从「清缓存」变成「丢弃快照、触发重建」。
 def _invalidate_dash_cache() -> None:
-    """看板缓存统一失效入口：写操作结束后调用，保证下次刷新读到新数据。"""
-    _DASH_RESP_CACHE.clear()
+    try:
+        from . import dashboard as dash_mod
+        dash_mod.invalidate_book()
+    except Exception as exc:  # noqa: BLE001 - 展示层失效失败不能影响写操作
+        logger.warning("看板快照失效失败：%s", exc)
 
 # ---- 写库代次（缓存换代的轻量信号）------------------------------------------
 # 问题：响应缓存按「分组 + 查询参数」做键，而保存 ETF 标签/代码只改库、不改参数，
@@ -450,53 +444,6 @@ def _db_write_gen(db) -> int:
     if not key:
         return 0
     return _DB_WRITE_GEN.get(key, 0)
-
-
-
-# ---- 实算合并（single-flight）----------------------------------------------
-# 实测：实算一次 452ms；但 4~8 个请求同时打同一冷参数时，会各自完整重算一遍，
-# GIL 争用让每个都退化成 3.6~7.6 秒，比串行还慢——这是「缓存被打穿」时服务雪崩的根因。
-# 这里让同参数只算一次：算的线程负责 build，其余请求在条件变量上等待并复用结果。
-_BUILD_LOCKS: dict[tuple, threading.Lock] = {}
-
-_BUILD_LOCKS_GUARD = threading.Lock()
-
-# 等同参数构建完成的最长等待：实算约 0.45s，超时说明构建方卡住，由等待方接管重算。
-BUILD_WAIT_SEC = 30.0
-
-
-# ---- 并发实算闸门 -----------------------------------------------------------
-# 实算路径是 CPU 密集的（pandas 聚合），2 核机器上同时跑多个只会互相拖慢：
-# 实测 8 个不同冷参数并发时，每个都要 17~18 秒（单发仅 1.3 秒），GIL 争用放大约 13 倍。
-# 用信号量把「同时在算」的请求数限制住，超出的请求直接返回 503 + Retry-After，
-# 让客户端退避，而不是把整台机器拖死。
-MAX_CONCURRENT_BUILD = max(1, int(os.environ.get("MDC_MAX_BUILD", "2") or 2))
-
-_BUILD_SLOTS = threading.BoundedSemaphore(MAX_CONCURRENT_BUILD)
-
-# 等待闸门的超时：宁可快速失败也不让请求堆积
-BUILD_SLOT_WAIT_SEC = float(os.environ.get("MDC_BUILD_WAIT", "20") or 20)
-
-
-# 运行期计数：证明「并发合并」和「过载卸载」真的在生效，而不是只写在文档里
-_BUILD_COUNTERS = {"shared": 0, "shed": 0}
-
-_BUILD_COUNTERS_LOCK = threading.Lock()
-
-def _bump_build_counter(name: str) -> None:
-    with _BUILD_COUNTERS_LOCK:
-        _BUILD_COUNTERS[name] = _BUILD_COUNTERS.get(name, 0) + 1
-
-def _build_lock_for(key: tuple) -> threading.Lock:
-    """取（或创建）某个缓存键的构建锁。key 数量有界（缓存上限 64），不会无限增长。"""
-    with _BUILD_LOCKS_GUARD:
-        lock = _BUILD_LOCKS.get(key)
-        if lock is None:
-            if len(_BUILD_LOCKS) > 256:  # 防御性清理：正常不会触发
-                _BUILD_LOCKS.clear()
-            lock = threading.Lock()
-            _BUILD_LOCKS[key] = lock
-        return lock
 
 
 

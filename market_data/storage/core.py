@@ -765,59 +765,9 @@ def _notify_db_write(path) -> None:
 
 
 # ---------- ADS 结果快照 ----------
-
-ADS_SNAPSHOT_MAX = 12
-
-def read_dashboard_snapshot(path: str | Path, cache_key: str,
-                            version: int) -> dict | None:
-    """取与当前数据版本匹配的看板快照；版本不一致视为未命中。"""
-    with connect(path) as conn:
-        row = conn.execute(
-            "SELECT payload, data_version, built_at FROM ads_dashboard_snapshot "
-            "WHERE cache_key=?",
-            (cache_key,),
-        ).fetchone()
-    if not row or int(row["data_version"]) != int(version):
-        return None
-    try:
-        return json.loads(row["payload"])
-    except (TypeError, ValueError):
-        return None
-
-def write_dashboard_snapshot(path: str | Path, cache_key: str, version: int,
-                             payload: dict, build_ms: int | None = None) -> None:
-    """写入看板快照，并按 built_at 保留最近 N 份，避免无限膨胀。"""
-    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-    with connect(path) as conn:
-        conn.execute(
-            "INSERT INTO ads_dashboard_snapshot"
-            "(cache_key, data_version, payload, payload_bytes, build_ms, built_at) "
-            "VALUES(?,?,?,?,?,?) "
-            "ON CONFLICT(cache_key) DO UPDATE SET "
-            "data_version=excluded.data_version, payload=excluded.payload, "
-            "payload_bytes=excluded.payload_bytes, build_ms=excluded.build_ms, "
-            "built_at=excluded.built_at",
-            (cache_key, int(version), body, len(body.encode("utf-8")),
-             int(build_ms or 0), datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
-        )
-        # 旧数据版本的快照永远不可能再命中，直接清掉，避免占空间
-        conn.execute(
-            "DELETE FROM ads_dashboard_snapshot WHERE data_version <> ?",
-            (int(version),),
-        )
-        conn.execute(
-            "DELETE FROM ads_dashboard_snapshot WHERE cache_key NOT IN ("
-            "  SELECT cache_key FROM ads_dashboard_snapshot "
-            "  ORDER BY built_at DESC, rowid DESC LIMIT ?)",
-            (ADS_SNAPSHOT_MAX,),
-        )
-
-def clear_dashboard_snapshots(path: str | Path) -> int:
-    """清空看板快照（口径变更或排障时使用）。"""
-    with connect(path) as conn:
-        cur = conn.execute("DELETE FROM ads_dashboard_snapshot")
-        return int(cur.rowcount or 0)
-
+# 看板不再使用「按参数键落盘快照」：快照改为进程内按 data_version 整本替换
+# （见 market_data/dash_snapshot.py），请求零 SQL。ads_dashboard_snapshot 表
+# 仅作为历史数据保留在建表语句里，避免旧库升级时被 DROP 破坏，无任何读写路径。
 
 # ---------- 业务主键 ----------
 

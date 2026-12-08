@@ -14,8 +14,9 @@ from fastapi.responses import Response
 # 业务层依赖（单向，不反向引用上层）
 import market_data.storage as storage
 import market_data.dash_cache as dash_cache
+import market_data.dash_snapshot as dash_snapshot
 from ..processors.dashboard import (
-    BOND_TERMS, DEFAULT_BOND_TERMS, ETF_DAILY_DIM_TAGS,
+    BOND_TERMS, DEFAULT_BOND_TERMS, ETF_BROAD_SUBDIMS, ETF_DAILY_DIM_TAGS,
     build_bond_charts, build_etf_charts, build_etf_daily_detail,
     build_fund_charts, build_macro_charts, build_overview_flow_windows,
     build_trade_charts, build_us_macro_charts, build_valuation_charts,
@@ -113,6 +114,15 @@ class DashDataLoader:
         return self._get(("etf", period, months), lambda: storage.read_etf_period(
             self.db, period, limit=None, window_months=months)[1])
 
+    def etf_changes(self, months: int | None):
+        """ETF 份额变化表（含净流入）。同一构建内 etf_daily / etf_flow 复用同一次读取。
+
+        改造前 etf_daily 每调一次就 `read_etf_with_changes` 全量读一遍（63k 行），
+        6 个维度 × 2 口径 = 12 次重复读，是快照构建耗时的大头。
+        """
+        return self._get(("etf_chg", months), lambda: storage.read_etf_with_changes(
+            self.db, limit=None, window_months=months)[1])
+
 def _dash_group_macro(loader, p, db, cfg):
     return {"charts": build_macro_charts(loader.derived(), loader.macro(),
                                          loader.index(p["months"]), p["months"],
@@ -148,8 +158,7 @@ def _dash_group_etf_flow(loader, p, db, cfg):
     # 窗口语义是「最近 N 个自然月（含本月）」，而半年卡片要从最新日回推 6 个自然月、
     # 会横跨 7 个自然月，所以读取窗口必须比 months 多一个，否则半年窗口起点被截断。
     months = max(7, int(p.get("months") or 0) + 1)
-    _, etf_df = storage.read_etf_with_changes(
-        db, limit=None, window_months=months)
+    etf_df = loader.etf_changes(months)
     tags = loader.etf_config().get("tags", {})
     return {
         "dims": build_overview_flow_windows(
@@ -165,7 +174,7 @@ def _dash_group_etf_daily(loader, p, db, cfg):
     """
     months = p["months"]
     win = months if (not p.get("start") and not p.get("end")) else None
-    _, etf_df = storage.read_etf_with_changes(db, limit=None, window_months=win)
+    etf_df = loader.etf_changes(win)
     return build_etf_daily_detail(
         etf_df, loader.etf_config().get("tags", {}), months, None,
         p.get("start"), p.get("end"), view=p.get("view", "change"),
@@ -178,7 +187,7 @@ def _dash_group_etf_daily_day(loader, p, db, cfg):
     """
     months = p["months"]
     win = months if (not p.get("start") and not p.get("end")) else None
-    _, etf_df = storage.read_etf_with_changes(db, limit=None, window_months=win)
+    etf_df = loader.etf_changes(win)
     return build_etf_daily_detail(
         etf_df, loader.etf_config().get("tags", {}), months, p.get("date"),
         p.get("start"), p.get("end"), view=p.get("view", "change"),
@@ -259,138 +268,251 @@ def _normalize_dash_group_params(group: str, params: dict) -> dict:
         p["page_size"] = max(0, min(int(p["page_size"] or 0), 1000))
     return p
 
-def _dash_group_key(group: str, params: dict, gen: int = 0) -> tuple:
-    """分组缓存键：分组 + **写库代次** + 规范化参数。
+# ---- 版本化快照册：请求路径零计算、零锁、零 SQL ---------------------------
+# 改造前的三条病根（实测见 docs/性能审视-100x-方案-2026-12-08.md）：
+#   1) ETL 挂在请求上：缓存未命中时调 refresh_dws()，数据版本一变，第一个访客
+#      替所有人付 0.8–2.7s，还要和请求抢 2 核 CPU；
+#   2) 缓存键含 months/start/end/overlay，参数面爆炸，命中率仅 543/8000；
+#   3) 构建持锁 + 抢 CPU，命中请求 p90 也被拖到 640ms。
+# 现在：数据版本变化时后台一次性算完全部基元（各窗口已切好、已序列化、已 gzip），
+# 请求只做一次字典查找，直接下发字节。
+_BOOK = dash_snapshot.SnapshotBook()
 
-    代次必须进键。否则「保存 ETF 标签/代码」这类只改库、不改查询参数的操作，
-    会让同样参数的请求继续命中旧快照（表现为标签改了但看板不更新），
-    只能靠 TTL(120s) 或显式 ``runtime._invalidate_dash_cache`` 兜底；
-    CLI 采集、导入、并发线程写库都走不到显式失效，实测会长期返回旧数据。
-    代次由 storage 的 ``@_bumps_version`` 统一推进（见 ``_note_db_write``），
-    读路径只做一次内存比对，无 IO 成本。
+# 预生成的 ETF 维度：汇金 / 黄金 / 宽基 + 六大宽基子维度（与前端标签一致）
+ETF_BOOK_DIMS = ("huijin", "gold", "broad") + tuple(
+    f"broad-{slug}" for slug in ETF_BROAD_SUBDIMS)
+
+# 可按窗口切片的组：图内没有「区间合计」这类与窗口强耦合的字段
+_SLICEABLE_GROUPS = {"macro", "macro_us", "fund", "trade", "bond", "valuation", "etf"}
+
+def invalidate_book() -> None:
+    """丢弃快照（写操作 / 测试用）；下一次请求会重建。"""
+    _BOOK.invalidate()
+
+def book_stats() -> dict:
+    """运维可读的快照状态：版本、条目数、构建耗时、失败次数。"""
+    return _BOOK.stats()
+
+def _params_for(group: str, dim: str, period: str, overlay: str, window: int) -> dict:
+    """快照内回显的 params：与前端请求语义一致（前端会带 months/dim/period/overlay）。"""
+    if group in ("macro", "macro_us", "fund", "trade", "bond", "valuation"):
+        return {"months": window, "start": None, "end": None}
+    if group == "etf":
+        return {"months": window, "start": None, "end": None, "period": period or "day",
+                "overlay_index": overlay or "000001", "dim": dim}
+    if group == "etf_daily":
+        return {"months": window, "start": None, "end": None, "view": period, "dim": dim}
+    if group == "etf_flow":
+        return {"dim": dim, "months": window}
+    return {}
+
+def _with_meta(payload: dict, group: str, params: dict, version: int) -> dict:
+    """补齐分组响应契约字段（group / data_version / cached / params）。"""
+    out = dict(payload)
+    out.update({"group": group, "data_version": version, "cached": False, "params": params})
+    return out
+
+def _ensure_book(db, cfg) -> None:
+    _BOOK.check_version(lambda: storage.data_version(db),
+                        lambda: _build_book(db, cfg))
+
+def _build_book(db, cfg):
+    """构建全部基元（全量）→ 按窗口切好 → 带契约字段返回，供快照册序列化。
+
+    这是唯一还会读表 + pandas 的地方，只在数据版本变化 / 冷启动时执行。
     """
-    return (group, gen) + tuple(sorted((str(k), str(v)) for k, v in params.items()))
+    version = int(storage.data_version(db))
+    loader = DashDataLoader(db, cfg, version)
+    raw: dict[tuple, dict] = {}
 
-def _dash_group_response(group: str, params: dict, request: Request, response: Response):
+    def put(group: str, payload: dict, dim: str = "", period: str = "", overlay: str = ""):
+        raw[(group, dim, period, overlay)] = payload
+
+    put("meta", _dash_group_meta(loader, {}, db, cfg))
+    put("macro", _dash_group_macro(loader, {"months": 0}, db, cfg))
+    put("macro_us", _dash_group_macro_us(loader, {"months": 0}, db, cfg))
+    put("fund", _dash_group_fund(loader, {"months": 0}, db, cfg))
+    put("trade", _dash_group_trade(loader, {"months": 0, "days": None}, db, cfg))
+    put("bond", _dash_group_bond(loader, {"months": 0}, db, cfg))
+    put("valuation", _dash_group_valuation(loader, {"months": 0}, db, cfg))
+
+    for period in ("day", "week", "month"):
+        for dim in ETF_BOOK_DIMS:
+            put("etf", _dash_group_etf(loader, {
+                "months": 0, "period": period, "dim": dim, "overlay_index": "000001",
+            }, db, cfg), dim=dim, period=period, overlay="000001")
+
+    for dim in ETF_DAILY_DIM_TAGS:
+        for view in ("change", "total"):
+            # 区间合计与窗口强耦合，不能事后切片：按默认窗口预生成，其它窗口走回退构建
+            put("etf_daily", _dash_group_etf_daily(loader, {
+                "months": dash_snapshot.DEFAULT_WINDOW, "view": view, "dim": dim,
+            }, db, cfg), dim=dim, period=view)
+        put("etf_flow", _dash_group_etf_flow(loader, {"dim": dim, "months": 6}, db, cfg),
+            dim=dim)
+
+    # 叠加指数池：非默认叠加指数（下拉切换）不重算整图，只换 index_data 后重新序列化
+    index_df = loader.index(0)
+    pool: dict[str, list] = {}
+    names: dict[str, str] = {}
+    last_date = ""
+    if not index_df.empty:
+        for code, grp in index_df.groupby("指数代码", sort=False):
+            code = str(code).strip().zfill(6)
+            series = []
+            for day, close in zip(grp["交易日期"], grp["收盘价"]):
+                if close is None or close != close:  # 跳过 NaN
+                    continue
+                series.append([str(day), float(close)])
+            pool[code] = series
+            name = grp["指数名称"].iloc[0] if "指数名称" in grp.columns else code
+            names[code] = str(name or code)
+        last_date = str(index_df["交易日期"].max())[:10]
+
+    # 全量表（months=0 语义）：叠加指数切换 / 自定义区间从这里切片，不再读库
+    raw_full: dict[str, dict] = {}
+    for (group, dim, period, overlay), payload in raw.items():
+        raw_full[dash_snapshot.raw_key(group, dim, period, overlay)] = _with_meta(
+            payload, group, _params_for(group, dim, period, overlay, 0), version)
+
+    # 窗口副本：日常请求（近半年/1年/3年/5年/全部）直接命中字节
+    payloads: dict[str, dict] = {}
+    for (group, dim, period, overlay), payload in raw.items():
+        windows = dash_snapshot.WINDOWS if group in _SLICEABLE_GROUPS else (
+            (dash_snapshot.DEFAULT_WINDOW,) if group == "etf_daily" else
+            (6,) if group == "etf_flow" else (0,))
+        for win in windows:
+            body = dash_snapshot.slice_window(payload, win) if win else payload
+            key = dash_snapshot.snapshot_key(group, dim, period, overlay, win)
+            payloads[key] = _with_meta(body, group,
+                                       _params_for(group, dim, period, overlay, win), version)
+
+    return version, payloads, {"index_pool": pool, "index_names": names,
+                               "last_date": last_date, "raw": raw_full}
+
+def _override_overlay(payload: dict, code: str, pool: dict, names: dict) -> dict:
+    """把主图的叠加指数换成请求指定的代码（只换 index_data / index_name，不动其余图）。"""
+    if not code or code not in pool:
+        return payload
+    series = pool[code]
+    label = f"{names.get(code, code)} (点)"
+    charts = []
+    for chart in payload.get("charts") or []:
+        if not isinstance(chart, dict) or "index_data" not in chart:
+            charts.append(chart)
+            continue
+        item = dict(chart)
+        item["index_data"] = series
+        item["index_name"] = label
+        charts.append(item)
+    out = dict(payload)
+    out["charts"] = charts
+    return out
+
+def _resolve_group(group: str, params: dict):
+    """请求参数 → (window|None, start, end, dim, period, overlay)。
+
+    关键动作是把「months + 日期框」归一成窗口签名（`pick_window`）：
+    前端每次都会带上具体 start/end，不归一化就永远命中不了预生成条目。
+    """
+    months = int(params.get("months") or 0)
+    start = str(params.get("start") or "")[:10]
+    end = str(params.get("end") or "")[:10]
+    dim = str(params.get("dim") or "")
+    overlay = str(params.get("overlay_index") or "")
+    last = _BOOK.extra("last_date") or ""
+    if group == "meta":
+        return 0, "", "", "", "", ""
+    if group == "etf_flow":
+        return 6, "", "", dim, "", ""
+    if group == "etf_daily":
+        win, s2, e2 = dash_snapshot.pick_window(months, start, end, last)
+        # 区间合计与窗口强耦合：只有「恰好等于预生成窗口」时才可能命中
+        return win, s2, e2, dim, str(params.get("view") or "change"), ""
+    period = str(params.get("period") or "day") if group == "etf" else ""
+    win, s2, e2 = dash_snapshot.pick_window(months, start, end, last)
+    return win, s2, e2, dim, period, overlay
+
+def _fallback_payload(group: str, params: dict, db, cfg, win, start, end,
+                      dim, period, overlay) -> tuple[dict, str]:
+    """未预生成时构造 payload：优先切片全量快照，否则现算一组（一次性）。
+
+    命中率极高，这里只在「自定义日期区间 / 非默认叠加指数 / 非默认窗口」时走到；
+    即便现算也是旧路径的 1 次构建，不再有并发放大（快照册不持锁）。
+    """
+    raw_full = _BOOK.extra("raw") or {}
+    raw = (raw_full.get(dash_snapshot.raw_key(group, dim, period, "000001"))
+           or raw_full.get(dash_snapshot.raw_key(group, "", "", "000001"))
+           or raw_full.get(dash_snapshot.raw_key(group)))
+
+    # 1) 叠加指数切换：换 index_data 后重新序列化（3–5ms）
+    if group == "etf" and overlay and overlay != "000001":
+        base = raw
+        if base is not None:
+            body = _override_overlay(base, overlay, _BOOK.extra("index_pool") or {},
+                                     _BOOK.extra("index_names") or {})
+            if win:
+                body = dash_snapshot.slice_window(body, win)
+            if start or end:
+                body = dash_snapshot.slice_payload(body, start, end)
+            return _with_meta(body, group, params, _BOOK.version), "overlay"
+
+    # 2) 自定义日期区间：从全量快照切片（图内无区间合计，切片与原算等价）
+    if raw is not None and group in _SLICEABLE_GROUPS:
+        body = dash_snapshot.slice_payload(raw, start, end)
+        return _with_meta(body, group, params, _BOOK.version), "slice"
+
+    # 3) 兜底现算（例如 etf_daily 的非常用窗口）
+    loader = DashDataLoader(db, cfg, _BOOK.version)
+    merged = dict({"start": start or None, "end": end or None}, **params)
+    payload = DASH_GROUP_BUILDERS[group](loader, merged, db, cfg)
+    return _with_meta(payload, group, params, _BOOK.version), "compute"
+
+def _serve_group(group: str, params: dict, request: Request, response: Response):
     cfg = runtime._cfg()
     db = dataio._require_db(cfg)
     params = _normalize_dash_group_params(group, params)
-    key = _dash_group_key(group, params, runtime._db_write_gen(db))
+    _ensure_book(db, cfg)
+    win, start, end, dim, period, overlay = _resolve_group(group, params)
+    key = dash_snapshot.snapshot_key(group, dim, period, overlay,
+                                     win if win is not None else 0)
+    cached = _BOOK.get(key)
+    if cached is not None and not start and not end:
+        return _dash_respond(request, response, cached, "snapshot")
+    payload, status = _fallback_payload(group, params, db, cfg, win, start, end,
+                                        dim, period, overlay)
+    # 窗口命中但条目缺失（如非常用窗口）时把结果写回快照册：同一参数下次零计算
+    cached = (_BOOK.put(key, payload) if win is not None and not start and not end
+              else dash_cache.CachedResponse(payload))
+    return _dash_respond(request, response, cached, status)
 
-    hit = runtime._DASH_RESP_CACHE.get(key)
-    if hit is not None:
-        return _dash_respond(request, response, hit, "memory")
-
-    build_lock = runtime._build_lock_for(key)
-    if not build_lock.acquire(blocking=False):
-        if build_lock.acquire(timeout=runtime.BUILD_WAIT_SEC):
-            build_lock.release()
-            hit = runtime._DASH_RESP_CACHE.get(key)
-            if hit is not None:
-                runtime._bump_build_counter("shared")
-                return _dash_respond(request, response, hit, "shared")
-        build_lock.acquire()
-    if not runtime._BUILD_SLOTS.acquire(timeout=runtime.BUILD_SLOT_WAIT_SEC):
-        build_lock.release()
-        runtime._bump_build_counter("shed")
-        return Response(
-            content=json.dumps({"detail": "服务繁忙，请稍后重试"}, ensure_ascii=False).encode(),
-            status_code=503, media_type="application/json",
-            headers={"Retry-After": "3", "x-dash-cache": "shed"},
-        )
-    try:
-        return _dash_build_group(request, response, cfg, db, group, params, key)
-    finally:
-        runtime._BUILD_SLOTS.release()
-        build_lock.release()
-
-def _dash_build_group(request, response, cfg, db, group, params, key):
-    hit = runtime._DASH_RESP_CACHE.get(key)
-    if hit is not None:
-        return _dash_respond(request, response, hit, "memory")
-
-    version = storage.data_version(db)
-    persist = group not in state.DASH_GROUPS_NO_PERSIST
-    ads_key = (f"rg{state.DASH_GROUP_REV}|{group}|{version}|"
-               + "|".join(f"{k}={v}" for k, v in sorted(params.items())))
-    if persist:
-        snapshot = storage.read_dashboard_snapshot(db, ads_key, version)
-        if snapshot:
-            payload = dict(snapshot)
-            payload["generated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            payload["cached"] = True
-            cached = runtime._DASH_RESP_CACHE.put(key, payload)
-            return _dash_respond(request, response, cached, "ads")
-
-    try:
-        from market_data.processors import dw as dw_etl
-        dw_etl.refresh_dws(db)
-    except Exception as exc:  # noqa: BLE001 - DWS 不可用时 read_etf_period 会回退 pandas
-        logger.warning("DWS 刷新失败，%s 分组走 pandas 兜底：%s", group, exc)
-
-    started = time.perf_counter()
-    loader = DashDataLoader(db, cfg, version)
-    payload = dict(DASH_GROUP_BUILDERS[group](loader, params, db, cfg))
-    payload.update({
-        "group": group,
-        "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "data_version": version,
-        "cached": False,
-        "params": params,
-    })
-
-    if persist:
-        try:
-            storage.write_dashboard_snapshot(
-                db, ads_key, version, payload,
-                build_ms=int((time.perf_counter() - started) * 1000),
-            )
-        except Exception as exc:  # noqa: BLE001 - 快照失败不影响本次返回
-            logger.warning("%s 分组看板快照写入失败：%s", group, exc)
-
-    build_ms = int((time.perf_counter() - started) * 1000)
-    payload["cached"] = False
-    cached = runtime._DASH_RESP_CACHE.put(key, payload)
-    resp = _dash_respond(request, response, cached, "miss")
-    resp.headers["x-dash-build-ms"] = str(build_ms)
-    response.headers["x-dash-build-ms"] = str(build_ms)
-    return resp
-
-
-
-# 显式路由（不用动态 /{group}，避免与 /api/dashboard/etf-daily 冲突）。
-# request / response 必须标成必填的 Request / Response：FastAPI 靠注解类型识别依赖注入，
-# 写成 `Request | None = None` 会被当成普通查询参数，启动时直接报
-# "Invalid args for response field"。
-# 同理 api_dashboard_etf_daily_day 的 date 是必填参数，Python 不允许它排在带默认值的
-# 参数之后，因此把 response 夹在 request 和 date 之间，保持 date 仍然必填。
 @router.get("/api/dashboard/meta")
 def api_dash_meta(request: Request, response: Response):
-    return _dash_group_response("meta", {}, request, response)
+    return _serve_group("meta", {}, request, response)
 
 @router.get("/api/dashboard/macro")
 def api_dash_macro(request: Request, response: Response,
                    months: int = 12, start: str | None = None, end: str | None = None):
-    return _dash_group_response("macro", {"months": months, "start": start, "end": end},
+    return _serve_group("macro", {"months": months, "start": start, "end": end},
                                 request, response)
 
 @router.get("/api/dashboard/macro-us")
 def api_dash_macro_us(request: Request, response: Response,
                       months: int = 12, start: str | None = None, end: str | None = None):
-    return _dash_group_response("macro_us", {"months": months, "start": start, "end": end},
+    return _serve_group("macro_us", {"months": months, "start": start, "end": end},
                                 request, response)
 
 @router.get("/api/dashboard/fund")
 def api_dash_fund(request: Request, response: Response,
                   months: int = 12, start: str | None = None, end: str | None = None):
-    return _dash_group_response("fund", {"months": months, "start": start, "end": end},
+    return _serve_group("fund", {"months": months, "start": start, "end": end},
                                 request, response)
 
 @router.get("/api/dashboard/etf")
 def api_dash_etf(request: Request, response: Response,
                  months: int = 12, start: str | None = None, end: str | None = None,
                  period: str = "day", overlay_index: str = "000001", dim: str = "all"):
-    return _dash_group_response("etf", {
+    return _serve_group("etf", {
         "months": months, "start": start, "end": end,
         "period": period, "overlay_index": overlay_index, "dim": dim,
     }, request, response)
@@ -399,27 +521,27 @@ def api_dash_etf(request: Request, response: Response,
 def api_dash_etf_flow(request: Request, response: Response,
                       dim: str = "all", months: int = 6):
     """ETF 四窗口资金流卡片：只回窗口汇总，不再让前端拉全量逐日明细。"""
-    return _dash_group_response("etf_flow", {"dim": dim, "months": months},
+    return _serve_group("etf_flow", {"dim": dim, "months": months},
                                 request, response)
 
 @router.get("/api/dashboard/trade")
 def api_dash_trade(request: Request, response: Response,
                    months: int = 12, days: int | None = None,
                    start: str | None = None, end: str | None = None):
-    return _dash_group_response("trade", {
+    return _serve_group("trade", {
         "months": months, "days": days, "start": start, "end": end,
     }, request, response)
 
 @router.get("/api/dashboard/bond")
 def api_dash_bond(request: Request, response: Response,
                   months: int = 12, start: str | None = None, end: str | None = None):
-    return _dash_group_response("bond", {"months": months, "start": start, "end": end},
+    return _serve_group("bond", {"months": months, "start": start, "end": end},
                                 request, response)
 
 @router.get("/api/dashboard/valuation")
 def api_dash_valuation(request: Request, response: Response,
                        months: int = 12, start: str | None = None, end: str | None = None):
-    return _dash_group_response("valuation", {"months": months, "start": start, "end": end},
+    return _serve_group("valuation", {"months": months, "start": start, "end": end},
                                 request, response)
 
 @router.get("/api/dashboard/etf-daily")
@@ -439,8 +561,8 @@ def api_dashboard_etf_daily(request: Request, response: Response,
     day = str(date or "").strip()[:10]
     if day:
         base.update({"date": day, "page": page, "page_size": page_size})
-        return _dash_group_response("etf_daily_day", base, request, response)
-    return _dash_group_response("etf_daily", base, request, response)
+        return _serve_group("etf_daily_day", base, request, response)
+    return _serve_group("etf_daily", base, request, response)
 
 @router.get("/api/dashboard/etf-daily/day")
 def api_dashboard_etf_daily_day(request: Request, date: str, response: Response,
@@ -452,7 +574,73 @@ def api_dashboard_etf_daily_day(request: Request, date: str, response: Response,
 
     独立入口便于前端展开某一天时只取那一天，不必与汇总一起传输。
     """
-    return _dash_group_response("etf_daily_day", {
+    return _serve_group("etf_daily_day", {
         "months": months, "start": start, "end": end, "view": view, "dim": dim,
         "date": date, "page": page, "page_size": page_size,
     }, request, response)
+
+@router.get("/api/dashboard/bundle")
+def api_dash_bundle(request: Request, response: Response, parts: str = "",
+                    months: int = dash_snapshot.DEFAULT_WINDOW,
+                    start: str | None = None, end: str | None = None):
+    """一次取回多组看板数据（逗号分隔的 ``group:dim:period:overlay``）。
+
+    动机（实测）：宽基维度切换要连发 7 个请求（主图 + 资金流 + 6 个子维度），
+    服务端每次只要 24–100ms，却有 1.18s 耗在「一个接一个问」的往返上。
+
+    实现要点：**不做解析再重组**。各分组已经是预序列化字节，这里只做
+    `字节拼接 + 一次 gzip`（实测 3–5ms）；先 `json.loads` 再整体 `json.dumps`
+    在 8 并发下会把 p95 顶到 1.6s，等于把省下的往返又还给 CPU。
+    """
+    db = dataio._require_db(runtime._cfg())
+    cfg = runtime._cfg()
+    _ensure_book(db, cfg)
+    version = _BOOK.version
+    chunks: list[bytes] = []
+    for raw in [p.strip() for p in (parts or "").split(",") if p.strip()]:
+        bits = (raw.split(":") + ["", "", ""])[:4]
+        group, dim, period, overlay = bits[0], bits[1], bits[2], bits[3]
+        if group not in DASH_GROUP_BUILDERS:
+            chunk = json.dumps({"error": f"未知分组：{group}"}, ensure_ascii=False).encode()
+        else:
+            # months 必须下传：否则各组按「全部历史」取值，7 组拼出来 1.5MB，
+            # gzip 与传输都会把省下的往返又还回去（实测 8 并发 p95 327ms）。
+            params: dict = {"months": max(1, int(months or dash_snapshot.DEFAULT_WINDOW)),
+                            "start": start, "end": end}
+            if group == "etf":
+                params.update({"dim": dim or "huijin", "period": period or "day",
+                               "overlay_index": overlay or "000001"})
+            elif group in ("etf_flow", "etf_daily"):
+                params["dim"] = dim or "huijin"
+                if group == "etf_daily" and period:
+                    params["view"] = period
+            try:
+                chunk = _snapshot_for(group, params).body(False)
+            except Exception as exc:  # noqa: BLE001 - 单组失败不拖垮整包
+                logger.warning("bundle 构建失败 %s：%s", raw, exc)
+                chunk = json.dumps({"error": str(exc)}, ensure_ascii=False).encode()
+        key = json.dumps(raw, ensure_ascii=False).encode()
+        chunks.append(key + b":" + chunk)
+    head = ('{"parts":{').encode()
+    # 注意这里是 `}` 开头：它闭合 parts 对象，再由尾部 `}` 闭合根对象
+    tail = ('},"generated_at":"%s","data_version":%d}'
+            % (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), version)).encode()
+    return _dash_respond(request, response,
+                         dash_cache.CachedBytes(head + b",".join(chunks) + tail), "bundle")
+
+
+def _snapshot_for(group: str, params: dict):
+    """内部取快照（bundle 用）：返回预序列化响应，不经过 HTTP 层。"""
+    db = dataio._require_db(runtime._cfg())
+    cfg = runtime._cfg()
+    params = _normalize_dash_group_params(group, params)
+    win, start, end, dim, period, overlay = _resolve_group(group, params)
+    key = dash_snapshot.snapshot_key(group, dim, period, overlay,
+                                     win if win is not None else 0)
+    cached = _BOOK.get(key)
+    if cached is not None and not start and not end:
+        return cached
+    payload, _status = _fallback_payload(group, params, db, cfg, win, start, end,
+                                         dim, period, overlay)
+    return (_BOOK.put(key, payload) if win is not None and not start and not end
+            else dash_cache.CachedResponse(payload))

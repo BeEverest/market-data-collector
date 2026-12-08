@@ -60,14 +60,15 @@ def _reset_catalog_cache():
 
     缓存不失效会让后面的用例读到前面用例的目录（曾导致 test_index 的
     `/api/catalog` 断言找不到 000001），因此逐例清空。看板接口同理：
-    `/api/dashboard` 的响应缓存以查询参数为 key，换库后若不清理会
-    直接返回上一个用例的快照（并发跑时表现为 etf_count/图表数对不上）。
+    快照按 data_version 复用，换库后若不清理会直接返回上一个用例的快照
+    （并发跑时表现为 etf_count/图表数对不上）。
     """
     from market_data.api import runtime, state
 
     def _purge():
         state._CATALOG_CACHE.update({"at": 0.0, "data": None})
-        runtime._DASH_RESP_CACHE.clear()
+        # 看板数据现在是「按版本整本替换」的快照，清空语义由统一入口承担
+        runtime._invalidate_dash_cache()
         runtime._cfg_invalidate()
 
     _purge()

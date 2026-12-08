@@ -129,7 +129,9 @@ class TestApiTimingApi:
         assert len(df) >= 1
         row = df.iloc[0]
         assert row["path"] in state.DASH_TIMING_PATHS
-        assert row["cache_status"] in ("memory", "ads", "miss", "shared", "direct", "error")
+        # 快照册上线后，命中路径统一叫 snapshot；slice/overlay 是参数未预生成时的
+        # 轻量重组，compute 是彻底回退现算（三者都不再是旧的 memory/ads/miss）
+        assert row["cache_status"] in ("snapshot", "slice", "overlay", "compute", "bundle", "error")
         assert row["duration_ms"] >= 0
 
     def test_timing_queue_is_batched(self, client, db_path):

@@ -323,6 +323,50 @@ function paintEtfChart(box, c, renderMonths){
   return ins;
 }
 
+/* ===== 图表按需绘制 =====
+ * 宽基一屏 14 张图，全部 init+setOption 会产生 13 次长任务、合计 1454ms（实测），
+ * 而用户一屏只看得到 2–3 张。这里用 IntersectionObserver 只画视口内（含 250px 预读），
+ * 滚动到再画；ECharts 只在首次绘制时建实例，后续 resize 复用。
+ * 不用 requestIdleCallback：它会在主线程空闲时才跑，滚动时反而更晚出图。 */
+let _chartObserver = null;
+function scheduleChartPaint(box, charts, months){
+  const list = (charts||[]).filter(Boolean);
+  if(!list.length) return;
+  const draw = (chart, target) => {
+    if(!chart || !target || target.dataset.painted === '1') return;
+    target.dataset.painted = '1';
+    paintEtfChart(box, chart, months);
+  };
+  if(!('IntersectionObserver' in window)){
+    setTimeout(()=>list.forEach(c=>{
+      const t = box.querySelector(`[data-chart-card="${c.id}"] .chart-box`);
+      draw(c, t);
+    }), 30);
+    return;
+  }
+  if(!_chartObserver){
+    _chartObserver = new IntersectionObserver(entries=>{
+      entries.forEach(en=>{
+        if(!en.isIntersecting) return;
+        const target = en.target;
+        _chartObserver.unobserve(target);
+        const host = target.closest('[data-dash-charts]');
+        const id = target.closest('[data-chart-card]')?.dataset.chartCard;
+        const chart = (State.DB.etf?.charts||[]).find(c=>c.id===id);
+        if(host && chart && target.dataset.painted !== '1'){
+          target.dataset.painted = '1';
+          paintEtfChart(host, chart, readQuickMonths($('.view.active'), 12));
+        }
+      });
+    }, {rootMargin:'250px 0px'});
+  }
+  list.forEach(c=>{
+    const t = box.querySelector(`[data-chart-card="${c.id}"] .chart-box`);
+    if(!t || t.dataset.painted === '1') return;
+    _chartObserver.observe(t);
+  });
+}
+
 function renderDash(){
   const grp = State.curView==='dashval' ? 'valuation'
             : State.curView==='dashmacro_us' ? 'macro_us'
@@ -385,8 +429,9 @@ function renderDash(){
   if(grp==='etf'){ syncEtfDimTabs(view); syncEtfPeriodBtns(view); syncEtfFlowCards(view); }
   if(grp==='macro'||grp==='macro_us'||grp==='fund') syncMacroDimTabs(view);
   setTimeout(()=>{
+    // ETF 一屏图多：交给视口调度；其余维度只有 2–3 张，直接画
+    if(grp==='etf'){ scheduleChartPaint(box, list, renderMonths); return; }
     list.forEach((c,idx)=>{
-      if(grp==='etf'){ paintEtfChart(box, c, renderMonths); return; }
       const card = box.querySelector(`[data-chart-card="${c.id}"]`);
       const target = card?.querySelector('.chart-box');
       if(!target) return;

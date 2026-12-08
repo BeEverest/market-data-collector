@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import mimetypes
 import re
+import threading
 from datetime import datetime
 
 from fastapi import APIRouter, FastAPI, Request
@@ -19,6 +20,7 @@ from ..collectors.trade_calendar import last_completed_trade_day
 
 router = APIRouter()
 
+from . import dashboard as dash_api  # 只用于暴露快照状态，无反向依赖
 from . import dataio, runtime, security, state  # 模块级引用：调用时才取属性，测试打桩才能穿透
 from .state import app, logger  # 导入期使用（装饰器等），必须直接绑定
 
@@ -98,13 +100,9 @@ def api_security_status():
         "default_admin_password": _default_admin_password_in_use(),
         "audit_counts": guard.audit.counts(),
         "audit_recent": guard.audit.recent(limit=50),
-        "dashboard_cache": runtime._DASH_RESP_CACHE.stats(),
-        "build_gate": {
-            "max_concurrent": runtime.MAX_CONCURRENT_BUILD,
-            "wait_seconds": runtime.BUILD_SLOT_WAIT_SEC,
-            "shared_hits": runtime._BUILD_COUNTERS.get("shared", 0),
-            "shed_total": runtime._BUILD_COUNTERS.get("shed", 0),
-        },
+        # 看板快照状态：版本 / 条目数 / 上次构建耗时 / 失败次数（旧「缓存命中率 + 闸门」
+        # 指标随单飞锁一起下线，运维要看的是「快照是否就绪、构建是否变慢」）
+        "dashboard_snapshot": _dash_book_stats(),
         "timing_queue": {
             "pending": len(runtime._TIMING_QUEUE),
             "lost": runtime._TIMING_LOST,
@@ -281,3 +279,30 @@ def install(app: FastAPI) -> None:
     # 传输层压缩：CSS/JS/JSON 实测可压掉 68%~86%。
     # compresslevel 用 6 而非默认 9：9 级压缩同步阻塞事件循环，6 级体积几乎相同但快得多。
     app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=6)
+
+    # 装配即预热看板快照：直接起后台线程，不阻塞启动与健康检查。
+    # 构建期间首个请求走「同步兜底」（一次构建，之后全部命中），不会返回空看板。
+    # create_app() 幂等，因此这里只会执行一次。
+    _warm_dashboard_snapshot()
+
+def _dash_book_stats() -> dict:
+    """包一层：dashboard 模块导入失败也不能让 /api/security/status 整个 500。"""
+    try:
+        return dash_api.book_stats()
+    except Exception as exc:  # noqa: BLE001
+        return {"error": str(exc)}
+
+def _warm_dashboard_snapshot() -> None:
+    """后台预热：让重启后的第一个访客不必等全量构建。"""
+    def _work() -> None:
+        try:
+            cfg = runtime._cfg()
+            db = runtime._db_path(cfg)
+            if db is None:
+                return
+            dash_api._ensure_book(db, cfg)
+            logger.debug("看板快照预热完成：%s", dash_api.book_stats())
+        except Exception as exc:  # noqa: BLE001 - 预热失败只影响首个请求的耗时
+            logger.warning("看板快照预热失败：%s", exc)
+
+    threading.Thread(target=_work, name="dash-warmup", daemon=True).start()

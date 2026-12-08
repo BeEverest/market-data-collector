@@ -153,50 +153,6 @@ class TestFallbackAndWatermark:
         assert storage.data_version(db) > v1
 
 
-class TestAdsSnapshot:
-    def test_snapshot_roundtrip(self, tmp_path):
-        db = str(tmp_path / "dw.db")
-        _seed(db)
-        version = storage.data_version(db)
-        payload = {"charts": [{"id": "x", "name": "中文"}], "months": 12}
-        storage.write_dashboard_snapshot(db, "k1", version, payload, build_ms=5)
-
-        assert storage.read_dashboard_snapshot(db, "k1", version)["months"] == 12
-        # 版本不一致视为未命中
-        assert storage.read_dashboard_snapshot(db, "k1", version + 1) is None
-        # 不存在的键
-        assert storage.read_dashboard_snapshot(db, "nope", version) is None
-
-    def test_snapshot_pruned_to_max(self, tmp_path):
-        db = str(tmp_path / "dw.db")
-        _seed(db)
-        version = storage.data_version(db)
-        for i in range(storage.ADS_SNAPSHOT_MAX + 5):
-            storage.write_dashboard_snapshot(db, f"k{i}", version, {"i": i})
-        left = storage.read_dashboard_snapshot(db, f"k{storage.ADS_SNAPSHOT_MAX + 4}", version)
-        assert left is not None
-        assert storage.read_dashboard_snapshot(db, "k0", version) is None
-
-    def test_clear_snapshots(self, tmp_path):
-        db = str(tmp_path / "dw.db")
-        _seed(db)
-        version = storage.data_version(db)
-        storage.write_dashboard_snapshot(db, "k1", version, {"a": 1})
-        assert storage.clear_dashboard_snapshots(db) == 1
-        assert storage.read_dashboard_snapshot(db, "k1", version) is None
-
-    def test_stale_version_purged_on_new_snapshot(self, tmp_path):
-        """写入新版本快照时，旧版本的快照应被清理，避免无谓占空间。"""
-        db = str(tmp_path / "dw.db")
-        _seed(db)
-        v1 = storage.data_version(db)
-        storage.write_dashboard_snapshot(db, "k1", v1, {"a": 1})
-        storage.write_dashboard_snapshot(db, "k2", v1 + 1, {"a": 2})
-        # 旧版本快照已清掉；新版本可正常命中
-        assert storage.read_dashboard_snapshot(db, "k1", v1) is None
-        assert storage.read_dashboard_snapshot(db, "k2", v1 + 1) == {"a": 2}
-
-
 class TestEtfPeriodDimension:
     """日/周/月时间维度：周/月聚合表与日频宽表口径一致，且与 pandas 回退相同。"""
 

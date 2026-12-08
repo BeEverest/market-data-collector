@@ -225,13 +225,12 @@ def _reset_server_singletons():
     # 名称映射 / 总览窗口缓存 / 看板与目录缓存 / 配置缓存
     api_runtime._name_map_state.update({"at": 0.0, "map": None, "refreshing": False, "failed_at": 0.0})
     api_overview._OVERVIEW_FLOW_CACHE.update({"key": None, "data": None})
-    api_runtime._DASH_RESP_CACHE.clear()
+    api_runtime._invalidate_dash_cache()
     api_state._CATALOG_CACHE.update({"at": 0.0, "data": None})
     api_runtime._cfg_invalidate()
 
-    # 看板耗时队列与并发计数
+    # 看板耗时队列（单飞锁与并发闸门已随快照册下线）
     api_runtime._TIMING_QUEUE.clear()
-    api_runtime._BUILD_COUNTERS.update({"shared": 0, "shed": 0})
 
 
 @pytest.fixture
@@ -2682,8 +2681,9 @@ class TestOverviewFlowCards:
             assert [w["key"] for w in wins] == ["day", "week"], wins
 
         # 首行日期靠右、数字整行精确居中、维度标签靠左
+        # 总览有两组同样式的卡片（净流入 / 两融净增），本用例只校验净流入这一组
         geo = page.evaluate("""() => [...document.querySelectorAll(
-            '#v-ovCollect .ov-flow-grid .card')].map(card => {
+            '#v-ovCollect .ov-flow-grid')[0].querySelectorAll('.card')].map(card => {
               const headRect = card.querySelector('.card-header').getBoundingClientRect();
               const subRect = card.querySelector('.card-header .sub').getBoundingClientRect();
               return {
@@ -2693,7 +2693,11 @@ class TestOverviewFlowCards:
                   const n = row.querySelector('.ov-flow-nm').getBoundingClientRect();
                   const v = row.querySelector('.ov-flow-v').getBoundingClientRect();
                   const d = row.querySelector('.ov-flow-date').getBoundingClientRect();
+                  const cs = getComputedStyle(row);
                   return {
+                    // 行内左右内边距：文字应贴「内容区」边缘，而不是盒子外沿
+                    padL: +parseFloat(cs.paddingLeft || '0').toFixed(1),
+                    padR: +parseFloat(cs.paddingRight || '0').toFixed(1),
                     nameLeftGap: +(n.left - r.left).toFixed(1),
                     numCenterOffset: +((v.left + v.width / 2) - (r.left + r.width / 2)).toFixed(1),
                     dateRightGap: +(r.right - d.right).toFixed(1),
@@ -2707,8 +2711,8 @@ class TestOverviewFlowCards:
             assert abs(card["headerDateRightGap"]) <= 16, card
             for row in card["rows"]:
                 assert abs(row["numCenterOffset"]) <= 2, row
-                assert abs(row["dateRightGap"]) <= 2, row
-                assert abs(row["nameLeftGap"]) <= 2, row
+                assert abs(row["dateRightGap"] - row["padR"]) <= 2, row
+                assert abs(row["nameLeftGap"] - row["padL"]) <= 2, row
         assert page._js_errors == []
 
 
@@ -2804,12 +2808,32 @@ class TestAuthWebUI:
             "() => [...document.querySelectorAll('#topMods .mod')]"
             ".filter(x => x.style.display !== 'none').map(x => x.dataset.mod)")
 
-    def _login(self, page, username, password):
+    def _login(self, page, username, password, expect_role=None):
+        """登录并等到「整页 reload 完成 + 新 role 生效」再返回。
+
+        登录成功后 submitLogin 会 setTimeout 300ms 整页 reload 切换登录态；
+        不等 reload 就继续操作，会落在即将被销毁的旧文档上，表现为
+        「#v-users 不存在」或「curView 被重置回 ovCollect」，且随机器负载随机出现。
+        """
+        origin = page.evaluate("() => performance.timeOrigin")
         page.click('[data-act="auth-login"]')
         page.wait_for_selector("#authPass", timeout=5000)
         page.fill("#authUser", username)
         page.fill("#authPass", password)
         page.click('[data-act="auth-login-submit"]')
+        # 等「文档换了」或「role 已更新」任一发生即可（重新加载慢时也能继续）
+        try:
+            page.wait_for_function(
+                "([t, r]) => { try { return performance.timeOrigin !== t"
+                " || (State.AUTH && (!r || State.AUTH.role === r)); } catch (e) { return false; } }",
+                arg=[origin, expect_role], timeout=25000)
+        except Exception:  # noqa: BLE001 - 未 reload 也不算失败，交给下面的断言
+            pass
+        if expect_role:
+            page.wait_for_function(
+                "r => { try { return State.AUTH && State.AUTH.role === r; } catch (e) { return false; } }",
+                arg=expect_role, timeout=25000)
+        page.wait_for_selector("#views .view.active", timeout=20000)
 
     def test_preview_only_dashboard(self, auth_page):
         page = auth_page
@@ -2823,10 +2847,10 @@ class TestAuthWebUI:
 
     def test_admin_sees_user_management(self, auth_page):
         page = auth_page
-        self._login(page, "admin", "admin123")
+        self._login(page, "admin", "admin123", "admin")
         page.wait_for_function("() => State.AUTH.role === 'admin'", timeout=15000)
         assert set(self._visible_mods(page)) == {
-            "overview", "collect", "derived", "dashboard", "ops",
+            "overview", "collect", "derived", "dashboard", "assets", "ops",
         }
         page.evaluate("() => switchMod('ops')")
         nav = page.locator('.fn[data-view="users"]')
@@ -2840,7 +2864,7 @@ class TestAuthWebUI:
     def test_auth_bar_is_single_row(self, auth_page):
         """顶部身份区改为横向排布，身份 chip 与退出按钮不再上下堆叠。"""
         page = auth_page
-        self._login(page, "admin", "admin123")
+        self._login(page, "admin", "admin123", "admin")
         page.wait_for_function("() => State.AUTH.role === 'admin'", timeout=15000)
         assert page.locator("#hdAuth .hd-auth").count() == 1
         chip = page.locator("#hdAuth .hd-chip").bounding_box()
@@ -2853,7 +2877,7 @@ class TestAuthWebUI:
 
     def test_normal_and_ops_navigation(self, auth_page):
         page = auth_page
-        self._login(page, "admin", "admin123")
+        self._login(page, "admin", "admin123", "admin")
         page.wait_for_function("() => State.AUTH.role === 'admin'", timeout=15000)
         for username, role in (("webnormal", "normal"), ("webops", "ops")):
             resp = page.request.post(
@@ -2865,19 +2889,19 @@ class TestAuthWebUI:
         page.click('[data-act="auth-logout"]')
         page.wait_for_function("() => State.AUTH.role === 'preview'", timeout=15000)
 
-        self._login(page, "webnormal", "pass123")
+        self._login(page, "webnormal", "pass123", "normal")
         page.wait_for_function("() => State.AUTH.role === 'normal'", timeout=15000)
         assert set(self._visible_mods(page)) == {
-            "overview", "collect", "derived", "dashboard",
+            "overview", "collect", "derived", "dashboard", "assets",
         }
         assert page.evaluate("() => canMod('ops')") is False
         assert page.evaluate("() => State.AUTH.modules.includes('users')") is False
 
         page.click('[data-act="auth-logout"]')
         page.wait_for_function("() => State.AUTH.role === 'preview'", timeout=15000)
-        self._login(page, "webops", "pass123")
+        self._login(page, "webops", "pass123", "ops")
         page.wait_for_function("() => State.AUTH.role === 'ops'", timeout=15000)
-        assert set(self._visible_mods(page)) == {"overview", "dashboard", "ops"}
+        assert set(self._visible_mods(page)) == {"overview", "dashboard", "assets", "ops"}
         assert page.evaluate("() => canMod('collect')") is False
         assert page._js_errors == []
 
@@ -2940,7 +2964,12 @@ class TestDashboardGroupSplit:
         assert page._js_errors == []
 
     def test_etf_broad_sub_dims_load_progressively(self, page):
-        """宽基维度先出 2 张主图，六大子维度在后台串行补齐到 14 图。"""
+        """宽基维度先出 2 张主图，六大子维度由一次 bundle 取回后补齐到 14 图。
+
+        改造前是 6 个独立请求串行（实测 8849→10033ms，1.18s 全耗在往返排队）；
+        现在合并为 `/api/dashboard/bundle?parts=etf:broad-hs300:...,etf:broad-kc50:...`，
+        但仍要求「主图先出、子图后补」，不能把 14 图一次性画完卡住首屏。
+        """
         reqs: list[str] = []
         page.on("request", lambda r: reqs.append(r.url) if "/api/dashboard" in r.url else None)
 
@@ -2965,6 +2994,7 @@ class TestDashboardGroupSplit:
         assert aggregate == []
         assert any("/api/dashboard/etf?" in u and "dim=broad" in u and "broad-" not in u
                    for u in group)
-        assert any("dim=broad-hs300" in u for u in group)
-        assert any("dim=broad-a1000" in u for u in group)
+        bundle = [u for u in group if "/api/dashboard/bundle" in u]
+        assert bundle, f"未走 bundle 合并请求：{group}"
+        assert "broad-hs300" in bundle[0] and "broad-a1000" in bundle[0]
         assert page._js_errors == []

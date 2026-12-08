@@ -39,7 +39,11 @@ from market_data.collectors.trade import collect_trade
 from market_data.collectors.etf import fetch_nav, get_trade_dates
 from market_data.collectors.index import INDEX_CATALOG
 from market_data.collectors.macro import CODE_TO_IFACE
-from market_data.collectors.rate_limit import configure as configure_rate_limit, configure_szse as configure_szse_rate_limit
+from market_data.collectors.rate_limit import (
+    configure as configure_rate_limit,
+    configure_nav as configure_nav_rate_limit,
+    configure_szse as configure_szse_rate_limit,
+)
 from market_data.collectors.trade_calendar import resolve_default_end
 from market_data.transfer.exporter import export_results, prune_snapshots
 from market_data.monitoring import Monitor, format_failure_detail
@@ -291,6 +295,13 @@ def _apply_rate_limit(fetch_cfg: dict) -> None:
     configure_szse_rate_limit(
         min_interval=fetch_cfg.get("szse_min_interval_sec", fetch_cfg.get("min_interval_sec", 0.0)),
         jitter=fetch_cfg.get("szse_jitter_sec", fetch_cfg.get("jitter_sec", 0.0)),
+    )
+    # 天天基金净值：独立节流器 + 并发上限。改造前 34 只走通用 1.2s 串行 ≈ 50s；
+    # 现在 4 并发 / 0.35s 间隔 ≈ 2.9 次/秒，约 12s，且连续失败会自动冷却降速。
+    configure_nav_rate_limit(
+        min_interval=fetch_cfg.get("nav_min_interval_sec", 0.35),
+        jitter=fetch_cfg.get("nav_jitter_sec", 0.2),
+        concurrency=int(fetch_cfg.get("nav_concurrency", 4) or 4),
     )
 
 

@@ -21,6 +21,8 @@ index_zh_daily_sina`），导致采集与精确补数整体失败。
 from __future__ import annotations
 
 INDEX_DAILY_NAMES: tuple[str, ...] = ("index_zh_daily_sina", "stock_zh_index_daily")
+# 外盘期货日线（COMEX 黄金等），akshare 1.20.x 名称稳定，仍走同一兼容层便于统一打桩
+FUTURES_FOREIGN_DAILY_NAMES: tuple[str, ...] = ("futures_foreign_hist_sina",)
 TRADE_CALENDAR_NAMES: tuple[str, ...] = (
     "calendar_trade_date_hist_sina",
     "tool_trade_date_hist_sina",
@@ -62,8 +64,14 @@ def _resolve(names: tuple[str, ...], label: str):
 
 
 def index_daily_name() -> str:
-    """当前生效的指数日线接口名，用于监控记录标注。"""
-    import akshare as ak
+    """当前生效的指数日线接口名，用于监控记录标注。
+
+    监控标注只用于展示，缺依赖时回退默认名，不能因此打断采集/单测。
+    """
+    try:
+        import akshare as ak
+    except ImportError:
+        return INDEX_DAILY_NAMES[0]
 
     for name in INDEX_DAILY_NAMES:
         if callable(getattr(ak, name, None)):
@@ -74,6 +82,24 @@ def index_daily_name() -> str:
 def index_daily(symbol: str):
     """指数日线（新浪）：返回 date / open / high / low / close / volume。"""
     return _resolve(INDEX_DAILY_NAMES, "指数日线")(symbol=symbol)
+
+
+def futures_foreign_daily_name() -> str:
+    """当前生效的外盘期货日线接口名，用于监控记录标注。"""
+    try:
+        import akshare as ak
+    except ImportError:
+        return FUTURES_FOREIGN_DAILY_NAMES[0]
+
+    for name in FUTURES_FOREIGN_DAILY_NAMES:
+        if callable(getattr(ak, name, None)):
+            return name
+    return FUTURES_FOREIGN_DAILY_NAMES[0]
+
+
+def futures_foreign_daily(symbol: str):
+    """外盘期货日线（新浪）：返回 date / open / high / low / close / volume / ...。"""
+    return _resolve(FUTURES_FOREIGN_DAILY_NAMES, "外盘期货日线")(symbol=symbol)
 
 
 def trade_calendar():

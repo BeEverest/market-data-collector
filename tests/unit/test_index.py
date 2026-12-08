@@ -19,11 +19,18 @@ class TestIndexCollector:
         cat = idx_mod.catalog()
         codes = {it["code"] for it in cat}
         # 000905 中证500 为 Web 新增指数预设项，必须在目录内才能保存配置并采集。
-        assert codes == {"000001", "000016", "000300", "000510", "000905", "000852", "000688", "399006"}
+        assert codes == {"000001", "000016", "000300", "000510", "000905", "000852", "000688",
+                         "399006", "990001"}
         names = {it["code"]: it["name"] for it in cat}
         assert names["000852"] == "中证1000"  # 与看板 ETF 标签「中证1000」一致
         assert names["000905"] == "中证500"
         assert all(it["granularity"] == "交易日" for it in cat)
+        # COMEX 黄金归入指数目录，但接口/单位与 A 股指数不同
+        comex = next(it for it in cat if it["code"] == "990001")
+        assert names["990001"] == "COMEX黄金"
+        assert comex["iface"] == "futures.GC"
+        assert comex["unit"] == "美元/盎司"
+        assert "外盘期货" in comex["source"]
 
     def test_broad_index_codes_are_cataloged(self):
         """宽基看板使用的六个指数必须全部可采集，避免合计图退化为无指数叠加。"""
@@ -65,6 +72,30 @@ class TestIndexCollector:
         # 涨跌幅基于完整历史：11-19 基于 11-18(10) -> 10%；11-20 基于 11-19(11) -> 9.09%
         assert round(df.iloc[0]["涨跌幅(%)"], 2) == 10.0
         assert round(df.iloc[1]["涨跌幅(%)"], 2) == 9.09
+
+    def test_comex_gold_uses_futures_interface(self, monkeypatch):
+        """COMEX 黄金必须走外盘期货接口（symbol=GC），输出仍是指数表 schema。"""
+        raw = pd.DataFrame({
+            "date": ["2026-11-18", "2026-11-19", "2026-11-20"],
+            "open": [3800.0, 3810.0, 3820.0], "high": [3810.0, 3820.0, 3830.0],
+            "low": [3790.0, 3800.0, 3810.0], "close": [3800.0, 3810.0, 3815.0],
+            "volume": [0, 0, 0],
+        })
+        seen = {}
+
+        def fake(symbol, **kw):
+            seen.update(symbol=symbol, iface=kw.get("iface"))
+            return raw.copy()
+
+        monkeypatch.setattr(idx_mod, "_fetch_index", fake)
+        df = idx_mod.collect_index(codes=["990001"], start_date="2026-11-19",
+                                   end_date="2026-11-20")
+        assert seen == {"symbol": "GC", "iface": "futures_foreign_hist_sina"}
+        assert list(df.columns) == idx_mod.OUTPUT_COLUMNS
+        assert df["指数代码"].tolist() == ["990001", "990001"]
+        assert df["指数名称"].tolist() == ["COMEX黄金", "COMEX黄金"]
+        assert "外盘期货" in df["数据源"].iloc[0]
+        assert round(df.iloc[0]["涨跌幅(%)"], 2) == 0.26
 
     def test_collect_unknown_code_returns_empty(self):
         df = idx_mod.collect_index(codes=["999999"])

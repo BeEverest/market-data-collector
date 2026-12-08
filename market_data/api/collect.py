@@ -15,6 +15,7 @@ from fastapi import APIRouter, File, HTTPException, UploadFile
 # 业务层依赖（单向，不反向引用上层）
 import market_data.storage as storage
 from market_data.monitoring import Monitor
+from ..collectors.index import catalog as index_catalog
 from ..collectors.macro import catalog as macro_catalog
 
 router = APIRouter()
@@ -95,12 +96,18 @@ def _build_catalog():
 
     index_view = runtime._index_config_view()
     index_stats = dataio._data_coverage("index", "指数代码", "交易日期")
+    # 目录项自带接口/单位/数据源：COMEX 黄金走外盘期货接口、单位是美元/盎司，
+    # 不能再按 A 股指数的「index.<code> / 点 / 新浪财经」硬编码展示。
+    index_meta = {it["code"]: it for it in index_catalog()}
     index_items = []
     for it in index_view["items"]:
         code = it["code"]
+        meta = index_meta.get(code, {})
         item = {
-            "code": code, "name": it.get("name", ""), "iface": f"index.{code}",
-            "unit": "点", "granularity": "交易日", "source": "新浪财经（akshare）",
+            "code": code, "name": it.get("name", ""),
+            "iface": meta.get("iface", f"index.{code}"),
+            "unit": meta.get("unit", "点"), "granularity": "交易日",
+            "source": meta.get("source", "新浪财经（akshare）"),
         }
         s = index_stats.get(code)
         if s:

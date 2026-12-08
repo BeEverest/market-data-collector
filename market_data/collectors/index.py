@@ -2,10 +2,11 @@
 A 股主要指数日频采集（口径：每个交易日）。
 
 标的：上证指数 / 上证50 / 沪深300 / 中证A500 / 中证500 / 中证1000 / 科创50 / 创业板指
+      + COMEX黄金（990001，新浪外盘期货 GC，单位美元/盎司，按「指数」分类采集并入库）
       其中 000852 官方名称为「中证1000」，与看板 ETF 标签「中证1000」一致；
       中证500 为 Web 新增指数预设项，纳入目录后可直接保存配置并按需采集。
-数据源：akshare index_zh_daily_sina（新浪财经，日线 OHLCV；旧名 stock_zh_index_daily 已由
-        collectors/ak_compat 做版本兼容）
+数据源：A 股指数走 akshare index_zh_daily_sina（旧名 stock_zh_index_daily 由
+        collectors/ak_compat 做版本兼容）；COMEX 黄金走 futures_foreign_hist_sina。
 涨跌幅：由相邻交易日收盘价计算（首日为空）。
 
 输出字段：指数代码 / 指数名称 / 交易日期 / 开盘价 / 最高价 / 最低价 /
@@ -23,7 +24,12 @@ from datetime import date, datetime, timedelta
 import pandas as pd
 
 from ._shared import fetch_with_retry, report
-from .ak_compat import index_daily, index_daily_name
+from .ak_compat import (
+    futures_foreign_daily,
+    futures_foreign_daily_name,
+    index_daily,
+    index_daily_name,
+)
 from .trade_calendar import last_completed_trade_day
 
 from market_data.monitoring import describe_failure
@@ -42,6 +48,16 @@ INDEX_CATALOG: dict[str, dict] = {
     "000852": {"name": "中证1000", "symbol": "sh000852"},
     "000688": {"name": "科创50", "symbol": "sh000688"},
     "399006": {"name": "创业板指", "symbol": "sz399006"},
+    # 外盘商品：沿用 6 位数字代码，兼容配置校验/存储 biz_key/看板代码过滤的 zfill(6) 约定。
+    # 真实合约代码 GC 放在 symbol，接口与单位单独声明，目录里仍归属「指数」分类。
+    "990001": {
+        "name": "COMEX黄金",
+        "symbol": "GC",
+        "unit": "美元/盎司",
+        "source": "新浪财经外盘期货（akshare 封装）",
+        "iface": "futures_foreign_hist_sina",
+        "iface_key": "futures.GC",
+    },
 }
 
 OUTPUT_COLUMNS = [
@@ -56,8 +72,10 @@ DEFAULT_LOOKBACK_DAYS = 365
 def catalog() -> list[dict]:
     """返回指数目录（含代码/名称/数据源），供 Web 精确采集下拉。"""
     return [
-        {"code": code, "name": meta["name"], "iface": f"index.{meta['symbol']}",
-         "unit": "点", "granularity": "交易日", "source": SOURCE}
+        {"code": code, "name": meta["name"],
+         "iface": meta.get("iface_key", f"index.{meta['symbol']}"),
+         "unit": meta.get("unit", "点"), "granularity": "交易日",
+         "source": meta.get("source", SOURCE)}
         for code, meta in INDEX_CATALOG.items()
     ]
 
@@ -68,9 +86,16 @@ def _default_range(lookback_days: int = DEFAULT_LOOKBACK_DAYS) -> tuple[str, str
     return start.isoformat(), today.isoformat()
 
 
-def _fetch_index(symbol: str, *, retries: int = 1, retry_interval: float = 0.0) -> pd.DataFrame:
-    """调用 akshare 获取单指数全历史日线（不做范围过滤）。"""
-    return fetch_with_retry(lambda: index_daily(symbol),
+def _fetch_index(symbol: str, *, retries: int = 1, retry_interval: float = 0.0,
+                 iface: str = "index_zh_daily_sina") -> pd.DataFrame:
+    """调用 akshare 获取单个标的的全历史日线（不做范围过滤）。
+
+    iface 由目录项声明：A 股指数走 index_zh_daily_sina，COMEX 黄金走
+    futures_foreign_hist_sina；两者返回列一致（date/open/high/low/close/volume）。
+    """
+    fetch = (futures_foreign_daily if iface == "futures_foreign_hist_sina"
+             else index_daily)
+    return fetch_with_retry(lambda: fetch(symbol),
                             retries=retries, retry_interval=retry_interval)
 
 
@@ -112,11 +137,16 @@ def collect_index(
     for code in targets:
         meta = INDEX_CATALOG[code]
         symbol = meta["symbol"]
-        key = f"index.{symbol}"
+        iface = meta.get("iface", "index_zh_daily_sina")
+        source = meta.get("source", SOURCE)
+        interface_name = (futures_foreign_daily_name() if iface == "futures_foreign_hist_sina"
+                          else index_daily_name())
+        key = meta.get("iface_key", f"index.{symbol}")
         started = time.time()
         attempts = 0
         try:
-            raw = _fetch_index(symbol, retries=retries, retry_interval=retry_interval)
+            raw = _fetch_index(symbol, retries=retries, retry_interval=retry_interval,
+                               iface=iface)
             attempts = max(1, retries)
             if raw.empty:
                 raise ValueError("接口返回空数据（无有效记录）")
@@ -143,14 +173,14 @@ def collect_index(
                 "成交量": pd.to_numeric(df["volume"], errors="coerce").values,
                 "涨跌幅(%)": df["涨跌幅(%)"].values,
             })
-            out["数据源"] = SOURCE
+            out["数据源"] = source
             out["采集时间"] = collected_at
             out = out[OUTPUT_COLUMNS]
             frames.append(out)
             report(monitor, category="指数", key=key, name=meta["name"], status="success",
                    params={"code": code, "symbol": symbol, "start": start_date,
-                           "end": end_date, "interface": index_daily_name(),
-                           "source": SOURCE, "lookback_days": lookback_days,
+                           "end": end_date, "interface": interface_name,
+                           "source": source, "lookback_days": lookback_days,
                            "受影响标的": f"{meta['name']}({code})"},
                    started=started, attempts=attempts, rows=len(out))
             logger.info("指数 %s %s 采集完成：%d 行（%s ~ %s）",
@@ -158,12 +188,12 @@ def collect_index(
         except Exception as exc:  # noqa: BLE001 - 单指数失败要落 failed 记录，其余指数继续采集
             reason = describe_failure(
                 exc, extra=f"受影响标的={meta['name']}({code}) | "
-                           f"接口={index_daily_name()} | symbol={symbol} | 区间={start_date}~{end_date}"
+                           f"接口={interface_name} | symbol={symbol} | 区间={start_date}~{end_date}"
             )
             report(monitor, category="指数", key=key, name=meta["name"], status="failed",
                    params={"code": code, "symbol": symbol, "start": start_date,
-                           "end": end_date, "interface": index_daily_name(),
-                           "source": SOURCE, "lookback_days": lookback_days,
+                           "end": end_date, "interface": interface_name,
+                           "source": source, "lookback_days": lookback_days,
                            "受影响标的": f"{meta['name']}({code})"},
                    started=started, attempts=max(1, attempts or 1),
                    rows=0, error=reason)

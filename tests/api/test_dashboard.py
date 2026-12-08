@@ -554,6 +554,39 @@ class TestEtfDashboard:
         hj3 = build_etf_charts(df, tag_map, months=1, index_df=idx, index_code="999999")[0]
         assert hj3.get("layout") is None
 
+    def test_gold_chart_overlay_comex_gold(self):
+        """黄金主图固定叠加 COMEX 黄金（990001），单位美元/盎司，上下双图。
+
+        不能沿用用户为汇金/宽基选的 overlay_index（A 股指数）：黄金维度比较的是
+        黄金 ETF 份额/申赎与金价，叠加 A 股指数量纲与业务口径都不对。
+        """
+        df = pd.DataFrame([
+            {"基金代码": "518880", "基金简称": "黄金ETF", "交易日期": "2026-11-20",
+             "份额(亿份)": 100.0, "规模(亿元)": 700.0,
+             "份额变化(亿份)": 2.0, "规模变化(亿元)": 14.0, "净流入(亿元)": 14.0},
+        ])
+        idx = pd.DataFrame([
+            {"指数代码": "000001", "指数名称": "上证指数", "交易日期": "2026-11-20", "收盘价": 3520.0},
+            {"指数代码": "990001", "指数名称": "COMEX黄金", "交易日期": "2026-11-20", "收盘价": 3806.4},
+        ])
+        tags = {"518880": ["黄金"]}
+        gold = next(c for c in build_etf_charts(
+            df, tags, months=1, start="2026-11-20", end="2026-11-20",
+            index_df=idx, index_code="000300", dim="gold") if c["id"] == "etf_gold")
+        assert gold["id"] == "etf_gold"
+        assert gold["layout"] == "etf_overlay"   # 上格金价 / 下格份额与净流入
+        assert gold["index_code"] == "990001"
+        assert gold["index_name"] == "COMEX黄金 (美元/盎司)"
+        assert gold["index_data"] == [["2026-11-20", 3806.4]]
+        assert "上方叠加COMEX黄金日线" in gold["note"]
+        assert [s["type"] for s in gold["series"]] == ["bar", "bar"]
+
+        # 无 COMEX 数据时退化为普通单图，不误用 A 股指数顶替
+        no_gold = next(c for c in build_etf_charts(
+            df, tags, months=1, start="2026-11-20", end="2026-11-20",
+            index_df=idx.iloc[:1], index_code="000001", dim="gold") if c["id"] == "etf_gold")
+        assert no_gold.get("layout") is None
+
     def test_no_tags_returns_empty_series(self):
         df = pd.DataFrame([
             {"基金代码": "510050", "交易日期": "2026-11-20",

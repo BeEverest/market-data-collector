@@ -277,7 +277,9 @@ def _index_daily_window(index_df, low: str, high: str, code: str = "000001") -> 
     """指数日频收盘 [[YYYY-MM-DD, 点位], ...]，按 ETF 图展示窗口截取。
 
     low/high 来自 _etf_window：精确模式为 YYYY-MM-DD，月份模式 low 为 YYYY-MM、high 为空。
-    code 为指数代码（000001/000016/000300/000510/000852/000688/399006 等），无该指数数据时返回空列表。
+    code 为指数代码（000001/000016/000300/000510/000852/000688/399006 等）或
+    990001 COMEX黄金（外盘期货 GC，价格在 index_observation 中与指数同表存储），
+    无该标的时返回空列表。
     """
     pairs = _pairs(index_df, "交易日期", "收盘价", code=str(code).strip().zfill(6),
                    code_col="指数代码")
@@ -570,8 +572,12 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
     etf_df, scope, low, high = _etf_window(etf_df, months, start, end)
     charts: list[dict] = []
 
-    def attach_overlay(chart: dict, code: str) -> str | None:
-        """给图表叠加指数日线（上格），前端渲染为上下双图联动；无数据时保持原样。"""
+    def attach_overlay(chart: dict, code: str, unit: str = "点") -> str | None:
+        """给图表叠加日线（上格），前端渲染为上下双图联动；无数据时保持原样。
+
+        unit 为上方曲线的量纲后缀：A 股指数为「点」，黄金维度叠加的 COMEX 黄金为
+        「美元/盎司」；两者都在 index_observation，但绝对不能都标成「点」。
+        """
         idx_data = _index_daily_window(index_df, low, high, code=code)
         if not idx_data:
             return None
@@ -583,7 +589,7 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
                 idx_name = str(names.iloc[0])
         chart["layout"] = "etf_overlay"
         chart["index_code"] = str(code).strip().zfill(6)
-        chart["index_name"] = f"{idx_name} (点)"
+        chart["index_name"] = f"{idx_name} ({unit})"
         chart["index_data"] = idx_data
         chart["note"] += f"；上方叠加{idx_name}日线"
         return idx_name
@@ -638,6 +644,12 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
                  "y_axis_index": 1, "type": "bar"},
             ],
         })
+
+        if tag == "黄金":
+            # 黄金主图叠加 COMEX 黄金（990001，外盘期货 GC，美元/盎司）：
+            # 上格金价日线、下格份额变化/申赎净流入双柱，两格共用滚动轴联动。
+            # 固定用 990001，不能沿用用户为汇金/宽基配置的 overlay_index（A 股指数）。
+            attach_overlay(charts[-1], "990001", unit="美元/盎司")
 
         if tag == "汇金":
             # 汇金原图叠加所选指数日线：与 ETF 同窗口截取；前端渲染为上下双图联动。

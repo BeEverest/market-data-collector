@@ -1115,47 +1115,6 @@ function handleAction(act, btn, e){
         .catch(e=>toast((mode==='resume'?'续跑失败：':'重跑失败：')+e.message,'err'));
       break;
     }
-    case 'task-retry-failed-run': {
-      // 批量弹窗里的两个按钮：resume=从各自失败节点续跑，restart=全部重头重跑
-      const mode = btn.dataset.mode === 'resume' ? 'resume' : 'restart';
-      const cat = btn.dataset.cat || '';
-      closeModal();
-      const qs = new URLSearchParams({ mode, limit: '20' });
-      if(cat) qs.set('category', cat);
-      postJSON('/api/tasks/retry-failed?' + qs.toString(), {})
-        .then(r=>{
-          const ok = Number(r.retried || 0), skip = (r.skipped||[]).length;
-          const what = mode==='resume' ? '续跑' : '重跑';
-          toast(`已${what} ${ok} 条失败任务` + (skip ? `，跳过 ${skip} 条（无失败节点/已在队列/参数失效）` : ''),
-                ok ? 'ok' : 'warn');
-          loadTasks();
-        })
-        .catch(e=>toast('批量操作失败：'+e.message,'err'));
-      break;
-    }
-    case 'task-retry-failed': {
-      const cat = ['collect','process','flow'].includes(State.TASK_STATE.filter) ? State.TASK_STATE.filter : '';
-      const n = Number((State.TASK_STATE.counts||{}).failed || 0);
-      if(!n){ toast('当前没有失败任务','warn'); break; }
-      const catName = {collect:'采集任务', process:'数据处理', flow:'编排任务'}[cat] || '全部类别';
-      modal('重跑失败任务',
-        `<div style="font-size:13px;line-height:1.8">
-           范围：<b>${catName}</b>，按入队时间倒序，单次最多 20 条（当前共 ${n} 条失败）。
-           <div class="hint" style="margin-top:6px">
-             已在排队或运行中的「同类型 + 同参数」任务会自动跳过，避免同一件事被重复排进队列。
-           </div>
-           <div style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap">
-             <button class="btn btn-primary btn-sm" data-act="task-retry-failed-run" data-mode="resume" data-cat="${esc(cat)}">
-               <i class="ti ti-player-track-next"></i> 从失败节点续跑</button>
-             <button class="btn btn-sm" data-act="task-retry-failed-run" data-mode="restart" data-cat="${esc(cat)}">
-               <i class="ti ti-rotate-clockwise"></i> 全部重头重跑</button>
-           </div>
-           <div class="hint" style="margin-top:8px">续跑只对<b>编排任务</b>有效（跳过已完成步骤，只重跑失败那一步及其后续）；
-             采集/重算类任务没有步骤，会被跳过。</div>
-         </div>`,
-        null, '关闭');
-      break;
-    }
     case 'task-delete': {
       if(btn.disabled) return;   // 最近一周任务置灰，后端也会兜底拒绝
       const id = btn.dataset.id;

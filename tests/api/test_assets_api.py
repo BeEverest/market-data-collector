@@ -18,7 +18,7 @@ import market_data.storage as storage
 from market_data import app as asgi_app
 from market_data.api import state
 from market_data.processors import assets as assets_proc
-from market_data.schema_catalog import TRADE_SOURCE_TABLES
+from market_data.schema_catalog import CONSISTENCY_CHECKS, TRADE_SOURCE_TABLES
 
 CAL_DATES = ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"]
 ETF_DATES = ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"]   # 故意缺 11-30
@@ -153,7 +153,9 @@ def test_quality_flags_suppressed_trading_day(client, db_path, calendar):
     assert "2026-11-30" in etf_cont["missing_sample"]
     assert etf_cont["score"] < 100
 
-    assert len(data["consistency"]) == 3
+    # 对账项跟随 schema_catalog 的清单（表存在才纳入），不在这里写死数量：
+    # 清单缩过（去掉已下线的 dash 快照版本对账）就会让硬编码的 3 失配。
+    assert [c["label"] for c in data["consistency"]] == [c["label"] for c in CONSISTENCY_CHECKS]
     assert isinstance(data["issues"], list)
 
     # 个股快照已纳入质检：种子没给它插数据，应明确报「尚无数据」而不是被静默跳过

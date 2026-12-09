@@ -192,7 +192,6 @@ const VIEWS = {
             + taskDeleteBtn(t)),
     ]);
     const f = T.filter||'all';
-    const failedCount = Number((T.counts||{}).failed || 0);   // 全库失败数，不受当前分页/筛选影响
     const fbtn = (v,label)=>`<button class="btn btn-sm ${f===v?'btn-primary':''}" data-act="task-filter" data-filter="${v}">${label}</button>`;
     const page = T.page||1, pages = T.pages||1, total = T.total||0;
     const sizeSel = `<select class="form-select" data-act="task-pagesize" style="width:auto">
@@ -210,10 +209,6 @@ const VIEWS = {
         <div class="ctl-params" style="margin-bottom:12px">
           ${fbtn('all','全部')}${fbtn('collect','采集任务')}${fbtn('process','数据处理')}${fbtn('flow','编排任务')}${fbtn('running','进行中')}${fbtn('failed','失败')}
           <span style="flex:1"></span>
-          <button class="btn btn-sm" data-act="task-retry-failed"
-                  ${failedCount ? '' : 'disabled'}
-                  title="${failedCount ? `按入队时间倒序重跑最近 ${Math.min(failedCount, 20)} 条失败任务` : '当前没有失败任务'}">
-            <i class="ti ti-rotate-clockwise"></i> 重跑失败${failedCount ? ` (${failedCount})` : ''}</button>
           <button class="btn btn-sm" data-act="task-refresh"><i class="ti ti-refresh"></i> 刷新</button>
         </div>
         <div class="table-responsive">${rows.length

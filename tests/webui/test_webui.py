@@ -2421,19 +2421,12 @@ class TestTaskCenterPage:
           return d.task_id;
         }""")
 
-    def test_retry_failed_button_state_follows_counts(self, page):
-        """「重跑失败」按钮存在，且没有失败任务时置灰（避免误点后空跑一次请求）。"""
+    def test_no_batch_retry_failed_button(self, page):
+        """筛选区不再提供批量「重跑失败」入口，只保留逐条重跑 / 续跑。"""
         _switch(page, "tasks")
-        page.wait_for_selector('[data-act="task-retry-failed"]', timeout=10000)
-        btn = page.locator('[data-act="task-retry-failed"]')
-        counts = page.evaluate("() => (State.TASK_STATE.counts||{}).failed || 0")
-        assert btn.inner_text().strip().startswith("重跑失败")
-        if counts == 0:
-            assert btn.is_disabled()
-            assert "没有失败任务" in (btn.get_attribute("title") or "")
-        else:
-            assert not btn.is_disabled()
-            assert f"({counts})" in btn.inner_text()
+        page.wait_for_selector('[data-act="task-refresh"]', timeout=10000)
+        assert page.locator('[data-act="task-retry-failed"]').count() == 0
+        assert page.locator('[data-act="task-retry-failed-run"]').count() == 0
 
     def test_task_center_lists_and_shows_detail(self, page):
         _switch(page, "tasks")

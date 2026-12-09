@@ -4,7 +4,6 @@
 """
 from __future__ import annotations
 
-import hashlib
 import itertools
 import logging
 import threading
@@ -206,24 +205,10 @@ ETF_BROAD_SUBDIMS = ("hs300", "kc50", "cyb", "sz50", "a500", "a1000")
 CRT_DIM_OPTIONS = ("all", "huijin", "gold", "broad") + tuple(
     f"broad-{s}" for s in ETF_BROAD_SUBDIMS)
 
-# 只做内存缓存、不写 ADS 快照的分组：单日明细按日期无限增殖，落盘会让快照表膨胀。
-DASH_GROUPS_NO_PERSIST = ("etf_daily_day",)
-
-# 分组接口的 ADS 快照结构版本。
-# 快照落在 ads_dashboard_snapshot 表，按 (rev, group, data_version, params) 命中，
-# 命中时直接回放旧 payload、不重算 —— 所以改了图的数量/顺序/y_axes/序列名
-# 却没有换 rev，页面会一直显示升级前的结构（本次「图3」就踩了这个坑：
-# 代码已生效、带 days 的请求是新结构，带 start/end 的请求命中了旧快照）。
-# 原先靠人工 +1，极易漏；改为取图表装配源码的内容指纹，改任何图定义自动失效。
-def _dash_source_rev() -> str:
-    try:
-        src = (Path(__file__).resolve().parents[1] / "processors" / "dashboard.py").read_bytes()
-        return "v" + hashlib.blake2b(src, digest_size=6).hexdigest()
-    except OSError:  # 源码不可读（如被裁剪的部署包）时退回固定值，仍可用
-        return "v0"
-
-
-DASH_GROUP_REV = _dash_source_rev()
+# 看板快照的「结构版本」已随 ADS 落盘快照一起下线：
+# 现在由进程内 SnapshotBook 按 `data_version` 整本替换（market_data/dash_snapshot.py），
+# 每次进程启动都会用当前源码重新构建，不存在「代码换了但旧快照还在」的问题，
+# 因此不再需要 DASH_GROUP_REV 这类源码指纹。
 
 
 # 看板接口耗时统计：全部分组接口 + ETF 日明细 + 总览窗口聚合，统一走 api_timing 表。

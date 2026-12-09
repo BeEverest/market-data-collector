@@ -313,8 +313,9 @@ TABLES: dict[str, dict] = {
         },
     },
     "ads_dashboard_snapshot": {
-        "purpose": "看板结果快照：按「参数签名 + 数据版本」缓存整份图表 payload，避免每次请求重算。",
-        "note": "数据变更后 `meta.data_version` 自增，旧快照自然失效；进程重启也不丢，可随时整表清空重建。",
+        "purpose": "【历史遗留】原「按参数签名 + 数据版本落盘缓存整份图表 payload」的表，已于 2026-12-08 下线。",
+        "note": "看板快照改为进程内 SnapshotBook（按 data_version 整本替换，不落盘），本表已无任何读写路径；"
+                "表结构保留仅为兼容旧库，可随时 DROP。",
         "columns": {
             "cache_key": "缓存键：接口路径 + 参数签名 + 数据版本",
             "data_version": "生成时的 `meta.data_version`",
@@ -618,6 +619,4 @@ CONSISTENCY_CHECKS: list[dict] = [
      "label": "ETF 宽表与源表行数一致"},
     {"left": "trade_observation", "right": "trade_exchange_raw", "mode": "date_cover",
      "label": "交易宽表覆盖交易所全部交易日"},
-    {"left": "ads_dashboard_snapshot", "right": "meta", "mode": "version_sync",
-     "label": "看板快照未落后于当前数据版本"},
 ]

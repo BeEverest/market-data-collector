@@ -1555,12 +1555,15 @@ class TestDashboardGroups:
         """非法 dim 返回 400，不让坏参数穿透到构建层。"""
         assert client.get("/api/dashboard/etf?dim=unknown").status_code == 400
 
-    def test_group_snapshot_isolated_by_revision(self, client):
-        """分组响应用独立结构版本前缀隔离，重复请求仍带 group / params 标识。"""
+    def test_group_snapshot_repeatable_and_tagged(self, client):
+        """同一参数重复请求内容稳定，且带 group / params / cached 标识。
+
+        （旧版这里断言的是 `DASH_GROUP_REV` 源码指纹；快照改为进程内整本替换后
+        结构版本已下线，改为直接断言「可重复 + 契约字段齐全」。）
+        """
         runtime._invalidate_dash_cache()
         first = client.get("/api/dashboard/fund").json()
         second = client.get("/api/dashboard/fund").json()
-        assert state.DASH_GROUP_REV
         assert first["charts"] == second["charts"]
         assert second["group"] == "fund" and second["params"]["months"] == 12
         assert isinstance(second["cached"], bool)

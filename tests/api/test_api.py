@@ -27,6 +27,23 @@ def client(base, config, config_file, db_path, macro_df, etf_df, run_records, mo
         yield c
 
 
+def test_etf_display_name_keeps_custom_name_when_equal_length():
+    """行情全名与用户自定义名等长时不能覆盖用户填的名字。
+
+    原 `len(full) >= len(current)` 会让「沪深300ETF富国」顶掉用户刚填的
+    「沪深300ETF测试」，且是否触发取决于名称快照何时刷新，表现为偶发失败。
+    """
+    from market_data.api.runtime import _display_etf_name_full
+
+    assert _display_etf_name_full(
+        "159300", "沪深300ETF测试", {"159300": "沪深300ETF富国"}
+    ) == "沪深300ETF测试"
+    # 行情名更长时仍要补全历史简称
+    assert _display_etf_name_full(
+        "510050", "50ETF", {"510050": "上证50ETF华夏"}
+    ) == "上证50ETF华夏"
+
+
 class TestReadOnlyApis:
     def test_health(self, client):
         data = client.get("/api/health").json()

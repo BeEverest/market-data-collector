@@ -10,7 +10,7 @@ if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
 from backfill_trade_snapshot import (  # noqa: E402
-    _number, parse_kline_row, parse_snapshot_response, to_mcp_code,
+    _number, history_workers, parse_kline_row, parse_snapshot_response, to_mcp_code,
 )
 
 
@@ -59,3 +59,12 @@ class TestSnapshotBackfillParse:
         assert got["920000.BJ"]["last_price"] == 9.1
         assert got["920017.BJ"]["volume"] == 2995000
         assert got["920017.BJ"]["last_price"] == 11.4
+
+
+class TestSnapshotBackfillWorkers:
+    def test_clamped_to_safe_range(self):
+        assert history_workers(None) == 4
+        assert history_workers(0) == 4
+        assert history_workers(1) == 1
+        assert history_workers(8) == 8
+        assert history_workers(32) == 8

@@ -1,6 +1,10 @@
 """全A个股快照采集：代码迁移、K线解析、按日构建与残缺闸门。"""
 from __future__ import annotations
 
+import inspect
+import sys
+import types
+
 import pandas as pd
 
 from market_data.collectors import snapshot
@@ -34,7 +38,7 @@ def test_workdays_skips_weekend():
 def _history(db_path, start, end, **kwargs):
     """调用统一的内部补数函数，只取 DataFrame 部分。"""
     frame, _meta = snapshot._collect_history(
-        start, end, db_path=db_path, workers=kwargs.get("workers", 12),
+        start, end, db_path=db_path, workers=kwargs.get("workers", snapshot.HISTORY_WORKERS_DEFAULT),
         retries=kwargs.get("retries", 3),
         collected_at=kwargs.get("collected_at", "2026-12-04 00:00:00"),
         min_rows=kwargs.get("min_rows"))
@@ -136,3 +140,37 @@ def test_fetch_history_uses_sina_source(monkeypatch):
     got = snapshot.fetch_history("600094.SH", "2026-12-03")
     assert got["_source"] == snapshot.SOURCE_HIST
     assert got["last_price"] == 5.05
+
+
+def test_fetch_sina_resolves_renamed_akshare_interface(monkeypatch):
+    """akshare 1.20.46 起 stock_zh_a_daily 更名，补数必须解析到新名。
+
+    旧实现直接 `ak.stock_zh_a_daily`，新版上抛 AttributeError 被 except 吞掉，
+    每次都落到东财兜底；东财一断就连 5000 只全失败、整日被残缺闸门丢弃。
+    """
+    called = []
+
+    def hist_sina(*, symbol, start_date, end_date, adjust):
+        called.append((symbol, start_date, end_date, adjust))
+        return pd.DataFrame([
+            {"date": "2026-12-05", "close": 10.0, "volume": 100, "amount": 1000},
+            {"date": "2026-12-08", "close": 11.0, "volume": 200, "amount": 2200},
+        ])
+
+    fake_ak = types.SimpleNamespace(stock_zh_a_hist_sina=hist_sina)
+    monkeypatch.setitem(sys.modules, "akshare", fake_ak)
+    got = snapshot._fetch_sina("600000.SH", "2026-12-08")
+    assert called == [("sh600000", "20261201", "20261208", "")]
+    assert got == {"last_price": 11.0, "volume": 200, "amount": 2200, "pct_change": 10.0}
+
+
+def test_history_workers_default_is_conservative():
+    """历史补数默认 4 并发、硬上限 8，避免逐股拉全 A 被源站限流。"""
+    assert snapshot.HISTORY_WORKERS_DEFAULT == 4
+    assert snapshot.HISTORY_WORKERS_MAX == 8
+    assert inspect.signature(snapshot.collect_snapshot).parameters["workers"].default == 4
+    assert snapshot._history_workers(None) == 4
+    assert snapshot._history_workers(0) == 4
+    assert snapshot._history_workers(1) == 1
+    assert snapshot._history_workers(12) == 8
+    assert snapshot._history_workers(99) == 8

@@ -29,8 +29,8 @@ sys.path.insert(0, str(ROOT / "scripts" / "backfill"))
 
 import market_data.storage as storage
 from backfill_trade_snapshot import (  # noqa: E402
-    SOURCE_HIST, SOURCE_MCP, fetch_history, mcp_call, parse_snapshot_response,
-    to_mcp_code,
+    HISTORY_WORKERS_DEFAULT, HISTORY_WORKERS_MAX, SOURCE_HIST, SOURCE_MCP,
+    fetch_history, history_workers, mcp_call, parse_snapshot_response, to_mcp_code,
 )
 from market_data.processors.trade import recompute_trade
 
@@ -58,7 +58,8 @@ def main() -> int:
     parser.add_argument("--end", help="结束日期 YYYY-MM-DD（与 --start 搭配）")
     parser.add_argument("--source", choices=("mcp", "history"), default="mcp")
     parser.add_argument("--batch-size", type=int, default=400)
-    parser.add_argument("--workers", type=int, default=8, help="history 模式并发数")
+    parser.add_argument("--workers", type=int, default=HISTORY_WORKERS_DEFAULT,
+                        help=f"history 模式并发数（默认 {HISTORY_WORKERS_DEFAULT}，上限 {HISTORY_WORKERS_MAX}；源站按 IP 限流）")
     parser.add_argument("--limit", type=int, default=0, help="只处理前 N 只代码，用于小样本验证")
     parser.add_argument("--skip-existing", action="store_true",
                         help="已有快照行的日期跳过（默认覆盖式补齐缺失代码）")
@@ -110,7 +111,7 @@ def main() -> int:
             """东财历史行情逐股补齐（不消耗 MCP 积分），供 MCP 降级或 --source history 使用。"""
             if not remaining:
                 return
-            workers = max(1, min(32, args.workers))
+            workers = history_workers(args.workers)
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 futures = {pool.submit(fetch_history, code, day): code
                            for code in remaining}

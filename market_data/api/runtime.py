@@ -298,7 +298,9 @@ def _display_etf_name_full(code, name, full_map: dict | None = None) -> str:
     c = str(code).zfill(6)
     current = str(name or "").strip()
     full = str((full_map or {}).get(c, "") or "").strip()
-    if full and len(full) >= len(current):
+    # 等长时必须保留调用方名称：用户自定义名「沪深300ETF测试」与行情名
+    # 「沪深300ETF富国」同为 10 字符，旧写法 >= 会用行情名覆盖用户刚填的名字。
+    if full and len(full) > len(current):
         return full
     return current or c
 

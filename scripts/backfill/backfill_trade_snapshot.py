@@ -35,6 +35,20 @@ SOURCE_HIST = "东方财富历史行情API·A股快照补数(北交所旧代码�
 KLINE_URL = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
 _LOCAL = threading.local()
 
+# 东财按源 IP 限流，旧默认 8 并发逐股拉 5000+ 只容易整批失败；与采集器
+# market_data.collectors.snapshot 保持一致，默认收到 4、硬上限 8。
+HISTORY_WORKERS_DEFAULT = 4
+HISTORY_WORKERS_MAX = 8
+
+
+def history_workers(value: int | None) -> int:
+    """历史补数并发收敛到安全区间；None/0 走默认值。"""
+    try:
+        workers = int(value or 0)
+    except (TypeError, ValueError):
+        workers = 0
+    return max(1, min(HISTORY_WORKERS_MAX, workers or HISTORY_WORKERS_DEFAULT))
+
 
 def to_mcp_code(db_code: str) -> str:
     """trade_snapshot_raw 代码 → 东方财富 MCP 代码。"""
@@ -184,7 +198,8 @@ def main() -> int:
     parser.add_argument("--only-incomplete", action="store_true",
                         help="只处理尚未由本工具修正的行")
     parser.add_argument("--batch-size", type=int, default=400)
-    parser.add_argument("--workers", type=int, default=8, help="history 模式并发数")
+    parser.add_argument("--workers", type=int, default=HISTORY_WORKERS_DEFAULT,
+                        help=f"history 模式并发数（默认 {HISTORY_WORKERS_DEFAULT}，上限 {HISTORY_WORKERS_MAX}；源站按 IP 限流）")
     parser.add_argument("--limit", type=int, default=0, help="只处理前 N 个代码，用于小样本验证")
     parser.add_argument("--no-recompute", action="store_true")
     args = parser.parse_args()
@@ -224,7 +239,7 @@ def main() -> int:
             logger.info("返回 %d 只有效行情", len(got))
             values.update(got)
     else:
-        workers = max(1, min(32, args.workers))
+        workers = history_workers(args.workers)
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futures = {pool.submit(fetch_history, code, args.date): code
                        for code in codes}

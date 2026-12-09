@@ -13,6 +13,8 @@
   ``push2his.eastmoney.com`` 曾整域断连导致补数仅成功 18/5000+，污染集中度；
   新浪历史接口实测覆盖沪深主板/创业板/科创板/北交所920段，单股带成交额。
 - 兜底：东财历史 K 线 ``push2his``，仅当新浪失败时尝试。
+- 历史补数默认 4 并发（上限 8）：新浪官方提示「多次获取容易封禁 IP」，并发越高越容易
+  被限流到不足 4800 行，整日被残缺闸门丢弃。
 
 北交所旧代码（43/83/87/88 开头）按 920 迁移规则映射。代码清单来自
 ``trade_snapshot_raw`` 已有 code（全 A 口径），不消耗 MCP 积分。
@@ -48,6 +50,21 @@ SOURCE_HIST_EM = "东方财富历史行情API·A股快照补数(北交所旧代�
 # 残缺快照会污染集中度与涨跌家数，宁可不落库也不能用少量个股覆盖原始值。
 MIN_SNAPSHOT_ROWS = 4800
 _LOCAL = threading.local()
+
+# 历史补数并发上限。新浪 stock_zh_a_hist_sina 官方说明「多次获取容易封禁 IP」，
+# 旧默认 12 并发逐股拉 5000+ 只容易触发限流，整日过不了 4800 行闸门被判残缺。
+# 默认收到 4（与天天基金净值一致），即便调用方显式传值也压到 8 以内。
+HISTORY_WORKERS_DEFAULT = 4
+HISTORY_WORKERS_MAX = 8
+
+
+def _history_workers(value: int | None) -> int:
+    """把历史补数并发收敛到安全区间；None/0 走默认值。"""
+    try:
+        workers = int(value or 0)
+    except (TypeError, ValueError):
+        workers = 0
+    return max(1, min(HISTORY_WORKERS_MAX, workers or HISTORY_WORKERS_DEFAULT))
 
 
 # ---------------------------------------------------------------------------
@@ -133,8 +150,6 @@ def _fetch_sina(mcp_code: str, trade_date: str,
                 start_date: str | None = None) -> dict | None:
     """主源：新浪历史行情 stock_zh_a_daily。取目标日前一交易日算涨跌幅。"""
     try:
-        import akshare as ak
-
         symbol = to_sina_code(mcp_code)
         if start_date:
             beg = start_date
@@ -142,8 +157,11 @@ def _fetch_sina(mcp_code: str, trade_date: str,
             # 往前多取 7 天：parse_sina_daily 自动取目标日前最后一个收盘价算涨跌幅，
             # 兼容节假日/停牌，无需精确推算前一交易日。
             beg = (date.fromisoformat(trade_date) - timedelta(days=7)).isoformat()
-        df = ak.stock_zh_a_daily(symbol=symbol, start_date=beg.replace("-", ""),
-                                 end_date=trade_date.replace("-", ""), adjust="")
+        # 1.20.46 起 stock_zh_a_daily 改名为 stock_zh_a_hist_sina，兼容层新名优先；
+        # 旧版 akshare 仍解析到旧名，参数与返回列不变。
+        df = ak_compat.resolve("stock_zh_a_daily")(
+            symbol=symbol, start_date=beg.replace("-", ""),
+            end_date=trade_date.replace("-", ""), adjust="")
         return parse_sina_daily(df, trade_date)
     except Exception:  # noqa: BLE001 - 新浪失败落到东财兜底
         return None
@@ -233,7 +251,7 @@ def _collect_history(start_date: str, end_date: str, *, db_path: str | None,
     for db_code in codes:
         code_map.setdefault(to_mcp_code(db_code), []).append(db_code)
     mcp_codes = list(code_map)
-    workers = max(1, min(32, workers))
+    workers = _history_workers(workers)
 
     rows = []
     days = _workdays(start_date, end_date)
@@ -415,7 +433,7 @@ def _collect_realtime(start_date: str, end_date: str, *, retries: int,
 
 def collect_snapshot(start_date: str, end_date: str, *, db_path: str | None = None,
                      monitor=None, retries: int = 3, retry_interval: float = 2.0,
-                     workers: int = 12, min_rows: int | None = None,
+                     workers: int = HISTORY_WORKERS_DEFAULT, min_rows: int | None = None,
                      collected_at: str | None = None,
                      now: datetime | None = None) -> pd.DataFrame:
     """全A个股快照唯一采集入口。

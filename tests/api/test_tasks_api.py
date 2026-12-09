@@ -340,6 +340,30 @@ class TestOrchestrationTask:
         assert len(calls) == 1
         assert calls[0]["run_type"] == "scheduled"
 
+    def test_scheduled_snapshot_backfill_uses_custom_failed_date(self, client, monkeypatch):
+        """任务调度：custom 窗口把失败日期 2026-12-01 原样交给交易采集。
+
+        任务中心「立即执行」复用同一执行体；日期在 _build_task_runner 里解析，
+        不能退化成默认 T-1（那样补不到失败日，只会重采当天）。
+        """
+        calls = []
+        monkeypatch.setattr(
+            tasks, "_do_collect_trade",
+            lambda sources, start, end, **kw: calls.append(
+                {"sources": sources, "start": start, "end": end, **kw}
+            ) or "个股快照 2026-12-01 补数完成",
+        )
+        r = client.post("/api/tasks", json={
+            "kind": "collect_trade",
+            "params": {"sources": ["snapshot"], "window": "custom",
+                       "start": "2026-12-01", "end": "2026-12-01"},
+        })
+        assert r.status_code == 200
+        task = wait_task(client, r.json()["task_id"])
+        assert task["status"] == "success"
+        assert calls[0]["sources"] == ["snapshot"]
+        assert calls[0]["start"] == calls[0]["end"] == "2026-12-01"
+
     @pytest.mark.parametrize("run_type", ["full", "trade", "macro", "etf", "index"])
     def test_scheduled_run_type_controls_trade_collection(self, client, monkeypatch, run_type):
         """定时编排按采集范围决定是否采交易：full/trade 采，macro/etf/index 跳过。

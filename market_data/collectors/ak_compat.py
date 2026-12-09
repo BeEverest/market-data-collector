@@ -13,6 +13,7 @@ index_zh_daily_sina`），导致采集与精确补数整体失败。
 - macro_rmb_loan            -> macro_china_rmb_loan_ths       (1.20.45)
 - macro_china_hgjck         -> macro_china_customs_trade      (1.20.45)
 - macro_china_foreign_exchange_gold -> macro_china_fx_gold_sina (1.20.45)
+- stock_zh_a_daily          -> stock_zh_a_hist_sina             (1.20.46)
 
 宏观接口的新旧版本返回列名一致（月份/数值/同比/环比口径相同），业务侧仍沿用原
 「逻辑接口名」（CATALOG、监控键、历史记录均不变），只在这里解析到实际可用的函数。
@@ -45,6 +46,8 @@ ALIASES: dict[str, tuple[str, ...]] = {
     "stock_sse_deal_daily": ("stock_deal_daily_sse", "stock_sse_deal_daily"),
     "stock_szse_summary": ("stock_summary_szse", "stock_szse_summary"),
     "stock_zh_a_spot": ("stock_zh_a_spot_sina", "stock_zh_a_spot"),
+    # 全A个股快照历史补数（1.20.46 改名；参数与 date/open/.../amount 列不变）
+    "stock_zh_a_daily": ("stock_zh_a_hist_sina", "stock_zh_a_daily"),
     # ETF 名称映射（仅用于补全简称，非主采集链路）
     "fund_etf_fund_daily_em": ("fund_etf_spot_em", "fund_etf_fund_daily_em"),
 }

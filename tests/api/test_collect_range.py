@@ -123,6 +123,25 @@ class TestCollectDateOverride:
         assert captured["start_date"] == "2024-01-01"
         assert captured["end_date"] == "2024-01-02"
 
+    def test_precise_snapshot_backfill_passes_failed_date(self, monkeypatch, range_config):
+        """精确采集 category=trade + codes=['snapshot'] 补失败日期，日期必须贯穿到采集层。
+
+        2026-12-01 是历史日，collect_snapshot 据此切到逐股补数模式；这里验证入口
+        不把显式日期丢掉（丢掉就会退化成当日实时接口，快照 0 行）。
+        """
+        captured = {}
+        monkeypatch.setattr(
+            main, "collect_trade",
+            lambda **kw: captured.update(kw) or {"snapshot": pd.DataFrame()},
+        )
+        monkeypatch.setattr(main, "_finish_trade", lambda *a, **k: {"snapshot": 0})
+        main.collect_interface(
+            range_config, "trade", ["snapshot"],
+            start="2026-12-01", end="2026-12-01",
+        )
+        assert captured["sources"] == ["snapshot"]
+        assert captured["start_date"] == captured["end_date"] == "2026-12-01"
+
     def test_single_category_still_respects_its_own_flags(self, monkeypatch, range_config):
         captured = _capture_collectors(monkeypatch)
         main._collect(range_config, Mock(), etf_only=True, start_date="2024-01-01")

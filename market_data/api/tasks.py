@@ -387,10 +387,23 @@ def _do_orchestration(handle) -> str:
         "status": "pending", "start_at": "", "end_at": "",
         "duration_ms": None, "result": "", "error": "",
     } for s in steps]
+
+    # 「从失败节点续跑」：resume_from 之前视为上次已完成，标记为 skipped 而不是重跑。
+    # 各步都是幂等 upsert，但重跑采集/重算要付真金白银的时间，没必要。
+    try:
+        resume_from = max(0, int(handle.params.get("resume_from") or 0))
+    except (TypeError, ValueError):
+        resume_from = 0
+    resume_from = min(resume_from, len(steps))
+    for i in range(resume_from):
+        state[i]["status"] = "skipped"
+        state[i]["error"] = "上次运行已完成（续跑跳过）"
     handle.set_steps(state)
 
     total = len(steps)
     for idx, step in enumerate(steps):
+        if idx < resume_from:
+            continue          # 已在上次运行完成，状态保持 skipped
         stage = step["stage"]
         runner = runners.get(stage)
         if runner is None:

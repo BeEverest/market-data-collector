@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import json
 import time
 
 import pytest
@@ -368,3 +369,179 @@ class TestOrchestrationTask:
         # 仅交易范围跳过宏观/ETF/指数采集；其余范围照常执行 collect 步骤
         should_collect_macro = run_type != "trade"
         assert bool(collect_calls) is should_collect_macro
+
+
+class TestRetryFailedBatch:
+    """一键重跑失败任务：只挑 failed、按类别过滤、同参数去重。"""
+
+    @staticmethod
+    def _fail(kind: str, params: dict, name: str = "失败样例") -> str:
+        def boom(handle=None):
+            raise RuntimeError("模拟失败")
+        return tasks._submit_runner(kind, boom, name=name, params=params, trigger="manual")
+
+    def _patch_submit(self, monkeypatch) -> list[tuple]:
+        calls: list[tuple] = []
+
+        def fake(kind, runner, *, name="", params=None, trigger="manual"):
+            calls.append((kind, trigger, json.dumps(params or {}, sort_keys=True)))
+            return f"new-{len(calls)}"
+
+        monkeypatch.setattr(tasks, "_submit_runner", fake)
+        return calls
+
+    def test_batch_retries_each_failed_task(self, client, monkeypatch):
+        ids = [self._fail("derived_recompute", {"month": m}) for m in ("2026-10", "2026-11")]
+        for tid in ids:
+            assert wait_task(client, tid)["status"] == "failed"
+        calls = self._patch_submit(monkeypatch)
+
+        data = client.post("/api/tasks/retry-failed").json()
+        assert data["scanned"] == 2 and data["retried"] == 2
+        assert data["skipped"] == [] and len(data["task_ids"]) == 2
+        assert {c[1] for c in calls} == {"retry"}
+
+    def test_same_params_skipped_to_avoid_duplicate_queue(self, client, monkeypatch):
+        """两条内容相同的失败任务只排一次：否则连点几次就把队列灌满。"""
+        for _ in range(2):
+            tid = self._fail("derived_recompute", {"month": "2026-09"})
+            assert wait_task(client, tid)["status"] == "failed"
+        calls = self._patch_submit(monkeypatch)
+
+        data = client.post("/api/tasks/retry-failed").json()
+        assert data["retried"] == 1
+        assert len(data["skipped"]) == 1
+        assert "已在排队或运行" in data["skipped"][0]["reason"]
+        assert len(calls) == 1
+
+    def test_category_filter(self, client, monkeypatch):
+        collect_id = self._fail("collect_full", {}, name="全量采集")
+        process_id = self._fail("derived_recompute", {"month": "2026-08"})
+        for tid in (collect_id, process_id):
+            assert wait_task(client, tid)["status"] == "failed"
+        calls = self._patch_submit(monkeypatch)
+
+        data = client.post("/api/tasks/retry-failed?category=collect").json()
+        assert data["retried"] == 1
+        assert [c[0] for c in calls] == ["collect_full"]
+
+    def test_cancelled_not_retried(self, client, monkeypatch):
+        """取消是用户主动行为，不该被批量重跑。"""
+        tid = tasks._submit_runner("derived_recompute", lambda handle=None: 1,
+                                   name="待取消", params={"month": "2026-07"}, trigger="manual")
+        client.post(f"/api/tasks/{tid}/cancel")
+        calls = self._patch_submit(monkeypatch)
+        data = client.post("/api/tasks/retry-failed").json()
+        assert data["retried"] == 0 and calls == []
+
+    def test_nothing_failed_returns_zero(self, client):
+        data = client.post("/api/tasks/retry-failed").json()
+        assert data == {"scanned": 0, "retried": 0, "task_ids": [], "skipped": []}
+
+
+class TestRetryModes:
+    """重跑语义分流：restart=重头重跑，resume=从失败节点续跑（仅编排任务）。"""
+
+    STEPS = [
+        {"stage": "derived", "name": "宏观重算", "status": "success", "error": ""},
+        {"stage": "trade", "name": "交易重算", "status": "failed", "error": "RuntimeError: boom"},
+        {"stage": "dw", "name": "数仓重建", "status": "skipped", "error": "前序步骤失败，已中止"},
+    ]
+
+    def _failed_orchestration(self, client) -> str:
+        def orch(handle):
+            handle.set_steps([dict(s) for s in self.STEPS])
+            raise RuntimeError("第 2 步失败")
+        tid = tasks._submit_runner("orchestration", orch, name="任务编排",
+                                   params={"steps": [{"stage": "derived"}, {"stage": "trade"},
+                                                     {"stage": "dw"}]}, trigger="manual")
+        assert wait_task(client, tid)["status"] == "failed"
+        return tid
+
+    def _capture(self, monkeypatch) -> list[dict]:
+        calls: list[dict] = []
+        monkeypatch.setattr(tasks, "_build_task_runner",
+                            lambda kind, params: (lambda handle=None: "ok", "任务编排", dict(params)))
+
+        def fake(kind, runner, *, name="", params=None, trigger="manual"):
+            calls.append({"kind": kind, "trigger": trigger, "params": dict(params or {})})
+            return f"new-{len(calls)}"
+        monkeypatch.setattr(tasks, "_submit_runner", fake)
+        return calls
+
+    def test_resume_starts_from_failed_step(self, client, monkeypatch):
+        tid = self._failed_orchestration(client)
+        calls = self._capture(monkeypatch)
+        data = client.post(f"/api/tasks/{tid}/retry?mode=resume").json()
+        assert data["mode"] == "resume" and data["resume_from"] == 1
+        assert calls[0]["params"]["resume_from"] == 1
+        assert calls[0]["trigger"] == "resume"
+
+    def test_restart_drops_resume_marker(self, client, monkeypatch):
+        tid = self._failed_orchestration(client)
+        calls = self._capture(monkeypatch)
+        data = client.post(f"/api/tasks/{tid}/retry?mode=restart").json()
+        assert data["mode"] == "restart" and data["resume_from"] is None
+        assert "resume_from" not in calls[0]["params"]
+        assert calls[0]["trigger"] == "retry"
+
+    def test_resume_rejected_for_non_orchestration(self, client):
+        tid = tasks._submit_runner("derived_recompute",
+                                   lambda handle=None: (_ for _ in ()).throw(RuntimeError("x")),
+                                   name="重算", params={"month": "2026-11"}, trigger="manual")
+        assert wait_task(client, tid)["status"] == "failed"
+        r = client.post(f"/api/tasks/{tid}/retry?mode=resume")
+        assert r.status_code == 400 and "续跑" in r.json()["detail"]
+
+    def test_invalid_mode_rejected(self, client):
+        tid = self._failed_orchestration(client)
+        assert client.post(f"/api/tasks/{tid}/retry?mode=whatever").status_code == 400
+
+    def test_bulk_resume_skips_tasks_without_steps(self, client, monkeypatch):
+        self._failed_orchestration(client)   # 只有它能续跑
+        plain = tasks._submit_runner("derived_recompute",
+                                     lambda handle=None: (_ for _ in ()).throw(RuntimeError("x")),
+                                     name="重算", params={"month": "2026-05"}, trigger="manual")
+        assert wait_task(client, plain)["status"] == "failed"
+        calls = self._capture(monkeypatch)
+
+        data = client.post("/api/tasks/retry-failed?mode=resume").json()
+        assert data["mode"] == "resume" and data["retried"] == 1
+        assert any("无失败节点可续跑" in s["reason"] for s in data["skipped"])
+        assert calls[0]["params"]["resume_from"] == 1
+
+
+class TestOrchestrationResume:
+    """编排执行体本身：续跑时已完成步骤标记 skipped，且不再调用其执行器。"""
+
+    def test_previous_steps_skipped_and_not_executed(self, monkeypatch):
+        calls: list[str] = []
+
+        def runner(name):
+            def run(params, handle):
+                calls.append(name)
+                return f"{name} ok"
+            return run
+
+        monkeypatch.setattr(tasks, "_flow_runners",
+                            lambda: {"derived": runner("derived"), "trade": runner("trade")})
+
+        class Handle:
+            params = {"steps": [{"stage": "derived"}, {"stage": "trade"}], "resume_from": 1}
+
+            def __init__(self):
+                self.steps = []
+
+            def set_steps(self, state):
+                self.steps = [dict(x) for x in state]
+
+            def check(self):
+                pass
+
+        h = Handle()
+        text = tasks._do_orchestration(h)
+        assert calls == ["trade"], "已完成的步骤不应该被重跑"
+        assert h.steps[0]["status"] == "skipped"
+        assert h.steps[1]["status"] == "success"
+        # derived 记为 skipped（不计成功），trade 成功 → 编排 2 步：成功 1 步
+        assert "编排 2 步" in text and "成功 1 步" in text

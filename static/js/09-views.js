@@ -168,6 +168,9 @@ const VIEWS = {
       const bad = steps.some(s=>s.status==='failed');
       return `<span class="tag ${bad?'bg-red':(ok===steps.length?'bg-green':'bg-blue')}">${ok}/${steps.length} 步</span>`;
     };
+    // 只有「编排任务 + 有失败步骤」才谈得上续跑；采集/重算没有步骤概念
+    const canResume = t => t.kind==='orchestration'
+      && (t.steps||[]).some(s=>s.status==='failed');
     const rows = (T.tasks||[]).map(t=>[
       `<code>${esc(t.id)}</code>`,
       esc(catName(t.category)),
@@ -180,10 +183,16 @@ const VIEWS = {
       `<button class="btn btn-sm" data-act="task-detail" data-id="${esc(t.id)}">详情</button> `
       + (['queued','running'].includes(t.status)
           ? `<button class="btn btn-sm" data-act="task-cancel" data-id="${esc(t.id)}">取消</button>`
-          : `<button class="btn btn-sm" data-act="task-retry" data-id="${esc(t.id)}">重试</button> `
+          // 编排任务如果卡在某一具体步骤，可以只续跑失败那一节点；其余任务只能重头重跑
+          : `<button class="btn btn-sm" data-act="task-retry" data-mode="restart" data-id="${esc(t.id)}">重跑</button> `
+            + (canResume(t)
+                ? `<button class="btn btn-sm" data-act="task-retry" data-mode="resume" data-id="${esc(t.id)}" `
+                  + `title="从失败步骤继续，已完成的步骤不重跑">续跑</button> `
+                : '')
             + taskDeleteBtn(t)),
     ]);
     const f = T.filter||'all';
+    const failedCount = Number((T.counts||{}).failed || 0);   // 全库失败数，不受当前分页/筛选影响
     const fbtn = (v,label)=>`<button class="btn btn-sm ${f===v?'btn-primary':''}" data-act="task-filter" data-filter="${v}">${label}</button>`;
     const page = T.page||1, pages = T.pages||1, total = T.total||0;
     const sizeSel = `<select class="form-select" data-act="task-pagesize" style="width:auto">
@@ -201,6 +210,10 @@ const VIEWS = {
         <div class="ctl-params" style="margin-bottom:12px">
           ${fbtn('all','全部')}${fbtn('collect','采集任务')}${fbtn('process','数据处理')}${fbtn('flow','编排任务')}${fbtn('running','进行中')}${fbtn('failed','失败')}
           <span style="flex:1"></span>
+          <button class="btn btn-sm" data-act="task-retry-failed"
+                  ${failedCount ? '' : 'disabled'}
+                  title="${failedCount ? `按入队时间倒序重跑最近 ${Math.min(failedCount, 20)} 条失败任务` : '当前没有失败任务'}">
+            <i class="ti ti-rotate-clockwise"></i> 重跑失败${failedCount ? ` (${failedCount})` : ''}</button>
           <button class="btn btn-sm" data-act="task-refresh"><i class="ti ti-refresh"></i> 刷新</button>
         </div>
         <div class="table-responsive">${rows.length

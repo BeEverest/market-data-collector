@@ -137,6 +137,7 @@ function bindEvents(){
   });
   document.addEventListener('change', e=>{
     const t = e.target;
+    if(t.matches('[data-etfcfg-tag]')){ State.ETF_CFG_STATE.tag = t.value; return; }
     if(t.matches('[data-tm-all]')){
       const boxes=[...document.querySelectorAll('[data-tm-key]')];
       boxes.forEach(x=>{ x.checked=t.checked; });
@@ -229,5 +230,9 @@ function bindEvents(){
       if(fs.length===1) toast(`已选择文件：${fs[0].name}`,'info');
       else if(fs.length>1) toast(`已选择 ${fs.length} 个文件（最多 10 个）`,'info');
     }
+    // 输入即写进 State：配置表随时可能被后台刷新重绘，重绘按 State 回填输入框，
+    // 不回写就会把用户刚敲的关键字冲掉（点「查询」时读到空值，结果不变）。
+    if(e.target.matches('[data-etfcfg-kw]')) State.ETF_CFG_STATE.keyword = e.target.value;
+    if(e.target.matches('[data-etfcfg-tag]')) State.ETF_CFG_STATE.tag = e.target.value;
   });
 }

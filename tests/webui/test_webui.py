@@ -2735,7 +2735,15 @@ class TestScheduledTasksPage:
 
         _switch(page, "tasksched")
         page.wait_for_function(
-            "() => typeof State.SCHED_TASKS !== 'undefined' && State.SCHED_TASKS.tasks && State.SCHED_TASKS.tasks.length > 0",
+            "() => typeof State.SCHED_TASKS !== 'undefined' && State.SCHED_TASKS.tasks",
+            timeout=10000)
+        # 之前的用例可能已经加载过清单，切换视图不会重新拉取；直接读 State 会拿到
+        # seed 之前的旧数据（tasks 非空 ⇒ 下面的 wait 立刻通过，但行里没有种子任务）。
+        # 所以先强制刷新一次，再等目标行真正渲染出来。
+        page.evaluate("async () => { await loadScheduledTasks(); rerenderView('tasksched'); }")
+        page.wait_for_function(
+            """() => [...document.querySelectorAll('#v-tasksched tbody tr')]
+                     .some(r => r.innerText.includes('两融账户采集'))""",
             timeout=10000)
         cards = page.eval_on_selector_all(
             "#v-tasksched .card-header h3", "els => els.map(e => e.innerText.trim())")

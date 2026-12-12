@@ -3009,6 +3009,34 @@ class TestDashboardGroupSplit:
         assert page._js_errors == []
 
 
+    def test_huijin_detail_cards_render_rows(self, page):
+        """汇金主图下的两块明细必须真正落数据。
+
+        回归：renderDash 曾在 ETF 分支里 `return`，导致 scheduleEtfDetailLoad 永不执行，
+        两张卡片一直停在「加载中…」且请求根本不发出；另外「每日总份额」表格曾把渲染
+        目标写成数据处理页的 [data-etfcalc-shares-body]，看板上找不到容器便静默不画。
+        """
+        daily_reqs: list[str] = []
+        page.on("request", lambda r: daily_reqs.append(r.url) if "/api/dashboard/etf-daily" in r.url else None)
+
+        _switch(page, "dashetf")
+        page.wait_for_selector("#etfDailyTable .etf-day-row", timeout=25000)
+        page.wait_for_selector("#etfSharesTable .etf-shares-row", timeout=25000)
+
+        assert len(daily_reqs) >= 2, f"应同时拉取明细与总份额两个口径，实际 {daily_reqs}"
+        assert any("view=total" in u for u in daily_reqs), daily_reqs
+
+        daily_text = page.inner_text("#etfDailyTable")
+        shares_text = page.inner_text("#etfSharesTable")
+        assert "加载中" not in daily_text and "按天明细加载失败" not in daily_text
+        assert "加载中" not in shares_text and "总份额明细加载失败" not in shares_text
+        assert page.locator("#etfDailyTable .etf-day-row").count() > 0
+        assert page.locator("#etfSharesTable .etf-shares-row").count() > 0
+        # 累计变化图也要画出来（柱子+折线）
+        assert page.evaluate("() => !!document.querySelector('#etfSharesCumChart canvas')")
+        assert page._js_errors == []
+
+
     def test_etf_broad_sub_dims_refetch_on_date_change(self, page):
         """日期框改动必须同时刷新六大宽基子图，不能只换主图。
 

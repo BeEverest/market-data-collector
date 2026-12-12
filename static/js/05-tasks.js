@@ -731,6 +731,22 @@ function etfCalcSummaryCfg(kind){
     + `<tr class="${c.detail}" data-calc-detail-date="${esc(r.date)}" data-${kind}-detail-date="${esc(r.date)}" hidden><td colspan="${cols.length}"></td></tr>`;
   return {cols,row};
 }
+/* 汇金「每日总份额」表格口径：数据处理页（分页）与看板卡片（全量）共用一套列/行模板，
+ * 避免两处文案漂移。calcMode=数据处理页勾选了规模/净流入列。 */
+function etfSharesTableCfg(calcMode){
+  if(calcMode){
+    return {cols:['交易日期','汇金总份额(亿份)','汇金总规模(亿元)','较上日变化(亿份)','累计份额变化(亿份)','累计申赎净流入(亿元)','ETF数','当日明细'],
+      row:r=>`<tr class="etf-shares-row" data-date="${esc(r.date)}"><td>${esc(r.date)}</td><td class="num"><b>${fmtNum(r.shares)}</b></td><td class="num">${fmtNum(r.cap)}</td><td class="num">${r.change==null?'—':signed(r.change,'')}</td><td class="num">${signed(r._cum??0,'')}</td><td class="num">${signed(r.cum_net??0,'')}</td><td class="num">${r.count}</td><td><button type="button" class="btn btn-sm etf-shares-toggle" data-date="${esc(r.date)}">展开</button></td></tr><tr class="etf-shares-detail-row" data-detail-date="${esc(r.date)}" hidden><td colspan="8"></td></tr>`};
+  }
+  return {cols:['交易日期','汇金总份额(亿份)','较上日变化(亿份)','累计份额变化(亿份)','ETF数','当日明细'],
+    row:r=>`<tr class="etf-shares-row" data-date="${esc(r.date)}"><td>${esc(r.date)}</td><td class="num"><b>${fmtNum(r.shares)}</b></td><td class="num"><span class="${(r.change||0)>=0?'up':'down'}">${r.change==null?'—':((r.change>=0?'+':'')+fmtNum(r.change))}</span></td><td class="num"><span class="${r._cum>=0?'up':'down'}">${r._cum>=0?'+':''}${fmtNum(r._cum)}</span></td><td class="num">${r.count}</td><td><button type="button" class="btn btn-sm etf-shares-toggle" data-date="${esc(r.date)}">展开</button></td></tr><tr class="etf-shares-detail-row" data-detail-date="${esc(r.date)}" hidden><td colspan="6"></td></tr>`};
+}
+function etfSharesTableHtml(rows, calcMode){
+  const cfg = etfSharesTableCfg(calcMode);
+  return rows.length
+    ? `<div class="table-wrap"><table><thead><tr>${cfg.cols.map(c=>`<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${rows.map(cfg.row).join('')}</tbody></table></div>`
+    : '<p class="hint">当前范围暂无数据</p>';
+}
 function renderEtfCalcTable(kind){
   const st = State.ETF_CALC_TABLES[kind];
   const box = $(kind==='huijin' ? '[data-etfcalc-huijin-body]'
@@ -746,12 +762,8 @@ function renderEtfCalcTable(kind){
   let cfg;
   if(kind==='huijin' || kind==='broad'){
     cfg = etfCalcSummaryCfg(kind);
-  }else if(st.calcMode){
-    cfg = {cols:['交易日期','汇金总份额(亿份)','汇金总规模(亿元)','较上日变化(亿份)','累计份额变化(亿份)','累计申赎净流入(亿元)','ETF数','当日明细'],
-      row:r=>`<tr class="etf-shares-row" data-date="${esc(r.date)}"><td>${esc(r.date)}</td><td class="num"><b>${fmtNum(r.shares)}</b></td><td class="num">${fmtNum(r.cap)}</td><td class="num">${r.change==null?'—':signed(r.change,'')}</td><td class="num">${signed(r._cum??0,'')}</td><td class="num">${signed(r.cum_net??0,'')}</td><td class="num">${r.count}</td><td><button type="button" class="btn btn-sm etf-shares-toggle" data-date="${esc(r.date)}">展开</button></td></tr><tr class="etf-shares-detail-row" data-detail-date="${esc(r.date)}" hidden><td colspan="8"></td></tr>`};
   }else{
-    cfg = {cols:['交易日期','汇金总份额(亿份)','较上日变化(亿份)','累计份额变化(亿份)','ETF数','当日明细'],
-      row:r=>`<tr class="etf-shares-row" data-date="${esc(r.date)}"><td>${esc(r.date)}</td><td class="num"><b>${fmtNum(r.shares)}</b></td><td class="num"><span class="${(r.change||0)>=0?'up':'down'}">${r.change==null?'—':((r.change>=0?'+':'')+fmtNum(r.change))}</span></td><td class="num"><span class="${r._cum>=0?'up':'down'}">${r._cum>=0?'+':''}${fmtNum(r._cum)}</span></td><td class="num">${r.count}</td><td><button type="button" class="btn btn-sm etf-shares-toggle" data-date="${esc(r.date)}">展开</button></td></tr><tr class="etf-shares-detail-row" data-detail-date="${esc(r.date)}" hidden><td colspan="6"></td></tr>`};
+    cfg = etfSharesTableCfg(!!st.calcMode);
   }
   box.innerHTML = slice.length
     ? `<div class="table-wrap"><table><thead><tr>${cfg.cols.map(c=>`<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${slice.map(cfg.row).join('')}</tbody></table></div>`

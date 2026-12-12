@@ -160,7 +160,14 @@ function etfRenderSharesBlock(totalBox, tableBox, res, rangeParams){
   totalBox.innerHTML=cards.join('');
   const desc=[...asc].reverse();
   Object.assign(State.ETF_CALC_TABLES.shares,{rows:desc,page:1,total:desc.length,rangeParams});
-  renderEtfCalcTable('shares');
+  // 看板卡片自带 #etfSharesTable 容器，必须直接写它：renderEtfCalcTable('shares')
+  // 只找数据处理页的 [data-etfcalc-shares-body]，在看板上找不到容器会静默 return，
+  // 表格就永远停在「加载中…」（表现为「加载失败 / 无数据」）。
+  if(tableBox){
+    tableBox.innerHTML = etfSharesTableHtml(desc, calcMode);
+    tableBox.querySelectorAll('.etf-shares-toggle').forEach(b=>b.addEventListener(
+      'click',()=>etfToggleSharesDayDetail(b.dataset.date, tableBox, rangeParams)));
+  }
   return {asc,cum};
 }
 async function etfLoadSharesDetail(){
@@ -288,8 +295,10 @@ function dashCardHtml(c){
   // pair 图由外层 chart-row-pair 并排承载，自身不再跨整行
   const wide = !!c.wide || (!c.pair && (c.layout==='etf_overlay' || c.layout==='etf_rank' || c.layout==='trade_margin_split' || c.layout==='trade_market_split' || c.layout==='trade_bond_yield'));
   const tall = c.layout==='trade_margin_split' || c.layout==='trade_market_split' || c.layout==='etf_rank' || c.tall;
-  // 汇金专属明细卡片只挂在汇金主图，避免其他叠加指数图重复出现汇金明细
-  const extra = (c.id==='etf_huijin' && c.layout==='etf_overlay') ? `<div class="card extra-detail-card" data-extra="daily">
+  // 汇金专属明细卡片只挂在汇金主图，避免其他维度重复出现汇金明细。
+  // 只按 id 判断，不要求 layout=etf_overlay：叠加指数取不到数据（或用户选「无」）时
+  // 主图会退化成普通双柱，但「按天明细 / 每日总份额」与叠加指数无关，仍应展示。
+  const extra = c.id==='etf_huijin' ? `<div class="card extra-detail-card" data-extra="daily">
       <div class="card-header"><h3 style="font-size:12.5px">汇金维度 · 按天流通份额 / 申赎净流入明细</h3><span class="hint" style="margin-left:auto">点击某天展开当日各 ETF 明细</span></div>
       <div class="card-body"><div class="etf-daily-total" id="etfDailyTotal"></div><div class="table-wrap" id="etfDailyTable"><div class="hint">加载中…</div></div></div></div>
     <div class="card extra-detail-card" data-extra="shares">
@@ -430,19 +439,24 @@ function renderDash(){
   if(grp==='macro'||grp==='macro_us'||grp==='fund') syncMacroDimTabs(view);
   setTimeout(()=>{
     // ETF 一屏图多：交给视口调度；其余维度只有 2–3 张，直接画
-    if(grp==='etf'){ scheduleChartPaint(box, list, renderMonths); return; }
-    list.forEach((c,idx)=>{
-      const card = box.querySelector(`[data-chart-card="${c.id}"]`);
-      const target = card?.querySelector('.chart-box');
-      if(!target) return;
-      let ins;
-      if(c.layout==='valuation_band') ins = renderValuationBandNode(target,c,renderMonths);
-      else if(c.layout==='valuation_percentile') ins = renderValuationPercentileNode(target,c,renderMonths);
-      else if(c.layout==='trade_margin_split') ins = renderMarginSplitNode(target,c,renderMonths);
-      else if(c.layout==='trade_market_split') ins = renderTradeMarketSplitNode(target,c,renderMonths);
-      else ins = renderChartNode(target,c,renderMonths,{fullRange:explicitRange, group:grp});
-    });
-    // ETF 明细数据加载（防抖：快速切换/连续筛选时合并为一次，避免请求风暴）
+    if(grp==='etf'){
+      scheduleChartPaint(box, list, renderMonths);
+    }else{
+      list.forEach((c,idx)=>{
+        const card = box.querySelector(`[data-chart-card="${c.id}"]`);
+        const target = card?.querySelector('.chart-box');
+        if(!target) return;
+        let ins;
+        if(c.layout==='valuation_band') ins = renderValuationBandNode(target,c,renderMonths);
+        else if(c.layout==='valuation_percentile') ins = renderValuationPercentileNode(target,c,renderMonths);
+        else if(c.layout==='trade_margin_split') ins = renderMarginSplitNode(target,c,renderMonths);
+        else if(c.layout==='trade_market_split') ins = renderTradeMarketSplitNode(target,c,renderMonths);
+        else ins = renderChartNode(target,c,renderMonths,{fullRange:explicitRange, group:grp});
+      });
+    }
+    // ETF 明细数据加载（防抖：快速切换/连续筛选时合并为一次，避免请求风暴）。
+    // 必须放在上面分支之外：旧写法在 ETF 分支里直接 return，这两块明细的请求根本
+    // 发不出去，卡片永远停在「加载中…」（表现为「加载失败 / 无数据」）。
     if(grp==='etf') scheduleEtfDetailLoad();
   },40);
 }

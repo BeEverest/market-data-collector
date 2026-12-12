@@ -32,3 +32,9 @@ market_data_export/
 
 # 本地滚动归档的历史分发版（同日多份时归档，不随仓库分发，只留最新一份）
 backup/archive/
+
+# pytest 临时目录（--basetemp 指定在项目内时）
+.pytest-tmp/
+
+# pytest 临时目录（--basetemp 指定在项目内时）
+.pytest-tmp/

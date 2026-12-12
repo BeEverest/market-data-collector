@@ -174,8 +174,14 @@ function darkenChartOption(opt){
   }));
   return o;
 }
+/* ECharts 画布分辨率上限。Retina/200% 缩放屏上 devicePixelRatio=2，画布像素是 CSS
+ * 尺寸的 4 倍；看板 ETF 图密集（242 点 × 3 序列 + 双轴 + 缩放条），实测首图绘制
+ * 191ms（DPR2）→ 156ms（DPR1.5），宽基主图 317ms→230ms。1.5 的折中：文字仍清晰，
+ * 像素量只有 DPR2 的 56%，不再为了「更锐」付出翻倍的主线程时间。 */
+const CHART_MAX_DPR = 1.5;
 function initChart(node){
-  const ins = echarts.getInstanceByDom(node) || echarts.init(node);
+  const dpr = Math.min(window.devicePixelRatio || 1, CHART_MAX_DPR);
+  const ins = echarts.getInstanceByDom(node) || echarts.init(node, null, {devicePixelRatio: dpr});
   if(!ins.__darkReady){
     const rawSet = ins.setOption.bind(ins);
     ins.setOption = (opt, ...rest) => rawSet(darkenChartOption(opt), ...rest);

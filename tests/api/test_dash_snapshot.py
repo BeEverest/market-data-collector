@@ -110,3 +110,45 @@ def test_pick_window_without_last_date_still_normalises():
     # 自定义区间在缺 last_date 时也不能被误判成整年窗口
     assert dash_snapshot.pick_window(12, "2026-09-01", "2026-10-31", None) == (
         0, "2026-09-01", "2026-10-31")
+
+
+class TestSharedDashLoader:
+    """冷启动兜底现算：同一 (库, 版本) 的读表缓存必须复用，且并发只真读一次。"""
+
+    def test_same_db_and_version_reuses_loader(self):
+        from market_data.api import dashboard as dash_api
+
+        dash_api._LOADER_SHARED.clear()
+        a = dash_api._shared_loader("/tmp/x.db", {}, 7)
+        b = dash_api._shared_loader("/tmp/x.db", {}, 7)
+        c = dash_api._shared_loader("/tmp/x.db", {}, 8)
+        assert a is b
+        assert c is not a
+        # 换代后只保留当前版本，避免历史 DataFrame 常驻
+        assert list(dash_api._LOADER_SHARED) == [("/tmp/x.db", 8)]
+
+    def test_concurrent_reads_hit_underlying_source_once(self):
+        import threading
+        import time
+
+        from market_data.api import dashboard as dash_api
+
+        loader = dash_api.DashDataLoader("/tmp/x.db", {}, 1)
+        calls: list[int] = []
+        got: list[int] = []
+
+        def slow_read():
+            calls.append(1)
+            time.sleep(0.05)
+            return 42
+
+        def worker():
+            got.append(loader._get(("same",), slow_read))
+
+        threads = [threading.Thread(target=worker) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert calls == [1], f"同一 key 被重复读取 {len(calls)} 次"
+        assert got == [42] * 8

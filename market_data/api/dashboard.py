@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, Request
@@ -76,16 +77,23 @@ def _dashboard_index_options(index_df=None) -> list[dict]:
 
 # ---- 按展示内容拆分的看板分组接口 -------------------------------------------
 class DashDataLoader:
-    """一次分组构建内的读表记忆：同一 data_version 下只读一次，避免 trade 被重复读取。"""
+    """同一 data_version 下的读表记忆：一次构建 / 一批兜底请求只读一次大表。
+
+    冷启动时快照册还在后台构建，落进来的请求走「单组现算」；如果每个请求各建一个
+    loader，汇金组要重复读 63k 行 etf + 33k 行 index（实测 0.6s+0.5s），首屏就是秒级。
+    因此 loader 按 (库, 版本) 进程内复用，并加锁：首读只有一个人真查，其余人直接拿结果。
+    """
 
     def __init__(self, db, cfg, version: int):
         self.db, self.cfg, self.version = db, cfg, version
         self._cache: dict[tuple, object] = {}
+        self._lock = threading.Lock()
 
     def _get(self, key: tuple, fn):
-        if key not in self._cache:
-            self._cache[key] = fn()
-        return self._cache[key]
+        with self._lock:
+            if key not in self._cache:
+                self._cache[key] = fn()
+            return self._cache[key]
 
     def derived(self):
         return self._get(("derived",), lambda: storage.read_derived(self.db))
@@ -122,6 +130,23 @@ class DashDataLoader:
         """
         return self._get(("etf_chg", months), lambda: storage.read_etf_with_changes(
             self.db, limit=None, window_months=months)[1])
+
+
+_LOADER_LOCK = threading.Lock()
+_LOADER_SHARED: dict[tuple[str, int], DashDataLoader] = {}
+
+
+def _shared_loader(db, cfg, version: int) -> DashDataLoader:
+    """按 (库路径, data_version) 复用一个 loader；换库/换代时丢弃旧的。"""
+    key = (str(db or ""), int(version or 0))
+    with _LOADER_LOCK:
+        loader = _LOADER_SHARED.get(key)
+        if loader is None:
+            loader = DashDataLoader(db, cfg, version)
+            _LOADER_SHARED.clear()   # 只保留当前库当前版本，避免历史 DataFrame 常驻
+            _LOADER_SHARED[key] = loader
+        return loader
+
 
 def _dash_group_macro(loader, p, db, cfg):
     return {"charts": build_macro_charts(loader.derived(), loader.macro(),
@@ -322,7 +347,9 @@ def _build_book(db, cfg):
     这是唯一还会读表 + pandas 的地方，只在数据版本变化 / 冷启动时执行。
     """
     version = int(storage.data_version(db))
-    loader = DashDataLoader(db, cfg, version)
+    # 与「构建期兜底现算」共用同一份读表缓存：先后台建 5–7s，期间进来的请求
+    # 直接复用已读好的 DataFrame，不再各自重复全量查库。
+    loader = _shared_loader(db, cfg, version)
     raw: dict[tuple, dict] = {}
 
     def put(group: str, payload: dict, dim: str = "", period: str = "", overlay: str = ""):
@@ -463,7 +490,7 @@ def _fallback_payload(group: str, params: dict, db, cfg, win, start, end,
         return _with_meta(body, group, params, _BOOK.version), "slice"
 
     # 3) 兜底现算（例如 etf_daily 的非常用窗口）
-    loader = DashDataLoader(db, cfg, _BOOK.version)
+    loader = _shared_loader(db, cfg, _BOOK.version)
     merged = dict({"start": start or None, "end": end or None}, **params)
     payload = DASH_GROUP_BUILDERS[group](loader, merged, db, cfg)
     return _with_meta(payload, group, params, _BOOK.version), "compute"

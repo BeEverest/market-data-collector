@@ -953,37 +953,32 @@ async function _loadDashboardGroupOnce(group, key, force){
   }catch(e){ console.warn('loadDashboardGroup ' + group, e); }
 }
 
-/* 宽基六大子维度：dim=broad 只回主图+累计图（2 图 / 30KB），此处在后台按序补 2 图/类。
- * 串行而非并发——每类约 19KB，串行既避免同时打满后端实算闸门，也让主图先呈现。 */
+/* 宽基六大子维度：dim=broad 只回主图+累计图（2 图 / 30KB），再由一次 bundle 补齐。 */
 const ETF_BROAD_SUB_DIMS = ['broad-hs300','broad-kc50','broad-cyb',
                             'broad-sz50','broad-a500','broad-a1000'];
-function etfSubParams(dim){
-  const view = activeView();
-  const range = chartRange(view);
-  const overlay = view?.querySelector('[data-act="overlay-index"]')?.value || '000001';
-  const q = new URLSearchParams({
-    months: String(readQuickMonths(view, 12)), period: State.etfPeriod,
-    overlay_index: overlay, dim,
-  });
-  if(range.start) q.set('start', range.start);
-  if(range.end) q.set('end', range.end);
-  return q.toString();
-}
 async function loadEtfBroadSubDims(force){
   /* 宽基六大子维度：一次 bundle 取回 6 组，取代原先「一组一个请求」的串行瀑布。
    * 实测改造前 6 个请求依次发出（8849→10033ms），服务端每次只要 24–100ms，
    * 1.18s 全花在往返排队上；合并后一次 40–60ms。 */
   const view0 = State.curView, dim0 = State.etfDim, period0 = State.etfPeriod;
+  const view = activeView();
+  const range = chartRange(view);
+  const overlay = view?.querySelector('[data-act="overlay-index"]')?.value || '000001';
+  const months = String(readQuickMonths(view, 12));
+  /* 子图内容取决于日期框/快捷区间、时间维度、叠加指数与 months，旧缓存只按 dim 索引：
+   * 主图换了新日期，子图却还是上一次的 6 张，看起来「日期框没联动」。
+   * 口径签名变了就整批作废，与新主图同一轮重新取。 */
+  const sig = [period0, overlay, months, range.start||'', range.end||''].join('|');
+  if(State.ETF_SUB_SIG !== sig){
+    State.ETF_SUB_CACHE.clear();
+    State.ETF_SUB_SIG = sig;
+  }
   const seq = ++State.ETF_SUB_SEQ;
   const needFetch = force || ETF_BROAD_SUB_DIMS.some(d => !State.ETF_SUB_CACHE.get(d));
   if(!needFetch){
     ETF_BROAD_SUB_DIMS.forEach(d => appendEtfSubCharts(State.ETF_SUB_CACHE.get(d)));
     return;
   }
-  const view = activeView();
-  const range = chartRange(view);
-  const overlay = view?.querySelector('[data-act="overlay-index"]')?.value || '000001';
-  const months = String(readQuickMonths(view, 12));
   const parts = ETF_BROAD_SUB_DIMS.map(d => `etf:${d}:${period0}:${overlay}`);
   const qs = new URLSearchParams({ months, parts: parts.join(',') });
   if(range.start) qs.set('start', range.start);
@@ -994,7 +989,8 @@ async function loadEtfBroadSubDims(force){
     payloads = res.parts || {};
   }catch(e){ console.warn('etf broad bundle', e); return; }
   for(const dim of ETF_BROAD_SUB_DIMS){
-    if(seq !== State.ETF_SUB_SEQ || State.curView!==view0 || State.etfDim!==dim0) return;  // 已切走，丢弃
+    if(seq !== State.ETF_SUB_SEQ || State.curView!==view0 || State.etfDim!==dim0
+       || State.ETF_SUB_SIG!==sig) return;  // 已切走/换了日期，丢弃过期结果
     const charts = payloads[`etf:${dim}:${period0}:${overlay}`]?.charts || [];
     if(charts.length){ State.ETF_SUB_CACHE.set(dim, charts); }
     appendEtfSubCharts(charts);

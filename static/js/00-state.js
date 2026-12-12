@@ -93,7 +93,8 @@ const State = {
   ETF_CALC_SEQ: 0,
   ETF_FLOW_SEQ: 0,
   ETF_FLOW_CACHE: new Map(),                              // dim -> {at, data}
-  ETF_SUB_CACHE: new Map(),                               // dim -> charts
+  ETF_SUB_CACHE: new Map(),                               // dim -> charts（仅当前日期/维度/叠加口径有效）
+  ETF_SUB_SIG: '',                                        // period|overlay|months|start|end，变了就清缓存
   ETF_SUB_SEQ: 0,
 
   /* ---------------- ETF 明细交互 ---------------- */

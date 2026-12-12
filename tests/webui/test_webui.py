@@ -3008,6 +3008,41 @@ class TestDashboardGroupSplit:
         assert any("/api/dashboard/etf?" in u and "dim=broad" in u for u in group)
         assert page._js_errors == []
 
+
+    def test_etf_broad_sub_dims_refetch_on_date_change(self, page):
+        """日期框改动必须同时刷新六大宽基子图，不能只换主图。
+
+        旧实现把子图按 dim 缓存，主图按日期重新取，子图却把上一次区间的
+        6 张图贴回来，看起来「日期框没联动」。
+        """
+        reqs: list[str] = []
+        page.on("request", lambda r: reqs.append(r.url) if "/api/dashboard" in r.url else None)
+
+        _switch(page, "dashetf")
+        page.wait_for_function(
+            "() => document.querySelectorAll('.view.active [data-chart-card]').length === 2",
+            timeout=15000)
+        page.click(".view.active .etf-dim-tab[data-etf-dim='broad']")
+        page.wait_for_function(
+            "() => document.querySelectorAll('.view.active [data-chart-card]').length === 14",
+            timeout=30000)
+
+        reqs.clear()
+        page.locator(".view.active [data-range-start]").fill("2026-09-01")
+        page.wait_for_function(
+            "() => document.querySelector('.view.active [data-range-start]')?.value === '2026-09-01'",
+            timeout=10000)
+        # bundle 必须带上新日期重新取；只发主图请求、子图沿用旧缓存就是回归。
+        page.wait_for_function(
+            "() => State.ETF_SUB_CACHE.size === 6 && State.ETF_SUB_SIG.includes('2026-09-01')",
+            timeout=30000)
+        bundles = [u for u in reqs if "/api/dashboard/bundle" in u]
+        assert bundles and "start=2026-09-01" in bundles[0], bundles
+        assert any("/api/dashboard/etf?" in u and "start=2026-09-01" in u for u in reqs)
+        assert page.evaluate(
+            "() => document.querySelectorAll('.view.active [data-chart-card]').length") == 14
+        assert page._js_errors == []
+
     def test_etf_broad_sub_dims_load_progressively(self, page):
         """宽基维度先出 2 张主图，六大子维度由一次 bundle 取回后补齐到 14 图。
 

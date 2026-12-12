@@ -21,6 +21,9 @@ index_zh_daily_sina`），导致采集与精确补数整体失败。
 """
 from __future__ import annotations
 
+import threading
+from datetime import date
+
 INDEX_DAILY_NAMES: tuple[str, ...] = ("index_zh_daily_sina", "stock_zh_index_daily")
 # 外盘期货日线（COMEX 黄金等），akshare 1.20.x 名称稳定，仍走同一兼容层便于统一打桩
 FUTURES_FOREIGN_DAILY_NAMES: tuple[str, ...] = ("futures_foreign_hist_sina",)
@@ -105,9 +108,23 @@ def futures_foreign_daily(symbol: str):
     return _resolve(FUTURES_FOREIGN_DAILY_NAMES, "外盘期货日线")(symbol=symbol)
 
 
+# akshare 的 calendar_trade_date_hist_sina 内部用 py_mini_racer 建 V8 上下文，
+# 多个请求线程同时初始化会直接把进程打崩（CI 上实测 SIGSEGV：webui 跑并发页面时
+# /api/schedule-windows 与采集侧同时调它）。日历当天不会变，因此加锁 + 按日缓存：
+# 只有第一个线程真正解析，其余直接拿同一个 DataFrame。
+_CAL_LOCK = threading.Lock()
+_CAL_CACHE: dict[str, object] = {"day": "", "frame": None}
+
+
 def trade_calendar():
-    """交易日历（新浪）：返回 trade_date 列。"""
-    return _resolve(TRADE_CALENDAR_NAMES, "交易日历")()
+    """交易日历（新浪）：返回 trade_date 列；按自然日缓存且线程安全。"""
+    today = date.today().isoformat()
+    with _CAL_LOCK:
+        if _CAL_CACHE["day"] == today and _CAL_CACHE["frame"] is not None:
+            return _CAL_CACHE["frame"]
+        frame = _resolve(TRADE_CALENDAR_NAMES, "交易日历")()
+        _CAL_CACHE.update(day=today, frame=frame)
+        return frame
 
 
 def resolve(name: str, module=None):

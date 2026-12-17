@@ -137,6 +137,90 @@ class TestIndexCollector:
         assert meta["iface"] == "index_global_hist_em"
         assert meta["symbol"] == "美元指数"
 
+    def test_dxy_from_ecb_rates_matches_ice_formula(self):
+        """ECB 参考汇率（1 USD = x 外币）按 ICE 公式能算出 DXY 同量纲数值。"""
+        rates = {"EUR": 0.93423, "GBP": 0.78368, "JPY": 162.01,
+                 "CAD": 1.4444, "SEK": 10.6208, "CHF": 0.87126}
+        assert round(idx_mod._dxy_from_ecb_rates(rates), 2) == 106.31
+        assert idx_mod._dxy_from_ecb_rates({"EUR": 0.93}) is None
+        assert idx_mod._dxy_from_ecb_rates({"EUR": 0, "GBP": 0.78, "JPY": 162,
+                                            "CAD": 1.44, "SEK": 10.6, "CHF": 0.87}) is None
+
+    def test_fetch_dxy_ecb_parses_rates_and_fills_ohlc(self, monkeypatch):
+        """Frankfurter 按日汇率：逐日合成、开高低收同值、量 0、缺币种的日期跳过。"""
+        class FakeResp:
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {"base": "USD", "rates": {
+                    "2026-12-15": {"EUR": 0.93171, "GBP": 0.7797, "JPY": 162.04,
+                                   "CAD": 1.4432, "SEK": 10.5716, "CHF": 0.86844},
+                    "2026-12-16": {"EUR": 0.93423, "GBP": 0.78368, "JPY": 162.01,
+                                   "CAD": 1.4444, "SEK": 10.6208, "CHF": 0.87126},
+                    "2026-12-17": {"EUR": 0.934},
+                }}
+
+        seen = {}
+
+        def fake_get(url, params=None, timeout=None):
+            seen.update(url=url, params=params, timeout=timeout)
+            return FakeResp()
+
+        monkeypatch.setattr(idx_mod.requests, "get", fake_get)
+        df = idx_mod._fetch_dxy_ecb("2026-12-15", "2026-12-17")
+        assert list(df.columns) == ["date", "open", "high", "low", "close", "volume"]
+        assert df["date"].tolist() == ["2026-12-15", "2026-12-16"]
+        assert round(df.iloc[0]["close"], 2) == 106.04
+        assert round(df.iloc[1]["close"], 2) == 106.31
+        assert df["open"].tolist() == df["close"].tolist()
+        assert df["volume"].tolist() == [0.0, 0.0]
+        assert seen["params"]["base"] == "USD" and "SEK" in seen["params"]["symbols"]
+
+    def test_usd_index_falls_back_to_ecb_when_eastmoney_rate_limited(self, monkeypatch):
+        """东财限流时美元指数自动回退 ECB 合成，数据源标注备用来源。"""
+        def boom(symbol):
+            raise RuntimeError("Push2RateLimitError: 断开了连接")
+
+        monkeypatch.setattr(idx_mod, "index_global_daily", boom)
+        fb = pd.DataFrame({
+            "date": ["2026-12-15", "2026-12-16"],
+            "open": [106.04, 106.31], "high": [106.04, 106.31],
+            "low": [106.04, 106.31], "close": [106.04, 106.31], "volume": [0.0, 0.0],
+        })
+        monkeypatch.setattr(idx_mod, "_fetch_dxy_ecb", lambda *a, **kw: fb.copy())
+        raw = idx_mod._fetch_index("美元指数", iface="index_global_hist_em", retries=1)
+        assert raw["close"].tolist() == [106.04, 106.31]
+        assert raw.attrs["source"] == idx_mod.ECB_DXY_SOURCE
+
+        df = idx_mod.collect_index(codes=["990002"], start_date="2026-12-15",
+                                   end_date="2026-12-16")
+        assert df["收盘价"].tolist() == [106.04, 106.31]
+        assert df["数据源"].tolist() == [idx_mod.ECB_DXY_SOURCE] * 2
+        assert df["指数名称"].tolist() == ["美元指数", "美元指数"]
+        # 涨跌幅按相邻收盘算：106.31 / 106.04 - 1
+        assert round(df.iloc[1]["涨跌幅(%)"], 2) == round((106.31 / 106.04 - 1) * 100, 2)
+
+    def test_non_usd_index_does_not_fall_back(self, monkeypatch):
+        def boom(symbol):
+            raise RuntimeError("limit")
+
+        monkeypatch.setattr(idx_mod, "index_global_daily", boom)
+        called = []
+        monkeypatch.setattr(idx_mod, "_fetch_dxy_ecb", lambda *a, **kw: called.append(1))
+        with pytest.raises(RuntimeError):
+            idx_mod._fetch_index("其他指数", iface="index_global_hist_em", retries=1)
+        assert called == []
+
+    def test_eastmoney_success_prefers_original_source(self, monkeypatch):
+        raw = pd.DataFrame({"日期": ["2026-12-16"], "今开": [106.2], "最新价": [106.3],
+                            "最高": [106.4], "最低": [106.1], "振幅": [0.1]})
+        monkeypatch.setattr(idx_mod, "index_global_daily", lambda symbol: raw.copy())
+        df = idx_mod.collect_index(codes=["990002"], start_date="2026-12-16",
+                                   end_date="2026-12-16")
+        assert df["数据源"].iloc[0] == "东方财富全球指数（akshare 封装）"
+        assert df["收盘价"].iloc[0] == 106.3
+
     def test_collect_unknown_code_returns_empty(self):
         df = idx_mod.collect_index(codes=["999999"])
         assert df.empty and list(df.columns) == idx_mod.OUTPUT_COLUMNS

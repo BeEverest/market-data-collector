@@ -8,7 +8,9 @@ A 股主要指数日频采集（口径：每个交易日）。
       中证500 为 Web 新增指数预设项，纳入目录后可直接保存配置并按需采集。
 数据源：A 股指数走 akshare index_zh_daily_sina（旧名 stock_zh_index_daily 由
         collectors/ak_compat 做版本兼容）；COMEX 黄金走 futures_foreign_hist_sina；
-        美元指数走 index_global_hist_em（东财全球指数，返回中文列，归一后入库）。
+        美元指数走 index_global_hist_em（东财全球指数，返回中文列，归一后入库）；
+        东财 push2his 按 IP 限流时，美元指数自动回退到 ECB 每日参考汇率按 ICE
+        公式合成日线（见 _fetch_dxy_ecb），避免黄金维度缺叠加。
 涨跌幅：由相邻交易日收盘价计算（首日为空）。
 
 输出字段：指数代码 / 指数名称 / 交易日期 / 开盘价 / 最高价 / 最低价 /
@@ -24,6 +26,7 @@ import time
 from datetime import date, datetime, timedelta
 
 import pandas as pd
+import requests
 
 from ._shared import fetch_with_retry, report
 from .ak_compat import (
@@ -99,6 +102,64 @@ def _normalize_global(raw: pd.DataFrame) -> pd.DataFrame:
     else:
         df["volume"] = pd.to_numeric(df["volume"], errors="coerce").fillna(0.0)
     return df
+
+
+# ---- 美元指数备用源：ECB 每日参考汇率按 ICE 公式合成 DXY ----
+# 背景：东财 push2his 的 kline 接口对机房 IP 按 IP 限流（akshare 抛
+# Push2RateLimitError，且实时接口 /api/qt/stock/get 仍可用、历史 kline 被断），
+# akshare 内其它接口（新浪环球指数 / 新浪外盘期货 DXF / 新浪美股）都没有美元指数。
+# Frankfurter（api.frankfurter.dev）免费提供欧央行每日参考汇率（1999 起，无 key），
+# 6 个货币对正是 ICE 美元指数篮子，按官方公式可算出与 DXY 同量纲的日线；
+# ECB 为 CET 定盘价、ICE 为 24h 期货指数，点位可能有 ±0.3 误差，仅作兜底。
+ECB_DXY_URL = "https://api.frankfurter.dev/v1/{start}..{end}"
+ECB_DXY_SYMBOLS = "EUR,JPY,GBP,CAD,SEK,CHF"
+ECB_DXY_SOURCE = "ECB 参考汇率合成 DXY（东方财富限流备用源）"
+_DXY_CONST = 50.14348112
+
+
+def _dxy_from_ecb_rates(rates: dict) -> float | None:
+    """1 USD = x 外币的 ECB 参考汇率 → ICE 美元指数公式值。
+
+    DXY = 50.14348112 × EURUSD^-0.576 × USDJPY^0.136 × GBPUSD^-0.119
+          × USDCAD^0.091 × USDSEK^0.042 × USDCHF^0.036
+    缺任一货币对或数值非法时返回 None（该日跳过，不污染序列）。
+    """
+    try:
+        eur = float(rates["EUR"])
+        gbp = float(rates["GBP"])
+        jpy = float(rates["JPY"])
+        cad = float(rates["CAD"])
+        sek = float(rates["SEK"])
+        chf = float(rates["CHF"])
+        if eur <= 0 or gbp <= 0 or jpy <= 0 or cad <= 0 or sek <= 0 or chf <= 0:
+            return None
+    except (KeyError, TypeError, ValueError):
+        return None
+    return (_DXY_CONST * (1.0 / eur) ** -0.576 * jpy ** 0.136
+            * (1.0 / gbp) ** -0.119 * cad ** 0.091 * sek ** 0.042 * chf ** 0.036)
+
+
+def _fetch_dxy_ecb(start: str = "1999-01-04", end: str | None = None,
+                   *, timeout: float = 20.0) -> pd.DataFrame:
+    """用 ECB 参考汇率合成美元指数日线（东财限流时的备用源）。
+
+    一次请求可取整段区间；ECB 只有每日一个参考价，开/高/低/收同值、成交量补 0，
+    返回值与新浪/东财日线列一致，供 collect_index 走同一套涨跌幅与裁剪流程。
+    """
+    end = end or date.today().isoformat()
+    resp = requests.get(ECB_DXY_URL.format(start=start, end=end),
+                        params={"base": "USD", "symbols": ECB_DXY_SYMBOLS}, timeout=timeout)
+    resp.raise_for_status()
+    rates = (resp.json() or {}).get("rates") or {}
+    rows: list[dict] = []
+    for day in sorted(rates):
+        value = _dxy_from_ecb_rates(rates[day] or {})
+        if value is None:
+            continue
+        v = round(value, 4)
+        rows.append({"date": day, "open": v, "high": v, "low": v, "close": v, "volume": 0.0})
+    return pd.DataFrame(rows, columns=["date", "open", "high", "low", "close", "volume"])
+
 
 OUTPUT_COLUMNS = [
     "指数代码", "指数名称", "交易日期",
@@ -181,9 +242,20 @@ def _fetch_index(symbol: str, *, retries: int = 1, retry_interval: float = 0.0,
     三者归一后返回列一致（date/open/high/low/close/volume）。
     """
     if iface == "index_global_hist_em":
-        raw = fetch_with_retry(lambda: index_global_daily(symbol),
-                               retries=retries, retry_interval=retry_interval)
-        return _normalize_global(raw)
+        try:
+            raw = fetch_with_retry(lambda: index_global_daily(symbol),
+                                   retries=retries, retry_interval=retry_interval)
+            return _normalize_global(raw)
+        except Exception as exc:  # noqa: BLE001 - 东财 push2 按 IP 限流，美元指数回退 ECB 合成
+            if symbol != "美元指数":
+                raise
+            logger.warning("东财美元指数接口不可用（%s），回退 ECB 参考汇率合成 DXY",
+                           type(exc).__name__)
+            fb = _fetch_dxy_ecb()
+            if fb.empty:
+                raise
+            fb.attrs["source"] = ECB_DXY_SOURCE
+            return fb
     fetch = (futures_foreign_daily if iface == "futures_foreign_hist_sina"
              else index_daily)
     return fetch_with_retry(lambda: fetch(symbol),
@@ -252,6 +324,8 @@ def collect_index(
             raw = _fetch_index(symbol, retries=retries, retry_interval=retry_interval,
                                iface=iface)
             attempts = max(1, retries)
+            # 备用源的 _fetch_index 会在返回 frame 的 attrs 里标明真实来源（如 ECB 合成）
+            source = getattr(raw, "attrs", {}).get("source") or source
             if raw.empty:
                 raise ValueError("接口返回空数据（无有效记录）")
             df = raw.copy()

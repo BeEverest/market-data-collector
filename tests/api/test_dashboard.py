@@ -589,6 +589,37 @@ class TestEtfDashboard:
             index_df=idx.iloc[:1], index_code="000001", dim="gold") if c["id"] == "etf_gold")
         assert no_gold.get("layout") is None
 
+    def test_gold_chart_overlays_usd_index_with_comex(self):
+        """黄金主图同时叠 COMEX 黄金 + 美元指数：同图两条线、各带量纲，
+        缺美元指数（未采集）时退化为只叠 COMEX，兼容字段仍指向第一条。"""
+        df = pd.DataFrame([
+            {"基金代码": "518880", "基金简称": "黄金ETF", "交易日期": "2026-11-20",
+             "份额(亿份)": 100.0, "规模(亿元)": 700.0,
+             "份额变化(亿份)": 2.0, "规模变化(亿元)": 14.0, "净流入(亿元)": 14.0},
+        ])
+        idx = pd.DataFrame([
+            {"指数代码": "990001", "指数名称": "COMEX黄金", "交易日期": "2026-11-20", "收盘价": 3806.4},
+            {"指数代码": "990002", "指数名称": "美元指数", "交易日期": "2026-11-20", "收盘价": 106.5},
+        ])
+        tags = {"518880": ["黄金"]}
+        gold = next(c for c in build_etf_charts(
+            df, tags, months=1, start="2026-11-20", end="2026-11-20",
+            index_df=idx, dim="gold") if c["id"] == "etf_gold")
+        assert gold["layout"] == "etf_overlay"
+        assert [o["code"] for o in gold["overlays"]] == ["990001", "990002"]
+        assert [o["name"] for o in gold["overlays"]] == ["COMEX黄金 (美元/盎司)", "美元指数 (点)"]
+        assert gold["overlays"][1]["data"] == [["2026-11-20", 106.5]]
+        # 单叠加兼容字段仍指向第一条，旧前端/旧缓存结构不破
+        assert gold["index_code"] == "990001"
+        assert gold["index_name"] == "COMEX黄金 (美元/盎司)"
+        assert "上方叠加COMEX黄金、美元指数日线" in gold["note"]
+
+        only = next(c for c in build_etf_charts(
+            df, tags, months=1, start="2026-11-20", end="2026-11-20",
+            index_df=idx.iloc[:1], dim="gold") if c["id"] == "etf_gold")
+        assert [o["code"] for o in only["overlays"]] == ["990001"]
+        assert only["index_code"] == "990001"
+
     def test_no_tags_returns_empty_series(self):
         df = pd.DataFrame([
             {"基金代码": "510050", "交易日期": "2026-11-20",

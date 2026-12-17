@@ -20,7 +20,7 @@ class TestIndexCollector:
         codes = {it["code"] for it in cat}
         # 000905 中证500 为 Web 新增指数预设项，必须在目录内才能保存配置并采集。
         assert codes == {"000001", "000016", "000300", "000510", "000905", "000852", "000688",
-                         "399006", "990001"}
+                         "399006", "990001", "990002"}
         names = {it["code"]: it["name"] for it in cat}
         assert names["000852"] == "中证1000"  # 与看板 ETF 标签「中证1000」一致
         assert names["000905"] == "中证500"
@@ -31,6 +31,12 @@ class TestIndexCollector:
         assert comex["iface"] == "futures.GC"
         assert comex["unit"] == "美元/盎司"
         assert "外盘期货" in comex["source"]
+        # 美元指数：东财全球指数，单位是点，供黄金维度与 COMEX 黄金同图叠加
+        usdx = next(it for it in cat if it["code"] == "990002")
+        assert names["990002"] == "美元指数"
+        assert usdx["iface"] == "index.UDI"
+        assert usdx["unit"] == "点"
+        assert "东方财富" in usdx["source"]
 
     def test_broad_index_codes_are_cataloged(self):
         """宽基看板使用的六个指数必须全部可采集，避免合计图退化为无指数叠加。"""
@@ -96,6 +102,40 @@ class TestIndexCollector:
         assert df["指数名称"].tolist() == ["COMEX黄金", "COMEX黄金"]
         assert "外盘期货" in df["数据源"].iloc[0]
         assert round(df.iloc[0]["涨跌幅(%)"], 2) == 0.26
+
+    def test_usd_index_uses_eastmoney_global_interface(self, monkeypatch):
+        """美元指数（990002）走东财全球指数接口：中文列归一、无成交量补 0、涨跌幅照算。"""
+        raw = pd.DataFrame({
+            "日期": ["2026-11-18", "2026-11-19", "2026-11-20"],
+            "代码": ["UDI", "UDI", "UDI"], "名称": ["美元指数"] * 3,
+            "今开": [106.0, 106.2, 106.5], "最新价": [106.1, 106.4, 106.3],
+            "最高": [106.2, 106.5, 106.6], "最低": [105.9, 106.1, 106.2],
+            "振幅": [0.1, 0.2, 0.3],
+        })
+        seen = {}
+
+        def fake_global(symbol):
+            seen["symbol"] = symbol
+            return raw.copy()
+
+        monkeypatch.setattr(idx_mod, "index_global_daily", fake_global)
+        df = idx_mod.collect_index(codes=["990002"], start_date="2026-11-19",
+                                   end_date="2026-11-20")
+        assert seen["symbol"] == "美元指数"
+        assert list(df.columns) == idx_mod.OUTPUT_COLUMNS
+        assert df["指数代码"].tolist() == ["990002", "990002"]
+        assert df["指数名称"].tolist() == ["美元指数", "美元指数"]
+        assert df["收盘价"].tolist() == [106.4, 106.3]
+        assert df["成交量"].tolist() == [0.0, 0.0]  # 接口无成交量列 → 补 0
+        assert "东方财富" in df["数据源"].iloc[0]
+        assert round(df.iloc[0]["涨跌幅(%)"], 2) == round((106.4 / 106.1 - 1) * 100, 2)
+
+    def test_usd_index_meta_resolves_from_catalog(self):
+        """配置接口用 resolve_meta 校验：990002 必须能解析出采集元数据，否则保存会被 400 拦。"""
+        meta = idx_mod.resolve_meta("990002")
+        assert meta["name"] == "美元指数"
+        assert meta["iface"] == "index_global_hist_em"
+        assert meta["symbol"] == "美元指数"
 
     def test_collect_unknown_code_returns_empty(self):
         df = idx_mod.collect_index(codes=["999999"])

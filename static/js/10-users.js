@@ -228,6 +228,9 @@ function chartCategories(chart){
   (chart?.index_data||[]).forEach(p=>{
     if(Array.isArray(p) && p[0]!=null && p[0]!=='') cats.add(String(p[0]));
   });
+  (chart?.overlays||[]).forEach(ov=>(ov?.data||[]).forEach(p=>{
+    if(Array.isArray(p) && p[0]!=null && p[0]!=='') cats.add(String(p[0]));
+  }));
   return [...cats].sort();
 }
 function filteredData(chart, months){
@@ -274,6 +277,11 @@ function rangeChart(chart, range, months){
   }
   if(Array.isArray(chart.index_data)){
     copy.index_data = chart.index_data.filter(p=>inChartRange(p?.[0], range));
+  }
+  // 多条叠加（如黄金主图同时叠 COMEX 黄金 + 美元指数）逐条按同一区间裁剪
+  if(Array.isArray(chart.overlays)){
+    copy.overlays = chart.overlays.map(ov=>({...ov,
+      data:(ov?.data||[]).filter(p=>inChartRange(p?.[0], range))}));
   }
   if(isNameAxis && range){
     if(range.start) copy.detail_start = range.start;
@@ -861,12 +869,29 @@ function renderEtfChartNode(node, chart, months){
   })();
 
   if(chart.layout==='etf_overlay'){
-    const idxName = chart.index_name || '上证指数 (点)';
-    const idxLookup = new Map(chart.index_data||[]);
-    const idxValues = categories.map(c=>idxLookup.has(c)?idxLookup.get(c):null);
-    const idxAxis = {type:'value',name:idxName,position:'left',gridIndex:0,scale:true,
+    // 上格可叠多条线（黄金主图 = COMEX 黄金 + 美元指数）：overlays 优先，
+    // 旧的单叠加数据结构（index_name/index_data）仍兼容。
+    const overlays = (Array.isArray(chart.overlays) && chart.overlays.length)
+      ? chart.overlays
+      : [{name: chart.index_name || '上证指数 (点)', data: chart.index_data || []}];
+    const OVERLAY_COLORS = ['#3b5bdb','#e8590c','#0ca678','#7048e8'];
+    const idxAxes = overlays.map((ov, i)=>({
+      type:'value', name: ov.name || '', position: i===0 ? 'left' : 'right', offset: i>1 ? (i-1)*54 : 0,
+      gridIndex:0, scale:true,
       nameTextStyle:{fontSize:9},axisLabel:{fontSize:9,formatter:v=>Number(v).toFixed(0)},
-      splitLine:{show:true,lineStyle:{color:'#e6eaf0'}}};
+      splitLine:{show:i===0,lineStyle:{color:'#e6eaf0'}},
+    }));
+    const overlaySeries = overlays.map((ov, i)=>{
+      const lookup = new Map((ov.data||[]).map(p=>[String(p[0]), p[1]]));
+      const color = OVERLAY_COLORS[i % OVERLAY_COLORS.length];
+      return {
+        name: ov.name || '指数', type:'line', xAxisIndex:0, yAxisIndex:i,
+        data: categories.map(c=>lookup.has(c)?lookup.get(c):null),
+        smooth:true, showSymbol:false, connectNulls:true,
+        lineStyle:{width:2,color}, itemStyle:{color},
+        ...(i===0 ? {areaStyle:{color,opacity:.08}} : {}),
+      };
+    });
     const lowerAxes = (chart.y_axes||[]).map((a,i)=>({
       type:'value', name:a.name||'', position:a.position||'left', offset:a.offset||0, gridIndex:1,
       ...(zeroRanges[i]||{}),
@@ -877,7 +902,7 @@ function renderEtfChartNode(node, chart, months){
     // 「存量 + 净流入」图（宽基六类合计图）：份额与指数同属点位/存量量纲，
     // 把份额叠到上格、与指数分列左右轴；下格只留净流入单轴，并用柱状图表达每日增减。
     // 这样两格各自按数据自适应，不必为「0 线重合」在份额轴下方留负半区，曲线不会被压平。
-    const shareOnIndex = chart.share_on_index === true && (chart.series||[]).length >= 2;
+    const shareOnIndex = chart.share_on_index === true && overlays.length === 1 && (chart.series||[]).length >= 2;
     if(shareOnIndex){
       const share = chart.series[0], flow = chart.series[1];
       ins.setOption({animation:false,color:CLR,
@@ -891,7 +916,7 @@ function renderEtfChartNode(node, chart, months){
           // 下格是柱状图：类目轴必须留 boundaryGap，否则首尾两根柱子会被网格边缘切掉一半。
           {type:'category',gridIndex:1,data:categories,boundaryGap:true,splitLine:{show:true,lineStyle:{color:'#eef1f6',type:'dashed'}},axisLabel:{fontSize:9,hideOverlap:true,rotate:30,margin:14}},
         ],
-        yAxis:[idxAxis,
+        yAxis:[idxAxes[0],
           {type:'value',name:(chart.y_axes[0]||{}).name||'',position:'right',gridIndex:0,scale:true,
            nameTextStyle:{fontSize:9},axisLabel:{fontSize:9},splitLine:{show:false}},
           {type:'value',name:(chart.y_axes[1]||{}).name||'',position:'left',gridIndex:1,
@@ -900,7 +925,7 @@ function renderEtfChartNode(node, chart, months){
         ],
         dataZoom:[{type:'inside',xAxisIndex:[0,1]},{type:'slider',xAxisIndex:[0,1],height:20,bottom:8,brushSelect:false,showDetail:true,handleSize:'110%',dataBackground:{lineStyle:{opacity:.3},areaStyle:{opacity:.1}}}],
         series:[
-          {name:idxName,type:'line',xAxisIndex:0,yAxisIndex:0,data:idxValues,smooth:true,showSymbol:false,connectNulls:true,lineStyle:{width:2,color:'#3b5bdb'},itemStyle:{color:'#3b5bdb'},areaStyle:{color:'#3b5bdb',opacity:.08}},
+          overlaySeries[0],
           {name:share.name,type:'line',xAxisIndex:0,yAxisIndex:1,data:dataOf(share),smooth:false,showSymbol:false,connectNulls:true,
            lineStyle:{width:2,color:CLR[1]},itemStyle:{color:CLR[1]}},
           // 净流入是有正有负的每日流量，用柱状图表达增减；颜色沿用该系列原有的橙色，
@@ -914,8 +939,9 @@ function renderEtfChartNode(node, chart, months){
     ins.setOption({animation:false,color:CLR,
       // 上格指数图只需看趋势，给 28% 即可；下格是份额/净流入主图，分到 50% 左右，
       // 否则图区加高后仍会被上格挤住，曲线起伏还是压在一条窄带里。
-      grid:[{left:62,right:34+(lowerAxes.length-1)*62,top:52,height:'28%'},
-            {left:62,right:34+(lowerAxes.length-1)*62,top:'44%',bottom:96}],
+      // 上格叠多条线时每条多占一根纵轴，上下两格一起让出右侧轴宽，保持网格对齐。
+      grid:[{left:62,right:34+(lowerAxes.length-1)*62+(idxAxes.length-1)*62,top:52,height:'28%'},
+            {left:62,right:34+(lowerAxes.length-1)*62+(idxAxes.length-1)*62,top:'44%',bottom:96}],
       axisPointer:{link:[{xAxisIndex:'all'}]},
       legend:{top:4,type:'scroll',textStyle:{fontSize:10}},
       tooltip:{trigger:'axis',axisPointer:{type:'cross'},confine:true},
@@ -923,11 +949,11 @@ function renderEtfChartNode(node, chart, months){
         {type:'category',gridIndex:0,data:categories,boundaryGap:hasBar,axisLabel:{show:false},axisTick:{show:false},splitLine:{show:true,lineStyle:{color:'#eef1f6',type:'dashed'}}},
         {type:'category',gridIndex:1,data:categories,boundaryGap:hasBar,splitLine:{show:true,lineStyle:{color:'#eef1f6',type:'dashed'}},axisLabel:{fontSize:9,hideOverlap:true,rotate:30,margin:14}},
       ],
-      yAxis:[idxAxis,...lowerAxes],
+      yAxis:[...idxAxes,...lowerAxes],
       dataZoom:[{type:'inside',xAxisIndex:[0,1]},{type:'slider',xAxisIndex:[0,1],height:20,bottom:8,brushSelect:false,showDetail:true,handleSize:'110%',dataBackground:{lineStyle:{opacity:.3},areaStyle:{opacity:.1}}}],
       series:[
-        {name:idxName,type:'line',xAxisIndex:0,yAxisIndex:0,data:idxValues,smooth:true,showSymbol:false,connectNulls:true,lineStyle:{width:2,color:'#3b5bdb'},itemStyle:{color:'#3b5bdb'},areaStyle:{color:'#3b5bdb',opacity:.08}},
-        ...(chart.series||[]).map((s,i)=>({name:s.name,type:s.type||'bar',xAxisIndex:1,yAxisIndex:(s.y_axis_index||0)+1,data:dataOf(s),barMaxWidth:20,barGap:'20%',itemStyle:{color:CLR[(i+1)%CLR.length]}})),
+        ...overlaySeries,
+        ...(chart.series||[]).map((s,i)=>({name:s.name,type:s.type||'bar',xAxisIndex:1,yAxisIndex:(s.y_axis_index||0)+idxAxes.length,data:dataOf(s),barMaxWidth:20,barGap:'20%',itemStyle:{color:CLR[(i+1)%CLR.length]}})),
       ],
     },{notMerge:true});
     return ins;

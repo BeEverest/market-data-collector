@@ -3009,6 +3009,71 @@ class TestDashboardGroupSplit:
         assert page._js_errors == []
 
 
+    def test_gold_overlay_renders_two_lines(self, page):
+        """黄金主图同时叠 COMEX 黄金 + 美元指数：同一上格两条线、两条纵轴各自量纲，
+        下格份额/净流入整体下移到第 2、3 号纵轴，网格左右两侧一致留白。"""
+        _switch(page, "dashetf")
+        out = page.evaluate("""() => {
+          const chart = {
+            layout:'etf_overlay',
+            overlays:[
+              {code:'990001', name:'COMEX黄金 (美元/盎司)', unit:'美元/盎司', data:[['2026-11-19',3800.0],['2026-11-20',3820.0]]},
+              {code:'990002', name:'美元指数 (点)', unit:'点', data:[['2026-11-19',106.2],['2026-11-20',106.5]]},
+            ],
+            series:[
+              {name:'黄金·流通份额变化', type:'bar', data:[['2026-11-19',-0.5],['2026-11-20',2.0]]},
+              {name:'黄金·申赎净流入', type:'bar', data:[['2026-11-19',-1.5],['2026-11-20',14.0]], y_axis_index:1},
+            ],
+            y_axes:[{name:'份额变化 (亿份)', position:'left'},{name:'申赎净流入 (亿元)', position:'right'}],
+          };
+          const node = document.createElement('div');
+          node.style.cssText = 'width:760px;height:420px;position:fixed;left:-9999px;top:0';
+          document.body.appendChild(node);
+          const ins = renderEtfChartNode(node, chart, null);
+          const o = ins.getOption();
+          const res = {
+            series: o.series.map(s => [s.name, s.yAxisIndex ?? 0]),
+            yAxes: o.yAxis.map(a => [a.name, a.position]),
+          };
+          ins.dispose(); node.remove();
+          return res;
+        }""")
+        assert out["series"] == [
+            ["COMEX黄金 (美元/盎司)", 0],
+            ["美元指数 (点)", 1],
+            ["黄金·流通份额变化", 2],
+            ["黄金·申赎净流入", 3],
+        ]
+        assert out["yAxes"] == [
+            ["COMEX黄金 (美元/盎司)", "left"],
+            ["美元指数 (点)", "right"],
+            ["份额变化 (亿份)", "left"],
+            ["申赎净流入 (亿元)", "right"],
+        ]
+        # 旧的单叠加数据结构（无 overlays，只有 index_data）仍按一条线渲染
+        legacy = page.evaluate("""() => {
+          const chart = {
+            layout:'etf_overlay', index_name:'上证指数 (点)',
+            index_data:[['2026-11-19',3400.0],['2026-11-20',3420.0]],
+            series:[{name:'汇金·流通份额变化', type:'bar', data:[['2026-11-19',1.0],['2026-11-20',2.0]]}],
+            y_axes:[{name:'份额变化 (亿份)', position:'left'}],
+          };
+          const node = document.createElement('div');
+          node.style.cssText = 'width:760px;height:420px;position:fixed;left:-9999px;top:0';
+          document.body.appendChild(node);
+          const ins = renderEtfChartNode(node, chart, null);
+          const o = ins.getOption();
+          const res = {series: o.series.map(s => [s.name, s.yAxisIndex ?? 0]),
+                       yAxes: o.yAxis.map(a => [a.name, a.position])};
+          ins.dispose(); node.remove();
+          return res;
+        }""")
+        assert legacy["series"] == [
+            ["上证指数 (点)", 0], ["汇金·流通份额变化", 1],
+        ]
+        assert legacy["yAxes"] == [["上证指数 (点)", "left"], ["份额变化 (亿份)", "left"]]
+        assert page._js_errors == []
+
     def test_huijin_detail_cards_render_rows(self, page):
         """汇金主图下的两块明细必须真正落数据。
 

@@ -3,10 +3,12 @@ A 股主要指数日频采集（口径：每个交易日）。
 
 标的：上证指数 / 上证50 / 沪深300 / 中证A500 / 中证500 / 中证1000 / 科创50 / 创业板指
       + COMEX黄金（990001，新浪外盘期货 GC，单位美元/盎司，按「指数」分类采集并入库）
+      + 美元指数（990002，东财全球指数 UDI，单位点，黄金维度与 COMEX 黄金同图叠加）
       其中 000852 官方名称为「中证1000」，与看板 ETF 标签「中证1000」一致；
       中证500 为 Web 新增指数预设项，纳入目录后可直接保存配置并按需采集。
 数据源：A 股指数走 akshare index_zh_daily_sina（旧名 stock_zh_index_daily 由
-        collectors/ak_compat 做版本兼容）；COMEX 黄金走 futures_foreign_hist_sina。
+        collectors/ak_compat 做版本兼容）；COMEX 黄金走 futures_foreign_hist_sina；
+        美元指数走 index_global_hist_em（东财全球指数，返回中文列，归一后入库）。
 涨跌幅：由相邻交易日收盘价计算（首日为空）。
 
 输出字段：指数代码 / 指数名称 / 交易日期 / 开盘价 / 最高价 / 最低价 /
@@ -29,6 +31,8 @@ from .ak_compat import (
     futures_foreign_daily_name,
     index_daily,
     index_daily_name,
+    index_global_daily,
+    index_global_daily_name,
 )
 from .trade_calendar import last_completed_trade_day
 
@@ -58,7 +62,43 @@ INDEX_CATALOG: dict[str, dict] = {
         "iface": "futures_foreign_hist_sina",
         "iface_key": "futures.GC",
     },
+    # 美元指数（ICE DXY）：新浪外盘期货 DXF 的数据只到 2019 年已停更，
+    # 改用东财全球指数历史接口（push2his，secid=100.UDI，akshare 封装），
+    # 取数稳定且能拿到最新交易日；单位是「点」，在黄金主图上与 COMEX 黄金同图叠加。
+    "990002": {
+        "name": "美元指数",
+        "symbol": "美元指数",
+        "unit": "点",
+        "source": "东方财富全球指数（akshare 封装）",
+        "iface": "index_global_hist_em",
+        "iface_key": "index.UDI",
+    },
 }
+
+# 东财全球指数接口返回中文列名：归一成与新浪外盘/指数一致的英文列名。
+# 该接口不返回成交量，统一补 0 保持 schema 完整。
+_GLOBAL_COLUMN_MAP = {
+    "日期": "date",
+    "今开": "open",
+    "最高": "high",
+    "最低": "low",
+    "最新价": "close",
+}
+
+
+def _normalize_global(raw: pd.DataFrame) -> pd.DataFrame:
+    """东财全球指数日线 → 统一 date/open/high/low/close/volume 列。"""
+    df = raw.rename(columns=_GLOBAL_COLUMN_MAP).copy()
+    for col in ("open", "high", "low", "close"):
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+        else:
+            df[col] = None
+    if "volume" not in df.columns or df["volume"].isna().all():
+        df["volume"] = 0.0
+    else:
+        df["volume"] = pd.to_numeric(df["volume"], errors="coerce").fillna(0.0)
+    return df
 
 OUTPUT_COLUMNS = [
     "指数代码", "指数名称", "交易日期",
@@ -137,8 +177,13 @@ def _fetch_index(symbol: str, *, retries: int = 1, retry_interval: float = 0.0,
     """调用 akshare 获取单个标的的全历史日线（不做范围过滤）。
 
     iface 由目录项声明：A 股指数走 index_zh_daily_sina，COMEX 黄金走
-    futures_foreign_hist_sina；两者返回列一致（date/open/high/low/close/volume）。
+    futures_foreign_hist_sina，美元指数走 index_global_hist_em（东财）；
+    三者归一后返回列一致（date/open/high/low/close/volume）。
     """
+    if iface == "index_global_hist_em":
+        raw = fetch_with_retry(lambda: index_global_daily(symbol),
+                               retries=retries, retry_interval=retry_interval)
+        return _normalize_global(raw)
     fetch = (futures_foreign_daily if iface == "futures_foreign_hist_sina"
              else index_daily)
     return fetch_with_retry(lambda: fetch(symbol),
@@ -198,6 +243,7 @@ def collect_index(
         iface = meta.get("iface", "index_zh_daily_sina")
         source = meta.get("source", SOURCE)
         interface_name = (futures_foreign_daily_name() if iface == "futures_foreign_hist_sina"
+                          else index_global_daily_name() if iface == "index_global_hist_em"
                           else index_daily_name())
         key = meta.get("iface_key", f"index.{symbol}")
         started = time.time()

@@ -27,6 +27,8 @@ from datetime import date
 INDEX_DAILY_NAMES: tuple[str, ...] = ("index_zh_daily_sina", "stock_zh_index_daily")
 # 外盘期货日线（COMEX 黄金等），akshare 1.20.x 名称稳定，仍走同一兼容层便于统一打桩
 FUTURES_FOREIGN_DAILY_NAMES: tuple[str, ...] = ("futures_foreign_hist_sina",)
+# 全球指数日线（东财，美元指数等），同样走兼容层便于统一打桩
+INDEX_GLOBAL_NAMES: tuple[str, ...] = ("index_global_hist_em",)
 TRADE_CALENDAR_NAMES: tuple[str, ...] = (
     "calendar_trade_date_hist_sina",
     "tool_trade_date_hist_sina",
@@ -106,6 +108,28 @@ def futures_foreign_daily_name() -> str:
 def futures_foreign_daily(symbol: str):
     """外盘期货日线（新浪）：返回 date / open / high / low / close / volume / ...。"""
     return _resolve(FUTURES_FOREIGN_DAILY_NAMES, "外盘期货日线")(symbol=symbol)
+
+
+def index_global_daily_name() -> str:
+    """当前生效的全球指数日线接口名，用于监控记录标注。"""
+    try:
+        import akshare as ak
+    except ImportError:
+        return INDEX_GLOBAL_NAMES[0]
+
+    for name in INDEX_GLOBAL_NAMES:
+        if callable(getattr(ak, name, None)):
+            return name
+    return INDEX_GLOBAL_NAMES[0]
+
+
+def index_global_daily(symbol: str):
+    """全球指数日线（东财）：返回 日期/今开/最新价/最高/最低 等中文列。
+
+    symbol 为中文指数名（如「美元指数」，见 akshare index_global_hist_em）；
+    调用方负责把中文列归一成统一的 date/open/high/low/close。
+    """
+    return _resolve(INDEX_GLOBAL_NAMES, "全球指数日线")(symbol=symbol)
 
 
 # akshare 的 calendar_trade_date_hist_sina 内部用 py_mini_racer 建 V8 上下文，

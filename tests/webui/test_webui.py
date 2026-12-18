@@ -1715,8 +1715,32 @@ class TestDashboardNewViews:
         assert view.locator('[data-chart-card="trade_market"]').count() == 1
         assert page._js_errors == []
 
-    def test_trade_futures_long_range_scrolls_recent_window(self, page):
-        """长区间默认聚焦最近约 250 个交易日，滑块可向左滚动查看更早历史。"""
+    def test_trade_futures_date_filter_works(self, page):
+        page.locator('.mod[data-mod="dashboard"]').click()
+        page.wait_for_timeout(250)
+        _switch(page, "dashtrade")
+        _click_tab_and_wait(
+            page, '#v-dashtrade .trade-dim-tab[data-trade-dim="futures"]', "dashfutures")
+        page.wait_for_function(
+            "() => (State.DB.futures?.charts || []).length === 4", timeout=20000)
+        fut_view = page.locator("#v-dashfutures")
+        fut_view.locator("[data-range-start]").fill("2026-10-23")
+        fut_view.locator("[data-range-end]").fill("2026-10-23")
+        fut_view.locator("[data-range-end]").dispatch_event("change")
+        page.wait_for_function(
+            "() => State.DB.futures?.charts?.[0]?.series?.[0]?.data?.length === 1",
+            timeout=10000)
+        page.wait_for_timeout(200)
+        out = page.evaluate("""() => {
+          const s = State.DB.futures?.charts?.[0]?.series?.[0]?.data || [];
+          const dom = document.querySelector('[data-chart-card="futures_IF"] .chart-box');
+          const opt = dom && window.echarts && echarts.getInstanceByDom(dom)?.getOption();
+          return {db: s.map(p => p[0]), x: (opt?.xAxis?.[0]?.data || [])};
+        }""")
+        assert out["db"] == ["2026-10-23"] and out["x"] == ["2026-10-23"]
+
+    def test_trade_futures_full_range_visible_and_scrollable(self, page):
+        """长区间默认完整展示所选区间（日期筛选明显生效），仍保留滑块/滚轮缩放。"""
         out = page.evaluate(
             """() => {
               const node = document.createElement('div');
@@ -1747,7 +1771,7 @@ class TestDashboardNewViews:
             }"""
         )
         assert [z["type"] for z in out] == ["inside", "slider"]
-        assert all(z["start"] == 38 and z["end"] == 100 for z in out)  # 1 - 250/400 = 37.5 -> 38
+        assert all(z["start"] == 0 and z["end"] == 100 for z in out)
         assert all(z["xAxisIndex"] == [0, 1] for z in out)
         assert page._js_errors == []
 

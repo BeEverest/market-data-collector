@@ -3398,7 +3398,7 @@ function renderTradeMarketSplitNode(node, chart, months){
 }
 /* 股指期货基差：2 grid / 3 Y轴 / 2 X轴 / 2 dataZoom / 联动滚动。
    上图=年化基差率(%) 左轴 + 基差(点) 右轴；下图=期货价格/现货价格(点) 左轴。
-   横轴支持滚轮缩放 + 底部滑块拖动（默认聚焦最近约 250 个交易日，可向左滚动历史）。 */
+   横轴支持滚轮缩放 + 底部滑块拖动；日期筛选后默认完整展示所选区间（不再自动聚焦最近 250 日）。 */
 function renderTradeFuturesSplitNode(node, chart, months){
   if(!node) return;
   const ins = initChart(node);
@@ -3413,7 +3413,7 @@ function renderTradeFuturesSplitNode(node, chart, months){
       lineStyle:{width:2,color:CLR[i%CLR.length]}, itemStyle:{color:CLR[i%CLR.length]},
     };
   };
-  const zoomStart = categories.length>250 ? Math.round((1-250/categories.length)*100) : 0;
+  // 显式日期区间（renderDash 已按 rangeChart 过滤）默认全量铺满，保留缩放/滑块交互。
   const tipFmt = params => {
     const rows = Array.isArray(params) ? params : (params ? [params] : []);
     if(!rows.length) return '';
@@ -3461,8 +3461,8 @@ function renderTradeFuturesSplitNode(node, chart, months){
        splitLine:{show:true,lineStyle:{color:'#e6eaf0'}}},
     ],
     dataZoom:[
-      {type:'inside',xAxisIndex:[0,1],start:zoomStart,end:100},
-      {type:'slider',xAxisIndex:[0,1],start:zoomStart,end:100,height:18,bottom:8,
+      {type:'inside',xAxisIndex:[0,1],start:0,end:100},
+      {type:'slider',xAxisIndex:[0,1],start:0,end:100,height:18,bottom:8,
        brushSelect:false,showDetail:true,handleSize:'110%',
        dataBackground:{lineStyle:{opacity:.3},areaStyle:{opacity:.1}}},
     ],

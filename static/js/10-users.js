@@ -169,9 +169,10 @@ function switchView(id, forceDash=false){
   $$('.view').forEach(x=>x.classList.remove('active'));
   const el = byId('v-'+id); if(el) el.classList.add('active');
   // 宏观顶部中国/美国/基金行业标签切换视图时，左侧导航仍统一高亮「宏观指标」
-  const navId = (id==='dashmacro_us'||id==='dashfund') ? 'dashmacro' : id;
+  const navId = (id==='dashmacro_us'||id==='dashfund') ? 'dashmacro' : id==='dashfutures' ? 'dashtrade' : id;
   $$('.fn').forEach(x=>x.classList.toggle('active',x.dataset.view===navId));
   if(id==='dashmacro'||id==='dashmacro_us'||id==='dashfund') syncMacroDimTabs(byId('v-'+id));
+  if(id==='dashtrade'||id==='dashfutures') syncTradeDimTabs(byId('v-'+id));
   if(id.startsWith('dash')) setTimeout(()=>{ loadDashboard(forceDash); }, 30);
   if(id==='ovCollect') setTimeout(()=>{ renderOverview(); loadOverviewFlow(); }, 60);
   // 进入采集控制台立即补最新状态并回放日志，不等 15s 定时周期
@@ -613,6 +614,80 @@ function renderTradeMarketSplitNode(node, chart, months){
       ...upper.map((s,i)=>item(s,i,0,s.y_axis_index)),
       ...lower.map((s,i)=>item(s,i+upper.length,1,2)),
     ],
+  },{notMerge:true});
+  return ins;
+}
+/* 股指期货基差：2 grid / 3 Y轴 / 2 X轴 / 2 dataZoom / 联动滚动。
+   上图=年化基差率(%) 左轴 + 基差(点) 右轴；下图=期货价格/现货价格(点) 左轴。
+   横轴支持滚轮缩放 + 底部滑块拖动（默认聚焦最近约 250 个交易日，可向左滚动历史）。 */
+function renderTradeFuturesSplitNode(node, chart, months){
+  if(!node) return;
+  const ins = initChart(node);
+  const categories = filteredData(chart, months);
+  const dataOf = s=>{ const m=new Map(s.data||[]); return categories.map(c=>m.has(c)?m.get(c):null); };
+  const line = (s,i)=>{
+    const ax = Number(s.y_axis_index)||0;
+    const lower = ax>=2;
+    return {
+      name:s.name, type:s.type||'line', xAxisIndex:lower?1:0, yAxisIndex:ax,
+      data:dataOf(s), smooth:true, showSymbol:false, symbolSize:5, connectNulls:true,
+      lineStyle:{width:2,color:CLR[i%CLR.length]}, itemStyle:{color:CLR[i%CLR.length]},
+    };
+  };
+  const zoomStart = categories.length>250 ? Math.round((1-250/categories.length)*100) : 0;
+  const tipFmt = params => {
+    const rows = Array.isArray(params) ? params : (params ? [params] : []);
+    if(!rows.length) return '';
+    const title = esc(rows[0]?.axisValueLabel ?? rows[0]?.name ?? '');
+    const body = rows.map(p=>{
+      const raw = (p.value && typeof p.value==='object' && 'value' in p.value) ? p.value.value : p.value;
+      const name = String(p.seriesName||'');
+      const unit = /年化/.test(name) ? ' %' : ' 点';
+      const val = (raw==null||raw==='') ? '—'
+        : Number(raw).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2}) + unit;
+      return `<div style="display:flex;justify-content:space-between;gap:18px;align-items:center;margin-top:3px">`
+        + `<span style="display:inline-flex;align-items:center;gap:5px">${p.marker||''}${esc(name)}</span>`
+        + `<b style="color:#fff;margin-left:auto">${val}</b></div>`;
+    }).join('');
+    return `<div style="min-width:200px"><div style="font-weight:600;margin-bottom:4px">${title}</div>${body}</div>`;
+  };
+  const axisName = {fontSize:9,color:'#8a97ac'};
+  const axisLabel = {fontSize:9,color:'#8a97ac'};
+  ins.setOption({animation:false,color:CLR,
+    grid:[{left:62,right:64,top:48,height:'29%'},{left:62,right:64,top:'47%',bottom:92}],
+    axisPointer:{link:[{xAxisIndex:'all'}]},
+    legend:{top:4,type:'scroll',textStyle:{fontSize:10}},
+    tooltip:{trigger:'axis',axisPointer:{type:'cross'},confine:true,transitionDuration:0,
+      backgroundColor:'rgba(14,22,38,.97)',borderColor:'#2b3a52',borderWidth:1,
+      textStyle:{color:'#e9eef7',fontSize:11},
+      extraCssText:'box-shadow:0 8px 24px rgba(0,0,0,.45);border-radius:6px;',
+      formatter:tipFmt},
+    xAxis:[
+      {type:'category',gridIndex:0,data:categories,axisLabel:{show:false},axisTick:{show:false},
+       splitLine:{show:true,lineStyle:{color:'#eef1f6',type:'dashed'}}},
+      {type:'category',gridIndex:1,data:categories,
+       axisLabel:{fontSize:10,hideOverlap:true,rotate:0,interval:'auto',margin:12,
+         formatter:v=>{ const s=String(v==null?'':v); return /^\d{4}-\d{2}-\d{2}$/.test(s)?s.slice(5):s; }},
+       splitLine:{show:true,lineStyle:{color:'#eef1f6',type:'dashed'}}},
+    ],
+    yAxis:[
+      {type:'value',gridIndex:0,position:'left',name:'年化基差率 (%)',scale:true,
+       nameTextStyle:axisName,axisLabel:{...axisLabel,formatter:v=>v==null?'':`${Number(v).toFixed(2)}%`},
+       splitLine:{show:true,lineStyle:{color:'#e6eaf0'}}},
+      {type:'value',gridIndex:0,position:'right',name:'基差 (点)',scale:true,
+       nameTextStyle:axisName,axisLabel:{...axisLabel,formatter:v=>v==null?'':Number(v).toFixed(2)},
+       splitLine:{show:false}},
+      {type:'value',gridIndex:1,position:'left',name:'期货 / 现货 (点)',scale:true,
+       nameTextStyle:axisName,axisLabel:{...axisLabel,formatter:v=>v==null?'':Number(v).toFixed(2)},
+       splitLine:{show:true,lineStyle:{color:'#e6eaf0'}}},
+    ],
+    dataZoom:[
+      {type:'inside',xAxisIndex:[0,1],start:zoomStart,end:100},
+      {type:'slider',xAxisIndex:[0,1],start:zoomStart,end:100,height:18,bottom:8,
+       brushSelect:false,showDetail:true,handleSize:'110%',
+       dataBackground:{lineStyle:{opacity:.3},areaStyle:{opacity:.1}}},
+    ],
+    series:(chart.series||[]).map(line),
   },{notMerge:true});
   return ins;
 }

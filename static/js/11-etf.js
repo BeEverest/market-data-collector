@@ -293,8 +293,8 @@ async function etfRenderCalcDetailPage(date, tableBox, rangeParams, st, kind){
  * 因此从 renderDash 内部提为顶层函数（无闭包依赖）。 */
 function dashCardHtml(c){
   // pair 图由外层 chart-row-pair 并排承载，自身不再跨整行
-  const wide = !!c.wide || (!c.pair && (c.layout==='etf_overlay' || c.layout==='etf_rank' || c.layout==='trade_margin_split' || c.layout==='trade_market_split' || c.layout==='trade_bond_yield'));
-  const tall = c.layout==='trade_margin_split' || c.layout==='trade_market_split' || c.layout==='etf_rank' || c.tall;
+  const wide = !!c.wide || (!c.pair && (c.layout==='etf_overlay' || c.layout==='etf_rank' || c.layout==='trade_margin_split' || c.layout==='trade_market_split' || c.layout==='trade_futures_split' || c.layout==='trade_bond_yield'));
+  const tall = c.layout==='trade_margin_split' || c.layout==='trade_market_split' || c.layout==='trade_futures_split' || c.layout==='etf_rank' || c.tall;
   // 汇金专属明细卡片只挂在汇金主图，避免其他维度重复出现汇金明细。
   // 只按 id 判断，不要求 layout=etf_overlay：叠加指数取不到数据（或用户选「无」）时
   // 主图会退化成普通双柱，但「按天明细 / 每日总份额」与叠加指数无关，仍应展示。
@@ -306,7 +306,7 @@ function dashCardHtml(c){
       <div class="card-body"><div class="chart-box" id="etfSharesCumChart" style="height:300px"></div><div class="etf-daily-total" id="etfSharesTotal"></div><div class="table-wrap" id="etfSharesTable"><div class="hint">加载中…</div></div></div></div>` : '';
   const rankDetail = c.layout==='etf_rank' ? `<div class="etf-daily-detail" data-detail-for="${esc(c.id)}" hidden></div>` : '';
   return `<div class="card ${wide?'wide-card':''}" data-chart-card="${esc(c.id)}" data-pair="${esc(c.pair||'')}"><div class="card-header" style="padding:9px 13px"><h3 style="font-size:12.5px">${esc(c.title)}</h3>${c.note?`<i class="ti ti-info-circle" style="margin-left:auto;color:#8fa6c4" title="${esc(c.note)}"></i>`:''}</div>
-    <div class="card-body" style="padding:6px"><div class="chart-box ${tall?'tall':''} ${c.layout==='etf_overlay'?'overlay':''} ${c.layout==='trade_market_split'?'tm-tall':''}"></div>${rankDetail}</div></div>${extra}`;
+    <div class="card-body" style="padding:6px"><div class="chart-box ${tall?'tall':''} ${c.layout==='etf_overlay'?'overlay':''} ${(c.layout==='trade_market_split'||c.layout==='trade_futures_split')?'tm-tall':''}"></div>${rankDetail}</div></div>${extra}`;
 }
 
 /* 渲染单张 ETF 图（含排名图的柱子点击展开明细）。renderDash 与宽基子维度增量
@@ -432,11 +432,13 @@ function renderDash(){
     ? `风险溢价率 · 均值±1σ/±2σ · 全历史百分位 · 2 图`
     : grp==='etf' ? `当前维度：${dimLabel} · 时间维度：${periodLabel} · 已渲染 ${list.length} 图`
     : grp==='bond' ? `已选 ${State.bondTerms.length} 项期限（${bondTermLabel()}）· ${list[0]?.series?.length||0} 条曲线`
+    : grp==='futures' ? `4 品种 · 每图上下双 grid · 横轴滚轮缩放/滑块滚动 · 已渲染 ${list.length} 图`
     : `已渲染 ${list.length} 图`;
   // ETF 顶部标签的点击由全局事件委托统一处理（见 bindEvents），
   // 避免数据尚未加载、renderDash 尚未执行时点击无效而停留在汇金维度。
   if(grp==='etf'){ syncEtfDimTabs(view); syncEtfPeriodBtns(view); syncEtfFlowCards(view); }
   if(grp==='macro'||grp==='macro_us'||grp==='fund') syncMacroDimTabs(view);
+  if(grp==='trade'||grp==='futures') syncTradeDimTabs(view);
   setTimeout(()=>{
     // ETF 一屏图多：交给视口调度；其余维度只有 2–3 张，直接画
     if(grp==='etf'){
@@ -451,6 +453,7 @@ function renderDash(){
         else if(c.layout==='valuation_percentile') ins = renderValuationPercentileNode(target,c,renderMonths);
         else if(c.layout==='trade_margin_split') ins = renderMarginSplitNode(target,c,renderMonths);
         else if(c.layout==='trade_market_split') ins = renderTradeMarketSplitNode(target,c,renderMonths);
+        else if(c.layout==='trade_futures_split') ins = renderTradeFuturesSplitNode(target,c,renderMonths);
         else ins = renderChartNode(target,c,renderMonths,{fullRange:explicitRange, group:grp});
       });
     }

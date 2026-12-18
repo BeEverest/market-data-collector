@@ -141,7 +141,7 @@ const VIEWS = {
 
   /* ---------------- 数据看板 ---------------- */
   dashmacro:()=>dashShell('macro'), dashmacro_us:()=>dashShell('macro_us'), dashfund:()=>dashShell('fund'),
-  dashetf:()=>dashShell('etf'), dashtrade:()=>dashShell('trade'), dashbond:()=>dashShell('bond'),
+  dashetf:()=>dashShell('etf'), dashtrade:()=>dashShell('trade'), dashfutures:()=>dashShell('futures'), dashbond:()=>dashShell('bond'),
   dashval:()=>dashShell('valuation'),
 
   /* ---------------- 运维监控 ---------------- */

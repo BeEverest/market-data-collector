@@ -894,7 +894,7 @@ async function loadPreview(kind, opts={}){
 }
 const DASH_GROUP_BY_VIEW = {
   dashmacro:'macro', dashmacro_us:'macro_us', dashfund:'fund', dashetf:'etf',
-  dashtrade:'trade', dashbond:'bond', dashval:'valuation',
+  dashtrade:'trade', dashfutures:'futures', dashbond:'bond', dashval:'valuation',
 };
 // 前端分组标识与 URL 片段的映射：macro_us 在 REST 路径里用连字符
 const DASH_GROUP_PATH = {macro_us:'macro-us'};

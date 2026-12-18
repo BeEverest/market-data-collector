@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 import market_data.storage as storage
 from market_data.api import runtime, state
 from market_data.collectors.trade import catalog as trade_catalog
-from market_data.processors.dashboard import build_etf_charts, build_etf_daily_detail, build_fund_charts, build_macro_charts, build_trade_charts, build_us_macro_charts, build_valuation_charts
+from market_data.processors.dashboard import build_etf_charts, build_etf_daily_detail, build_fund_charts, build_index_futures_charts, build_macro_charts, build_trade_charts, build_us_macro_charts, build_valuation_charts
 from market_data.processors.overview import build_overview_summary
 from market_data import app as asgi_app
 
@@ -1473,6 +1473,87 @@ class TestEtfTimeDimension:
         assert bad["params"]["period"] == "day"
 
 
+class TestFuturesDashboard:
+    """股指期货基差看板：IF/IH/IC/IM 四张上下双图（年化基差率/基差 + 期货/现货）。"""
+
+    @staticmethod
+    def _df():
+        rows = []
+        for idx, (code, name, spot) in enumerate((
+            ("IF", "沪深300股指期货", "000300"), ("IH", "上证50股指期货", "000016"),
+            ("IC", "中证500股指期货", "000905"), ("IM", "中证1000股指期货", "000852"),
+        )):
+            for j, day in enumerate(("2026-11-10", "2026-11-11", "2026-12-01")):
+                futures = 4000.0 + idx * 500 + j * 10
+                spot_price = futures + 50.0
+                rows.append({
+                    "trade_date": day, "variety": code, "variety_name": name,
+                    "spot_code": spot, "main_contract": f"{code}2703",
+                    "futures_price": futures, "spot_price": spot_price,
+                    "basis": futures - spot_price, "expiry_date": "2027-03-19",
+                    "days_to_expiry": 90, "period_dividend": 0.0,
+                    "adjusted_basis": futures - spot_price,
+                    "main_annual_basis_pct": -5.0 + j * 0.5,
+                    "annual_basis_pct": -5.0 + j * 0.5,
+                })
+        return pd.DataFrame(rows)
+
+    def test_four_dual_charts_and_series(self):
+        charts = build_index_futures_charts(self._df(), months=0)
+        assert [c["id"] for c in charts] == [
+            "futures_IF", "futures_IH", "futures_IC", "futures_IM"]
+        assert [c["layout"] for c in charts] == ["trade_futures_split"] * 4
+        assert [c["title"] for c in charts] == [
+            "图1：IF 沪深300股指期货", "图2：IH 上证50股指期货",
+            "图3：IC 中证500股指期货", "图4：IM 中证1000股指期货"]
+        assert all(c["wide"] and c["tall"] for c in charts)
+        first = charts[0]
+        assert [a["name"] for a in first["y_axes"]] == [
+            "年化基差率 (%)", "基差 (点)", "期货 / 现货 (点)"]
+        assert [s["name"] for s in first["series"]] == [
+            "年化基差率", "基差", "期货价格", "现货价格"]
+        assert [s["y_axis_index"] for s in first["series"]] == [0, 1, 2, 2]
+        by_name = {s["name"]: s for s in first["series"]}
+        assert by_name["年化基差率"]["data"] == [
+            ["2026-11-10", -5.0], ["2026-11-11", -4.5], ["2026-12-01", -4.0]]
+        assert by_name["基差"]["data"][0] == ["2026-11-10", -50.0]
+        assert by_name["期货价格"]["data"][0] == ["2026-11-10", 4000.0]
+        assert by_name["现货价格"]["data"][0] == ["2026-11-10", 4050.0]
+        # 第二品种数值独立，不串品种
+        assert charts[1]["series"][2]["data"][0] == ["2026-11-10", 4500.0]
+
+    def test_months_and_date_range_filter(self):
+        df = self._df()
+        recent = build_index_futures_charts(df, months=1)
+        assert recent[0]["series"][3]["data"][0][0] == "2026-12-01"
+        ranged = build_index_futures_charts(
+            df, months=12, start="2026-11-11", end="2026-11-11")
+        for s in ranged[0]["series"]:
+            assert [p[0] for p in s["data"]] == ["2026-11-11"]
+        empty = build_index_futures_charts(pd.DataFrame(), months=12)
+        assert [c["id"] for c in empty] == [
+            "futures_IF", "futures_IH", "futures_IC", "futures_IM"]
+        assert all(c["series"] == [] for c in empty)
+
+    def test_futures_group_api_and_snapshot(self, client, db_path):
+        storage.upsert_trade_index_futures(db_path, self._df(), "test")
+        runtime._invalidate_dash_cache()
+        res = client.get("/api/dashboard/futures?months=0")
+        assert res.status_code == 200
+        data = res.json()
+        assert data["group"] == "futures"
+        assert [c["id"] for c in data["charts"]] == [
+            "futures_IF", "futures_IH", "futures_IC", "futures_IM"]
+        assert data["charts"][0]["series"][0]["data"][-1] == ["2026-12-01", -4.0]
+        again = client.get("/api/dashboard/futures?months=0")
+        assert again.json()["charts"] == data["charts"]
+        assert again.headers.get("x-dash-cache") == "snapshot"
+        # 自定义区间走切片，仍只返回区间内交易日
+        sliced = client.get(
+            "/api/dashboard/futures?months=12&start=2026-11-11&end=2026-11-11").json()
+        assert [p[0] for p in sliced["charts"][0]["series"][0]["data"]] == ["2026-11-11"]
+
+
 class TestDashboardGroups:
     """看板按展示内容拆分后的分组接口：元信息、聚合一致性、ETF 维度过滤、非法参数。"""
 
@@ -1483,12 +1564,13 @@ class TestDashboardGroups:
         "fund": "/api/dashboard/fund",
         "etf": "/api/dashboard/etf",
         "trade": "/api/dashboard/trade",
+        "futures": "/api/dashboard/futures",
         "bond": "/api/dashboard/bond",
         "valuation": "/api/dashboard/valuation",
     }
 
     def test_all_groups_share_metadata(self, client):
-        """八个分组接口都带统一元信息，且 group 标识与路径一致。"""
+        """九个分组接口都带统一元信息，且 group 标识与路径一致。"""
         runtime._invalidate_dash_cache()
         for group, path in self.GROUP_PATHS.items():
             data = client.get(path).json()
@@ -1529,7 +1611,7 @@ class TestDashboardGroups:
         etf_cfg["tags"] = {"510050": ["汇金"], "159915": ["黄金", "宽基"]}
         storage.save_etf_config(db_path, etf_cfg)
 
-        for group in ("macro", "macro_us", "fund", "trade", "bond", "valuation"):
+        for group in ("macro", "macro_us", "fund", "trade", "futures", "bond", "valuation"):
             data = client.get(self.GROUP_PATHS[group]).json()
             assert data["charts"], group
             assert all(c.get("id") for c in data["charts"]), group

@@ -106,6 +106,15 @@ function bindEvents(){
       }else syncEtfCalcDimTabs(calcDim.closest('.view') || activeView());
       return;
     }
+    // 日交易顶部标签：市场成交与两融 / 股指期货（各自独立视图，按需加载分组）
+    const tradeTab = e.target.closest('.trade-dim-tab');
+    if(tradeTab){
+      const next = tradeTab.dataset.tradeDim;
+      const viewId = next==='futures' ? 'dashfutures' : 'dashtrade';
+      if(viewId!==State.curView) switchView(viewId);
+      else syncTradeDimTabs(tradeTab.closest('.view'));
+      return;
+    }
     // ETF 维度标签：全局委托，数据加载前点击也能立即切换并高亮
     const dim = e.target.closest('.etf-dim-tab');
     if(dim){

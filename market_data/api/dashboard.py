@@ -18,8 +18,9 @@ import market_data.dash_snapshot as dash_snapshot
 from ..processors.dashboard import (
     BOND_TERMS, DEFAULT_BOND_TERMS, ETF_BROAD_SUBDIMS, ETF_DAILY_DIM_TAGS,
     build_bond_charts, build_etf_charts, build_etf_daily_detail,
-    build_fund_charts, build_macro_charts, build_overview_flow_windows,
-    build_trade_charts, build_us_macro_charts, build_valuation_charts,
+    build_fund_charts, build_index_futures_charts, build_macro_charts,
+    build_overview_flow_windows, build_trade_charts, build_us_macro_charts,
+    build_valuation_charts,
 )
 
 router = APIRouter()
@@ -114,6 +115,10 @@ class DashDataLoader:
 
     def trade(self):
         return self._get(("trade",), lambda: storage.read_trade(self.db))
+
+    def index_futures(self):
+        return self._get(("index_futures",), lambda: storage.read_trade_raw(
+            self.db, "index_futures"))
 
     def risk_premium(self):
         return self._get(("risk",), lambda: storage.read_trade_raw(self.db, "risk_premium"))
@@ -225,6 +230,11 @@ def _dash_group_trade(loader, p, db, cfg):
                                          months=p["months"],
                                          start=p.get("start"), end=p.get("end"))}
 
+def _dash_group_futures(loader, p, db, cfg):
+    return {"charts": build_index_futures_charts(
+        loader.index_futures(), months=p["months"],
+        start=p.get("start"), end=p.get("end"))}
+
 def _dash_group_bond(loader, p, db, cfg):
     return {
         "charts": build_bond_charts(loader.trade(), months=p["months"],
@@ -258,6 +268,7 @@ DASH_GROUP_BUILDERS = {
     "etf_daily": _dash_group_etf_daily,
     "etf_daily_day": _dash_group_etf_daily_day,
     "trade": _dash_group_trade,
+    "futures": _dash_group_futures,
     "bond": _dash_group_bond,
     "valuation": _dash_group_valuation,
 }
@@ -308,7 +319,7 @@ ETF_BOOK_DIMS = ("huijin", "gold", "broad") + tuple(
     f"broad-{slug}" for slug in ETF_BROAD_SUBDIMS)
 
 # 可按窗口切片的组：图内没有「区间合计」这类与窗口强耦合的字段
-_SLICEABLE_GROUPS = {"macro", "macro_us", "fund", "trade", "bond", "valuation", "etf"}
+_SLICEABLE_GROUPS = {"macro", "macro_us", "fund", "trade", "futures", "bond", "valuation", "etf"}
 
 def invalidate_book() -> None:
     """丢弃快照（写操作 / 测试用）；下一次请求会重建。"""
@@ -320,7 +331,7 @@ def book_stats() -> dict:
 
 def _params_for(group: str, dim: str, period: str, overlay: str, window: int) -> dict:
     """快照内回显的 params：与前端请求语义一致（前端会带 months/dim/period/overlay）。"""
-    if group in ("macro", "macro_us", "fund", "trade", "bond", "valuation"):
+    if group in ("macro", "macro_us", "fund", "trade", "futures", "bond", "valuation"):
         return {"months": window, "start": None, "end": None}
     if group == "etf":
         return {"months": window, "start": None, "end": None, "period": period or "day",
@@ -360,6 +371,7 @@ def _build_book(db, cfg):
     put("macro_us", _dash_group_macro_us(loader, {"months": 0}, db, cfg))
     put("fund", _dash_group_fund(loader, {"months": 0}, db, cfg))
     put("trade", _dash_group_trade(loader, {"months": 0, "days": None}, db, cfg))
+    put("futures", _dash_group_futures(loader, {"months": 0}, db, cfg))
     put("bond", _dash_group_bond(loader, {"months": 0}, db, cfg))
     put("valuation", _dash_group_valuation(loader, {"months": 0}, db, cfg))
 
@@ -558,6 +570,13 @@ def api_dash_trade(request: Request, response: Response,
     return _serve_group("trade", {
         "months": months, "days": days, "start": start, "end": end,
     }, request, response)
+
+@router.get("/api/dashboard/futures")
+def api_dash_futures(request: Request, response: Response,
+                     months: int = 12, start: str | None = None, end: str | None = None):
+    """股指期货基差看板：IF/IH/IC/IM 四品种，各上下双图（年化基差率/基差 + 期货/现货）。"""
+    return _serve_group("futures", {"months": months, "start": start, "end": end},
+                        request, response)
 
 @router.get("/api/dashboard/bond")
 def api_dash_bond(request: Request, response: Response,

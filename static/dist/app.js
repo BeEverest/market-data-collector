@@ -1530,7 +1530,7 @@ async function loadPreview(kind, opts={}){
 }
 const DASH_GROUP_BY_VIEW = {
   dashmacro:'macro', dashmacro_us:'macro_us', dashfund:'fund', dashetf:'etf',
-  dashtrade:'trade', dashbond:'bond', dashval:'valuation',
+  dashtrade:'trade', dashfutures:'futures', dashbond:'bond', dashval:'valuation',
 };
 // 前端分组标识与 URL 片段的映射：macro_us 在 REST 路径里用连字符
 const DASH_GROUP_PATH = {macro_us:'macro-us'};
@@ -2120,13 +2120,14 @@ function hydrateTables(){
   Object.keys(State.PREVIEW_STATE).forEach(k=>{ renderPreviewTable(k); renderPreviewPager(k); });
   renderEtfCfgTable();
 }
-const DASH_TITLE = {macro:'中国宏观',macro_us:'美国宏观',fund:'基金行业',etf:'ETF 维度',trade:'日交易',bond:'债券',valuation:'估值'};
+const DASH_TITLE = {macro:'中国宏观',macro_us:'美国宏观',fund:'基金行业',etf:'ETF 维度',trade:'市场成交与两融',futures:'股指期货',bond:'债券',valuation:'估值'};
 const DASH_SUB = {
   macro:'8 张图 · 统一日期联动',
   macro_us:'3 张图 · FRED 官方口径 · 统一日期联动',
   fund:'2 张图 · AMAC 公募基金月度统计 · 统一日期联动',
   etf:'汇金 / 黄金 / 宽基 · 顶部标签切换 · 日/周/月时间维度 · 日期联动',
-  trade:'2 张图 · 图1图2各一行 · 两融双 grid 联动',
+  trade:'3 张图 · 图1图2各一行 · 两融双 grid 联动',
+  futures:'4 品种 · 上下双图联动 · 横轴可滚动',
   bond:'中美国债收益率曲线 · 期限多选 · 默认 1 年 / 10 年',
   valuation:'沪深300风险溢价率（FED 差值）· ±1σ/±2σ 通道 · 全历史百分位',
 };
@@ -2232,6 +2233,8 @@ const ETF_DIMS = [['huijin','汇金'],['gold','黄金'],['broad','宽基']];
 // ETF 看板时间维度：日=逐交易日；周/月=该周期内各交易日环比合计（读 DWS 聚合表）
 const ETF_PERIODS = [['day','日'],['week','周'],['month','月']];
 const MACRO_DIMS = [['macro','中国'],['macro_us','美国'],['fund','基金行业']];
+// 日交易维度顶部标签：市场成交与两融 / 股指期货（与宏观/ETF 顶部标签同形式）
+const TRADE_DIMS = [['trade','市场成交与两融'],['futures','股指期货']];
 // 同步标签高亮：renderDash 与切换时共用，确保任何时刻只有一个维度处于激活态
 function syncEtfDimTabs(view){
   (view||$('.view.active'))?.querySelectorAll('.etf-dim-tab').forEach(b=>{
@@ -2243,6 +2246,12 @@ function syncMacroDimTabs(view){
             : State.curView==='dashfund' ? 'fund' : '';
   (view||$('.view.active'))?.querySelectorAll('.macro-dim-tab').forEach(b=>{
     b.classList.toggle('active', b.dataset.macroDim===grp);
+  });
+}
+function syncTradeDimTabs(view){
+  const grp = State.curView==='dashfutures' ? 'futures' : State.curView==='dashtrade' ? 'trade' : '';
+  (view||$('.view.active'))?.querySelectorAll('.trade-dim-tab').forEach(b=>{
+    b.classList.toggle('active', b.dataset.tradeDim===grp);
   });
 }
 // 时间维度按钮高亮：与 etfDim 标签同理，数据加载前点击也能立即生效
@@ -2269,6 +2278,11 @@ function dashShell(grp){
       ? `<div class="macro-dim-tabs" style="display:flex;gap:6px;margin-bottom:10px">${MACRO_DIMS.map(([k,l])=>
           `<button type="button" class="btn btn-sm macro-dim-tab ${k===grp?'active':''}" data-macro-dim="${k}">${l}</button>`).join('')}</div>`
       : '';
+  // 日交易顶部维度标签：市场成交与两融 / 股指期货
+  const tradeTabs = (grp==='trade'||grp==='futures')
+    ? `<div class="trade-dim-tabs" style="display:flex;gap:6px;margin-bottom:10px">${TRADE_DIMS.map(([k,l])=>
+        `<button type="button" class="btn btn-sm trade-dim-tab ${k===grp?'active':''}" data-trade-dim="${k}">${l}</button>`).join('')}</div>`
+    : '';
   // 估值当前摘要卡片（数据到达后由 renderDash 填充）
   const valSummary = grp==='valuation'
     ? `<div class="row row-cards" data-val-summary style="margin-bottom:12px"></div>` : '';
@@ -2277,6 +2291,7 @@ function dashShell(grp){
   const hintText = grp==='macro' ? '数据来源：宏观指标 / 宏观观测 / 上交所日线'
     : grp==='macro_us' ? '数据来源：FRED（美联储 / BLS / BEA）'
     : grp==='fund' ? '数据来源：中国证券投资基金业协会（AMAC）月度统计，2018 年起，缺月留空不插值'
+    : grp==='futures' ? '数据来源：长江金工量化研究平台「日度基差跟踪」（TinySoft）· IF 沪深300 / IH 上证50 / IC 中证500 / IM 中证1000'
     : grp==='bond' ? '中国 1/5/10/30 年（中债曲线）· 美国 1/5/10/30 年（中美国债 + 新浪），单位 %'
     : grp==='valuation' ? '百分位以全部历史为基准，不随日期窗口变化' : '';
   const ctl = `${overlay}${grp==='bond'?bondTermPicker():''}${grp==='fund'?fundTypePicker():''}
@@ -2286,8 +2301,8 @@ function dashShell(grp){
   const title=DASH_TITLE[grp]||'数据看板';
   return `<div class="card"><div class="card-header"><h3><i class="ti ti-chart-line" style="color:var(--blue)"></i> ${title}</h3>
       <div style="flex:1"></div><button class="btn btn-sm" data-act="dash-refresh"><i class="ti ti-refresh"></i> 刷新图表</button><span class="hint" data-dash-meta></span></div>
-    <div class="card-body">${valSummary}${dimTabs}${flowCards}<div class="ctl-params" style="margin-bottom:12px">${ctl}</div>
-      <div class="grid-2 ${grp==='trade'?'one-col':''}" data-dash-charts></div></div></div>`;
+    <div class="card-body">${valSummary}${dimTabs}${tradeTabs}${flowCards}<div class="ctl-params" style="margin-bottom:12px">${ctl}</div>
+      <div class="grid-2 ${(grp==='trade'||grp==='futures')?'one-col':''}" data-dash-charts></div></div></div>`;
 }
 ;
 
@@ -2594,7 +2609,7 @@ const VIEWS = {
 
   /* ---------------- 数据看板 ---------------- */
   dashmacro:()=>dashShell('macro'), dashmacro_us:()=>dashShell('macro_us'), dashfund:()=>dashShell('fund'),
-  dashetf:()=>dashShell('etf'), dashtrade:()=>dashShell('trade'), dashbond:()=>dashShell('bond'),
+  dashetf:()=>dashShell('etf'), dashtrade:()=>dashShell('trade'), dashfutures:()=>dashShell('futures'), dashbond:()=>dashShell('bond'),
   dashval:()=>dashShell('valuation'),
 
   /* ---------------- 运维监控 ---------------- */
@@ -2933,9 +2948,10 @@ function switchView(id, forceDash=false){
   $$('.view').forEach(x=>x.classList.remove('active'));
   const el = byId('v-'+id); if(el) el.classList.add('active');
   // 宏观顶部中国/美国/基金行业标签切换视图时，左侧导航仍统一高亮「宏观指标」
-  const navId = (id==='dashmacro_us'||id==='dashfund') ? 'dashmacro' : id;
+  const navId = (id==='dashmacro_us'||id==='dashfund') ? 'dashmacro' : id==='dashfutures' ? 'dashtrade' : id;
   $$('.fn').forEach(x=>x.classList.toggle('active',x.dataset.view===navId));
   if(id==='dashmacro'||id==='dashmacro_us'||id==='dashfund') syncMacroDimTabs(byId('v-'+id));
+  if(id==='dashtrade'||id==='dashfutures') syncTradeDimTabs(byId('v-'+id));
   if(id.startsWith('dash')) setTimeout(()=>{ loadDashboard(forceDash); }, 30);
   if(id==='ovCollect') setTimeout(()=>{ renderOverview(); loadOverviewFlow(); }, 60);
   // 进入采集控制台立即补最新状态并回放日志，不等 15s 定时周期
@@ -3377,6 +3393,80 @@ function renderTradeMarketSplitNode(node, chart, months){
       ...upper.map((s,i)=>item(s,i,0,s.y_axis_index)),
       ...lower.map((s,i)=>item(s,i+upper.length,1,2)),
     ],
+  },{notMerge:true});
+  return ins;
+}
+/* 股指期货基差：2 grid / 3 Y轴 / 2 X轴 / 2 dataZoom / 联动滚动。
+   上图=年化基差率(%) 左轴 + 基差(点) 右轴；下图=期货价格/现货价格(点) 左轴。
+   横轴支持滚轮缩放 + 底部滑块拖动（默认聚焦最近约 250 个交易日，可向左滚动历史）。 */
+function renderTradeFuturesSplitNode(node, chart, months){
+  if(!node) return;
+  const ins = initChart(node);
+  const categories = filteredData(chart, months);
+  const dataOf = s=>{ const m=new Map(s.data||[]); return categories.map(c=>m.has(c)?m.get(c):null); };
+  const line = (s,i)=>{
+    const ax = Number(s.y_axis_index)||0;
+    const lower = ax>=2;
+    return {
+      name:s.name, type:s.type||'line', xAxisIndex:lower?1:0, yAxisIndex:ax,
+      data:dataOf(s), smooth:true, showSymbol:false, symbolSize:5, connectNulls:true,
+      lineStyle:{width:2,color:CLR[i%CLR.length]}, itemStyle:{color:CLR[i%CLR.length]},
+    };
+  };
+  const zoomStart = categories.length>250 ? Math.round((1-250/categories.length)*100) : 0;
+  const tipFmt = params => {
+    const rows = Array.isArray(params) ? params : (params ? [params] : []);
+    if(!rows.length) return '';
+    const title = esc(rows[0]?.axisValueLabel ?? rows[0]?.name ?? '');
+    const body = rows.map(p=>{
+      const raw = (p.value && typeof p.value==='object' && 'value' in p.value) ? p.value.value : p.value;
+      const name = String(p.seriesName||'');
+      const unit = /年化/.test(name) ? ' %' : ' 点';
+      const val = (raw==null||raw==='') ? '—'
+        : Number(raw).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2}) + unit;
+      return `<div style="display:flex;justify-content:space-between;gap:18px;align-items:center;margin-top:3px">`
+        + `<span style="display:inline-flex;align-items:center;gap:5px">${p.marker||''}${esc(name)}</span>`
+        + `<b style="color:#fff;margin-left:auto">${val}</b></div>`;
+    }).join('');
+    return `<div style="min-width:200px"><div style="font-weight:600;margin-bottom:4px">${title}</div>${body}</div>`;
+  };
+  const axisName = {fontSize:9,color:'#8a97ac'};
+  const axisLabel = {fontSize:9,color:'#8a97ac'};
+  ins.setOption({animation:false,color:CLR,
+    grid:[{left:62,right:64,top:48,height:'29%'},{left:62,right:64,top:'47%',bottom:92}],
+    axisPointer:{link:[{xAxisIndex:'all'}]},
+    legend:{top:4,type:'scroll',textStyle:{fontSize:10}},
+    tooltip:{trigger:'axis',axisPointer:{type:'cross'},confine:true,transitionDuration:0,
+      backgroundColor:'rgba(14,22,38,.97)',borderColor:'#2b3a52',borderWidth:1,
+      textStyle:{color:'#e9eef7',fontSize:11},
+      extraCssText:'box-shadow:0 8px 24px rgba(0,0,0,.45);border-radius:6px;',
+      formatter:tipFmt},
+    xAxis:[
+      {type:'category',gridIndex:0,data:categories,axisLabel:{show:false},axisTick:{show:false},
+       splitLine:{show:true,lineStyle:{color:'#eef1f6',type:'dashed'}}},
+      {type:'category',gridIndex:1,data:categories,
+       axisLabel:{fontSize:10,hideOverlap:true,rotate:0,interval:'auto',margin:12,
+         formatter:v=>{ const s=String(v==null?'':v); return /^\d{4}-\d{2}-\d{2}$/.test(s)?s.slice(5):s; }},
+       splitLine:{show:true,lineStyle:{color:'#eef1f6',type:'dashed'}}},
+    ],
+    yAxis:[
+      {type:'value',gridIndex:0,position:'left',name:'年化基差率 (%)',scale:true,
+       nameTextStyle:axisName,axisLabel:{...axisLabel,formatter:v=>v==null?'':`${Number(v).toFixed(2)}%`},
+       splitLine:{show:true,lineStyle:{color:'#e6eaf0'}}},
+      {type:'value',gridIndex:0,position:'right',name:'基差 (点)',scale:true,
+       nameTextStyle:axisName,axisLabel:{...axisLabel,formatter:v=>v==null?'':Number(v).toFixed(2)},
+       splitLine:{show:false}},
+      {type:'value',gridIndex:1,position:'left',name:'期货 / 现货 (点)',scale:true,
+       nameTextStyle:axisName,axisLabel:{...axisLabel,formatter:v=>v==null?'':Number(v).toFixed(2)},
+       splitLine:{show:true,lineStyle:{color:'#e6eaf0'}}},
+    ],
+    dataZoom:[
+      {type:'inside',xAxisIndex:[0,1],start:zoomStart,end:100},
+      {type:'slider',xAxisIndex:[0,1],start:zoomStart,end:100,height:18,bottom:8,
+       brushSelect:false,showDetail:true,handleSize:'110%',
+       dataBackground:{lineStyle:{opacity:.3},areaStyle:{opacity:.1}}},
+    ],
+    series:(chart.series||[]).map(line),
   },{notMerge:true});
   return ins;
 }
@@ -4052,8 +4142,8 @@ async function etfRenderCalcDetailPage(date, tableBox, rangeParams, st, kind){
  * 因此从 renderDash 内部提为顶层函数（无闭包依赖）。 */
 function dashCardHtml(c){
   // pair 图由外层 chart-row-pair 并排承载，自身不再跨整行
-  const wide = !!c.wide || (!c.pair && (c.layout==='etf_overlay' || c.layout==='etf_rank' || c.layout==='trade_margin_split' || c.layout==='trade_market_split' || c.layout==='trade_bond_yield'));
-  const tall = c.layout==='trade_margin_split' || c.layout==='trade_market_split' || c.layout==='etf_rank' || c.tall;
+  const wide = !!c.wide || (!c.pair && (c.layout==='etf_overlay' || c.layout==='etf_rank' || c.layout==='trade_margin_split' || c.layout==='trade_market_split' || c.layout==='trade_futures_split' || c.layout==='trade_bond_yield'));
+  const tall = c.layout==='trade_margin_split' || c.layout==='trade_market_split' || c.layout==='trade_futures_split' || c.layout==='etf_rank' || c.tall;
   // 汇金专属明细卡片只挂在汇金主图，避免其他维度重复出现汇金明细。
   // 只按 id 判断，不要求 layout=etf_overlay：叠加指数取不到数据（或用户选「无」）时
   // 主图会退化成普通双柱，但「按天明细 / 每日总份额」与叠加指数无关，仍应展示。
@@ -4065,7 +4155,7 @@ function dashCardHtml(c){
       <div class="card-body"><div class="chart-box" id="etfSharesCumChart" style="height:300px"></div><div class="etf-daily-total" id="etfSharesTotal"></div><div class="table-wrap" id="etfSharesTable"><div class="hint">加载中…</div></div></div></div>` : '';
   const rankDetail = c.layout==='etf_rank' ? `<div class="etf-daily-detail" data-detail-for="${esc(c.id)}" hidden></div>` : '';
   return `<div class="card ${wide?'wide-card':''}" data-chart-card="${esc(c.id)}" data-pair="${esc(c.pair||'')}"><div class="card-header" style="padding:9px 13px"><h3 style="font-size:12.5px">${esc(c.title)}</h3>${c.note?`<i class="ti ti-info-circle" style="margin-left:auto;color:#8fa6c4" title="${esc(c.note)}"></i>`:''}</div>
-    <div class="card-body" style="padding:6px"><div class="chart-box ${tall?'tall':''} ${c.layout==='etf_overlay'?'overlay':''} ${c.layout==='trade_market_split'?'tm-tall':''}"></div>${rankDetail}</div></div>${extra}`;
+    <div class="card-body" style="padding:6px"><div class="chart-box ${tall?'tall':''} ${c.layout==='etf_overlay'?'overlay':''} ${(c.layout==='trade_market_split'||c.layout==='trade_futures_split')?'tm-tall':''}"></div>${rankDetail}</div></div>${extra}`;
 }
 
 /* 渲染单张 ETF 图（含排名图的柱子点击展开明细）。renderDash 与宽基子维度增量
@@ -4191,11 +4281,13 @@ function renderDash(){
     ? `风险溢价率 · 均值±1σ/±2σ · 全历史百分位 · 2 图`
     : grp==='etf' ? `当前维度：${dimLabel} · 时间维度：${periodLabel} · 已渲染 ${list.length} 图`
     : grp==='bond' ? `已选 ${State.bondTerms.length} 项期限（${bondTermLabel()}）· ${list[0]?.series?.length||0} 条曲线`
+    : grp==='futures' ? `4 品种 · 每图上下双 grid · 横轴滚轮缩放/滑块滚动 · 已渲染 ${list.length} 图`
     : `已渲染 ${list.length} 图`;
   // ETF 顶部标签的点击由全局事件委托统一处理（见 bindEvents），
   // 避免数据尚未加载、renderDash 尚未执行时点击无效而停留在汇金维度。
   if(grp==='etf'){ syncEtfDimTabs(view); syncEtfPeriodBtns(view); syncEtfFlowCards(view); }
   if(grp==='macro'||grp==='macro_us'||grp==='fund') syncMacroDimTabs(view);
+  if(grp==='trade'||grp==='futures') syncTradeDimTabs(view);
   setTimeout(()=>{
     // ETF 一屏图多：交给视口调度；其余维度只有 2–3 张，直接画
     if(grp==='etf'){
@@ -4210,6 +4302,7 @@ function renderDash(){
         else if(c.layout==='valuation_percentile') ins = renderValuationPercentileNode(target,c,renderMonths);
         else if(c.layout==='trade_margin_split') ins = renderMarginSplitNode(target,c,renderMonths);
         else if(c.layout==='trade_market_split') ins = renderTradeMarketSplitNode(target,c,renderMonths);
+        else if(c.layout==='trade_futures_split') ins = renderTradeFuturesSplitNode(target,c,renderMonths);
         else ins = renderChartNode(target,c,renderMonths,{fullRange:explicitRange, group:grp});
       });
     }
@@ -5054,6 +5147,15 @@ function bindEvents(){
         syncEtfCalcDimTabs(calcDim.closest('.view') || activeView());
         loadEtfCalc();
       }else syncEtfCalcDimTabs(calcDim.closest('.view') || activeView());
+      return;
+    }
+    // 日交易顶部标签：市场成交与两融 / 股指期货（各自独立视图，按需加载分组）
+    const tradeTab = e.target.closest('.trade-dim-tab');
+    if(tradeTab){
+      const next = tradeTab.dataset.tradeDim;
+      const viewId = next==='futures' ? 'dashfutures' : 'dashtrade';
+      if(viewId!==State.curView) switchView(viewId);
+      else syncTradeDimTabs(tradeTab.closest('.view'));
       return;
     }
     // ETF 维度标签：全局委托，数据加载前点击也能立即切换并高亮

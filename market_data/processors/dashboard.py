@@ -1342,6 +1342,33 @@ BOND_TERMS = [
 ]
 DEFAULT_BOND_TERMS = ("cn_1y", "cn_10y", "us_1y", "us_10y")
 
+# 股指期货基差看板（日交易顶部「股指期货」Tab）：IF/IH/IC/IM 四品种各一张上下双图。
+# 上图：年化基差率（%）左轴 + 基差（点）右轴；下图：期货价格 / 现货价格（点）左轴。
+FUTURES_CHART_VARIETIES = (
+    ("IF", "沪深300股指期货", "000300"),
+    ("IH", "上证50股指期货", "000016"),
+    ("IC", "中证500股指期货", "000905"),
+    ("IM", "中证1000股指期货", "000852"),
+)
+FUTURES_CHART_SPECS: list[dict[str, Any]] = [
+    {
+        "id": f"futures_{code}",
+        "title": f"图{i}：{code} {name}",
+        "note": (f"上下双图联动（{code}，现货指数 {spot}）：上图 年化基差率(%)（左轴）/ 基差(点)（右轴），"
+                 "下图 期货价格与现货价格(点)（左轴）；横轴支持滚轮缩放与底部滑块滚动；"
+                 "源站原值直采，未做二次计算"),
+        "layout": "trade_futures_split",
+        "wide": True,
+        "tall": True,
+        "y_axes": [
+            {"name": "年化基差率 (%)", "position": "left"},
+            {"name": "基差 (点)", "position": "right"},
+            {"name": "期货 / 现货 (点)", "position": "left"},
+        ],
+    }
+    for i, (code, name, spot) in enumerate(FUTURES_CHART_VARIETIES, start=1)
+]
+
 
 def build_valuation_charts(rp_df: pd.DataFrame, months: int = 12,
                            start: str | None = None, end: str | None = None) -> dict:
@@ -1575,3 +1602,50 @@ def build_bond_charts(trade_df: pd.DataFrame, months: int = 12,
 
     rows = [series(name, col, axis) for _, name, col, axis in BOND_TERMS]
     return [_chart(spec, rows)]
+
+
+def build_index_futures_charts(df: pd.DataFrame, months: int = 12,
+                               start: str | None = None,
+                               end: str | None = None) -> list[dict]:
+    """股指期货基差看板 4 图：IF/IH/IC/IM 各一张上下双图。
+
+    上图 年化基差率(%) 左轴 + 基差(点) 右轴；下图 期货价格/现货价格(点) 左轴。
+    数据来自 trade_index_futures_raw 原值（日频，2024-01 起），日期口径同交易看板：
+    start/end 任一给定优先于 months；否则按近 months 个月（0=全部）。
+    """
+    specs = FUTURES_CHART_SPECS
+    if df is None or df.empty or "trade_date" not in df.columns or "variety" not in df.columns:
+        return [_chart(spec, []) for spec in specs]
+
+    data = df.copy()
+    data["trade_date"] = data["trade_date"].astype(str).str[:10]
+    data = data.sort_values(["trade_date", "variety"]).reset_index(drop=True)
+    if start or end:
+        data, _, _, _ = _date_window(data, 0, start, end, "trade_date")
+    else:
+        data, _, _, _ = _date_window(data, months, None, None, "trade_date")
+
+    def series(sub: pd.DataFrame, name: str, col: str, axis: int) -> dict:
+        points: list[list] = []
+        if col in sub.columns:
+            values = pd.to_numeric(sub[col], errors="coerce").to_numpy(
+                dtype="float64", na_value=float("nan"))
+            dates = sub["trade_date"].astype(str).to_numpy()
+            for i, v in enumerate(values):
+                if v != v:  # NaN：缺值留空，不跨日插值
+                    continue
+                points.append([dates[i], float(v)])
+        return {"name": name, "data": points, "y_axis_index": axis, "type": "line"}
+
+    varieties = data["variety"].astype(str).str.upper()
+    charts = []
+    for spec, (code, _name, _spot) in zip(specs, FUTURES_CHART_VARIETIES):
+        sub = data[varieties == code]
+        rows = [
+            series(sub, "年化基差率", "annual_basis_pct", 0),
+            series(sub, "基差", "basis", 1),
+            series(sub, "期货价格", "futures_price", 2),
+            series(sub, "现货价格", "spot_price", 2),
+        ]
+        charts.append(_chart(spec, rows))
+    return charts

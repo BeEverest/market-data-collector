@@ -265,6 +265,7 @@ def upsert_trade_bond_yield(path: str | Path, df: pd.DataFrame, run_id: str = ""
         )
     return len(records)
 
+@_bumps_version
 def upsert_trade_index_futures(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
     """幂等写入股指期货基差原始表（IF/IH/IC/IM，主键 `{品种}_{YYYYMMDD}`，原值落库）。
 

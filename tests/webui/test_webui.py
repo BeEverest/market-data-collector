@@ -159,6 +159,28 @@ def _seed_data(root: Path) -> tuple[Path, dict]:
         })
     storage.upsert_trade(db_path, pd.DataFrame(trade_rows), "webui_test")
 
+    # 股指期货基差（日交易顶部「股指期货」Tab）：4 品种 × 2 个交易日
+    futures_rows = []
+    for idx, (code, name, spot) in enumerate((
+        ("IF", "沪深300股指期货", "000300"), ("IH", "上证50股指期货", "000016"),
+        ("IC", "中证500股指期货", "000905"), ("IM", "中证1000股指期货", "000852"),
+    )):
+        for j, day in enumerate(("2026-10-23", "2026-10-26")):
+            futures = 4000.0 + idx * 500 + j * 10
+            spot_price = futures + 50.0
+            futures_rows.append({
+                "trade_date": day, "variety": code, "variety_name": name,
+                "spot_code": spot, "main_contract": f"{code}2703",
+                "futures_price": futures, "spot_price": spot_price,
+                "basis": futures - spot_price, "expiry_date": "2027-03-19",
+                "days_to_expiry": 90, "period_dividend": 0.0,
+                "adjusted_basis": futures - spot_price,
+                "main_annual_basis_pct": -5.0 + j * 0.5,
+                "annual_basis_pct": -5.0 + j * 0.5,
+                "source": "webui_test", "collected_at": "2026-11-26 10:00:00",
+            })
+    storage.upsert_trade_index_futures(db_path, pd.DataFrame(futures_rows), "webui_test")
+
     storage.append_interface_runs(db_path, [
         {
             "run_id": "20261126_100000_full", "run_type": "full", "run_date": "2026-11-26",
@@ -1616,6 +1638,119 @@ class TestDashboardNewViews:
         assert view.locator('[data-chart-card="trade_risk"]').count() == 0
         assert page._js_errors == []
 
+    def test_trade_top_tabs_and_futures_four_charts(self, page):
+        """日交易下顶部标签：市场成交与两融 / 股指期货；期货页 4 张上下双图 + 可滚动横轴。"""
+        page.locator('.mod[data-mod="dashboard"]').click()
+        page.wait_for_timeout(250)
+        _switch(page, "dashtrade")
+        view = page.locator("#v-dashtrade")
+        assert [b.inner_text() for b in view.locator(".trade-dim-tab").all()] == [
+            "市场成交与两融", "股指期货"]
+        assert "active" in (view.locator('[data-trade-dim="trade"]').get_attribute("class") or "")
+        assert "市场成交与两融" in view.locator(".card-header h3").first.inner_text()
+        fut_view = page.locator("#v-dashfutures")
+        assert [b.inner_text() for b in fut_view.locator(".trade-dim-tab").all()] == [
+            "市场成交与两融", "股指期货"]
+
+        _click_tab_and_wait(
+            page, '#v-dashtrade .trade-dim-tab[data-trade-dim="futures"]', "dashfutures")
+        page.wait_for_function(
+            "() => (State.DB.futures?.charts || []).length === 4", timeout=20000)
+        assert page.evaluate("document.querySelector('.fn.active')?.dataset.view") == "dashtrade"
+        assert "active" in (fut_view.locator('[data-trade-dim="futures"]').get_attribute("class") or "")
+        assert "股指期货" in fut_view.locator(".card-header h3").first.inner_text()
+        assert fut_view.locator("[data-chart-card]").count() == 4
+        ids = page.evaluate(
+            "() => [...document.querySelectorAll('#v-dashfutures [data-chart-card]')]"
+            ".map(x => x.dataset.chartCard)")
+        assert ids == ["futures_IF", "futures_IH", "futures_IC", "futures_IM"]
+        page.wait_for_function(
+            """() => {
+                 const dom = document.querySelector('[data-chart-card="futures_IF"] .chart-box');
+                 return !!(dom && window.echarts && echarts.getInstanceByDom(dom));
+               }""", timeout=15000)
+        detail = page.evaluate(
+            """() => {
+              const dom = document.querySelector('[data-chart-card="futures_IF"] .chart-box');
+              const opt = echarts.getInstanceByDom(dom).getOption();
+              const tt = Array.isArray(opt.tooltip) ? opt.tooltip[0] : opt.tooltip;
+              let tip = '';
+              try {
+                tip = String(tt.formatter([
+                  {seriesName:'年化基差率', value:-5.5, axisValue:'2026-10-23', color:'#f00'},
+                  {seriesName:'基差', value:-50, axisValue:'2026-10-23', color:'#0f0'},
+                ]));
+              } catch (e) { tip = 'ERR:' + e.message; }
+              return {
+                xAxisCount: (opt.xAxis || []).length,
+                yAxisCount: (opt.yAxis || []).length,
+                yAxisNames: (opt.yAxis || []).map(y => y.name),
+                zoom: (opt.dataZoom || []).map(z => ({type:z.type, xAxisIndex:z.xAxisIndex})),
+                series: (opt.series || []).map(s => ({
+                  name:s.name, yAxisIndex:s.yAxisIndex, xAxisIndex:s.xAxisIndex})),
+                linked: (Array.isArray(opt.axisPointer) ? opt.axisPointer : [opt.axisPointer])
+                  .some(p => p && p.link && p.link.length),
+                tipText: tip,
+                height: dom.getBoundingClientRect().height,
+              };
+            }"""
+        )
+        assert detail["xAxisCount"] == 2
+        assert detail["yAxisCount"] == 3
+        assert detail["yAxisNames"] == ["年化基差率 (%)", "基差 (点)", "期货 / 现货 (点)"]
+        assert [z["type"] for z in detail["zoom"]] == ["inside", "slider"]
+        assert all(z["xAxisIndex"] == [0, 1] for z in detail["zoom"])
+        assert detail["linked"] is True
+        assert [s["name"] for s in detail["series"]] == [
+            "年化基差率", "基差", "期货价格", "现货价格"]
+        assert [s["yAxisIndex"] for s in detail["series"]] == [0, 1, 2, 2]
+        assert [s["xAxisIndex"] for s in detail["series"]] == [0, 0, 1, 1]
+        assert "-5.50 %" in detail["tipText"] and "-50.00 点" in detail["tipText"]
+        assert detail["height"] >= 500
+        assert page._js_errors == []
+
+        _click_tab_and_wait(
+            page, '#v-dashfutures .trade-dim-tab[data-trade-dim="trade"]', "dashtrade")
+        assert page.evaluate("document.querySelector('.fn.active')?.dataset.view") == "dashtrade"
+        assert view.locator('[data-chart-card="trade_market"]').count() == 1
+        assert page._js_errors == []
+
+    def test_trade_futures_long_range_scrolls_recent_window(self, page):
+        """长区间默认聚焦最近约 250 个交易日，滑块可向左滚动查看更早历史。"""
+        out = page.evaluate(
+            """() => {
+              const node = document.createElement('div');
+              node.style.cssText = 'width:800px;height:600px;position:absolute;left:-9999px;top:0';
+              document.body.appendChild(node);
+              const dates = [];
+              for (let i = 0; i < 400; i++) {
+                const d = new Date(Date.UTC(2025, 0, 1 + i));
+                dates.push(d.toISOString().slice(0, 10));
+              }
+              const mk = (name, yi, base) => ({
+                name, type:'line', y_axis_index:yi,
+                data:dates.map((d, i) => [d, base + i]),
+              });
+              const chart = {
+                id:'futures_IF', layout:'trade_futures_split',
+                y_axes:[{name:'年化基差率 (%)',position:'left'},
+                        {name:'基差 (点)',position:'right'},
+                        {name:'期货 / 现货 (点)',position:'left'}],
+                series:[mk('年化基差率',0,-5), mk('基差',1,-50),
+                        mk('期货价格',2,4000), mk('现货价格',2,4050)],
+              };
+              const ins = renderTradeFuturesSplitNode(node, chart, 0);
+              const zooms = (ins.getOption().dataZoom || []).map(z => ({
+                type:z.type, start:z.start, end:z.end, xAxisIndex:z.xAxisIndex}));
+              node.remove();
+              return zooms;
+            }"""
+        )
+        assert [z["type"] for z in out] == ["inside", "slider"]
+        assert all(z["start"] == 38 and z["end"] == 100 for z in out)  # 1 - 250/400 = 37.5 -> 38
+        assert all(z["xAxisIndex"] == [0, 1] for z in out)
+        assert page._js_errors == []
+
     def test_trade_margin_balance_axis_is_scale(self, page):
         """图2 两融余额轴按数据自适应，不从 0 起（存量指标从 0 起会把曲线压平）。"""
         _switch(page, "dashtrade")
@@ -2970,7 +3105,7 @@ class TestDashboardGroupSplit:
 
         expected = {
             "dashmacro": 8, "dashmacro_us": 3, "dashfund": 2,
-            "dashtrade": 3, "dashbond": 1, "dashval": 2,
+            "dashtrade": 3, "dashfutures": 4, "dashbond": 1, "dashval": 2,
         }
         for view, count in expected.items():
             _switch(page, view)
@@ -2983,6 +3118,7 @@ class TestDashboardGroupSplit:
         assert any("/api/dashboard/macro?" in u for u in group)
         assert any("/api/dashboard/macro-us?" in u for u in group)
         assert any("/api/dashboard/fund?" in u for u in group)
+        assert any("/api/dashboard/futures?" in u for u in group)
         assert any("/api/dashboard/bond?" in u for u in group)
         assert any("/api/dashboard/valuation?" in u for u in group)
         assert page._js_errors == []

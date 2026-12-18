@@ -1474,7 +1474,7 @@ class TestEtfTimeDimension:
 
 
 class TestFuturesDashboard:
-    """股指期货基差看板：IF/IH/IC/IM 四张上下双图（年化基差率/基差 + 期货/现货）。"""
+    """股指期货看板：IF/IH/IC/IM 四张上下双图（多空单量/净仓位 + 结算价/基准指数/基差）。"""
 
     @staticmethod
     def _df():
@@ -1484,17 +1484,19 @@ class TestFuturesDashboard:
             ("IC", "中证500股指期货", "000905"), ("IM", "中证1000股指期货", "000852"),
         )):
             for j, day in enumerate(("2026-11-10", "2026-11-11", "2026-12-01")):
-                futures = 4000.0 + idx * 500 + j * 10
-                spot_price = futures + 50.0
+                long_oi = 30000 + idx * 1000 + j * 100
+                short_oi = 28000 + idx * 800 + j * 50
+                settle = 4000.0 + idx * 300 + j * 10
+                spot_close = settle + 20.0 + j
                 rows.append({
                     "trade_date": day, "variety": code, "variety_name": name,
-                    "spot_code": spot, "main_contract": f"{code}2703",
-                    "futures_price": futures, "spot_price": spot_price,
-                    "basis": futures - spot_price, "expiry_date": "2027-03-19",
-                    "days_to_expiry": 90, "period_dividend": 0.0,
-                    "adjusted_basis": futures - spot_price,
-                    "main_annual_basis_pct": -5.0 + j * 0.5,
-                    "annual_basis_pct": -5.0 + j * 0.5,
+                    "spot_code": spot, "contract": f"{code}2612",
+                    "long_oi": long_oi, "long_oi_chg": -100 + j,
+                    "short_oi": short_oi, "short_oi_chg": 50 + j,
+                    "net_position": long_oi - short_oi,
+                    "futures_settle": settle, "spot_close": spot_close,
+                    "spot_change": -1.5 + j, "basis": spot_close - settle,
+                    "source": "test", "collected_at": "2026-12-01 11:00:00",
                 })
         return pd.DataFrame(rows)
 
@@ -1509,23 +1511,27 @@ class TestFuturesDashboard:
         assert all(c["wide"] and c["tall"] for c in charts)
         first = charts[0]
         assert [a["name"] for a in first["y_axes"]] == [
-            "年化基差率 (%)", "基差 (点)", "期货 / 现货 (点)"]
+            "多 / 空单量 (手)", "净仓位 (手)",
+            "期指结算价 / 基准指数 (点)", "基差 (点)"]
         assert [s["name"] for s in first["series"]] == [
-            "年化基差率", "基差", "期货价格", "现货价格"]
-        assert [s["y_axis_index"] for s in first["series"]] == [0, 1, 2, 2]
+            "多单量", "空单量", "净仓位", "期指结算价", "基准指数", "基差"]
+        assert [s["y_axis_index"] for s in first["series"]] == [0, 0, 1, 2, 2, 3]
         by_name = {s["name"]: s for s in first["series"]}
-        assert by_name["年化基差率"]["data"] == [
-            ["2026-11-10", -5.0], ["2026-11-11", -4.5], ["2026-12-01", -4.0]]
-        assert by_name["基差"]["data"][0] == ["2026-11-10", -50.0]
-        assert by_name["期货价格"]["data"][0] == ["2026-11-10", 4000.0]
-        assert by_name["现货价格"]["data"][0] == ["2026-11-10", 4050.0]
+        assert by_name["多单量"]["data"] == [
+            ["2026-11-10", 30000.0], ["2026-11-11", 30100.0], ["2026-12-01", 30200.0]]
+        assert by_name["空单量"]["data"][0] == ["2026-11-10", 28000.0]
+        assert by_name["净仓位"]["data"][0] == ["2026-11-10", 2000.0]
+        assert by_name["期指结算价"]["data"][0] == ["2026-11-10", 4000.0]
+        assert by_name["基准指数"]["data"][0] == ["2026-11-10", 4020.0]
+        assert by_name["基差"]["data"][0] == ["2026-11-10", 20.0]
         # 第二品种数值独立，不串品种
-        assert charts[1]["series"][2]["data"][0] == ["2026-11-10", 4500.0]
+        assert charts[1]["series"][0]["data"][0] == ["2026-11-10", 31000.0]
+        assert charts[1]["series"][3]["data"][0] == ["2026-11-10", 4300.0]
 
     def test_months_and_date_range_filter(self):
         df = self._df()
         recent = build_index_futures_charts(df, months=1)
-        assert recent[0]["series"][3]["data"][0][0] == "2026-12-01"
+        assert recent[0]["series"][4]["data"][0][0] == "2026-12-01"
         ranged = build_index_futures_charts(
             df, months=12, start="2026-11-11", end="2026-11-11")
         for s in ranged[0]["series"]:
@@ -1544,7 +1550,8 @@ class TestFuturesDashboard:
         assert data["group"] == "futures"
         assert [c["id"] for c in data["charts"]] == [
             "futures_IF", "futures_IH", "futures_IC", "futures_IM"]
-        assert data["charts"][0]["series"][0]["data"][-1] == ["2026-12-01", -4.0]
+        assert data["charts"][0]["series"][0]["data"][-1] == ["2026-12-01", 30200.0]
+        assert data["charts"][0]["series"][5]["data"][-1] == ["2026-12-01", 22.0]
         again = client.get("/api/dashboard/futures?months=0")
         assert again.json()["charts"] == data["charts"]
         assert again.headers.get("x-dash-cache") == "snapshot"

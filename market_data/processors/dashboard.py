@@ -1342,8 +1342,9 @@ BOND_TERMS = [
 ]
 DEFAULT_BOND_TERMS = ("cn_1y", "cn_10y", "us_1y", "us_10y")
 
-# 股指期货基差看板（日交易顶部「股指期货」Tab）：IF/IH/IC/IM 四品种各一张上下双图。
-# 上图：年化基差率（%）左轴 + 基差（点）右轴；下图：期货价格 / 现货价格（点）左轴。
+# 股指期货看板（日交易顶部「股指期货」Tab）：IF/IH/IC/IM 四品种各一张上下双图。
+# 上图：多单量/空单量（手）左轴 + 净仓位（手）右轴；
+# 下图：期指结算价/基准指数（点）左轴 + 基差（点）右轴。持仓为前20会员合计、当月合约。
 FUTURES_CHART_VARIETIES = (
     ("IF", "沪深300股指期货", "000300"),
     ("IH", "上证50股指期货", "000016"),
@@ -1354,16 +1355,17 @@ FUTURES_CHART_SPECS: list[dict[str, Any]] = [
     {
         "id": f"futures_{code}",
         "title": f"图{i}：{code} {name}",
-        "note": (f"上下双图联动（{code}，现货指数 {spot}）：上图 年化基差率(%)（左轴）/ 基差(点)（右轴），"
-                 "下图 期货价格与现货价格(点)（左轴）；横轴支持滚轮缩放与底部滑块滚动；"
-                 "源站原值直采，未做二次计算"),
+        "note": (f"上下双图联动（{code}，基准指数 {spot}）：上图 多单量/空单量(手)（左轴）/ 净仓位(手)（右轴），"
+                 "下图 期指结算价与基准指数(点)（左轴）/ 基差(点, 基准指数−期指结算价，正=贴水)（右轴）；"
+                 "持仓为前20名会员合计、当月合约；横轴支持滚轮缩放与底部滑块滚动"),
         "layout": "trade_futures_split",
         "wide": True,
         "tall": True,
         "y_axes": [
-            {"name": "年化基差率 (%)", "position": "left"},
+            {"name": "多 / 空单量 (手)", "position": "left"},
+            {"name": "净仓位 (手)", "position": "right"},
+            {"name": "期指结算价 / 基准指数 (点)", "position": "left"},
             {"name": "基差 (点)", "position": "right"},
-            {"name": "期货 / 现货 (点)", "position": "left"},
         ],
     }
     for i, (code, name, spot) in enumerate(FUTURES_CHART_VARIETIES, start=1)
@@ -1607,11 +1609,12 @@ def build_bond_charts(trade_df: pd.DataFrame, months: int = 12,
 def build_index_futures_charts(df: pd.DataFrame, months: int = 12,
                                start: str | None = None,
                                end: str | None = None) -> list[dict]:
-    """股指期货基差看板 4 图：IF/IH/IC/IM 各一张上下双图。
+    """股指期货看板 4 图：IF/IH/IC/IM 各一张上下双图。
 
-    上图 年化基差率(%) 左轴 + 基差(点) 右轴；下图 期货价格/现货价格(点) 左轴。
-    数据来自 trade_index_futures_raw 原值（日频，2024-01 起），日期口径同交易看板：
-    start/end 任一给定优先于 months；否则按近 months 个月（0=全部）。
+    上图 多单量/空单量(手, 左轴) + 净仓位(手, 右轴)；
+    下图 期指结算价/基准指数(点, 左轴) + 基差(点, 右轴)。
+    数据来自 trade_index_futures_raw（前20会员合计、当月合约，2024-01 起），日期口径
+    同交易看板：start/end 任一给定优先于 months；否则按近 months 个月（0=全部）。
     """
     specs = FUTURES_CHART_SPECS
     if df is None or df.empty or "trade_date" not in df.columns or "variety" not in df.columns:
@@ -1642,10 +1645,12 @@ def build_index_futures_charts(df: pd.DataFrame, months: int = 12,
     for spec, (code, _name, _spot) in zip(specs, FUTURES_CHART_VARIETIES):
         sub = data[varieties == code]
         rows = [
-            series(sub, "年化基差率", "annual_basis_pct", 0),
-            series(sub, "基差", "basis", 1),
-            series(sub, "期货价格", "futures_price", 2),
-            series(sub, "现货价格", "spot_price", 2),
+            series(sub, "多单量", "long_oi", 0),
+            series(sub, "空单量", "short_oi", 0),
+            series(sub, "净仓位", "net_position", 1),
+            series(sub, "期指结算价", "futures_settle", 2),
+            series(sub, "基准指数", "spot_close", 2),
+            series(sub, "基差", "basis", 3),
         ]
         charts.append(_chart(spec, rows))
     return charts

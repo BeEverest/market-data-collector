@@ -103,6 +103,19 @@ def init_schema(path: str | Path) -> None:
 
 def _init_schema_impl(path: str | Path) -> None:
     with connect(path) as conn:
+        # 2026-12-18 晚：股指期货表由 TinySoft 基差口径改为中金所持仓+基差口径，
+        # 旧表列结构完全不同且旧数据口径作废；检测到旧列时重建空表（需回补）。
+        _tif_cols = {str(r["name"]) for r in conn.execute(
+            "PRAGMA table_info(trade_index_futures_raw)")}
+        if _tif_cols and "long_oi" not in _tif_cols:
+            logger.warning("trade_index_futures_raw 为旧基差口径，重建为新持仓+基差表结构")
+            conn.execute("DROP TRIGGER IF EXISTS trg_tif_new_row")
+            conn.execute("DROP TABLE IF EXISTS trade_index_futures_raw")
+            # 旧表行已删除，同步清掉其新增流水，避免「当日净新增」重复统计旧数据
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                            "AND name='new_row_log'").fetchone():
+                conn.execute("DELETE FROM new_row_log WHERE category='交易' "
+                             "AND code='index_futures'")
         conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS macro_observation (
@@ -387,33 +400,25 @@ def _init_schema_impl(path: str | Path) -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_tbond_date ON trade_bond_yield_raw(trade_date DESC);
 
-            -- 股指期货基差（长江金工量化研究平台「日度基差跟踪」，IF/IH/IC/IM 四品种）：
-            -- 一行一个「品种 × 交易日」，biz_key = {品种}_{YYYYMMDD}；源站已算好基差/年化基差率，
-            -- 采集层原值落库，不换算、不二次计算。次主力 8 列仅部分品种/日期返回，缺列留 NULL。
+            -- 股指期货持仓与基差（中金所官方数据，akshare 封装，IF/IH/IC/IM）：
+            -- 一行一个「品种 × 交易日」，biz_key = {品种}_{YYYYMMDD}；取当月合约
+            -- 前20名会员合计持仓（rank=999）+ 官方结算价 + 基准指数收盘/涨跌。
             CREATE TABLE IF NOT EXISTS trade_index_futures_raw (
                 biz_key TEXT PRIMARY KEY,
                 trade_date TEXT NOT NULL,
                 variety TEXT NOT NULL,
                 variety_name TEXT,
                 spot_code TEXT,
-                main_contract TEXT,
-                futures_price REAL,
-                spot_price REAL,
+                contract TEXT,
+                long_oi INTEGER,
+                long_oi_chg INTEGER,
+                short_oi INTEGER,
+                short_oi_chg INTEGER,
+                net_position INTEGER,
+                futures_settle REAL,
+                spot_close REAL,
+                spot_change REAL,
                 basis REAL,
-                expiry_date TEXT,
-                days_to_expiry INTEGER,
-                period_dividend REAL,
-                adjusted_basis REAL,
-                main_annual_basis_pct REAL,
-                annual_basis_pct REAL,
-                next_main_contract TEXT,
-                next_main_price REAL,
-                next_main_basis REAL,
-                next_main_expiry_date TEXT,
-                next_main_days_to_expiry INTEGER,
-                next_main_period_dividend REAL,
-                next_main_adjusted_basis REAL,
-                next_main_annual_basis_pct REAL,
                 source TEXT,
                 collected_at TEXT,
                 run_id TEXT

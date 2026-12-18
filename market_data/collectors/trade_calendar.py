@@ -179,3 +179,35 @@ def last_completed_trade_day_n(n: int = 1, reference: date | None = None) -> str
 def resolve_default_end(end_date: str | None, reference: date | None = None) -> str:
     """解析采集结束日：显式 end_date 优先，否则取最近一个已结束交易日。"""
     return (end_date or "").strip() or last_completed_trade_day(reference)
+
+def trade_dates_between(start_date: str, end_date: str) -> list[str]:
+    """返回 [start_date, end_date] 区间内的交易日（YYYY-MM-DD 升序）。
+
+    交易日历不可用时降级为工作日（周一至周五）；区间非法返回空列表。
+    """
+    lo, hi = str(start_date or "")[:10], str(end_date or "")[:10]
+    if not lo or not hi or lo > hi:
+        return []
+    # 优先只用磁盘缓存（覆盖请求区间时）：避免为只读区间查询触发联网/后台 V8
+    cached = _load_file()
+    if cached and cached[0] <= lo and cached[-1] >= hi:
+        return [d for d in cached if lo <= d <= hi]
+    cal = _calendar_dates()
+    if cal:
+        dates = [d for d in cal if lo <= d <= hi]
+        # 日历缓存可能尚未覆盖到未来年份：区间尾部晚于日历最后一天时补工作日
+        if dates or hi <= cal[-1]:
+            return dates
+    from datetime import date as _date, timedelta
+
+    try:
+        cur = _date.fromisoformat(lo)
+        end = _date.fromisoformat(hi)
+    except ValueError:
+        return []
+    out: list[str] = []
+    while cur <= end:
+        if cur.weekday() < 5:
+            out.append(cur.isoformat())
+        cur += timedelta(days=1)
+    return out

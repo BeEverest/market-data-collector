@@ -432,7 +432,7 @@ function renderDash(){
     ? `风险溢价率 · 均值±1σ/±2σ · 全历史百分位 · 2 图`
     : grp==='etf' ? `当前维度：${dimLabel} · 时间维度：${periodLabel} · 已渲染 ${list.length} 图`
     : grp==='bond' ? `已选 ${State.bondTerms.length} 项期限（${bondTermLabel()}）· ${list[0]?.series?.length||0} 条曲线`
-    : grp==='futures' ? `4 品种 · 每图上下双 grid · 横轴滚轮缩放/滑块滚动 · 已渲染 ${list.length} 图`
+    : grp==='futures' ? `4 品种 · 每图上下双 grid · 多空单量/净仓位 + 结算价/基准指数/基差 · 已渲染 ${list.length} 图`
     : `已渲染 ${list.length} 图`;
   // ETF 顶部标签的点击由全局事件委托统一处理（见 bindEvents），
   // 避免数据尚未加载、renderDash 尚未执行时点击无效而停留在汇金维度。

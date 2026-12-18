@@ -1512,7 +1512,7 @@ async function loadPreview(kind, opts={}){
       congestion:['交易日期','收盘价','前5%成交额(万亿)','全A成交额(万亿)','成交集中度前5%(%)','数据来源','采集时间'],
       risk_premium:['交易日期','沪深300风险溢价率(%)','股债比','沪深300收盘','70日均线','滚动均值','+1σ','-1σ','+2σ','-2σ','数据来源','采集时间'],
       bond_yield:['交易日期','中国国债收益率1年(%)','中国国债收益率5年(%)','中国国债收益率10年(%)','中国国债收益率30年(%)','美国国债收益率1年(%)','美国国债收益率5年(%)','美国国债收益率10年(%)','美国国债收益率30年(%)','数据来源','采集时间'],
-      index_futures:['交易日期','品种','品种名称','现货指数代码','主力合约','期货价格(点)','现货价格(点)','基差(点)','到期日','剩余天数','期内分红(点)','矫正基差(点)','主力年化基差率(%)','年化基差率(%)','次主力合约','次主力价格(点)','次主力基差(点)','次主力到期日','次主力剩余天数','次主力期内分红(点)','次主力矫正基差(点)','次主力年化基差率(%)','数据来源','采集时间'],
+      index_futures:['交易日期','品种','品种名称','基准指数代码','当月合约','多单量(手)','多单增减(手)','空单量(手)','空单增减(手)','净仓位(手)','期指结算价(点)','基准指数(点)','指数涨跌(点)','基差(点)','数据来源','采集时间'],
     };
     let cols;
     if(kind==='trade'){
@@ -1863,7 +1863,7 @@ function previewCodeOptions(kind){
   }
   if(kind==='etf') return (State.ETF_CFG.items||[]).map(x=>({v:x.code, l:`${x.code} ${x.name||''}`.trim()}));
   if(kind==='index') return (State.INDEX_CFG.items||[]).map(x=>({v:x.code, l:`${x.code} ${x.name||''}`.trim()}));
-  if(kind==='trade') return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','沪深300风险溢价率'],['bond_yield','国债收益率'],['index_futures','股指期货基差']].map(([v,l])=>({v,l}));
+  if(kind==='trade') return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','沪深300风险溢价率'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差']].map(([v,l])=>({v,l}));
   return [];
 }
 /* 精确采集代码下拉：首项“全部”，其后为具体指标/标的（value=代码） */
@@ -2127,7 +2127,7 @@ const DASH_SUB = {
   fund:'2 张图 · AMAC 公募基金月度统计 · 统一日期联动',
   etf:'汇金 / 黄金 / 宽基 · 顶部标签切换 · 日/周/月时间维度 · 日期联动',
   trade:'3 张图 · 图1图2各一行 · 两融双 grid 联动',
-  futures:'4 品种 · 上下双图联动 · 横轴可滚动',
+  futures:'4 品种 · 多空单量/净仓位 + 结算价/基准指数/基差 · 上下双图联动 · 横轴可滚动',
   bond:'中美国债收益率曲线 · 期限多选 · 默认 1 年 / 10 年',
   valuation:'沪深300风险溢价率（FED 差值）· ±1σ/±2σ 通道 · 全历史百分位',
 };
@@ -2291,7 +2291,7 @@ function dashShell(grp){
   const hintText = grp==='macro' ? '数据来源：宏观指标 / 宏观观测 / 上交所日线'
     : grp==='macro_us' ? '数据来源：FRED（美联储 / BLS / BEA）'
     : grp==='fund' ? '数据来源：中国证券投资基金业协会（AMAC）月度统计，2018 年起，缺月留空不插值'
-    : grp==='futures' ? '数据来源：长江金工量化研究平台「日度基差跟踪」（TinySoft）· IF 沪深300 / IH 上证50 / IC 中证500 / IM 中证1000'
+    : grp==='futures' ? '数据来源：中金所会员持仓排名（前20合计）+ 期指日行情 + 新浪基准指数（akshare）· IF 沪深300 / IH 上证50 / IC 中证500 / IM 中证1000 · 当月合约'
     : grp==='bond' ? '中国 1/5/10/30 年（中债曲线）· 美国 1/5/10/30 年（中美国债 + 新浪），单位 %'
     : grp==='valuation' ? '百分位以全部历史为基准，不随日期窗口变化' : '';
   const ctl = `${overlay}${grp==='bond'?bondTermPicker():''}${grp==='fund'?fundTypePicker():''}
@@ -2603,7 +2603,7 @@ const VIEWS = {
       <div class="tc-note">全量重算整表替换；按日重算只覆盖该交易日。差分/占比分母始终基于原始值计算。</div></div></div>
     <div class="trigger-card"><div class="tc-head"><h3>📊 原始数据覆盖</h3></div><div class="tc-body">
       <div class="tc-row"><span class="hint">交易所概况 / 两融账户 / 全A个股快照 · 共 ${fmt(State.S.trade_rows)} 交易日</span></div>
-      <div class="tc-note">快照仅当日不可回溯，已由独立定时任务每日 18:00 采集，不纳入全量采集；集中度与涨跌家数自采集日起累计。八类原始表：exchange / margin / snapshot / breadth / congestion / risk_premium / bond_yield / index_futures（股指期货基差，IF/IH/IC/IM，2024-01-01 起）。</div></div></div></div>
+      <div class="tc-note">快照仅当日不可回溯，已由独立定时任务每日 18:00 采集，不纳入全量采集；集中度与涨跌家数自采集日起累计。八类原始表：exchange / margin / snapshot / breadth / congestion / risk_premium / bond_yield / index_futures（股指期货持仓与基差，IF/IH/IC/IM，2024-01-01 起）。</div></div></div></div>
     <div class="formula-note"><div><b>全A成交额</b> = 沪成交金额(亿元) + 深成交金额(元)÷1e8</div><div><b>成交额20日均线</b> = 全A成交额近20个交易日滚动均值（基于完整历史计算、不随展示窗口截断失真，上图金色基准线）</div><div><b>成交集中度(前5%)</b> = 个股成交额降序前 5% 之和 ÷ 全A成交额 ×100% · <b>两融余额</b> = 融资余额 + 融券余额</div><div><b>融资余额占流通市值比</b> = 融资余额 ÷（沪流通市值 + 深流通市值÷1e8）×100% · <b>融资买入额占比</b> = 融资买入额 ÷ 全A成交额 ×100%</div><div><b>融资保证金比例</b> 为政策阶梯常量（当前 100%），按交易日匹配生效值 · <b>涨跌家数</b> 由快照涨跌幅统计</div><div><b>沪深300风险溢价率</b> = 韭圈儿/股债性价比 FED 差值直采（1/沪深300 PE_TTM − 10年期国债收益率），单位 %，数值越高代表股票性价比越高</div></div>
     <div class="card"><div class="card-header"><h3><i class="ti ti-list-check" style="color:var(--blue)"></i> 11 项指标最新值</h3><span class="sub">${State.LAST}</span></div><div class="card-body">${tbl(['指标代码','指标名称','最新值','单位','数据来源'],State.TRADE_LATEST)}</div></div>`,
 
@@ -3396,8 +3396,8 @@ function renderTradeMarketSplitNode(node, chart, months){
   },{notMerge:true});
   return ins;
 }
-/* 股指期货基差：2 grid / 3 Y轴 / 2 X轴 / 2 dataZoom / 联动滚动。
-   上图=年化基差率(%) 左轴 + 基差(点) 右轴；下图=期货价格/现货价格(点) 左轴。
+/* 股指期货持仓与基差：2 grid / 4 Y轴 / 2 X轴 / 2 dataZoom / 联动滚动。
+   上图=多单量/空单量(手) 左轴 + 净仓位(手) 右轴；下图=期指结算价/基准指数(点) 左轴 + 基差(点) 右轴。
    横轴支持滚轮缩放 + 底部滑块拖动；日期筛选后默认完整展示所选区间（不再自动聚焦最近 250 日）。 */
 function renderTradeFuturesSplitNode(node, chart, months){
   if(!node) return;
@@ -3421,9 +3421,13 @@ function renderTradeFuturesSplitNode(node, chart, months){
     const body = rows.map(p=>{
       const raw = (p.value && typeof p.value==='object' && 'value' in p.value) ? p.value.value : p.value;
       const name = String(p.seriesName||'');
-      const unit = /年化/.test(name) ? ' %' : ' 点';
+      const isCount = /单量|仓位|持仓/.test(name);
+      const unit = isCount ? ' 手' : (/年化|率/.test(name) ? ' %' : ' 点');
       const val = (raw==null||raw==='') ? '—'
-        : Number(raw).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2}) + unit;
+        : (isCount
+            ? Math.round(Number(raw)).toLocaleString('zh-CN')
+            : Number(raw).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2}))
+          + unit;
       return `<div style="display:flex;justify-content:space-between;gap:18px;align-items:center;margin-top:3px">`
         + `<span style="display:inline-flex;align-items:center;gap:5px">${p.marker||''}${esc(name)}</span>`
         + `<b style="color:#fff;margin-left:auto">${val}</b></div>`;
@@ -3450,15 +3454,20 @@ function renderTradeFuturesSplitNode(node, chart, months){
        splitLine:{show:true,lineStyle:{color:'#eef1f6',type:'dashed'}}},
     ],
     yAxis:[
-      {type:'value',gridIndex:0,position:'left',name:'年化基差率 (%)',scale:true,
-       nameTextStyle:axisName,axisLabel:{...axisLabel,formatter:v=>v==null?'':`${Number(v).toFixed(2)}%`},
+      {type:'value',gridIndex:0,position:'left',name:'多 / 空单量 (手)',scale:true,
+       nameTextStyle:axisName,
+       axisLabel:{...axisLabel,formatter:v=>v==null?'':Number(v).toLocaleString('zh-CN',{maximumFractionDigits:0})},
        splitLine:{show:true,lineStyle:{color:'#e6eaf0'}}},
-      {type:'value',gridIndex:0,position:'right',name:'基差 (点)',scale:true,
+      {type:'value',gridIndex:0,position:'right',name:'净仓位 (手)',scale:true,
+       nameTextStyle:axisName,
+       axisLabel:{...axisLabel,formatter:v=>v==null?'':Number(v).toLocaleString('zh-CN',{maximumFractionDigits:0})},
+       splitLine:{show:false}},
+      {type:'value',gridIndex:1,position:'left',name:'期指结算价 / 基准指数 (点)',scale:true,
+       nameTextStyle:axisName,axisLabel:{...axisLabel,formatter:v=>v==null?'':Number(v).toFixed(2)},
+       splitLine:{show:true,lineStyle:{color:'#e6eaf0'}}},
+      {type:'value',gridIndex:1,position:'right',name:'基差 (点)',scale:true,
        nameTextStyle:axisName,axisLabel:{...axisLabel,formatter:v=>v==null?'':Number(v).toFixed(2)},
        splitLine:{show:false}},
-      {type:'value',gridIndex:1,position:'left',name:'期货 / 现货 (点)',scale:true,
-       nameTextStyle:axisName,axisLabel:{...axisLabel,formatter:v=>v==null?'':Number(v).toFixed(2)},
-       splitLine:{show:true,lineStyle:{color:'#e6eaf0'}}},
     ],
     dataZoom:[
       {type:'inside',xAxisIndex:[0,1],start:0,end:100},
@@ -4281,7 +4290,7 @@ function renderDash(){
     ? `风险溢价率 · 均值±1σ/±2σ · 全历史百分位 · 2 图`
     : grp==='etf' ? `当前维度：${dimLabel} · 时间维度：${periodLabel} · 已渲染 ${list.length} 图`
     : grp==='bond' ? `已选 ${State.bondTerms.length} 项期限（${bondTermLabel()}）· ${list[0]?.series?.length||0} 条曲线`
-    : grp==='futures' ? `4 品种 · 每图上下双 grid · 横轴滚轮缩放/滑块滚动 · 已渲染 ${list.length} 图`
+    : grp==='futures' ? `4 品种 · 每图上下双 grid · 多空单量/净仓位 + 结算价/基准指数/基差 · 已渲染 ${list.length} 图`
     : `已渲染 ${list.length} 图`;
   // ETF 顶部标签的点击由全局事件委托统一处理（见 bindEvents），
   // 避免数据尚未加载、renderDash 尚未执行时点击无效而停留在汇金维度。

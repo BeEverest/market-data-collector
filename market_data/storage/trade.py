@@ -267,9 +267,10 @@ def upsert_trade_bond_yield(path: str | Path, df: pd.DataFrame, run_id: str = ""
 
 @_bumps_version
 def upsert_trade_index_futures(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
-    """幂等写入股指期货基差原始表（IF/IH/IC/IM，主键 `{品种}_{YYYYMMDD}`，原值落库）。
+    """幂等写入股指期货持仓与基差原始表（IF/IH/IC/IM，主键 `{品种}_{YYYYMMDD}`）。
 
-    次主力 8 列可空：源站并非每次/每品种都返回，缺列存 NULL；不做跨日插值/回填。
+    指标：多单量/多单增减、空单量/空单增减、净仓位（多−空）、期指结算价、
+    基准指数、指数涨跌、基差（基准指数−期指结算价）；缺值存 NULL，不做跨日回填。
     """
     if df is None or df.empty:
         return 0
@@ -287,16 +288,12 @@ def upsert_trade_index_futures(path: str | Path, df: pd.DataFrame, run_id: str =
 
         records.append((
             trade_raw_biz_key(variety, day), day, variety,
-            txt("variety_name"), txt("spot_code"),
-            txt("main_contract"), _clean(r.get("futures_price")), _clean(r.get("spot_price")),
-            _clean(r.get("basis")), txt("expiry_date"), _clean(r.get("days_to_expiry")),
-            _clean(r.get("period_dividend")), _clean(r.get("adjusted_basis")),
-            _clean(r.get("main_annual_basis_pct")), _clean(r.get("annual_basis_pct")),
-            txt("next_main_contract"), _clean(r.get("next_main_price")),
-            _clean(r.get("next_main_basis")), txt("next_main_expiry_date"),
-            _clean(r.get("next_main_days_to_expiry")), _clean(r.get("next_main_period_dividend")),
-            _clean(r.get("next_main_adjusted_basis")),
-            _clean(r.get("next_main_annual_basis_pct")),
+            txt("variety_name"), txt("spot_code"), txt("contract"),
+            _clean(r.get("long_oi")), _clean(r.get("long_oi_chg")),
+            _clean(r.get("short_oi")), _clean(r.get("short_oi_chg")),
+            _clean(r.get("net_position")), _clean(r.get("futures_settle")),
+            _clean(r.get("spot_close")), _clean(r.get("spot_change")),
+            _clean(r.get("basis")),
             str(r.get("source", "") or ""), str(r.get("collected_at", "") or ""), run_id,
         ))
     if not records:
@@ -304,31 +301,21 @@ def upsert_trade_index_futures(path: str | Path, df: pd.DataFrame, run_id: str =
     with connect(path) as conn:
         conn.executemany(
             """INSERT INTO trade_index_futures_raw(
-                biz_key, trade_date, variety, variety_name, spot_code,
-                main_contract, futures_price, spot_price, basis, expiry_date,
-                days_to_expiry, period_dividend, adjusted_basis,
-                main_annual_basis_pct, annual_basis_pct,
-                next_main_contract, next_main_price, next_main_basis, next_main_expiry_date,
-                next_main_days_to_expiry, next_main_period_dividend,
-                next_main_adjusted_basis, next_main_annual_basis_pct,
+                biz_key, trade_date, variety, variety_name, spot_code, contract,
+                long_oi, long_oi_chg, short_oi, short_oi_chg, net_position,
+                futures_settle, spot_close, spot_change, basis,
                 source, collected_at, run_id
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(biz_key) DO UPDATE SET
                 trade_date=excluded.trade_date, variety=excluded.variety,
                 variety_name=excluded.variety_name, spot_code=excluded.spot_code,
-                main_contract=excluded.main_contract, futures_price=excluded.futures_price,
-                spot_price=excluded.spot_price, basis=excluded.basis,
-                expiry_date=excluded.expiry_date, days_to_expiry=excluded.days_to_expiry,
-                period_dividend=excluded.period_dividend, adjusted_basis=excluded.adjusted_basis,
-                main_annual_basis_pct=excluded.main_annual_basis_pct,
-                annual_basis_pct=excluded.annual_basis_pct,
-                next_main_contract=excluded.next_main_contract,
-                next_main_price=excluded.next_main_price, next_main_basis=excluded.next_main_basis,
-                next_main_expiry_date=excluded.next_main_expiry_date,
-                next_main_days_to_expiry=excluded.next_main_days_to_expiry,
-                next_main_period_dividend=excluded.next_main_period_dividend,
-                next_main_adjusted_basis=excluded.next_main_adjusted_basis,
-                next_main_annual_basis_pct=excluded.next_main_annual_basis_pct,
+                contract=excluded.contract,
+                long_oi=excluded.long_oi, long_oi_chg=excluded.long_oi_chg,
+                short_oi=excluded.short_oi, short_oi_chg=excluded.short_oi_chg,
+                net_position=excluded.net_position,
+                futures_settle=excluded.futures_settle,
+                spot_close=excluded.spot_close, spot_change=excluded.spot_change,
+                basis=excluded.basis,
                 source=excluded.source, collected_at=excluded.collected_at,
                 run_id=excluded.run_id""",
             records,

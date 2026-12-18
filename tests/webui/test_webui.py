@@ -159,24 +159,25 @@ def _seed_data(root: Path) -> tuple[Path, dict]:
         })
     storage.upsert_trade(db_path, pd.DataFrame(trade_rows), "webui_test")
 
-    # 股指期货基差（日交易顶部「股指期货」Tab）：4 品种 × 2 个交易日
+    # 股指期货持仓与基差（日交易顶部「股指期货」Tab）：4 品种 × 2 个交易日
     futures_rows = []
     for idx, (code, name, spot) in enumerate((
         ("IF", "沪深300股指期货", "000300"), ("IH", "上证50股指期货", "000016"),
         ("IC", "中证500股指期货", "000905"), ("IM", "中证1000股指期货", "000852"),
     )):
         for j, day in enumerate(("2026-10-23", "2026-10-26")):
-            futures = 4000.0 + idx * 500 + j * 10
-            spot_price = futures + 50.0
+            long_oi = 30000 + idx * 1000 + j * 100
+            short_oi = 28000 + idx * 800 + j * 50
+            settle = 4000.0 + idx * 300 + j * 10
+            spot_close = settle + 20.0 + j
             futures_rows.append({
                 "trade_date": day, "variety": code, "variety_name": name,
-                "spot_code": spot, "main_contract": f"{code}2703",
-                "futures_price": futures, "spot_price": spot_price,
-                "basis": futures - spot_price, "expiry_date": "2027-03-19",
-                "days_to_expiry": 90, "period_dividend": 0.0,
-                "adjusted_basis": futures - spot_price,
-                "main_annual_basis_pct": -5.0 + j * 0.5,
-                "annual_basis_pct": -5.0 + j * 0.5,
+                "spot_code": spot, "contract": f"{code}2612",
+                "long_oi": long_oi, "long_oi_chg": -100 + j,
+                "short_oi": short_oi, "short_oi_chg": 50 + j,
+                "net_position": long_oi - short_oi,
+                "futures_settle": settle, "spot_close": spot_close,
+                "spot_change": -1.5 + j, "basis": spot_close - settle,
                 "source": "webui_test", "collected_at": "2026-11-26 10:00:00",
             })
     storage.upsert_trade_index_futures(db_path, pd.DataFrame(futures_rows), "webui_test")
@@ -1677,8 +1678,9 @@ class TestDashboardNewViews:
               let tip = '';
               try {
                 tip = String(tt.formatter([
-                  {seriesName:'年化基差率', value:-5.5, axisValue:'2026-10-23', color:'#f00'},
-                  {seriesName:'基差', value:-50, axisValue:'2026-10-23', color:'#0f0'},
+                  {seriesName:'多单量', value:30200, axisValue:'2026-10-23', color:'#f00'},
+                  {seriesName:'净仓位', value:-2559, axisValue:'2026-10-23', color:'#0f0'},
+                  {seriesName:'基差', value:20.5, axisValue:'2026-10-23', color:'#00f'},
                 ]));
               } catch (e) { tip = 'ERR:' + e.message; }
               return {
@@ -1696,16 +1698,20 @@ class TestDashboardNewViews:
             }"""
         )
         assert detail["xAxisCount"] == 2
-        assert detail["yAxisCount"] == 3
-        assert detail["yAxisNames"] == ["年化基差率 (%)", "基差 (点)", "期货 / 现货 (点)"]
+        assert detail["yAxisCount"] == 4
+        assert detail["yAxisNames"] == [
+            "多 / 空单量 (手)", "净仓位 (手)",
+            "期指结算价 / 基准指数 (点)", "基差 (点)"]
         assert [z["type"] for z in detail["zoom"]] == ["inside", "slider"]
         assert all(z["xAxisIndex"] == [0, 1] for z in detail["zoom"])
         assert detail["linked"] is True
         assert [s["name"] for s in detail["series"]] == [
-            "年化基差率", "基差", "期货价格", "现货价格"]
-        assert [s["yAxisIndex"] for s in detail["series"]] == [0, 1, 2, 2]
-        assert [s["xAxisIndex"] for s in detail["series"]] == [0, 0, 1, 1]
-        assert "-5.50 %" in detail["tipText"] and "-50.00 点" in detail["tipText"]
+            "多单量", "空单量", "净仓位", "期指结算价", "基准指数", "基差"]
+        assert [s["yAxisIndex"] for s in detail["series"]] == [0, 0, 1, 2, 2, 3]
+        assert [s["xAxisIndex"] for s in detail["series"]] == [0, 0, 0, 1, 1, 1]
+        assert "30,200 手" in detail["tipText"]
+        assert "-2,559 手" in detail["tipText"]
+        assert "20.50 点" in detail["tipText"]
         assert detail["height"] >= 500
         assert page._js_errors == []
 
@@ -1757,11 +1763,13 @@ class TestDashboardNewViews:
               });
               const chart = {
                 id:'futures_IF', layout:'trade_futures_split',
-                y_axes:[{name:'年化基差率 (%)',position:'left'},
-                        {name:'基差 (点)',position:'right'},
-                        {name:'期货 / 现货 (点)',position:'left'}],
-                series:[mk('年化基差率',0,-5), mk('基差',1,-50),
-                        mk('期货价格',2,4000), mk('现货价格',2,4050)],
+                y_axes:[{name:'多 / 空单量 (手)',position:'left'},
+                        {name:'净仓位 (手)',position:'right'},
+                        {name:'期指结算价 / 基准指数 (点)',position:'left'},
+                        {name:'基差 (点)',position:'right'}],
+                series:[mk('多单量',0,30000), mk('空单量',0,28000),
+                        mk('净仓位',1,2000), mk('期指结算价',2,4000),
+                        mk('基准指数',2,4020), mk('基差',3,20)],
               };
               const ins = renderTradeFuturesSplitNode(node, chart, 0);
               const zooms = (ins.getOption().dataZoom || []).map(z => ({

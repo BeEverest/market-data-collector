@@ -1,9 +1,10 @@
-"""股指期货基差历史回补：从长江金工「日度基差跟踪」补齐 2024-01-01 至今原始数据。
+"""股指期货持仓与基差历史回补：中金所会员持仓排名 + 期指结算价 + 新浪基准指数。
 
-数据源仅提供「最近 N 条」、无日期参数：N 按起始日到今天换算（上限 2000，
-约覆盖最近 7.5 年交易日），因此一次采集即可取回默认区间全部数据。
-IF/IH/IC/IM 四品种逐个请求，单品种失败不影响其它品种；IM 仅含上市后交易日。
-原值落库 trade_index_futures_raw（业务键 品种_日期 幂等 upsert）。
+指标（IF/IH/IC/IM 四品种当月合约，前20名会员合计）：
+多单量/多单增减、空单量/空单增减、净仓位、期指结算价、基准指数、指数涨跌、基差。
+历史默认自 2024-01-01 起；逐交易日取数（每个交易日 1 次排名 + 1 次日行情，指数全历史
+四品种各一次/批次），按批次落库 trade_index_futures_raw（业务键 品种_日期 幂等 upsert）。
+已完整覆盖（同一交易日四品种齐全）的日期自动跳过，可断点续跑。
 
 用法：
     python scripts/backfill/backfill_index_futures.py
@@ -23,17 +24,34 @@ sys.path.insert(0, str(ROOT))
 
 import market_data.storage as storage
 from market_data.collectors import trade as trade_collector
+from market_data.collectors import trade_calendar
 
 logger = logging.getLogger("backfill_index_futures")
 DEFAULT_START = "2024-01-01"
+DEFAULT_CHUNK = 20
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="补股指期货基差（IF/IH/IC/IM）历史原始数据")
+    parser = argparse.ArgumentParser(description="补股指期货持仓与基差（IF/IH/IC/IM）历史原始数据")
     parser.add_argument("--db", default=str(ROOT / "database" / "market_data.db"))
     parser.add_argument("--start", default=DEFAULT_START)
     parser.add_argument("--end", default=None, help="默认今天")
+    parser.add_argument("--chunk", type=int, default=DEFAULT_CHUNK,
+                        help="每批交易日数（每批拉一次指数历史并落库一次，便于断点续跑）")
     return parser.parse_args(argv)
+
+
+def _complete_dates(db_path: str, start: str, end: str) -> set[str]:
+    """库内已有四品种齐全的交易日集合（用于断点续跑跳过）。"""
+    try:
+        df = storage.read_trade_raw(db_path, "index_futures", start=start, end=end)
+    except Exception as exc:  # noqa: BLE001 - 读取失败时当作无历史，重新采集
+        logger.warning("读取已有股指期货数据失败（按无历史处理）：%s", exc)
+        return set()
+    if df is None or df.empty or "trade_date" not in df.columns:
+        return set()
+    counts = df.groupby(df["trade_date"].astype(str).str[:10])["variety"].nunique()
+    return {str(d) for d, n in counts.items() if int(n) >= len(trade_collector.INDEX_FUTURES_SPECS)}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -44,42 +62,84 @@ def main(argv: list[str] | None = None) -> int:
     if not (len(args.start) == 10 and len(end) == 10 and args.start <= end):
         raise SystemExit(f"非法日期区间：{args.start} ~ {end}")
 
-    try:
-        raw = trade_collector.collect_trade(
-            sources=["index_futures"], start_date=args.start, end_date=end,
-        )
-        df = raw.get("index_futures")
-    except Exception as exc:  # noqa: BLE001 - 采集内部已按品种重试，这里仅兜底报错
-        logger.error("股指期货基差回补失败：%s", exc)
-        return 1
+    dates = trade_calendar.trade_dates_between(args.start, end)
+    if not dates:
+        logger.warning("区间 %s ~ %s 无交易日，未采集", args.start, end)
+    existing = _complete_dates(args.db, args.start, end)
+    pending = [d for d in dates if d not in existing]
+    skipped = len(dates) - len(pending)
+    logger.info("计划回补 %d 个交易日（%s ~ %s），已有完整数据跳过 %d 天，待采 %d 天",
+                len(dates), args.start, end, skipped, len(pending))
 
-    if df is None or df.empty:
-        logger.warning("区间 %s ~ %s 未取到股指期货基差数据", args.start, end)
-    run_id = f"backfill_index_futures_{datetime.now().strftime('%Y%m%d%H%M%S')}"
-    written = storage.upsert_trade_index_futures(args.db, df, run_id) if df is not None else 0
+    started = datetime.now().strftime("%Y%m%d%H%M%S")
+    base_run_id = f"backfill_index_futures_{started}"
+    chunk_size = max(1, int(args.chunk or DEFAULT_CHUNK))
+    written_total = 0
+    rows_total = 0
+    failed_days: list[str] = []
+    per_variety: dict[str, dict] = {
+        head: {"rows": 0, "start": None, "end": None}
+        for head, _, _ in trade_collector.INDEX_FUTURES_SPECS
+    }
+    batches = 0
 
-    per_variety: dict[str, dict] = {}
-    if df is not None and not df.empty:
+    for bidx, offset in enumerate(range(0, len(pending), chunk_size), start=1):
+        batch = pending[offset:offset + chunk_size]
+        b_start, b_end = batch[0], batch[-1]
+        batches += 1
+        try:
+            raw = trade_collector.collect_trade(
+                sources=["index_futures"], start_date=b_start, end_date=b_end)
+            df = raw.get("index_futures")
+        except Exception as exc:  # noqa: BLE001 - 单批异常记录后继续下一批
+            logger.error("批次 %d（%s ~ %s）采集异常：%s", bidx, b_start, b_end, exc)
+            failed_days.extend(batch)
+            continue
+        if df is None or df.empty:
+            logger.warning("批次 %d（%s ~ %s）未取到数据", bidx, b_start, b_end)
+            failed_days.extend(batch)
+            continue
+
+        run_id = f"{base_run_id}_{bidx:03d}"
+        written = storage.upsert_trade_index_futures(args.db, df, run_id)
+        written_total += written
+        rows_total += len(df)
+
+        days = df["trade_date"].astype(str).str[:10]
+        varieties = df["variety"].astype(str).str.upper()
+        covered = df.groupby(days)["variety"].nunique()
+        missing = [d for d in batch if int(covered.get(d, 0)) < len(trade_collector.INDEX_FUTURES_SPECS)]
+        failed_days.extend(missing)
         for head, _, _ in trade_collector.INDEX_FUTURES_SPECS:
-            sub = df[df["variety"] == head]
-            per_variety[head] = {
-                "rows": int(len(sub)),
-                "start": str(sub["trade_date"].min()) if len(sub) else None,
-                "end": str(sub["trade_date"].max()) if len(sub) else None,
-            }
+            sub_days = days[varieties == head]
+            if sub_days.empty:
+                continue
+            entry = per_variety[head]
+            entry["rows"] += int(len(sub_days))
+            mn, mx = str(sub_days.min()), str(sub_days.max())
+            entry["start"] = mn if entry["start"] is None else min(entry["start"], mn)
+            entry["end"] = mx if entry["end"] is None else max(entry["end"], mx)
+        logger.info("批次 %d/%d 完成（%s ~ %s）：落库 %d 行，缺失交易日 %d 个",
+                    bidx, (len(pending) + chunk_size - 1) // chunk_size,
+                    b_start, b_end, written, len(missing))
+
     report = {
-        "written": written,
-        "rows": int(len(df)) if df is not None else 0,
+        "written": written_total,
+        "rows": rows_total,
         "range": [args.start, end],
+        "trading_days": len(dates),
+        "skipped_days": skipped,
+        "failed_days": failed_days,
+        "batches": batches,
         "per_variety": per_variety,
-        "run_id": run_id,
+        "run_id": base_run_id,
     }
     out_dir = ROOT / "data"
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "index_futures_backfill_report.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(report, ensure_ascii=False, indent=2))
-    return 0
+    return 1 if failed_days else 0
 
 
 if __name__ == "__main__":

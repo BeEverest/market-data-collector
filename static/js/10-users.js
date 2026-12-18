@@ -617,8 +617,8 @@ function renderTradeMarketSplitNode(node, chart, months){
   },{notMerge:true});
   return ins;
 }
-/* 股指期货基差：2 grid / 3 Y轴 / 2 X轴 / 2 dataZoom / 联动滚动。
-   上图=年化基差率(%) 左轴 + 基差(点) 右轴；下图=期货价格/现货价格(点) 左轴。
+/* 股指期货持仓与基差：2 grid / 4 Y轴 / 2 X轴 / 2 dataZoom / 联动滚动。
+   上图=多单量/空单量(手) 左轴 + 净仓位(手) 右轴；下图=期指结算价/基准指数(点) 左轴 + 基差(点) 右轴。
    横轴支持滚轮缩放 + 底部滑块拖动；日期筛选后默认完整展示所选区间（不再自动聚焦最近 250 日）。 */
 function renderTradeFuturesSplitNode(node, chart, months){
   if(!node) return;
@@ -642,9 +642,13 @@ function renderTradeFuturesSplitNode(node, chart, months){
     const body = rows.map(p=>{
       const raw = (p.value && typeof p.value==='object' && 'value' in p.value) ? p.value.value : p.value;
       const name = String(p.seriesName||'');
-      const unit = /年化/.test(name) ? ' %' : ' 点';
+      const isCount = /单量|仓位|持仓/.test(name);
+      const unit = isCount ? ' 手' : (/年化|率/.test(name) ? ' %' : ' 点');
       const val = (raw==null||raw==='') ? '—'
-        : Number(raw).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2}) + unit;
+        : (isCount
+            ? Math.round(Number(raw)).toLocaleString('zh-CN')
+            : Number(raw).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2}))
+          + unit;
       return `<div style="display:flex;justify-content:space-between;gap:18px;align-items:center;margin-top:3px">`
         + `<span style="display:inline-flex;align-items:center;gap:5px">${p.marker||''}${esc(name)}</span>`
         + `<b style="color:#fff;margin-left:auto">${val}</b></div>`;
@@ -671,15 +675,20 @@ function renderTradeFuturesSplitNode(node, chart, months){
        splitLine:{show:true,lineStyle:{color:'#eef1f6',type:'dashed'}}},
     ],
     yAxis:[
-      {type:'value',gridIndex:0,position:'left',name:'年化基差率 (%)',scale:true,
-       nameTextStyle:axisName,axisLabel:{...axisLabel,formatter:v=>v==null?'':`${Number(v).toFixed(2)}%`},
+      {type:'value',gridIndex:0,position:'left',name:'多 / 空单量 (手)',scale:true,
+       nameTextStyle:axisName,
+       axisLabel:{...axisLabel,formatter:v=>v==null?'':Number(v).toLocaleString('zh-CN',{maximumFractionDigits:0})},
        splitLine:{show:true,lineStyle:{color:'#e6eaf0'}}},
-      {type:'value',gridIndex:0,position:'right',name:'基差 (点)',scale:true,
+      {type:'value',gridIndex:0,position:'right',name:'净仓位 (手)',scale:true,
+       nameTextStyle:axisName,
+       axisLabel:{...axisLabel,formatter:v=>v==null?'':Number(v).toLocaleString('zh-CN',{maximumFractionDigits:0})},
+       splitLine:{show:false}},
+      {type:'value',gridIndex:1,position:'left',name:'期指结算价 / 基准指数 (点)',scale:true,
+       nameTextStyle:axisName,axisLabel:{...axisLabel,formatter:v=>v==null?'':Number(v).toFixed(2)},
+       splitLine:{show:true,lineStyle:{color:'#e6eaf0'}}},
+      {type:'value',gridIndex:1,position:'right',name:'基差 (点)',scale:true,
        nameTextStyle:axisName,axisLabel:{...axisLabel,formatter:v=>v==null?'':Number(v).toFixed(2)},
        splitLine:{show:false}},
-      {type:'value',gridIndex:1,position:'left',name:'期货 / 现货 (点)',scale:true,
-       nameTextStyle:axisName,axisLabel:{...axisLabel,formatter:v=>v==null?'':Number(v).toFixed(2)},
-       splitLine:{show:true,lineStyle:{color:'#e6eaf0'}}},
     ],
     dataZoom:[
       {type:'inside',xAxisIndex:[0,1],start:0,end:100},

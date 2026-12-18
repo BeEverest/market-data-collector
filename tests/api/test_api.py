@@ -445,11 +445,11 @@ class TestTradeRawApi:
             "us_1y": 4.7003, "us_5y": 4.89, "us_10y": 5.06, "us_30y": 5.41}]), "t")
         storage.upsert_trade_index_futures(db_path, pd.DataFrame([{
             "trade_date": d, "variety": "IF", "variety_name": "沪深300股指期货",
-            "spot_code": "000300", "main_contract": "IF2703",
-            "futures_price": 4010.2, "spot_price": 3999.9, "basis": 10.3,
-            "expiry_date": "2027-03-19", "days_to_expiry": 92,
-            "period_dividend": 2.5, "adjusted_basis": 12.8,
-            "main_annual_basis_pct": -5.6, "annual_basis_pct": -5.6,
+            "spot_code": "000300", "contract": "IF2612",
+            "long_oi": 34229, "long_oi_chg": -18744,
+            "short_oi": 36788, "short_oi_chg": -20062, "net_position": -2559,
+            "futures_settle": 3993.4, "spot_close": 3992.542,
+            "spot_change": -2.661, "basis": -0.858,
         }]), "t")
         for table in ("exchange", "margin", "snapshot", "breadth", "congestion",
                       "risk_premium", "bond_yield", "index_futures"):
@@ -500,13 +500,23 @@ class TestTradeRawApi:
         assert view_bond["美国国债收益率30年(%)"] == 5.41
         for col in ("cn_1y", "us_10y"):
             assert col not in view_bond
-        # 股指期货基差：原始接口保留英文键，预览页映射中文列名并剔除 run_id
+        # 股指期货持仓与基差：原始接口保留英文键，预览页映射中文列名并剔除 run_id
         fut = client.get("/api/trade/raw?table=index_futures").json()["rows"][0]
-        assert fut["variety"] == "IF" and fut["basis"] == 10.3
+        assert fut["variety"] == "IF" and fut["contract"] == "IF2612"
+        assert fut["long_oi"] == 34229 and fut["net_position"] == -2559
+        assert fut["basis"] == pytest.approx(-0.858)
         view_fut = client.get("/api/data/trade?code=index_futures").json()["rows"][0]
         assert view_fut["品种"] == "IF"
-        assert view_fut["基差(点)"] == 10.3
-        assert view_fut["主力年化基差率(%)"] == -5.6
+        assert view_fut["当月合约"] == "IF2612"
+        assert view_fut["多单量(手)"] == 34229
+        assert view_fut["多单增减(手)"] == -18744
+        assert view_fut["空单量(手)"] == 36788
+        assert view_fut["空单增减(手)"] == -20062
+        assert view_fut["净仓位(手)"] == -2559
+        assert view_fut["期指结算价(点)"] == pytest.approx(3993.4)
+        assert view_fut["基准指数(点)"] == pytest.approx(3992.542)
+        assert view_fut["指数涨跌(点)"] == pytest.approx(-2.661)
+        assert view_fut["基差(点)"] == pytest.approx(-0.858)
         assert "variety" not in view_fut and "run_id" not in view_fut
 
     def test_invalid_table_rejected(self, client):

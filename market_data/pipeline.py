@@ -516,7 +516,7 @@ def _finish_trade(monitor: Monitor, raw: dict[str, pd.DataFrame], config: dict) 
     }
     succeeded = {(r.get("interface_key") or "") for r in getattr(monitor, "records", [])
                  if r.get("status") == "success"}
-    # 股指期货基差是 4 个独立品种：任一品种失败则该源不算「已采集」，避免总览误报完成
+    # 股指期货持仓与基差是 4 个独立品种：任一品种失败则该源不算「已采集」，避免总览误报完成
     all_required = {"index_futures"}
     stat_records = []
     for source in raw:  # raw 的键即本次实际采集的源（由 sources 配置决定）
@@ -540,7 +540,7 @@ def _finish_trade(monitor: Monitor, raw: dict[str, pd.DataFrame], config: dict) 
             "collected_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         })
     storage.append_collection_stats(db_path, stat_records)
-    logger.info("[交易] 原始落库完成：交易所 %d / 两融 %d / 快照 %d / 涨跌家数 %d / 成交集中度 %d / 风险溢价 %d / 国债 %d / 股指基差 %d 行（业务键幂等）",
+    logger.info("[交易] 原始落库完成：交易所 %d / 两融 %d / 快照 %d / 涨跌家数 %d / 成交集中度 %d / 风险溢价 %d / 国债 %d / 股指期货 %d 行（业务键幂等）",
                 written["exchange"], written["margin"], written["snapshot"],
                 written["breadth"], written["congestion"], written["risk_premium"],
                 written["bond_yield"], written["index_futures"])

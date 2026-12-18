@@ -223,33 +223,29 @@ TABLES: dict[str, dict] = {
         },
     },
     "trade_index_futures_raw": {
-        "purpose": "股指期货基差：长江金工量化研究平台「日度基差跟踪」（TinySoft 页面接口），"
-                   "IF 沪深300 / IH 上证50 / IC 中证500 / IM 中证1000 四品种，一行一个「品种 × 交易日」。",
-        "note": "源站已算好基差、矫正基差与年化基差率，本项目原值落库、不换算不二次计算；"
-                "次主力 8 列并非每次/每品种都返回，缺列留 NULL；现货价格与对应指数收盘同口径（可对照 index_observation）。",
+        "purpose": "股指期货持仓与基差：中金所会员持仓排名（前20名会员合计，rank=999）"
+                   "+ 中金所期指日行情结算价 + 新浪基准指数（akshare 封装），"
+                   "IF 沪深300 / IH 上证50 / IC 中证500 / IM 中证1000 四品种，"
+                   "一行一个「品种 × 交易日」（当月合约）。",
+        "note": "持仓为前20名会员合计（非全市场总持仓），当日交割合约持仓归零体现为 0；"
+                "净仓位 = 多单量 − 空单量（正净多/负净空），基差 = 基准指数收盘 − 期指结算价"
+                "（正数=期货贴水），指数涨跌 = 当日收盘 − 前一交易日收盘；"
+                "合约取当月合约（合约月份最小），换月自动切到下一合约。",
         "columns": {
             "trade_date": "交易日 YYYY-MM-DD",
             "variety": "品种代码：IF / IH / IC / IM",
             "variety_name": "品种名称（如 沪深300股指期货）",
-            "spot_code": "对应现货指数代码（000300 / 000016 / 000905 / 000852）",
-            "main_contract": "主力合约代码（如 IF2703）",
-            "futures_price": "主力期货价格（点）",
-            "spot_price": "现货指数价格（点）",
-            "basis": "基差 = 期货价格 − 现货价格（点）",
-            "expiry_date": "主力合约到期日",
-            "days_to_expiry": "距到期剩余自然日（天）",
-            "period_dividend": "期内分红（点，主力合约剩余期限内的指数分红点位合计）",
-            "adjusted_basis": "矫正基差 = 基差 + 期内分红（点）",
-            "main_annual_basis_pct": "主力年化基差率（%）",
-            "annual_basis_pct": "年化基差率（%，源站年化基差(%)列，与主力同值）",
-            "next_main_contract": "次主力合约代码（可空）",
-            "next_main_price": "次主力期货价格（点，可空）",
-            "next_main_basis": "次主力基差（点，可空）",
-            "next_main_expiry_date": "次主力到期日（可空）",
-            "next_main_days_to_expiry": "次主力剩余自然日（天，可空）",
-            "next_main_period_dividend": "次主力期内分红（点，可空）",
-            "next_main_adjusted_basis": "次主力矫正基差（点，可空）",
-            "next_main_annual_basis_pct": "次主力年化基差率（%，可空）",
+            "spot_code": "基准指数代码（000300 / 000016 / 000905 / 000852）",
+            "contract": "当月合约代码（如 IF2612）",
+            "long_oi": "多单量（手，前20会员合计）",
+            "long_oi_chg": "多单增减（手）",
+            "short_oi": "空单量（手，前20会员合计）",
+            "short_oi_chg": "空单增减（手）",
+            "net_position": "净仓位（手）= 多单量 − 空单量（正净多/负净空）",
+            "futures_settle": "期指结算价（点，中金所当月合约 settle）",
+            "spot_close": "基准指数收盘（点）",
+            "spot_change": "指数涨跌（点）= 当日收盘 − 前一交易日收盘",
+            "basis": "基差（点）= 基准指数收盘 − 期指结算价（正=期货贴水）",
         },
     },
     "trade_observation": {
@@ -560,7 +556,7 @@ INDEXES = {
     "idx_tcongestion_date": "按交易日倒序",
     "idx_trisk_date": "按交易日倒序",
     "idx_tbond_date": "按交易日倒序",
-    "idx_tif_date": "按交易日倒序 + 品种过滤（股指期货基差）",
+    "idx_tif_date": "按交易日倒序 + 品种过滤（股指期货持仓与基差）",
     "idx_tobs_date": "按交易日倒序（看板与导出主查询）",
     "idx_newlog_date": "按日期 + 分类统计当日净新增",
     "idx_dws_etf_date": "按交易日取全市场横截面",
@@ -590,7 +586,7 @@ TRADE_SOURCE_NAMES = {
     "congestion": "成交集中度",
     "risk_premium": "风险溢价",
     "bond_yield": "国债收益率",
-    "index_futures": "股指期货基差",
+    "index_futures": "股指期货持仓与基差",
 }
 
 # 采集指标「交易各源覆盖」的表清单与展示顺序：宽表在前，源表按业务顺序。
@@ -622,9 +618,10 @@ QUALITY_CHECKS: list[dict] = [
      "keys": ["total_amount", "concentration5", "cn_10y", "risk_premium"], "freq": "daily"},
     {"table": "trade_bond_yield_raw", "date_col": "trade_date", "label": "国债收益率",
      "keys": ["cn_10y", "us_10y"], "freq": "daily"},
-    # 股指期货基差：四品种每个交易日 4 行，历史自 2024-01-01 回补。
-    {"table": "trade_index_futures_raw", "date_col": "trade_date", "label": "股指期货基差",
-     "keys": ["basis", "annual_basis_pct"], "freq": "daily", "since": "2024-01-01"},
+    # 股指期货持仓与基差：四品种每个交易日 4 行，历史自 2024-01-01 回补。
+    {"table": "trade_index_futures_raw", "date_col": "trade_date", "label": "股指期货持仓与基差",
+     "keys": ["long_oi", "short_oi", "net_position", "futures_settle", "basis"],
+     "freq": "daily", "since": "2024-01-01"},
     {"table": "trade_margin_raw", "date_col": "trade_date", "label": "两融数据",
      "keys": ["financing_balance", "margin_ratio"], "freq": "daily_t1"},
     # 个股快照：18:00 独立任务按 today 窗口采集，历史深度有限。

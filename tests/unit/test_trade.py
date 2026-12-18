@@ -637,163 +637,263 @@ class TestBondYield:
 
 
 class TestIndexFutures:
-    """日交易 · 股指期货基差（IF/IH/IC/IM）：解析归一、区间过滤、采集容错与落库。"""
+    """日交易 · 股指期货持仓与基差（中金所官方数据：前20会员合计、当月合约）。"""
 
-    SAMPLE = {
-        "日期": "2026-12-17", "主力合约": "IF2703", "期货价格": 4010.2,
-        "现货价格": 3999.9, "基差": 10.3, "到期日": "2027-03-19",
-        "剩余天数": 92, "期内分红": 2.5, "矫正基差": 12.8,
-        "主力年化基差(%)": -5.6, "年化基差(%)": -5.6,
-    }
+    SPECS = (
+        ("IF", "沪深300股指期货", "000300"),
+        ("IH", "上证50股指期货", "000016"),
+        ("IC", "中证500股指期货", "000905"),
+        ("IM", "中证1000股指期货", "000852"),
+    )
 
-    def test_parse_srcdata(self):
-        html = '<div><script>var SrcData = [{"日期":"2026-12-17","主力合约":"IF2703"}];</script></div>'
-        rows = trade_collector._parse_futures_srcdata(html)
-        assert rows == [{"日期": "2026-12-17", "主力合约": "IF2703"}]
-        with pytest.raises(ValueError, match="SrcData"):
-            trade_collector._parse_futures_srcdata("<div>no data</div>")
+    @staticmethod
+    def _rank_df():
+        rows = []
+        # 每个品种 3 个合约：2612 为当月（最小），2701/2703 为远月；汇总行 rank=999
+        for idx, (code, _, _) in enumerate(TestIndexFutures.SPECS):
+            for ci, month in enumerate(("2612", "2701", "2703")):
+                sym = f"{code}{month}"
+                base_long = 34229 + idx * 1000 + ci * 500
+                base_short = 36788 + idx * 1000 + ci * 400
+                rows.append({
+                    "symbol": sym, "variety": code, "rank": 999,
+                    "vol": 100 + ci, "vol_chg": 1,
+                    "vol_party_name": None, "long_party_name": None, "short_party_name": None,
+                    "long_open_interest": base_long,
+                    "long_open_interest_chg": -18744 if ci == 0 else 123,
+                    "short_open_interest": base_short,
+                    "short_open_interest_chg": -20062 if ci == 0 else 456,
+                })
+            # 非汇总的会员明细行（rank=1）数值更大，不能被选中
+            rows.append({
+                "symbol": f"{code}2612", "variety": code, "rank": 1,
+                "vol": 999999, "vol_chg": 0,
+                "vol_party_name": "某会员", "long_party_name": "某会员", "short_party_name": "某会员",
+                "long_open_interest": 999999, "long_open_interest_chg": 0,
+                "short_open_interest": 888888, "short_open_interest_chg": 0,
+            })
+        return pd.DataFrame(rows)
 
-    def test_window_rows_and_cap(self):
-        from datetime import date
-        today = date(2026, 12, 18)
-        # 单日仍至少取 8 条（覆盖假期余量）
-        assert trade_collector._futures_window_rows("2026-12-18", today) == 12
-        # 2024-01-01 起：1083 自然日 × 0.72 + 12 = 791
-        assert trade_collector._futures_window_rows("2024-01-01", today) == 791
-        # 过早起始日封顶 2000，不无限放大
-        assert trade_collector._futures_window_rows("2000-01-01", today) == 2000
-        assert trade_collector._futures_window_rows("bad-date", today) == trade_collector.INDEX_FUTURES_DAILY_N
+    @staticmethod
+    def _daily_df():
+        rows = []
+        for idx, (code, _, _) in enumerate(TestIndexFutures.SPECS):
+            for ci, month in enumerate(("2612", "2701", "2703")):
+                rows.append({
+                    "symbol": f"{code}{month}", "date": "20261217",
+                    "settle": 3993.4 + idx * 100 + ci * 10,
+                    "close": 3992.0, "volume": 1000, "open_interest": 1000,
+                })
+        return pd.DataFrame(rows)
 
-    def test_normalize_fields_and_missing_next_main(self):
-        rows = [
-            dict(self.SAMPLE),
-            dict(self.SAMPLE, **{"日期": "2026-12-16", "基差": "12.5", "剩余天数": "93"}),
-            # 区间外交易日被过滤
-            dict(self.SAMPLE, **{"日期": "2024-01-02"}),
-        ]
-        out = trade_collector._normalize_futures_rows(
-            rows, variety="IF", variety_name="沪深300股指期货", spot_code="000300",
-            start_date="2026-12-01", end_date="2026-12-18",
-            collected_at="2026-12-18 11:00:00",
-        )
-        assert len(out) == 2
-        first, second = out
-        assert first["trade_date"] == "2026-12-17"
-        assert first["variety"] == "IF" and first["spot_code"] == "000300"
-        assert first["futures_price"] == pytest.approx(4010.2)
-        assert first["days_to_expiry"] == 92 and isinstance(first["days_to_expiry"], int)
-        assert first["expiry_date"] == "2027-03-19"
-        assert first["main_annual_basis_pct"] == pytest.approx(-5.6)
-        # 源站未返回次主力列时必须全部置 None，不能错位或填 0
-        for col in ("next_main_contract", "next_main_price", "next_main_basis",
-                    "next_main_expiry_date", "next_main_days_to_expiry",
-                    "next_main_period_dividend", "next_main_adjusted_basis",
-                    "next_main_annual_basis_pct"):
-            assert first[col] is None, col
-        assert second["basis"] == pytest.approx(12.5)
-        assert second["days_to_expiry"] == 93
+    @staticmethod
+    def _index_series():
+        raw = {}
+        closes = {"000300": [3992.542, 3990.696], "000016": [2772.236, 2782.572],
+                  "000905": [6536.214, 6477.868], "000852": [6203.242, 6130.159]}
+        for code, (c_prev, c_now) in closes.items():
+            raw[code] = trade_collector._normalize_index_series(pd.DataFrame({
+                "date": ["2026-12-16", "2026-12-17"],
+                "close": [c_prev, c_now],
+            }))
+        return raw
 
-    def test_normalize_with_next_main_columns(self):
-        row = dict(self.SAMPLE, **{
-            "次主力": "IF2706", "次主力价格": 4050.0, "次主力基差": 50.1,
-            "次主力到期日": "2027-06-18", "次主力剩余天数": "183",
-            "次主力期内分红": 3.1, "次主力矫正基差": 53.2, "次主力年化基差(%)": -4.8,
-        })
-        out = trade_collector._normalize_futures_rows(
-            [row], variety="IF", variety_name="沪深300股指期货", spot_code="000300",
-            start_date="2026-12-01", end_date="2026-12-18",
+    def test_select_current_contract(self):
+        rank = self._rank_df()
+        picked = trade_collector._select_current_contract(rank, "IF")
+        assert picked is not None and picked["symbol"] == "IF2612"
+        assert int(picked["long_open_interest"]) == 34229
+        assert trade_collector._select_current_contract(rank, "IM")["symbol"] == "IM2612"
+        assert trade_collector._select_current_contract(pd.DataFrame(), "IF") is None
+        assert trade_collector._select_current_contract(rank, "XX") is None
+        assert trade_collector._futures_contract_key("IF2612", "IF") == (26, 12)
+        assert trade_collector._futures_contract_key("IF2613", "IF") is None
+        assert trade_collector._futures_contract_key("IH2701", "IF") is None
+
+    def test_normalize_index_series_change(self):
+        raw = pd.DataFrame({"date": ["2026-12-16", "2026-12-17"], "close": [2772.236, 2782.572]})
+        out = trade_collector._normalize_index_series(raw)
+        assert out["trade_date"].tolist() == ["2026-12-16", "2026-12-17"]
+        assert pd.isna(out.loc[0, "spot_change"])
+        assert out.loc[1, "spot_change"] == pytest.approx(10.336)
+
+    def test_build_day_rows_metrics(self):
+        rows, errors = trade_collector._build_futures_day_rows(
+            "2026-12-17", self._rank_df(), self._daily_df(), self._index_series(),
             collected_at="2026-12-18 11:00:00")
-        rec = out[0]
-        assert rec["next_main_contract"] == "IF2706"
-        assert rec["next_main_price"] == pytest.approx(4050.0)
-        assert rec["next_main_days_to_expiry"] == 183
-        assert rec["next_main_annual_basis_pct"] == pytest.approx(-4.8)
+        assert errors == {}
+        assert [r["variety"] for r in rows] == ["IF", "IH", "IC", "IM"]
+        by_var = {r["variety"]: r for r in rows}
+        if_row = by_var["IF"]
+        assert if_row["variety_name"] == "沪深300股指期货"
+        assert if_row["spot_code"] == "000300"
+        assert if_row["contract"] == "IF2612"
+        assert (if_row["long_oi"], if_row["long_oi_chg"]) == (34229, -18744)
+        assert (if_row["short_oi"], if_row["short_oi_chg"]) == (36788, -20062)
+        assert if_row["net_position"] == 34229 - 36788  # 负 = 净空
+        assert if_row["futures_settle"] == pytest.approx(3993.4)
+        assert if_row["spot_close"] == pytest.approx(3990.696)
+        assert if_row["spot_change"] == pytest.approx(-1.846)
+        assert if_row["basis"] == pytest.approx(3990.696 - 3993.4, abs=1e-4)  # 正负=现货−期货
+        ih = by_var["IH"]
+        assert ih["contract"] == "IH2612"
+        assert ih["futures_settle"] == pytest.approx(4093.4)
+        assert ih["spot_close"] == pytest.approx(2782.572)
+        assert ih["spot_change"] == pytest.approx(10.336)
+        assert ih["basis"] == pytest.approx(2782.572 - 4093.4, abs=1e-4)
+
+    def test_build_day_rows_missing_components_reported(self):
+        rank = self._rank_df()
+        rank = rank[~((rank["symbol"] == "IH2612") & (rank["rank"] == 999))]
+        daily = self._daily_df()
+        daily = daily[daily["symbol"] != "IC2612"]
+        series = self._index_series()
+        series.pop("000852")
+        rows, errors = trade_collector._build_futures_day_rows(
+            "2026-12-17", rank, daily, series, collected_at="2026-12-18 11:00:00")
+        assert [r["variety"] for r in rows] == ["IF"]
+        assert set(errors) == {"IH", "IC", "IM"}
+        assert "汇总行" in errors["IH"]
+        assert "IC2612" in errors["IC"] and "未找到合约" in errors["IC"]
+        assert "000852" in errors["IM"]
 
     def test_collect_four_varieties_single_failure_isolated(self, monkeypatch):
-        calls = []
+        rank = self._rank_df()
+        rank = rank[~((rank["symbol"] == "IH2612") & (rank["rank"] == 999))]
 
-        def fake_fetch(head, n):
-            calls.append((head, n))
-            if head == "IH":
-                raise RuntimeError("timeout")
-            return [dict(TestIndexFutures.SAMPLE, **{"日期": "2026-12-17", "主力合约": f"{head}2703"})]
+        def fake_rank(day):
+            return rank
 
-        monkeypatch.setattr(trade_collector, "_fetch_index_futures_variety", fake_fetch)
+        def fake_daily(day):
+            return self._daily_df()
+
+        def fake_index(spot_code):
+            closes = {"000300": [3992.542, 3990.696], "000016": [2772.236, 2782.572],
+                      "000905": [6536.214, 6477.868], "000852": [6203.242, 6130.159]}
+            return pd.DataFrame({"date": ["2026-12-16", "2026-12-17"],
+                                 "close": closes[spot_code]})
+
+        monkeypatch.setattr(trade_collector, "_fetch_futures_rank", fake_rank)
+        monkeypatch.setattr(trade_collector, "_fetch_futures_daily", fake_daily)
+        monkeypatch.setattr(trade_collector, "_fetch_futures_index", fake_index)
         mon = _FakeMonitor()
         df = trade_collector._collect_index_futures(
             "2026-12-17", "2026-12-17", monitor=mon,
-            collected_at="2026-12-18 15:00:00", retries=1, retry_interval=0,
-        )
-        assert [c[0] for c in calls] == ["IF", "IH", "IC", "IM"]
+            collected_at="2026-12-18 11:00:00", retries=1, retry_interval=0,
+            trade_dates=["2026-12-17"])
         assert set(df["variety"]) == {"IF", "IC", "IM"}
         assert len(df) == 3
         by_key = {r["interface_key"]: r for r in mon.records}
         assert set(by_key) == {f"trade.index_futures.{h}" for h in ("IF", "IH", "IC", "IM")}
         assert by_key["trade.index_futures.IH"]["status"] == "failed"
-        assert "timeout" in by_key["trade.index_futures.IH"]["error"]
+        assert by_key["trade.index_futures.IH"]["rows"] == 0
         assert all(by_key[f"trade.index_futures.{h}"]["status"] == "success"
                    for h in ("IF", "IC", "IM"))
 
-        # 全部失败时返回空表，不抛异常
-        monkeypatch.setattr(trade_collector, "_fetch_index_futures_variety",
-                            lambda head, n: (_ for _ in ()).throw(RuntimeError("blocked")))
+        # 排名接口整体失败：四品种均 failed、返回空表，不抛异常
+        monkeypatch.setattr(trade_collector, "_fetch_futures_rank",
+                            lambda day: (_ for _ in ()).throw(RuntimeError("blocked")))
         mon2 = _FakeMonitor()
         empty = trade_collector._collect_index_futures(
             "2026-12-17", "2026-12-17", monitor=mon2,
-            collected_at="2026-12-18 15:00:00", retries=1, retry_interval=0)
+            collected_at="2026-12-18 11:00:00", retries=1, retry_interval=0,
+            trade_dates=["2026-12-17"])
         assert empty.empty
         assert {r["status"] for r in mon2.records} == {"failed"}
+        assert all("blocked" in r["error"] for r in mon2.records)
 
-    def test_collect_skips_variety_with_broken_basis_formula(self, monkeypatch):
-        def fake_fetch(head, n):
-            rec = dict(TestIndexFutures.SAMPLE)
-            if head == "IH":
-                rec["基差"] = 999.0  # 基差 ≠ 期货 − 现货
-            return [rec]
+    def test_collect_range_skips_failed_day_but_warns(self, monkeypatch):
+        calls = {"rank": 0}
 
-        monkeypatch.setattr(trade_collector, "_fetch_index_futures_variety", fake_fetch)
+        def fake_rank(day):
+            calls["rank"] += 1
+            if day == "2026-12-18":
+                raise RuntimeError("timeout")
+            return self._rank_df()
+
+        def fake_index(spot_code):
+            closes = {"000300": [3992.542, 3990.696], "000016": [2772.236, 2782.572],
+                      "000905": [6536.214, 6477.868], "000852": [6203.242, 6130.159]}
+            return pd.DataFrame({"date": ["2026-12-16", "2026-12-17"],
+                                 "close": closes[spot_code]})
+
+        monkeypatch.setattr(trade_collector, "_fetch_futures_rank", fake_rank)
+        monkeypatch.setattr(trade_collector, "_fetch_futures_daily", lambda day: self._daily_df())
+        monkeypatch.setattr(trade_collector, "_fetch_futures_index", fake_index)
         mon = _FakeMonitor()
         df = trade_collector._collect_index_futures(
-            "2026-12-17", "2026-12-17", monitor=mon,
-            collected_at="2026-12-18 15:00:00", retries=1, retry_interval=0)
-        assert set(df["variety"]) == {"IF", "IC", "IM"}
+            "2026-12-17", "2026-12-18", monitor=mon,
+            collected_at="2026-12-18 11:00:00", retries=1, retry_interval=0,
+            trade_dates=["2026-12-17", "2026-12-18"])
+        assert set(df["trade_date"]) == {"2026-12-17"}
+        assert len(df) == 4
         by_key = {r["interface_key"]: r for r in mon.records}
-        assert by_key["trade.index_futures.IH"]["status"] == "failed"
-        assert "基差公式" in by_key["trade.index_futures.IH"]["error"]
+        for h in ("IF", "IH", "IC", "IM"):
+            assert by_key[f"trade.index_futures.{h}"]["status"] == "failed"
+            assert "2026-12-18" in by_key[f"trade.index_futures.{h}"]["error"]
+            assert by_key[f"trade.index_futures.{h}"]["rows"] == 1
 
     def test_collect_trade_dispatches_index_futures(self, monkeypatch):
         called = {}
 
         def fake(start, end, **kw):
             called["args"] = (start, end)
-            return pd.DataFrame([TestIndexFutures.SAMPLE])
+            return pd.DataFrame([{"trade_date": "2026-12-17", "variety": "IF"}])
 
         monkeypatch.setattr(trade_collector, "_collect_index_futures", fake)
         raw = trade_collector.collect_trade(
-            sources=["index_futures"], start_date="2026-12-17", end_date="2026-12-17")
+            sources=["index_futures"], start_date="2026-12-17", end_date="2026-12-18")
         assert set(raw) == {"index_futures"}
-        assert called["args"] == ("2026-12-17", "2026-12-17")
+        assert called["args"] == ("2026-12-17", "2026-12-18")
         assert len(raw["index_futures"]) == 1
 
     def test_raw_upsert_idempotent_and_immutable(self, db_path):
         rec = {
             "trade_date": "2026-12-17", "variety": "IF", "variety_name": "沪深300股指期货",
-            "spot_code": "000300", "main_contract": "IF2703",
-            "futures_price": 4010.2, "spot_price": 3999.9, "basis": 10.3,
-            "expiry_date": "2027-03-19", "days_to_expiry": 92,
-            "period_dividend": 2.5, "adjusted_basis": 12.8,
-            "main_annual_basis_pct": -5.6, "annual_basis_pct": -5.6,
-            "next_main_contract": None, "source": "test", "collected_at": "now",
+            "spot_code": "000300", "contract": "IF2612",
+            "long_oi": 34229, "long_oi_chg": -18744,
+            "short_oi": 36788, "short_oi_chg": -20062, "net_position": -2559,
+            "futures_settle": 3993.4, "spot_close": 3992.542,
+            "spot_change": -2.661, "basis": -0.858,
+            "source": "test", "collected_at": "now",
         }
         df = pd.DataFrame([rec])
         assert storage.upsert_trade_index_futures(db_path, df, "run1") == 1
-        assert storage.upsert_trade_index_futures(db_path, df.assign(basis=11.0), "run2") == 1
+        assert storage.upsert_trade_index_futures(
+            db_path, df.assign(basis=7.576, net_position=123), "run2") == 1
         got = storage.read_trade_raw(db_path, "index_futures")
         assert len(got) == 1
-        assert got.iloc[0]["basis"] == pytest.approx(11.0)
-        assert got.iloc[0]["run_id"] == "run2"
-        assert got.iloc[0]["next_main_contract"] is None or pd.isna(got.iloc[0]["next_main_contract"])
+        row = got.iloc[0]
+        assert row["contract"] == "IF2612"
+        assert row["long_oi"] == 34229 and row["long_oi_chg"] == -18744
+        assert row["short_oi"] == 36788 and row["short_oi_chg"] == -20062
+        assert row["net_position"] == 123
+        assert row["futures_settle"] == pytest.approx(3993.4)
+        assert row["basis"] == pytest.approx(7.576)
+        assert row["run_id"] == "run2"
         assert "trade_index_futures_raw" in storage.IMMUTABLE_RAW_TABLES
+
+    def test_legacy_table_migrated_to_new_schema(self, tmp_path):
+        """旧 TinySoft 表结构（无 long_oi）自动重建；旧新增流水同步清理防净新增重复。"""
+        import sqlite3
+        db = tmp_path / "legacy.db"
+        with sqlite3.connect(db) as con:
+            con.execute("""CREATE TABLE trade_index_futures_raw (
+                biz_key TEXT PRIMARY KEY, trade_date TEXT, variety TEXT,
+                futures_price REAL, annual_basis_pct REAL)""")
+            con.execute("""CREATE TABLE new_row_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, run_date TEXT,
+                category TEXT, code TEXT, collected_at TEXT)""")
+            con.execute("INSERT INTO trade_index_futures_raw VALUES('IF_20261217','2026-12-17','IF',1.0,2.0)")
+            con.execute("""INSERT INTO new_row_log(run_id, run_date, category, code, collected_at)
+                           VALUES('old','2026-12-18','交易','index_futures','x')""")
+        storage.init_schema(db)
+        with sqlite3.connect(db) as con:
+            cols = {r[1] for r in con.execute("PRAGMA table_info(trade_index_futures_raw)")}
+            assert "long_oi" in cols and "basis" in cols and "futures_price" not in cols
+            assert con.execute("SELECT COUNT(*) FROM trade_index_futures_raw").fetchone()[0] == 0
+            assert con.execute("SELECT COUNT(*) FROM new_row_log "
+                               "WHERE category='交易' AND code='index_futures'").fetchone()[0] == 0
 
     def test_backfill_script_defaults_and_run(self, monkeypatch, tmp_path):
         import backfill_index_futures as bf
@@ -802,24 +902,38 @@ class TestIndexFutures:
         assert args.start == "2024-01-01"
         captured = {}
 
+        def fake_dates(start, end):
+            captured["dates_range"] = (start, end)
+            return ["2024-01-02", "2026-12-17"]
+
         def fake_collect(sources, start_date, end_date):
             captured["args"] = (sources, start_date, end_date)
-            return {"index_futures": pd.DataFrame([
-                dict(TestIndexFutures.SAMPLE, trade_date="2024-01-02", variety="IF",
-                     variety_name="沪深300股指期货", spot_code="000300"),
-                dict(TestIndexFutures.SAMPLE, trade_date="2026-12-17", variety="IM",
-                     variety_name="中证1000股指期货", spot_code="000852"),
-            ])}
+            rows = []
+            for day in ("2024-01-02", "2026-12-17"):
+                for code, name, spot in self.SPECS:
+                    rows.append({
+                        "trade_date": day, "variety": code, "variety_name": name,
+                        "spot_code": spot, "contract": f"{code}2612",
+                        "long_oi": 1, "short_oi": 2, "net_position": -1,
+                        "futures_settle": 1.0, "spot_close": 1.0,
+                        "spot_change": 0.0, "basis": 0.0,
+                        "source": "test", "collected_at": "now",
+                    })
+            return {"index_futures": pd.DataFrame(rows)}
 
+        monkeypatch.setattr(bf.trade_calendar, "trade_dates_between", fake_dates)
         monkeypatch.setattr(bf.trade_collector, "collect_trade", fake_collect)
         monkeypatch.setattr(bf.storage, "upsert_trade_index_futures",
                             lambda db, df, rid: len(df))
         monkeypatch.setattr(bf, "ROOT", tmp_path)
         assert bf.main(["--start", "2024-01-01", "--end", "2026-12-18"]) == 0
-        assert captured["args"] == (["index_futures"], "2024-01-01", "2026-12-18")
+        assert captured["dates_range"] == ("2024-01-01", "2026-12-18")
+        assert captured["args"] == (["index_futures"], "2024-01-02", "2026-12-17")
         report = json.loads((tmp_path / "data" / "index_futures_backfill_report.json").read_text())
-        assert report["written"] == 2
-        assert report["per_variety"]["IF"]["rows"] == 1
+        assert report["written"] == 8 and report["rows"] == 8
+        assert report["failed_days"] == []
+        assert report["per_variety"]["IF"]["rows"] == 2
+        assert report["per_variety"]["IF"]["start"] == "2024-01-02"
         assert report["per_variety"]["IM"]["end"] == "2026-12-17"
 
 
@@ -852,7 +966,7 @@ class TestFinishTradeStats:
         assert int(stats.loc[stats["code"] == "margin", "rows"].iloc[0]) == 0
 
     def test_index_futures_requires_all_four_varieties(self, base, config, db_path):
-        """股指期货基差四品种须全部成功才计入已采集；缺一品种记失败。"""
+        """股指期货持仓与基差四品种须全部成功才计入已采集；缺一品种记失败。"""
         mon = self._monitor(base, db_path)
         mon.records = [
             {"interface_key": "trade.index_futures.IF", "status": "success", "rows": 1},

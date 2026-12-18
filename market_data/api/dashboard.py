@@ -574,7 +574,7 @@ def api_dash_trade(request: Request, response: Response,
 @router.get("/api/dashboard/futures")
 def api_dash_futures(request: Request, response: Response,
                      months: int = 12, start: str | None = None, end: str | None = None):
-    """股指期货基差看板：IF/IH/IC/IM 四品种，各上下双图（年化基差率/基差 + 期货/现货）。"""
+    """股指期货看板：IF/IH/IC/IM 四品种，各上下双图（多空单量/净仓位 + 结算价/基准指数/基差）。"""
     return _serve_group("futures", {"months": months, "start": start, "end": end},
                         request, response)
 

@@ -397,7 +397,8 @@ def status_counts(path: str | Path) -> dict:
                             ("snapshot", "trade_snapshot_raw"), ("breadth", "trade_breadth_raw"),
                             ("congestion", "trade_congestion_raw"),
                             ("risk_premium", "trade_risk_premium_raw"),
-                            ("bond_yield", "trade_bond_yield_raw")]:
+                            ("bond_yield", "trade_bond_yield_raw"),
+                            ("index_futures", "trade_index_futures_raw")]:
             raw_rows[tname] = int(conn.execute(
                 f"SELECT COUNT(*) AS n FROM {tkey}"
             ).fetchone()["n"])

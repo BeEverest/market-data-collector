@@ -1,6 +1,7 @@
 """交易数据层测试：原始数据落库 + 计算层口径 + 重算 + 看板装配。"""
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -635,6 +636,193 @@ class TestBondYield:
             ["2026-11-30", 5.31], ["2026-12-01", 5.41]]
 
 
+class TestIndexFutures:
+    """日交易 · 股指期货基差（IF/IH/IC/IM）：解析归一、区间过滤、采集容错与落库。"""
+
+    SAMPLE = {
+        "日期": "2026-12-17", "主力合约": "IF2703", "期货价格": 4010.2,
+        "现货价格": 3999.9, "基差": 10.3, "到期日": "2027-03-19",
+        "剩余天数": 92, "期内分红": 2.5, "矫正基差": 12.8,
+        "主力年化基差(%)": -5.6, "年化基差(%)": -5.6,
+    }
+
+    def test_parse_srcdata(self):
+        html = '<div><script>var SrcData = [{"日期":"2026-12-17","主力合约":"IF2703"}];</script></div>'
+        rows = trade_collector._parse_futures_srcdata(html)
+        assert rows == [{"日期": "2026-12-17", "主力合约": "IF2703"}]
+        with pytest.raises(ValueError, match="SrcData"):
+            trade_collector._parse_futures_srcdata("<div>no data</div>")
+
+    def test_window_rows_and_cap(self):
+        from datetime import date
+        today = date(2026, 12, 18)
+        # 单日仍至少取 8 条（覆盖假期余量）
+        assert trade_collector._futures_window_rows("2026-12-18", today) == 12
+        # 2024-01-01 起：1083 自然日 × 0.72 + 12 = 791
+        assert trade_collector._futures_window_rows("2024-01-01", today) == 791
+        # 过早起始日封顶 2000，不无限放大
+        assert trade_collector._futures_window_rows("2000-01-01", today) == 2000
+        assert trade_collector._futures_window_rows("bad-date", today) == trade_collector.INDEX_FUTURES_DAILY_N
+
+    def test_normalize_fields_and_missing_next_main(self):
+        rows = [
+            dict(self.SAMPLE),
+            dict(self.SAMPLE, **{"日期": "2026-12-16", "基差": "12.5", "剩余天数": "93"}),
+            # 区间外交易日被过滤
+            dict(self.SAMPLE, **{"日期": "2024-01-02"}),
+        ]
+        out = trade_collector._normalize_futures_rows(
+            rows, variety="IF", variety_name="沪深300股指期货", spot_code="000300",
+            start_date="2026-12-01", end_date="2026-12-18",
+            collected_at="2026-12-18 11:00:00",
+        )
+        assert len(out) == 2
+        first, second = out
+        assert first["trade_date"] == "2026-12-17"
+        assert first["variety"] == "IF" and first["spot_code"] == "000300"
+        assert first["futures_price"] == pytest.approx(4010.2)
+        assert first["days_to_expiry"] == 92 and isinstance(first["days_to_expiry"], int)
+        assert first["expiry_date"] == "2027-03-19"
+        assert first["main_annual_basis_pct"] == pytest.approx(-5.6)
+        # 源站未返回次主力列时必须全部置 None，不能错位或填 0
+        for col in ("next_main_contract", "next_main_price", "next_main_basis",
+                    "next_main_expiry_date", "next_main_days_to_expiry",
+                    "next_main_period_dividend", "next_main_adjusted_basis",
+                    "next_main_annual_basis_pct"):
+            assert first[col] is None, col
+        assert second["basis"] == pytest.approx(12.5)
+        assert second["days_to_expiry"] == 93
+
+    def test_normalize_with_next_main_columns(self):
+        row = dict(self.SAMPLE, **{
+            "次主力": "IF2706", "次主力价格": 4050.0, "次主力基差": 50.1,
+            "次主力到期日": "2027-06-18", "次主力剩余天数": "183",
+            "次主力期内分红": 3.1, "次主力矫正基差": 53.2, "次主力年化基差(%)": -4.8,
+        })
+        out = trade_collector._normalize_futures_rows(
+            [row], variety="IF", variety_name="沪深300股指期货", spot_code="000300",
+            start_date="2026-12-01", end_date="2026-12-18",
+            collected_at="2026-12-18 11:00:00")
+        rec = out[0]
+        assert rec["next_main_contract"] == "IF2706"
+        assert rec["next_main_price"] == pytest.approx(4050.0)
+        assert rec["next_main_days_to_expiry"] == 183
+        assert rec["next_main_annual_basis_pct"] == pytest.approx(-4.8)
+
+    def test_collect_four_varieties_single_failure_isolated(self, monkeypatch):
+        calls = []
+
+        def fake_fetch(head, n):
+            calls.append((head, n))
+            if head == "IH":
+                raise RuntimeError("timeout")
+            return [dict(TestIndexFutures.SAMPLE, **{"日期": "2026-12-17", "主力合约": f"{head}2703"})]
+
+        monkeypatch.setattr(trade_collector, "_fetch_index_futures_variety", fake_fetch)
+        mon = _FakeMonitor()
+        df = trade_collector._collect_index_futures(
+            "2026-12-17", "2026-12-17", monitor=mon,
+            collected_at="2026-12-18 15:00:00", retries=1, retry_interval=0,
+        )
+        assert [c[0] for c in calls] == ["IF", "IH", "IC", "IM"]
+        assert set(df["variety"]) == {"IF", "IC", "IM"}
+        assert len(df) == 3
+        by_key = {r["interface_key"]: r for r in mon.records}
+        assert set(by_key) == {f"trade.index_futures.{h}" for h in ("IF", "IH", "IC", "IM")}
+        assert by_key["trade.index_futures.IH"]["status"] == "failed"
+        assert "timeout" in by_key["trade.index_futures.IH"]["error"]
+        assert all(by_key[f"trade.index_futures.{h}"]["status"] == "success"
+                   for h in ("IF", "IC", "IM"))
+
+        # 全部失败时返回空表，不抛异常
+        monkeypatch.setattr(trade_collector, "_fetch_index_futures_variety",
+                            lambda head, n: (_ for _ in ()).throw(RuntimeError("blocked")))
+        mon2 = _FakeMonitor()
+        empty = trade_collector._collect_index_futures(
+            "2026-12-17", "2026-12-17", monitor=mon2,
+            collected_at="2026-12-18 15:00:00", retries=1, retry_interval=0)
+        assert empty.empty
+        assert {r["status"] for r in mon2.records} == {"failed"}
+
+    def test_collect_skips_variety_with_broken_basis_formula(self, monkeypatch):
+        def fake_fetch(head, n):
+            rec = dict(TestIndexFutures.SAMPLE)
+            if head == "IH":
+                rec["基差"] = 999.0  # 基差 ≠ 期货 − 现货
+            return [rec]
+
+        monkeypatch.setattr(trade_collector, "_fetch_index_futures_variety", fake_fetch)
+        mon = _FakeMonitor()
+        df = trade_collector._collect_index_futures(
+            "2026-12-17", "2026-12-17", monitor=mon,
+            collected_at="2026-12-18 15:00:00", retries=1, retry_interval=0)
+        assert set(df["variety"]) == {"IF", "IC", "IM"}
+        by_key = {r["interface_key"]: r for r in mon.records}
+        assert by_key["trade.index_futures.IH"]["status"] == "failed"
+        assert "基差公式" in by_key["trade.index_futures.IH"]["error"]
+
+    def test_collect_trade_dispatches_index_futures(self, monkeypatch):
+        called = {}
+
+        def fake(start, end, **kw):
+            called["args"] = (start, end)
+            return pd.DataFrame([TestIndexFutures.SAMPLE])
+
+        monkeypatch.setattr(trade_collector, "_collect_index_futures", fake)
+        raw = trade_collector.collect_trade(
+            sources=["index_futures"], start_date="2026-12-17", end_date="2026-12-17")
+        assert set(raw) == {"index_futures"}
+        assert called["args"] == ("2026-12-17", "2026-12-17")
+        assert len(raw["index_futures"]) == 1
+
+    def test_raw_upsert_idempotent_and_immutable(self, db_path):
+        rec = {
+            "trade_date": "2026-12-17", "variety": "IF", "variety_name": "沪深300股指期货",
+            "spot_code": "000300", "main_contract": "IF2703",
+            "futures_price": 4010.2, "spot_price": 3999.9, "basis": 10.3,
+            "expiry_date": "2027-03-19", "days_to_expiry": 92,
+            "period_dividend": 2.5, "adjusted_basis": 12.8,
+            "main_annual_basis_pct": -5.6, "annual_basis_pct": -5.6,
+            "next_main_contract": None, "source": "test", "collected_at": "now",
+        }
+        df = pd.DataFrame([rec])
+        assert storage.upsert_trade_index_futures(db_path, df, "run1") == 1
+        assert storage.upsert_trade_index_futures(db_path, df.assign(basis=11.0), "run2") == 1
+        got = storage.read_trade_raw(db_path, "index_futures")
+        assert len(got) == 1
+        assert got.iloc[0]["basis"] == pytest.approx(11.0)
+        assert got.iloc[0]["run_id"] == "run2"
+        assert got.iloc[0]["next_main_contract"] is None or pd.isna(got.iloc[0]["next_main_contract"])
+        assert "trade_index_futures_raw" in storage.IMMUTABLE_RAW_TABLES
+
+    def test_backfill_script_defaults_and_run(self, monkeypatch, tmp_path):
+        import backfill_index_futures as bf
+
+        args = bf.parse_args([])
+        assert args.start == "2024-01-01"
+        captured = {}
+
+        def fake_collect(sources, start_date, end_date):
+            captured["args"] = (sources, start_date, end_date)
+            return {"index_futures": pd.DataFrame([
+                dict(TestIndexFutures.SAMPLE, trade_date="2024-01-02", variety="IF",
+                     variety_name="沪深300股指期货", spot_code="000300"),
+                dict(TestIndexFutures.SAMPLE, trade_date="2026-12-17", variety="IM",
+                     variety_name="中证1000股指期货", spot_code="000852"),
+            ])}
+
+        monkeypatch.setattr(bf.trade_collector, "collect_trade", fake_collect)
+        monkeypatch.setattr(bf.storage, "upsert_trade_index_futures",
+                            lambda db, df, rid: len(df))
+        monkeypatch.setattr(bf, "ROOT", tmp_path)
+        assert bf.main(["--start", "2024-01-01", "--end", "2026-12-18"]) == 0
+        assert captured["args"] == (["index_futures"], "2024-01-01", "2026-12-18")
+        report = json.loads((tmp_path / "data" / "index_futures_backfill_report.json").read_text())
+        assert report["written"] == 2
+        assert report["per_variety"]["IF"]["rows"] == 1
+        assert report["per_variety"]["IM"]["end"] == "2026-12-17"
+
+
 class TestFinishTradeStats:
     """_finish_trade 采集统计口径：成功执行的源即计入当日完成度（含成功但 0 行）。"""
 
@@ -662,6 +850,30 @@ class TestFinishTradeStats:
         assert trade_codes == {"margin", "snapshot"}
         # rows 如实记录为 0，不虚增采集量
         assert int(stats.loc[stats["code"] == "margin", "rows"].iloc[0]) == 0
+
+    def test_index_futures_requires_all_four_varieties(self, base, config, db_path):
+        """股指期货基差四品种须全部成功才计入已采集；缺一品种记失败。"""
+        mon = self._monitor(base, db_path)
+        mon.records = [
+            {"interface_key": "trade.index_futures.IF", "status": "success", "rows": 1},
+            {"interface_key": "trade.index_futures.IH", "status": "success", "rows": 1},
+            {"interface_key": "trade.index_futures.IC", "status": "success", "rows": 1},
+            {"interface_key": "trade.index_futures.IM", "status": "failed", "error": "timeout"},
+        ]
+        main._finish_trade(mon, {"index_futures": pd.DataFrame([{"trade_date": "2026-12-17"}])}, config)
+        stats = storage.read_collection_stats(db_path)
+        assert stats.empty or "index_futures" not in set(
+            stats.loc[stats["category"] == "交易", "code"])
+
+        # 四个品种都成功后才计入
+        mon2 = self._monitor(base, db_path)
+        mon2.records = [
+            {"interface_key": f"trade.index_futures.{h}", "status": "success", "rows": 1}
+            for h in ("IF", "IH", "IC", "IM")
+        ]
+        main._finish_trade(mon2, {"index_futures": pd.DataFrame([{"trade_date": "2026-12-18"}])}, config)
+        stats2 = storage.read_collection_stats(db_path)
+        assert "index_futures" in set(stats2.loc[stats2["category"] == "交易", "code"])
 
     def test_failed_source_excluded_from_stats(self, base, config, db_path):
         """接口失败的源不计入当日完成度，即使返回了部分数据。"""

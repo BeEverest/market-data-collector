@@ -387,6 +387,39 @@ def _init_schema_impl(path: str | Path) -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_tbond_date ON trade_bond_yield_raw(trade_date DESC);
 
+            -- 股指期货基差（长江金工量化研究平台「日度基差跟踪」，IF/IH/IC/IM 四品种）：
+            -- 一行一个「品种 × 交易日」，biz_key = {品种}_{YYYYMMDD}；源站已算好基差/年化基差率，
+            -- 采集层原值落库，不换算、不二次计算。次主力 8 列仅部分品种/日期返回，缺列留 NULL。
+            CREATE TABLE IF NOT EXISTS trade_index_futures_raw (
+                biz_key TEXT PRIMARY KEY,
+                trade_date TEXT NOT NULL,
+                variety TEXT NOT NULL,
+                variety_name TEXT,
+                spot_code TEXT,
+                main_contract TEXT,
+                futures_price REAL,
+                spot_price REAL,
+                basis REAL,
+                expiry_date TEXT,
+                days_to_expiry INTEGER,
+                period_dividend REAL,
+                adjusted_basis REAL,
+                main_annual_basis_pct REAL,
+                annual_basis_pct REAL,
+                next_main_contract TEXT,
+                next_main_price REAL,
+                next_main_basis REAL,
+                next_main_expiry_date TEXT,
+                next_main_days_to_expiry INTEGER,
+                next_main_period_dividend REAL,
+                next_main_adjusted_basis REAL,
+                next_main_annual_basis_pct REAL,
+                source TEXT,
+                collected_at TEXT,
+                run_id TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_tif_date ON trade_index_futures_raw(trade_date DESC, variety);
+
             CREATE TABLE IF NOT EXISTS trade_observation (
                 biz_key TEXT PRIMARY KEY,
                 trade_date TEXT NOT NULL,
@@ -459,6 +492,10 @@ def _init_schema_impl(path: str | Path) -> None:
             CREATE TRIGGER IF NOT EXISTS trg_trisk_new_row AFTER INSERT ON trade_risk_premium_raw BEGIN
                 INSERT INTO new_row_log(run_id, run_date, category, code, collected_at)
                 VALUES (NEW.run_id, COALESCE(NULLIF(substr(NEW.collected_at,1,10),''), date('now')), '交易', 'risk_premium', NEW.collected_at);
+            END;
+            CREATE TRIGGER IF NOT EXISTS trg_tif_new_row AFTER INSERT ON trade_index_futures_raw BEGIN
+                INSERT INTO new_row_log(run_id, run_date, category, code, collected_at)
+                VALUES (NEW.run_id, COALESCE(NULLIF(substr(NEW.collected_at,1,10),''), date('now')), '交易', 'index_futures', NEW.collected_at);
             END;
 
             -- ===== DWS 汇总层 =====

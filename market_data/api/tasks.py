@@ -247,7 +247,8 @@ def _do_collect_trade(sources: list[str] | None = None, start: str | None = None
     failed = sum(1 for r in monitor.records if r["status"] == "failed")
     summary = (f"交易原始落库：交易所 {written.get('exchange', 0)} / 两融 {written.get('margin', 0)} / "
                f"快照 {written.get('snapshot', 0)} / 涨跌家数 {written.get('breadth', 0)} / "
-               f"成交集中度 {written.get('congestion', 0)} / 风险溢价 {written.get('risk_premium', 0)} 行，"
+               f"成交集中度 {written.get('congestion', 0)} / 风险溢价 {written.get('risk_premium', 0)} / "
+               f"国债 {written.get('bond_yield', 0)} / 股指期货基差 {written.get('index_futures', 0)} 行，"
                f"接口失败 {failed} 次。请到数据处理·交易 Tab 计算。")
     logger.info("%s交易采集完成：%s", tag, summary)
     return summary

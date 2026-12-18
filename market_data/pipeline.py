@@ -461,7 +461,7 @@ def _collect_stat_records(monitor: Monitor, macro_df: pd.DataFrame,
 
 def collect_trade_raw(config: dict, monitor: Monitor, *, start_date=None, end_date=None,
                       sources: list[str] | None = None) -> dict[str, pd.DataFrame]:
-    """采集交易原始数据（只落库、不计算）。返回七类原始源 DataFrame。
+    """采集交易原始数据（只落库、不计算）。返回八类原始源 DataFrame。
 
     默认不读取持久化的 trade.start_date/end_date，始终按最近已结束交易日采集；
     精确采集表单临时传入的日期仍然最高优先。
@@ -481,7 +481,7 @@ def collect_trade_raw(config: dict, monitor: Monitor, *, start_date=None, end_da
 
 
 def _finish_trade(monitor: Monitor, raw: dict[str, pd.DataFrame], config: dict) -> dict[str, int]:
-    """把交易原始数据写入 7 张原始表（幂等 upsert），并记录采集统计。返回各表写入行数。"""
+    """把交易原始数据写入 8 张原始表（幂等 upsert），并记录采集统计。返回各表写入行数。"""
     db_path = _db_path(config)
     if not db_path:
         logger.warning("[交易] 交易原始表需 SQLite 存储，文件模式跳过")
@@ -496,6 +496,8 @@ def _finish_trade(monitor: Monitor, raw: dict[str, pd.DataFrame], config: dict) 
         "congestion": storage.upsert_trade_congestion(db_path, raw.get("congestion"), monitor.run_id),
         "risk_premium": storage.upsert_trade_risk_premium(db_path, raw.get("risk_premium"), monitor.run_id),
         "bond_yield": storage.upsert_trade_bond_yield(db_path, raw.get("bond_yield"), monitor.run_id),
+        "index_futures": storage.upsert_trade_index_futures(
+            db_path, raw.get("index_futures"), monitor.run_id),
     }
     # 采集统计：交易按原始源类别细分。
     # 完成度口径 = 当日接口是否成功执行，而非是否有新行：两融/快照等源在回溯日
@@ -509,18 +511,26 @@ def _finish_trade(monitor: Monitor, raw: dict[str, pd.DataFrame], config: dict) 
         "congestion": ("trade.congestion",),
         "risk_premium": ("trade.risk_premium",),
         "bond_yield": ("trade.bond_yield",),
+        # 四品种各记一条成功；完成度要求 4 个全部成功（见下方 all_required）
+        "index_futures": tuple(f"trade.index_futures.{h}" for h in ("IF", "IH", "IC", "IM")),
     }
     succeeded = {(r.get("interface_key") or "") for r in getattr(monitor, "records", [])
                  if r.get("status") == "success"}
+    # 股指期货基差是 4 个独立品种：任一品种失败则该源不算「已采集」，避免总览误报完成
+    all_required = {"index_futures"}
     stat_records = []
     for source in raw:  # raw 的键即本次实际采集的源（由 sources 配置决定）
         df = raw.get(source)
         if df is None:
             continue
-        # 该源任一接口成功即视为已采集；若监控无记录（极端兼容）则按有数据兜底
+        # 该源任一接口成功即视为已采集；若监控无记录（极端兼容）则按有数据兜底；
+        # all_required 里的源要求全部接口成功
         iface_keys = source_iface.get(source, ())
-        ok = (any(k in succeeded for k in iface_keys)
-              if iface_keys else not df.empty)
+        if iface_keys:
+            ok = (all(k in succeeded for k in iface_keys) if source in all_required
+                  else any(k in succeeded for k in iface_keys))
+        else:
+            ok = not df.empty
         if not ok:
             continue
         stat_records.append({
@@ -530,9 +540,10 @@ def _finish_trade(monitor: Monitor, raw: dict[str, pd.DataFrame], config: dict) 
             "collected_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         })
     storage.append_collection_stats(db_path, stat_records)
-    logger.info("[交易] 原始落库完成：交易所 %d / 两融 %d / 快照 %d / 涨跌家数 %d / 成交集中度 %d / 风险溢价 %d 行（业务键幂等）",
+    logger.info("[交易] 原始落库完成：交易所 %d / 两融 %d / 快照 %d / 涨跌家数 %d / 成交集中度 %d / 风险溢价 %d / 国债 %d / 股指基差 %d 行（业务键幂等）",
                 written["exchange"], written["margin"], written["snapshot"],
-                written["breadth"], written["congestion"], written["risk_premium"])
+                written["breadth"], written["congestion"], written["risk_premium"],
+                written["bond_yield"], written["index_futures"])
     return written
 
 

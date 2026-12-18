@@ -10,6 +10,9 @@
   - 全A个股快照：akshare stock_zh_a_spot（二级源兜底，逐股量/额，仅当日快照不可回溯）
     成交集中度与涨跌家数无直采接口，由计算层从该快照派生。
   - 股债性价比：韭圈儿/投研工作台 api/equity-bond（三级源，沪深300 FED 风险溢价日频直采）
+  - 中美国债收益率：中债曲线 + 东财中美国债 + 新浪美国 1 年，按交易日合并
+  - 股指期货基差：长江金工量化研究平台「日度基差跟踪」（TinySoft 页面接口，IF/IH/IC/IM
+    四品种主力基差、年化基差率等；原值落库，不做换算与二次计算）
 
 范围：默认最近一个已结束交易日；可用 start_date/end_date 覆盖。
 快照接口只返回当日数据，指定历史区间时只对当日快照落库（历史靠逐日采集积累）。
@@ -18,10 +21,12 @@
 from __future__ import annotations
 
 import importlib
+import json
 import logging
+import re
 import sys
 import time
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import pandas as pd
@@ -56,10 +61,44 @@ SOURCE_BOND_YIELD = "中债国债收益率曲线 + 中美国债收益率（aksha
 FUNDDB_EQUITY_BOND_API = "https://ai2.jiucaishuo.com/api/equity-bond"
 
 RAW_KEYS = ("exchange", "margin", "snapshot")
-SOURCES_KEYS = RAW_KEYS + ("breadth", "congestion", "risk_premium", "bond_yield")
+SOURCES_KEYS = RAW_KEYS + ("breadth", "congestion", "risk_premium", "bond_yield", "index_futures")
 
 # 国债收益率期限（年）→ 落库列前缀。中美各 4 个期限，共 8 列。
 BOND_YIELD_TERMS = (1, 5, 10, 30)
+
+# 股指期货基差（长江金工量化研究平台「日度基差跟踪」，TinySoft 托管）：
+# (品种, 品种名称, 对应现货指数代码)。源站只暴露 head 参数（IF/IH/IC/IM）与 N（最近 N 条）。
+SOURCE_INDEX_FUTURES = "长江金工量化研究平台·日度基差跟踪（TinySoft）"
+INDEX_FUTURES_URL = "https://web.tinysoft.com.cn/website/loadContentDataAjax.tsl?ref=js"
+INDEX_FUTURES_SPECS: tuple[tuple[str, str, str], ...] = (
+    ("IF", "沪深300股指期货", "000300"),
+    ("IH", "上证50股指期货", "000016"),
+    ("IC", "中证500股指期货", "000905"),
+    ("IM", "中证1000股指期货", "000852"),
+)
+# 源站字段（中文键）→ 原始表列名。按列名取值，不依赖列序；缺列置 None。
+INDEX_FUTURES_FIELDS: tuple[tuple[str, str], ...] = (
+    ("主力合约", "main_contract"),
+    ("期货价格", "futures_price"),
+    ("现货价格", "spot_price"),
+    ("基差", "basis"),
+    ("到期日", "expiry_date"),
+    ("剩余天数", "days_to_expiry"),
+    ("期内分红", "period_dividend"),
+    ("矫正基差", "adjusted_basis"),
+    ("主力年化基差(%)", "main_annual_basis_pct"),
+    ("年化基差(%)", "annual_basis_pct"),
+    ("次主力", "next_main_contract"),
+    ("次主力价格", "next_main_price"),
+    ("次主力基差", "next_main_basis"),
+    ("次主力到期日", "next_main_expiry_date"),
+    ("次主力剩余天数", "next_main_days_to_expiry"),
+    ("次主力期内分红", "next_main_period_dividend"),
+    ("次主力矫正基差", "next_main_adjusted_basis"),
+    ("次主力年化基差(%)", "next_main_annual_basis_pct"),
+)
+INDEX_FUTURES_DAILY_N = 8      # 日采集默认 N：覆盖 3~4 天假期余量
+INDEX_FUTURES_MAX_N = 2000     # 上限：N=2000 实测约 22s，再大容易读超时
 
 
 def catalog() -> list[dict]:
@@ -86,6 +125,10 @@ def catalog() -> list[dict]:
         {"code": "bond_yield", "name": "国债收益率（中美各 1/5/10/30 年）", "iface": "bond_china_yield+bond_zh_us_yield_em+bond_gb_us_sina",
          "unit": "%", "granularity": "交易日", "source": SOURCE_BOND_YIELD,
          "fields": "中国1/5/10/30年期（中债国债收益率曲线）、美国5/10/30年期（bond_zh_us_yield_em）、美国1年期（新浪，2023-01 起）"},
+        {"code": "index_futures", "name": "股指期货基差（IF/IH/IC/IM）",
+         "iface": "tinysoft loadContentDataAjax.tsl",
+         "unit": "点/%", "granularity": "交易日", "source": SOURCE_INDEX_FUTURES,
+         "fields": "IF沪深300/IH上证50/IC中证500/IM中证1000 四品种主力：主力合约、期货价格、现货价格、基差、到期日、剩余天数、期内分红、矫正基差、主力年化基差率(%)、年化基差率(%)，及次主力 8 列（可空）"},
     ]
 
 
@@ -541,6 +584,199 @@ def _collect_bond_yield(start_date: str, end_date: str, *, monitor,
     return merged
 
 
+
+def _futures_num(value):
+    """源值转浮点：缺值/非数字返回 None（原值落库，不做单位换算）。"""
+    if value is None or value == "":
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _futures_int(value):
+    num = _futures_num(value)
+    return int(num) if num is not None else None
+
+
+def _futures_text(value):
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _futures_window_rows(start_date: str, today: date | None = None) -> int:
+    """按「起始日 → 今天」的自然日跨度换算接口 N（最近 N 条交易日记录）。
+
+    源站没有日期参数，只能取最近 N 条，且始终从最新交易日往回数，所以按 start 到
+    今天（而不是 end）估算。A 股年均交易日约占自然日 66%，乘 0.72 留假期余量再 +12。
+    """
+    today = today or date.today()
+    try:
+        start = datetime.strptime(str(start_date)[:10], "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        return INDEX_FUTURES_DAILY_N
+    span = max(1, (today - start).days + 1)
+    return max(INDEX_FUTURES_DAILY_N, min(INDEX_FUTURES_MAX_N, int(span * 0.72) + 12))
+
+
+def _parse_futures_srcdata(html: str) -> list[dict]:
+    """从 TinySoft loadContentDataAjax 返回的 HTML 片段提取 `var SrcData = [...]`。"""
+    match = re.search(r"var\s+SrcData\s*=\s*(\[.*?\])\s*;", str(html or ""), re.S)
+    if not match:
+        raise ValueError("天软返回未包含 SrcData 数据块")
+    rows = json.loads(match.group(1))
+    if not isinstance(rows, list):
+        raise ValueError("天软 SrcData 不是数组")
+    return rows
+
+
+def _fetch_index_futures_variety(head: str, n: int, *, timeout: float = 45.0) -> list[dict]:
+    """请求天软「日度基差跟踪」数据接口，返回某品种最近 N 条原始记录（未归一）。"""
+    import requests
+
+    form = {
+        "params": json.dumps({"head": head, "N": int(n)}, separators=(",", ":")),
+        "PageID": "46803", "websiteID": "20906", "ContentID": "Content", "UserID": "",
+        "menup": "0", "_cb": "", "_cbdata": "", "_cbExec": "1", "_cbDispType": "1",
+        "__pageState": "0",
+        "__globalUrlParam": '{"PageID":"46803","pageid":"46803"}',
+        "g_randomid": f"randomid_{int(time.time() * 1000)}",
+        "np": '["46803@Content@TwebCom_div_1_0@220907102451613"]',
+        "modename": "amljaGFfZGFpbHlfY2hhcnRfN0Q5MTQ5NDE=",
+        "creator": "cjzq",
+    }
+    headers = {
+        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                      "Chrome/120.0.0.0 Safari/537.36",
+        "Referer": "https://web.tinysoft.com.cn/website/index.tsl?PageID=46803",
+        "X-Requested-With": "XMLHttpRequest",
+        "Accept": "application/json, text/javascript, */*; q=0.01",
+    }
+    resp = requests.post(INDEX_FUTURES_URL, data=form, headers=headers,
+                         cookies={"ts_dotweb_version": "20261202"}, timeout=timeout)
+    resp.raise_for_status()
+    payload = resp.json()
+    for item in payload.get("content") or []:
+        html = str(item.get("html") or "")
+        if "SrcData" in html:
+            return _parse_futures_srcdata(html)
+    raise ValueError(f"天软 {head} 返回未找到 SrcData")
+
+
+def _normalize_futures_rows(rows: list[dict], *, variety: str, variety_name: str,
+                            spot_code: str, start_date: str, end_date: str,
+                            collected_at: str) -> list[dict]:
+    """按列名把源站中文键记录归一成原始表行，只保留 [start_date, end_date] 区间。"""
+    out: list[dict] = []
+    for item in rows or []:
+        if not isinstance(item, dict):
+            continue
+        day = str(item.get("日期") or "").strip()[:10]
+        if not day or not (start_date <= day <= end_date):
+            continue
+        rec = {
+            "trade_date": day, "variety": variety, "variety_name": variety_name,
+            "spot_code": spot_code, "source": SOURCE_INDEX_FUTURES,
+            "collected_at": collected_at,
+        }
+        for src, col in INDEX_FUTURES_FIELDS:
+            raw = item.get(src)
+            if col in ("days_to_expiry", "next_main_days_to_expiry"):
+                rec[col] = _futures_int(raw)
+            elif col.endswith("_contract") or col in ("expiry_date", "next_main_expiry_date"):
+                rec[col] = _futures_text(raw)
+            else:
+                rec[col] = _futures_num(raw)
+        out.append(rec)
+    return out
+
+
+def _futures_basis_mismatch(df: pd.DataFrame) -> int:
+    """统计基差公式不成立的行数（|基差 −(期货 − 现货)| > 0.01），用于源站口径变更防护。"""
+    if df is None or df.empty:
+        return 0
+    cols = ("basis", "futures_price", "spot_price")
+    if not set(cols).issubset(df.columns):
+        return 0
+    sub = df[list(cols)].apply(pd.to_numeric, errors="coerce")
+    valid = sub.notna().all(axis=1)
+    if not valid.any():
+        return 0
+    diff = (sub["basis"] - (sub["futures_price"] - sub["spot_price"])).abs()
+    return int((diff[valid] > 0.01).sum())
+
+
+def _collect_index_futures(start_date: str, end_date: str, *, monitor,
+                           collected_at: str, retries: int = 3,
+                           retry_interval: float = 2.0) -> pd.DataFrame:
+    """采集 IF/IH/IC/IM 四品种股指期货日度基差（长江金工「日度基差跟踪」）。
+
+    每个品种一次 POST，返回最近 N 条源记录；N 由 start_date 到今天换算（上限 2000，
+    超出会截断并告警）。4 品种逐个请求（源站响应 1.4~9s/次，避免并发触发风控）；
+    单品种失败只记 failed、其余品种照常返回。区间内无数据（如非交易日）返回空表。
+    源值为最终口径（主力合约/基差/年化基差率等均已由源站计算），原样落库。
+    """
+    n = _futures_window_rows(start_date)
+    try:
+        days_span = (date.today() - datetime.strptime(str(start_date)[:10], "%Y-%m-%d").date()).days + 1
+    except (TypeError, ValueError):
+        days_span = 0
+    if days_span and int(days_span * 0.72) + 12 > INDEX_FUTURES_MAX_N:
+        logger.warning("[交易·股指基差] 起始日 %s 超出最大回补范围（N 上限 %d），仅返回最近约 %d 个交易日",
+                       start_date, INDEX_FUTURES_MAX_N, INDEX_FUTURES_MAX_N)
+
+    frames: list[pd.DataFrame] = []
+    for head, variety_name, spot_code in INDEX_FUTURES_SPECS:
+        started = time.time()
+        key = f"trade.index_futures.{head}"
+        name = f"股指期货基差·{variety_name}"
+        params = {"variety": head, "N": n, "start": start_date, "end": end_date}
+        rows: list[dict] | None = None
+        last_exc: Exception | None = None
+        attempts = max(1, int(retries or 1))
+        for attempt in range(1, attempts + 1):
+            try:
+                rows = _fetch_index_futures_variety(head, n)
+                last_exc = None
+                break
+            except Exception as exc:  # noqa: BLE001 - 单品种失败不影响其它品种
+                last_exc = exc
+                if attempt < attempts and retry_interval:
+                    time.sleep(retry_interval)
+        if rows is None:
+            reason = describe_failure(last_exc) if last_exc is not None else "未知错误"
+            report(monitor, category="交易", key=key, name=name, status="failed",
+                   params=params, started=started, attempts=attempts, rows=0, error=reason)
+            logger.warning("[交易·股指基差] %s 采集失败：%s", head, reason)
+            continue
+        norm = _normalize_futures_rows(
+            rows, variety=head, variety_name=variety_name, spot_code=spot_code,
+            start_date=start_date, end_date=end_date, collected_at=collected_at)
+        df_var = pd.DataFrame(norm)
+        mismatch = _futures_basis_mismatch(df_var)
+        if len(df_var) and mismatch > len(df_var) * 0.5:
+            reason = f"基差公式校验异常：{mismatch}/{len(df_var)} 行与 期货−现货 偏差>0.01"
+            report(monitor, category="交易", key=key, name=name, status="failed",
+                   params=params, started=started, attempts=attempts, rows=0, error=reason)
+            logger.warning("[交易·股指基差] %s 跳过落库：%s", head, reason)
+            continue
+        if mismatch:
+            logger.warning("[交易·股指基差] %s 有 %d/%d 行基差公式偏差>0.01，仍按源站原值落库",
+                           head, mismatch, len(df_var))
+        report(monitor, category="交易", key=key, name=name, status="success",
+               params=params, started=started, attempts=attempts, rows=len(df_var))
+        logger.info("[交易·股指基差] %s 采集 %d 行（%s~%s，N=%d）", head, len(df_var),
+                    start_date, end_date, n)
+        if not df_var.empty:
+            frames.append(df_var)
+    if not frames:
+        return pd.DataFrame()
+    return pd.concat(frames, ignore_index=True, sort=False)
+
+
 def _default_range() -> tuple[str, str]:
     day = last_completed_trade_day()
     return day, day
@@ -550,11 +786,11 @@ def collect_trade(codes: list[str] | None = None, start_date: str | None = None,
                   end_date: str | None = None, *, monitor=None, retries: int = 3,
                   retry_interval: float = 2.0, sources: list[str] | None = None,
                   db_path=None) -> dict[str, pd.DataFrame]:
-    """采集交易原始数据，返回 {exchange/margin/snapshot/breadth/congestion/risk_premium/bond_yield: DataFrame}。
+    """采集交易原始数据，返回 {exchange/margin/snapshot/breadth/congestion/risk_premium/bond_yield/index_futures: DataFrame}。
 
     codes    : 兼容接口，实际以 sources 选择原始数据源
     start/end: YYYY-MM-DD；留空时默认最近一个已结束交易日（单日）
-    sources  : 要采集的原始源列表，留空采集全部七类
+    sources  : 要采集的原始源列表，留空采集全部八类
     """
     selected = list(sources or codes or SOURCES_KEYS)
     selected = [s for s in selected if s in SOURCES_KEYS]
@@ -596,6 +832,11 @@ def collect_trade(codes: list[str] | None = None, start_date: str | None = None,
         )
     if "bond_yield" in selected:
         result["bond_yield"] = _collect_bond_yield(
+            start_date, end_date, monitor=monitor, collected_at=collected_at,
+            retries=retries, retry_interval=retry_interval,
+        )
+    if "index_futures" in selected:
+        result["index_futures"] = _collect_index_futures(
             start_date, end_date, monitor=monitor, collected_at=collected_at,
             retries=retries, retry_interval=retry_interval,
         )

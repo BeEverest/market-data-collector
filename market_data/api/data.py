@@ -130,7 +130,7 @@ def api_data_index(code: str | None = None, start: str | None = None,
 def api_data_trade(code: str | None = None, start: str | None = None,
                    end: str | None = None, page: int = 1, page_size: int = 25,
                    order: str = "desc"):
-    """采集数据·日交易 Tab：分页预览 7 张交易原始表（code 选表）。
+    """采集数据·日交易 Tab：分页预览 8 张交易原始表（code 选表）。
 
     默认金额换算为万亿、投资者数量换算为万名并保留两位小数；表头中文化，隐藏 run_id。
     两融账户表例外：按东财「融资融券账户统计」口径，金额原样以亿元展示
@@ -276,7 +276,7 @@ def api_derived_export(month: str | None = None):
 @router.get("/api/trade/raw")
 def api_trade_raw(table: str = "exchange", start: str | None = None,
                   end: str | None = None, limit: int = 200):
-    """采集系统·日交易预览 Tab：预览 7 张交易原始表的落库数据（含原始单位）。"""
+    """采集系统·日交易预览 Tab：预览 8 张交易原始表的落库数据（含原始单位）。"""
     cfg = runtime._cfg()
     db = dataio._require_db(cfg)
     if table not in state.TRADE_RAW_TABLES:

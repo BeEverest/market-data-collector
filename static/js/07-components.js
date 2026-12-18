@@ -8,7 +8,7 @@ const statRow = (...c) => `<div class="row row-cards">${c.join('')}</div>`;
 /* 分类汇总卡片：标题 + 宏观/指数/ETF/交易 四类小计 */
 const CATS4 = [['macro','宏观','ic-blue','t-blue'],['index','指数','ic-purple','t-blue'],['etf','ETF','ic-green','t-green'],['trade','交易','ic-orange','t-orange']];
 const NET_SUMMARY_SUB = '今日真实净新增（幂等去重）';
-/* 交易采集数量：7 张交易原始表行数之和（与宏观/指数/ETF 观测表行数同口径） */
+/* 交易采集数量：各交易原始表行数之和（与宏观/指数/ETF 观测表行数同口径，源表按状态接口动态汇总） */
 function tradeRawTotal(){
   const r = State.S.trade_raw_rows||{};
   return Object.values(r).reduce((a,b)=>a+(Number(b)||0),0);
@@ -114,7 +114,7 @@ function previewCodeOptions(kind){
   }
   if(kind==='etf') return (State.ETF_CFG.items||[]).map(x=>({v:x.code, l:`${x.code} ${x.name||''}`.trim()}));
   if(kind==='index') return (State.INDEX_CFG.items||[]).map(x=>({v:x.code, l:`${x.code} ${x.name||''}`.trim()}));
-  if(kind==='trade') return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','沪深300风险溢价率'],['bond_yield','国债收益率']].map(([v,l])=>({v,l}));
+  if(kind==='trade') return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','沪深300风险溢价率'],['bond_yield','国债收益率'],['index_futures','股指期货基差']].map(([v,l])=>({v,l}));
   return [];
 }
 /* 精确采集代码下拉：首项“全部”，其后为具体指标/标的（value=代码） */
@@ -123,7 +123,7 @@ function precCodeOptionsHtml(kind){
   return `<option value="">全部（该类别全部）</option>` +
     opts.map(o=>`<option value="${esc(o.v)}">${esc(o.l)}</option>`).join('');
 }
-/* 日交易 7 张原始表的表名标签条：显式列出「有哪些表、当前在第几张」。
+/* 日交易 8 张原始表的表名标签条：显式列出「有哪些表、当前在第几张」。
  * 原来只有一个「选择或输入代码」输入框，不展开下拉根本看不出可选范围，
  * 也看不出当前在看哪张表。样式沿用东财数据中心的浅蓝表头配色。 */
 function tradeTableTabs(current){

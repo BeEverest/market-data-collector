@@ -82,6 +82,27 @@ TRADE_RAW_COLUMNS_CN = {
     "us_5y": "美国国债收益率5年(%)",
     "us_10y": "美国国债收益率10年(%)",
     "us_30y": "美国国债收益率30年(%)",
+    "variety": "品种",
+    "variety_name": "品种名称",
+    "spot_code": "现货指数代码",
+    "main_contract": "主力合约",
+    "futures_price": "期货价格(点)",
+    "spot_price": "现货价格(点)",
+    "basis": "基差(点)",
+    "expiry_date": "到期日",
+    "days_to_expiry": "剩余天数",
+    "period_dividend": "期内分红(点)",
+    "adjusted_basis": "矫正基差(点)",
+    "main_annual_basis_pct": "主力年化基差率(%)",
+    "annual_basis_pct": "年化基差率(%)",
+    "next_main_contract": "次主力合约",
+    "next_main_price": "次主力价格(点)",
+    "next_main_basis": "次主力基差(点)",
+    "next_main_expiry_date": "次主力到期日",
+    "next_main_days_to_expiry": "次主力剩余天数",
+    "next_main_period_dividend": "次主力期内分红(点)",
+    "next_main_adjusted_basis": "次主力矫正基差(点)",
+    "next_main_annual_basis_pct": "次主力年化基差率(%)",
     "source": "数据来源",
     "collected_at": "采集时间",
 }
@@ -105,7 +126,7 @@ TRADE_RAW_AMOUNT_DIVISOR = {
 
 # 日交易原始表清单：预览、精确采集、编排采集共用同一份，新增数据源只改这里。
 TRADE_RAW_TABLES = ("exchange", "margin", "snapshot", "breadth", "congestion",
-                    "risk_premium", "bond_yield")
+                    "risk_premium", "bond_yield", "index_futures")
 
 
 # 日交易预览投资者数量字段换算除数（原值单位 人 → 目标单位 万名）。

@@ -265,14 +265,84 @@ def upsert_trade_bond_yield(path: str | Path, df: pd.DataFrame, run_id: str = ""
         )
     return len(records)
 
+def upsert_trade_index_futures(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
+    """幂等写入股指期货基差原始表（IF/IH/IC/IM，主键 `{品种}_{YYYYMMDD}`，原值落库）。
+
+    次主力 8 列可空：源站并非每次/每品种都返回，缺列存 NULL；不做跨日插值/回填。
+    """
+    if df is None or df.empty:
+        return 0
+    init_schema(path)
+    records = []
+    for _, r in df.iterrows():
+        day = str(r.get("trade_date", ""))[:10]
+        variety = str(r.get("variety", "") or "").strip()
+        if not day or not variety:
+            continue
+
+        def txt(col: str):
+            val = _clean(r.get(col))
+            return None if val is None else (str(val).strip() or None)
+
+        records.append((
+            trade_raw_biz_key(variety, day), day, variety,
+            txt("variety_name"), txt("spot_code"),
+            txt("main_contract"), _clean(r.get("futures_price")), _clean(r.get("spot_price")),
+            _clean(r.get("basis")), txt("expiry_date"), _clean(r.get("days_to_expiry")),
+            _clean(r.get("period_dividend")), _clean(r.get("adjusted_basis")),
+            _clean(r.get("main_annual_basis_pct")), _clean(r.get("annual_basis_pct")),
+            txt("next_main_contract"), _clean(r.get("next_main_price")),
+            _clean(r.get("next_main_basis")), txt("next_main_expiry_date"),
+            _clean(r.get("next_main_days_to_expiry")), _clean(r.get("next_main_period_dividend")),
+            _clean(r.get("next_main_adjusted_basis")),
+            _clean(r.get("next_main_annual_basis_pct")),
+            str(r.get("source", "") or ""), str(r.get("collected_at", "") or ""), run_id,
+        ))
+    if not records:
+        return 0
+    with connect(path) as conn:
+        conn.executemany(
+            """INSERT INTO trade_index_futures_raw(
+                biz_key, trade_date, variety, variety_name, spot_code,
+                main_contract, futures_price, spot_price, basis, expiry_date,
+                days_to_expiry, period_dividend, adjusted_basis,
+                main_annual_basis_pct, annual_basis_pct,
+                next_main_contract, next_main_price, next_main_basis, next_main_expiry_date,
+                next_main_days_to_expiry, next_main_period_dividend,
+                next_main_adjusted_basis, next_main_annual_basis_pct,
+                source, collected_at, run_id
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(biz_key) DO UPDATE SET
+                trade_date=excluded.trade_date, variety=excluded.variety,
+                variety_name=excluded.variety_name, spot_code=excluded.spot_code,
+                main_contract=excluded.main_contract, futures_price=excluded.futures_price,
+                spot_price=excluded.spot_price, basis=excluded.basis,
+                expiry_date=excluded.expiry_date, days_to_expiry=excluded.days_to_expiry,
+                period_dividend=excluded.period_dividend, adjusted_basis=excluded.adjusted_basis,
+                main_annual_basis_pct=excluded.main_annual_basis_pct,
+                annual_basis_pct=excluded.annual_basis_pct,
+                next_main_contract=excluded.next_main_contract,
+                next_main_price=excluded.next_main_price, next_main_basis=excluded.next_main_basis,
+                next_main_expiry_date=excluded.next_main_expiry_date,
+                next_main_days_to_expiry=excluded.next_main_days_to_expiry,
+                next_main_period_dividend=excluded.next_main_period_dividend,
+                next_main_adjusted_basis=excluded.next_main_adjusted_basis,
+                next_main_annual_basis_pct=excluded.next_main_annual_basis_pct,
+                source=excluded.source, collected_at=excluded.collected_at,
+                run_id=excluded.run_id""",
+            records,
+        )
+    return len(records)
+
+
 def read_trade_raw(path: str | Path, table: str, start: str | None = None,
                    end: str | None = None) -> pd.DataFrame:
-    """读取交易原始表（含 risk_premium / bond_yield），可按日期范围过滤。"""
+    """读取交易原始表（含 risk_premium / bond_yield / index_futures），可按日期范围过滤。"""
     init_schema(path)
     allowed = {"exchange": "trade_exchange_raw", "margin": "trade_margin_raw",
                "snapshot": "trade_snapshot_raw", "breadth": "trade_breadth_raw",
                "congestion": "trade_congestion_raw", "risk_premium": "trade_risk_premium_raw",
-               "bond_yield": "trade_bond_yield_raw"}
+               "bond_yield": "trade_bond_yield_raw", "index_futures": "trade_index_futures_raw"}
     if table not in allowed:
         return pd.DataFrame()
     sql = f"SELECT * FROM {allowed[table]}"
@@ -297,7 +367,7 @@ def trade_raw_dates(path: str | Path, table: str) -> list[str]:
     allowed = {"exchange": "trade_exchange_raw", "margin": "trade_margin_raw",
                "snapshot": "trade_snapshot_raw", "breadth": "trade_breadth_raw",
                "congestion": "trade_congestion_raw", "risk_premium": "trade_risk_premium_raw",
-               "bond_yield": "trade_bond_yield_raw"}
+               "bond_yield": "trade_bond_yield_raw", "index_futures": "trade_index_futures_raw"}
     if table not in allowed:
         return []
     with connect(path) as conn:

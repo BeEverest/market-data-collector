@@ -281,7 +281,7 @@ class TestReadOnlyApis:
         assert set(cfg["sources"]) == {"exchange", "margin", "snapshot"}
         assert {it["code"] for it in cfg["catalog"]} == {
             "exchange", "margin", "snapshot", "breadth", "congestion", "risk_premium",
-            "bond_yield"}
+            "bond_yield", "index_futures"}
 
         saved = client.post("/api/trade/config", json={
             "sources": ["exchange", "breadth", "congestion", "risk_premium", "exchange"],
@@ -419,9 +419,9 @@ class TestRetryTaskApi:
 
 
 class TestTradeRawApi:
-    """采集系统·日交易预览：7 张交易原始表均可预览，非法表名被拒。"""
+    """采集系统·日交易预览：8 张交易原始表均可预览，非法表名被拒。"""
 
-    def test_all_seven_tables_supported(self, client, db_path):
+    def test_all_eight_tables_supported(self, client, db_path):
         import pandas as pd
         d = "2026-11-24"
         storage.upsert_trade_exchange(db_path, pd.DataFrame([
@@ -443,8 +443,16 @@ class TestTradeRawApi:
             "trade_date": d, "cn_1y": 1.1713, "cn_5y": 1.3075,
             "cn_10y": 1.5626, "cn_30y": 2.0471,
             "us_1y": 4.7003, "us_5y": 4.89, "us_10y": 5.06, "us_30y": 5.41}]), "t")
+        storage.upsert_trade_index_futures(db_path, pd.DataFrame([{
+            "trade_date": d, "variety": "IF", "variety_name": "沪深300股指期货",
+            "spot_code": "000300", "main_contract": "IF2703",
+            "futures_price": 4010.2, "spot_price": 3999.9, "basis": 10.3,
+            "expiry_date": "2027-03-19", "days_to_expiry": 92,
+            "period_dividend": 2.5, "adjusted_basis": 12.8,
+            "main_annual_basis_pct": -5.6, "annual_basis_pct": -5.6,
+        }]), "t")
         for table in ("exchange", "margin", "snapshot", "breadth", "congestion",
-                      "risk_premium", "bond_yield"):
+                      "risk_premium", "bond_yield", "index_futures"):
             r = client.get(f"/api/trade/raw?table={table}")
             assert r.status_code == 200, table
             assert r.json()["total"] >= 1, table
@@ -492,6 +500,14 @@ class TestTradeRawApi:
         assert view_bond["美国国债收益率30年(%)"] == 5.41
         for col in ("cn_1y", "us_10y"):
             assert col not in view_bond
+        # 股指期货基差：原始接口保留英文键，预览页映射中文列名并剔除 run_id
+        fut = client.get("/api/trade/raw?table=index_futures").json()["rows"][0]
+        assert fut["variety"] == "IF" and fut["basis"] == 10.3
+        view_fut = client.get("/api/data/trade?code=index_futures").json()["rows"][0]
+        assert view_fut["品种"] == "IF"
+        assert view_fut["基差(点)"] == 10.3
+        assert view_fut["主力年化基差率(%)"] == -5.6
+        assert "variety" not in view_fut and "run_id" not in view_fut
 
     def test_invalid_table_rejected(self, client):
         r = client.get("/api/trade/raw?table=not_a_table")

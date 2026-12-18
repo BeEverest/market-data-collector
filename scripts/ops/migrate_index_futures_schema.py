@@ -1,23 +1,26 @@
 #!/usr/bin/env python3
-"""数据库结构变更脚本：股指期货原始表（旧 TinySoft 基差口径 → 中金所持仓+基差口径）。
+"""数据库结构变更脚本（在线增量）：股指期货原始表补齐中金所持仓+基差新列。
 
-变更内容（与 ``market_data.storage.core._init_schema_impl`` 保持一致）：
-  1. 若 ``trade_index_futures_raw`` 为旧口径（无 ``long_oi`` 列）：
-     删除旧触发器与旧表，清掉 ``new_row_log`` 中旧的 ``交易/index_futures`` 流水，
-     按 18 列新结构重建表、索引 ``idx_tif_date`` 与触发器 ``trg_tif_new_row``。
-  2. 若表不存在：直接按新结构建表、索引与触发器。
-  3. 若已是新结构：仅补齐缺失的索引/触发器/``new_row_log``，不动已有数据（幂等）。
+线上只做增量变更（与 ``market_data.storage.core._init_schema_impl`` 保持一致）：
+  1. ``trade_index_futures_raw`` 不存在：按新 18 列结构建表、索引 ``idx_tif_date``
+     与触发器 ``trg_tif_new_row``。
+  2. 旧 TinySoft 口径表（或部分新列缺失）：只 ``ALTER TABLE ADD COLUMN`` 补齐缺失的新列
+     （contract / long_oi / ... / spot_change 等，全部可空），**保留旧列与旧数据**；
+     不 DROP 表、不删除旧行、不清理 ``new_row_log``。随后 ``CREATE IF NOT EXISTS`` 补索引/
+     触发器/``new_row_log``。
+  3. 已是新口径（18 列齐全，允许并存旧 TinySoft 列）：仅补齐缺失索引/触发器（幂等）。
 
-安全设计：
-  - 仅重建旧表前自动用 SQLite backup API 生成一致性备份（默认与库同目录，
-    ``<库文件名>.bak-YYYYmmdd-HHMMSS``），可用 ``--backup-dir`` 指定目录；
-  - 默认先 ``--dry-run`` 查看计划，加 ``--apply`` 才真正执行；也可 ``--print-sql`` 导出 SQL；
-  - 全部 DDL/DML 在单个事务内执行，失败回滚；
-  - 旧表重建后数据需重新回补（脚本不受影响），见下方「执行后」。
+说明：
+  - 旧口径未回补行在新列上为 NULL；回补时按 ``biz_key`` 幂等 upsert 覆盖为新口径，
+    旧 TinySoft 列保留原值不再使用（读取接口只取标准 18 列）。
+  - 整个变更在单个事务内执行，失败回滚；结构无法识别（缺主键/基础列）时拒绝执行。
+  - 默认仅演练（等价 ``--dry-run``），加 ``--apply`` 才真正执行；需要时用 ``--backup``
+    在补列前生成一致性备份（SQLite backup API，默认与库同目录，``<库>.bak-YYYYmmdd-HHMMSS``）。
 
 用法：
     python3 scripts/ops/migrate_index_futures_schema.py --dry-run
     python3 scripts/ops/migrate_index_futures_schema.py --apply
+    python3 scripts/ops/migrate_index_futures_schema.py --apply --backup
     python3 scripts/ops/migrate_index_futures_schema.py --apply --db /path/market_data.db
     python3 scripts/ops/migrate_index_futures_schema.py --print-sql
 
@@ -25,7 +28,7 @@
     docker exec market-data-collector python scripts/ops/migrate_index_futures_schema.py --dry-run
     docker exec market-data-collector python scripts/ops/migrate_index_futures_schema.py --apply
 
-执行后（若发生重建，新表为空）回补历史数据：
+执行后（旧表首次补列）回补新口径历史数据：
     python scripts/backfill/backfill_index_futures.py --start 2024-01-01
 """
 
@@ -67,6 +70,12 @@ NEW_COLUMNS: list[tuple[str, str]] = [
     ("run_id", "TEXT"),
 ]
 NEW_COLUMN_NAMES = [name for name, _ in NEW_COLUMNS]
+BASE_COLUMNS = ("biz_key", "trade_date", "variety")
+
+# 增量补列定义（不含主键 biz_key；ALTER ADD COLUMN 不允许加 PRIMARY KEY）
+INCREMENTAL_COLUMNS: list[tuple[str, str]] = [
+    (name, dtype.split()[0]) for name, dtype in NEW_COLUMNS if name != "biz_key"
+]
 
 NEW_ROW_LOG_DDL = """CREATE TABLE IF NOT EXISTS new_row_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -110,8 +119,6 @@ TRIGGER_SQL = """CREATE TRIGGER IF NOT EXISTS trg_tif_new_row
                 VALUES (NEW.run_id, COALESCE(NULLIF(substr(NEW.collected_at,1,10),''), date('now')), '交易', 'index_futures', NEW.collected_at);
             END"""
 
-OLD_LOG_DELETE_SQL = "DELETE FROM new_row_log WHERE category='交易' AND code='index_futures'"
-
 
 class MigrationError(RuntimeError):
     """库结构不符合预期或迁移前后校验失败。"""
@@ -119,7 +126,7 @@ class MigrationError(RuntimeError):
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="股指期货原始表结构变更（旧 TinySoft 口径 → 中金所持仓+基差口径）")
+        description="股指期货原始表结构增量变更（补齐中金所持仓+基差新列，保留旧列与旧数据）")
     parser.add_argument("--db", default=str(DEFAULT_DB), help="SQLite 主库路径")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true",
@@ -127,11 +134,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     mode.add_argument("--apply", action="store_true",
                       help="真正执行变更（默认未指定 --apply 时等同 --dry-run）")
     parser.add_argument("--print-sql", action="store_true",
-                        help="只打印本次将要执行的 SQL 后退出（不连接写事务）")
+                        help="只打印本次将要执行的 SQL 后退出（不修改数据库）")
+    parser.add_argument("--backup", action="store_true",
+                        help="增量补列前生成一致性备份（默认不备份）")
     parser.add_argument("--backup-dir", default=None,
                         help="备份输出目录，默认与数据库文件同目录")
-    parser.add_argument("--no-backup", action="store_true",
-                        help="旧表重建前不生成备份（不推荐）")
     return parser.parse_args(argv)
 
 
@@ -159,9 +166,9 @@ def detect_state(conn: sqlite3.Connection) -> tuple[str, list[str]]:
 
     state:
       fresh   - 表不存在，直接新建
-      legacy  - 旧 TinySoft 基差口径（无 long_oi 列），需重建
-      current - 已是新 18 列结构，仅校验/补齐索引与触发器
-      unknown - 结构不认识（如部分新列），拒绝执行
+      legacy  - 旧 TinySoft 口径表或缺少部分新列，就地在原表上增量补列
+      current - 新口径 18 列齐全（可并存旧列），仅校验/补齐索引与触发器
+      unknown - 缺基础列，拒绝执行
     """
     table_exists = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (TABLE,)
@@ -169,23 +176,27 @@ def detect_state(conn: sqlite3.Connection) -> tuple[str, list[str]]:
     cols = _table_columns(conn) if table_exists else []
     if not table_exists:
         return "fresh", cols
-    if "long_oi" not in cols:
-        return "legacy", cols
-    if cols == NEW_COLUMN_NAMES:
+    if not set(BASE_COLUMNS).issubset(cols):
+        return "unknown", cols
+    if all(name in cols for name in NEW_COLUMN_NAMES):
         return "current", cols
-    return "unknown", cols
+    return "legacy", cols
 
 
-def _build_plan(conn: sqlite3.Connection, state: str) -> list[str]:
-    """按当前状态返回按顺序执行的 SQL 列表。"""
+def _missing_columns(cols: list[str]) -> list[tuple[str, str]]:
+    present = set(cols)
+    return [(name, dtype) for name, dtype in INCREMENTAL_COLUMNS if name not in present]
+
+
+def _build_plan(conn: sqlite3.Connection, state: str, cols: list[str]) -> list[str]:
+    """按当前状态返回按顺序执行的 SQL 列表（全部为增量/幂等 DDL）。"""
     if state == "legacy":
+        alters = [f"ALTER TABLE {TABLE} ADD COLUMN {name} {dtype}"
+                  for name, dtype in _missing_columns(cols)]
         return [
-            "DROP TRIGGER IF EXISTS trg_tif_new_row",
-            f"DROP TABLE IF EXISTS {TABLE}",
+            *alters,
             NEW_ROW_LOG_DDL,
             NEW_ROW_LOG_INDEX_DDL,
-            OLD_LOG_DELETE_SQL,
-            TABLE_SQL,
             INDEX_SQL,
             TRIGGER_SQL,
         ]
@@ -205,7 +216,7 @@ def _build_plan(conn: sqlite3.Connection, state: str) -> list[str]:
             TRIGGER_SQL,
         ]
     raise MigrationError(
-        f"{TABLE} 列结构与预期不一致（无法识别为旧口径或新 18 列结构）：{_table_columns(conn)}"
+        f"{TABLE} 缺少基础列 {sorted(set(BASE_COLUMNS) - set(cols))}，无法识别为可迁移结构：{cols}"
     )
 
 
@@ -243,8 +254,9 @@ def _backup_db(db_path: Path, backup_path: Path) -> None:
 
 def _verify(conn: sqlite3.Connection) -> dict:
     cols = _table_columns(conn)
-    if cols != NEW_COLUMN_NAMES:
-        raise MigrationError(f"变更后列结构校验失败：{cols}")
+    missing = [name for name in NEW_COLUMN_NAMES if name not in cols]
+    if missing:
+        raise MigrationError(f"变更后仍缺少新列：{missing}")
     if not _object_exists(conn, "index", "idx_tif_date"):
         raise MigrationError("变更后缺少索引 idx_tif_date")
     if not _object_exists(conn, "trigger", "trg_tif_new_row"):
@@ -262,10 +274,11 @@ def migrate(db_path: Path, *, apply: bool, backup: bool,
         "db": str(db_path),
         "dry_run": not apply,
         "action": "noop",
+        "added_columns": [],
+        "kept_legacy_columns": [],
         "backup": None,
         "before_columns": [],
         "before_rows": None,
-        "new_row_log_deleted": 0,
         "after_rows": None,
     }
 
@@ -273,23 +286,26 @@ def migrate(db_path: Path, *, apply: bool, backup: bool,
     try:
         state, before_cols = detect_state(conn)
         report["before_columns"] = before_cols
-        if state == "legacy":
-            report["before_rows"] = int(
-                conn.execute(f"SELECT COUNT(*) FROM {TABLE}").fetchone()[0])
-
         if state == "unknown":
             raise MigrationError(
-                f"{TABLE} 列结构与预期不一致（无法识别为旧口径或新 18 列结构）：{before_cols}")
+                f"{TABLE} 列结构与预期不一致（缺少基础列 "
+                f"{sorted(set(BASE_COLUMNS) - set(before_cols))}）：{before_cols}")
+        if state != "fresh":
+            report["before_rows"] = int(
+                conn.execute(f"SELECT COUNT(*) FROM {TABLE}").fetchone()[0])
+            report["kept_legacy_columns"] = [
+                c for c in before_cols if c not in NEW_COLUMN_NAMES]
+        if state == "legacy":
+            report["added_columns"] = [name for name, _ in _missing_columns(before_cols)]
 
         if state == "current" and _objects_complete(conn):
             report["action"] = "noop"
-            report["after_rows"] = int(
-                conn.execute(f"SELECT COUNT(*) FROM {TABLE}").fetchone()[0])
+            report["after_rows"] = report["before_rows"]
             return report
 
-        action = {"legacy": "rebuild", "fresh": "create", "current": "ensure"}[state]
+        action = {"legacy": "add_columns", "fresh": "create", "current": "ensure"}[state]
         report["action"] = action
-        statements = _build_plan(conn, state)
+        statements = _build_plan(conn, state, before_cols)
 
         if print_sql:
             report["sql"] = statements
@@ -298,7 +314,7 @@ def migrate(db_path: Path, *, apply: bool, backup: bool,
         if not apply:
             return report
 
-        if action == "rebuild" and backup:
+        if action == "add_columns" and backup:
             backup_path = _backup_path(db_path, backup_dir)
             _backup_db(db_path, backup_path)
             report["backup"] = str(backup_path)
@@ -307,10 +323,12 @@ def migrate(db_path: Path, *, apply: bool, backup: bool,
         conn.execute("BEGIN IMMEDIATE")
         try:
             for sql in statements:
-                cur = conn.execute(sql)
-                if state == "legacy" and sql == OLD_LOG_DELETE_SQL:
-                    report["new_row_log_deleted"] = max(int(cur.rowcount or 0), 0)
+                conn.execute(sql)
             verified = _verify(conn)
+            if (action == "add_columns"
+                    and verified["rows"] != report["before_rows"]):
+                raise MigrationError(
+                    f"增量补列前后行数不一致：{report['before_rows']} -> {verified['rows']}")
             conn.execute("COMMIT")
         except Exception:  # noqa: BLE001 - 任意异常先回滚再原样抛出
             conn.execute("ROLLBACK")
@@ -331,7 +349,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         report = migrate(
-            Path(args.db), apply=apply, backup=not args.no_backup,
+            Path(args.db), apply=apply, backup=bool(args.backup),
             backup_dir=Path(args.backup_dir) if args.backup_dir else None,
             print_sql=args.print_sql,
         )
@@ -343,15 +361,17 @@ def main(argv: list[str] | None = None) -> int:
         print("\n\n".join(f"{s};" for s in report.pop("sql", [])))
         return 0
 
-    if not apply and report["action"] not in ("noop",):
-        logger.info("dry-run：计划执行 %s，添加 --apply 才会真正修改数据库", report["action"])
+    if not apply and report["action"] != "noop":
+        logger.info("dry-run：计划执行 %s（增量补列 %s），添加 --apply 才会真正修改数据库",
+                    report["action"], report["added_columns"] or "无")
     if not apply and report["action"] == "noop":
-        logger.info("结构已是新 18 列且索引/触发器齐全，无需变更")
+        logger.info("结构已是新口径且索引/触发器齐全，无需变更")
     if apply:
         logger.info("变更完成（action=%s）：表内 %s 行%s",
                     report["action"], report["after_rows"],
-                    "，请执行回补：python scripts/backfill/backfill_index_futures.py --start 2024-01-01"
-                    if report["action"] in ("rebuild", "create") else "")
+                    "，请执行回补：python scripts/backfill/backfill_index_futures.py "
+                    "--start 2024-01-01"
+                    if report["action"] in ("create", "add_columns") else "")
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0
 

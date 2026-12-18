@@ -985,7 +985,7 @@ class TestIndexFutures:
         assert "trade_index_futures_raw" in storage.IMMUTABLE_RAW_TABLES
 
     def test_legacy_table_migrated_to_new_schema(self, tmp_path):
-        """旧 TinySoft 表结构（无 long_oi）自动重建；旧新增流水同步清理防净新增重复。"""
+        """旧 TinySoft 表结构（无 long_oi）增量补列：保留旧列、旧数据与旧流水。"""
         import sqlite3
         db = tmp_path / "legacy.db"
         with sqlite3.connect(db) as con:
@@ -1001,10 +1001,67 @@ class TestIndexFutures:
         storage.init_schema(db)
         with sqlite3.connect(db) as con:
             cols = {r[1] for r in con.execute("PRAGMA table_info(trade_index_futures_raw)")}
-            assert "long_oi" in cols and "basis" in cols and "futures_price" not in cols
-            assert con.execute("SELECT COUNT(*) FROM trade_index_futures_raw").fetchone()[0] == 0
+            assert set(storage.trade.INDEX_FUTURES_RAW_COLUMNS).issubset(cols)
+            assert "futures_price" in cols and "annual_basis_pct" in cols
+            assert con.execute("SELECT COUNT(*) FROM trade_index_futures_raw").fetchone()[0] == 1
+            row = con.execute(
+                "SELECT futures_price, annual_basis_pct, long_oi, contract"
+                " FROM trade_index_futures_raw").fetchone()
+            assert row == (1.0, 2.0, None, None)
             assert con.execute("SELECT COUNT(*) FROM new_row_log "
-                               "WHERE category='交易' AND code='index_futures'").fetchone()[0] == 0
+                               "WHERE category='交易' AND code='index_futures'").fetchone()[0] == 1
+            assert con.execute("SELECT COUNT(*) FROM new_row_log WHERE run_id='old'").fetchone()[0] == 1
+
+        # 新口径 upsert 覆盖同 biz_key 的新列，旧 TinySoft 列保留；读取只返回标准 18 列
+        df = pd.DataFrame([{
+            "trade_date": "2026-12-17", "variety": "IF", "variety_name": "沪深300股指期货",
+            "spot_code": "000300", "contract": "IF2612",
+            "long_oi": 112113, "long_oi_chg": 5684, "short_oi": 137263,
+            "short_oi_chg": 6208, "net_position": -25150,
+            "futures_settle": 4426.60, "spot_close": 4507.39,
+            "spot_change": 47.237, "basis": 80.793,
+            "source": "test", "collected_at": "2026-12-18 15:10:00",
+        }])
+        assert storage.upsert_trade_index_futures(db, df, "new") == 1
+        got = storage.read_trade_raw(db, "index_futures")
+        assert list(got.columns) == list(storage.trade.INDEX_FUTURES_RAW_COLUMNS)
+        assert len(got) == 1
+        assert got.iloc[0]["long_oi"] == 112113 and got.iloc[0]["contract"] == "IF2612"
+        with sqlite3.connect(db) as con:
+            old_vals = con.execute(
+                "SELECT futures_price, annual_basis_pct FROM trade_index_futures_raw"
+                " WHERE biz_key='IF_20261217'").fetchone()
+            assert old_vals == (1.0, 2.0)
+
+    def test_backfill_complete_dates_ignores_unbackfilled_legacy_rows(self, tmp_path):
+        """增量补列后的旧口径行新列为 NULL，不能算已完整跳过，否则不会回补。"""
+        import sqlite3
+        import backfill_index_futures as bf
+        db = tmp_path / "legacy.db"
+        with sqlite3.connect(db) as con:
+            con.execute("""CREATE TABLE trade_index_futures_raw (
+                biz_key TEXT PRIMARY KEY, trade_date TEXT, variety TEXT)""")
+            for code in ("IF", "IH", "IC", "IM"):
+                con.execute(
+                    "INSERT INTO trade_index_futures_raw VALUES(?, '2026-12-17', ?)",
+                    (f"{code}_20261217", code))
+        # init_schema 增量补列后旧行 long_oi/contract 仍为 NULL
+        assert bf._complete_dates(str(db), "2026-12-17", "2026-12-17") == set()
+        storage.upsert_trade_index_futures(db, pd.DataFrame([{
+            "trade_date": "2026-12-17", "variety": "IF", "variety_name": "沪深300股指期货",
+            "spot_code": "000300", "contract": "IF2612",
+            "long_oi": 1, "short_oi": 2, "net_position": -1,
+            "futures_settle": 1.0, "spot_close": 1.0, "spot_change": 0.0, "basis": 0.0,
+        }]), "new")
+        # 仅 1 个品种为新口径完整行，仍不足四品种齐全
+        assert bf._complete_dates(str(db), "2026-12-17", "2026-12-17") == set()
+        storage.upsert_trade_index_futures(db, pd.DataFrame([
+            {"trade_date": "2026-12-17", "variety": code, "contract": f"{code}2612",
+             "long_oi": 1, "short_oi": 2, "net_position": -1,
+             "futures_settle": 1.0, "spot_close": 1.0, "spot_change": 0.0, "basis": 0.0}
+            for code in ("IH", "IC", "IM")
+        ]), "new2")
+        assert bf._complete_dates(str(db), "2026-12-17", "2026-12-17") == {"2026-12-17"}
 
     def test_backfill_script_defaults_and_run(self, monkeypatch, tmp_path):
         import backfill_index_futures as bf

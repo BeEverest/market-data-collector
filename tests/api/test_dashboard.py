@@ -1528,6 +1528,20 @@ class TestFuturesDashboard:
         assert charts[1]["series"][0]["data"][0] == ["2026-11-10", 31000.0]
         assert charts[1]["series"][3]["data"][0] == ["2026-11-10", 4300.0]
 
+    def test_unbackfilled_legacy_rows_are_excluded(self):
+        """线上增量补列后未回补的旧口径行（新列为 NULL、basis 旧值）不参与绘图。"""
+        df = self._df()
+        legacy = pd.DataFrame([{
+            "trade_date": "2026-12-02", "variety": "IF", "spot_code": "000300",
+            "basis": 999.0,
+        }])
+        charts = build_index_futures_charts(pd.concat([df, legacy], ignore_index=True), months=0)
+        first = {s["name"]: s for s in charts[0]["series"]}
+        dates = {p[0] for p in first["基差"]["data"]}
+        assert dates == {"2026-11-10", "2026-11-11", "2026-12-01"}
+        assert 999.0 not in [p[1] for p in first["基差"]["data"]]
+        assert all("2026-12-02" not in p[0] for s in charts[0]["series"] for p in s["data"])
+
     def test_months_and_date_range_filter(self):
         df = self._df()
         recent = build_index_futures_charts(df, months=1)

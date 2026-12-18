@@ -11,6 +11,15 @@ import pandas as pd
 
 from .core import _bumps_version, _clean, connect, init_schema, trade_biz_key, trade_raw_biz_key, trade_snapshot_biz_key
 
+# 股指期货原始表对外的标准 18 列。线上旧表增量补列后仍保留旧 TinySoft 列，
+# 读取时只取这 18 列，避免旧列泄露到预览/看板/接口（旧值不可靠）。
+INDEX_FUTURES_RAW_COLUMNS = (
+    "biz_key", "trade_date", "variety", "variety_name", "spot_code", "contract",
+    "long_oi", "long_oi_chg", "short_oi", "short_oi_chg", "net_position",
+    "futures_settle", "spot_close", "spot_change", "basis",
+    "source", "collected_at", "run_id",
+)
+
 @_bumps_version
 def upsert_trade_exchange(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
     """幂等写入交易所每日概况原始表（保留接口原单位：沪亿元/深元）。"""
@@ -333,7 +342,9 @@ def read_trade_raw(path: str | Path, table: str, start: str | None = None,
                "bond_yield": "trade_bond_yield_raw", "index_futures": "trade_index_futures_raw"}
     if table not in allowed:
         return pd.DataFrame()
-    sql = f"SELECT * FROM {allowed[table]}"
+    select_cols = (", ".join(INDEX_FUTURES_RAW_COLUMNS)
+                   if table == "index_futures" else "*")
+    sql = f"SELECT {select_cols} FROM {allowed[table]}"
     args: list = []
     where = []
     if start:

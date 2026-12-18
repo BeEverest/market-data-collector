@@ -843,7 +843,9 @@ def _load_prior_main_state(db_path, first_date: str, retries: int,
         return state, 0
     raw = raw.copy()
     raw["trade_date"] = raw["trade_date"].astype(str).str[:10]
-    prev = raw[raw["trade_date"] < first_date]
+    # 旧口径行（增量补列后 contract 为 NULL）不参与主力状态推断，避免遮住更早的新口径行
+    has_contract = raw["contract"].astype(str).str.strip().replace({"None": "", "nan": ""}) != ""
+    prev = raw[(raw["trade_date"] < first_date) & has_contract]
     if prev.empty:
         return state, 0
     from . import trade_calendar

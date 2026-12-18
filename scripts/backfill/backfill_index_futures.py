@@ -51,9 +51,16 @@ def _complete_dates(db_path: str, start: str, end: str) -> set[str]:
     except Exception as exc:  # noqa: BLE001 - 读取失败时当作无历史，重新采集
         logger.warning("读取已有股指期货数据失败（按无历史处理）：%s", exc)
         return set()
-    if df is None or df.empty or "trade_date" not in df.columns:
+    if (df is None or df.empty or "trade_date" not in df.columns
+            or "variety" not in df.columns):
         return set()
-    counts = df.groupby(df["trade_date"].astype(str).str[:10])["variety"].nunique()
+    # 线上旧表增量补列后，未回补的旧口径行新列为 NULL：不能算已完整，必须重新采集。
+    if "long_oi" not in df.columns or "contract" not in df.columns:
+        return set()
+    valid = df[df["long_oi"].notna() & df["contract"].notna()]
+    if valid.empty:
+        return set()
+    counts = valid.groupby(valid["trade_date"].astype(str).str[:10])["variety"].nunique()
     return {str(d) for d, n in counts.items() if int(n) >= len(trade_collector.INDEX_FUTURES_SPECS)}
 
 

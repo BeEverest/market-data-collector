@@ -48,6 +48,29 @@ RUN_FIELDS = [
     "params", "status", "attempts", "rows", "error", "duration_sec", "biz_key",
 ]
 
+# 股指期货原始表由旧 TinySoft 口径升级为中金所持仓+基差口径时需补齐的新列。
+# 线上只做增量变更：只 ALTER ADD COLUMN，保留旧列与旧数据（未回补的老行新列为 NULL，
+# 回补时按 biz_key 幂等 upsert 覆盖），不重建表、不清理 new_row_log。
+INDEX_FUTURES_INCREMENTAL_COLUMNS = [
+    ("trade_date", "TEXT"),
+    ("variety", "TEXT"),
+    ("variety_name", "TEXT"),
+    ("spot_code", "TEXT"),
+    ("contract", "TEXT"),
+    ("long_oi", "INTEGER"),
+    ("long_oi_chg", "INTEGER"),
+    ("short_oi", "INTEGER"),
+    ("short_oi_chg", "INTEGER"),
+    ("net_position", "INTEGER"),
+    ("futures_settle", "REAL"),
+    ("spot_close", "REAL"),
+    ("spot_change", "REAL"),
+    ("basis", "REAL"),
+    ("source", "TEXT"),
+    ("collected_at", "TEXT"),
+    ("run_id", "TEXT"),
+]
+
 def db_path(config: dict, base_dir: Path) -> Path:
     raw = config.get("storage", {}).get("db_path", DEFAULT_DB_PATH)
     path = Path(raw)
@@ -103,19 +126,20 @@ def init_schema(path: str | Path) -> None:
 
 def _init_schema_impl(path: str | Path) -> None:
     with connect(path) as conn:
-        # 2026-12-18 晚：股指期货表由 TinySoft 基差口径改为中金所持仓+基差口径，
-        # 旧表列结构完全不同且旧数据口径作废；检测到旧列时重建空表（需回补）。
+        # 2026-12-19：股指期货表由旧 TinySoft 基差口径改为中金所持仓+基差口径。
+        # 线上只做增量变更：旧表存在时仅补齐缺失的新列（保留旧列与旧数据，不 DROP、
+        # 不删 new_row_log）；旧口径数据在回补时按 biz_key 幂等 upsert 覆盖为新口径。
         _tif_cols = {str(r["name"]) for r in conn.execute(
             "PRAGMA table_info(trade_index_futures_raw)")}
-        if _tif_cols and "long_oi" not in _tif_cols:
-            logger.warning("trade_index_futures_raw 为旧基差口径，重建为新持仓+基差表结构")
-            conn.execute("DROP TRIGGER IF EXISTS trg_tif_new_row")
-            conn.execute("DROP TABLE IF EXISTS trade_index_futures_raw")
-            # 旧表行已删除，同步清掉其新增流水，避免「当日净新增」重复统计旧数据
-            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
-                            "AND name='new_row_log'").fetchone():
-                conn.execute("DELETE FROM new_row_log WHERE category='交易' "
-                             "AND code='index_futures'")
+        if _tif_cols:
+            _missing = [(name, dtype) for name, dtype in INDEX_FUTURES_INCREMENTAL_COLUMNS
+                        if name not in _tif_cols]
+            if _missing:
+                logger.warning("trade_index_futures_raw 为旧基差口径，增量补列（保留旧列与旧数据）：%s",
+                               ", ".join(name for name, _ in _missing))
+                for name, dtype in _missing:
+                    conn.execute(f"ALTER TABLE trade_index_futures_raw "
+                                 f"ADD COLUMN {name} {dtype}")
         conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS macro_observation (

@@ -1,4 +1,4 @@
-"""数据库可执行变更脚本测试：股指期货原始表结构迁移（旧 TinySoft 口径 → 中金所持仓+基差）。"""
+"""数据库可执行变更脚本测试：股指期货表在线增量补列（保留旧列与旧数据）。"""
 from __future__ import annotations
 
 import json
@@ -11,7 +11,6 @@ if str(_SCRIPTS_OPS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_OPS))
 
 import migrate_index_futures_schema as mig  # noqa: E402
-
 
 OLD_TABLE_DDL = """
 CREATE TABLE trade_index_futures_raw (
@@ -44,6 +43,11 @@ CREATE TABLE trade_index_futures_raw (
 );
 """
 
+OLD_MISSING_COLUMNS = [
+    "contract", "long_oi", "long_oi_chg", "short_oi", "short_oi_chg",
+    "net_position", "futures_settle", "spot_close", "spot_change",
+]
+
 NEW_ROW_LOG_DDL = """
 CREATE TABLE new_row_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -61,10 +65,11 @@ def _make_legacy_db(path: Path) -> None:
     try:
         con.executescript(OLD_TABLE_DDL + NEW_ROW_LOG_DDL)
         con.execute(
-            "INSERT INTO trade_index_futures_raw(biz_key, trade_date, variety, main_contract,"
-            " futures_price, spot_price, basis, source, collected_at, run_id)"
-            " VALUES('IF_20261217', '2026-12-17', 'IF', 'IF2612', 4000.0, 4010.0, 10.0,"
-            " 'old-source', '2026-12-17 11:00:00', 'old-run')"
+            "INSERT INTO trade_index_futures_raw(biz_key, trade_date, variety, variety_name,"
+            " spot_code, main_contract, futures_price, spot_price, basis, annual_basis_pct,"
+            " source, collected_at, run_id)"
+            " VALUES('IF_20261217', '2026-12-17', 'IF', '沪深300股指期货', '000300', 'IF2612',"
+            " 4000.0, 4010.0, 10.0, 1.5, 'old-source', '2026-12-17 11:00:00', 'old-run')"
         )
         con.executemany(
             "INSERT INTO new_row_log(run_id, run_date, category, code, collected_at)"
@@ -97,59 +102,100 @@ def _columns(db: Path, table: str = "trade_index_futures_raw") -> list[str]:
         con.close()
 
 
-def test_legacy_db_rebuilt_with_backup_and_old_log_cleaned(tmp_path):
+def test_legacy_db_incremental_add_columns_keeps_old_data_and_logs(tmp_path, capsys):
     db = tmp_path / "market_data.db"
     _make_legacy_db(db)
 
     assert mig.main(["--db", str(db), "--apply"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["action"] == "add_columns"
+    assert report["added_columns"] == OLD_MISSING_COLUMNS
+    assert report["before_rows"] == 1 and report["after_rows"] == 1
+    assert report["backup"] is None
+    assert "futures_price" in report["kept_legacy_columns"]
 
-    assert _columns(db) == mig.NEW_COLUMN_NAMES
+    cols = _columns(db)
+    assert set(mig.NEW_COLUMN_NAMES).issubset(cols)
+    # 旧 TinySoft 列全部保留
+    assert {"main_contract", "futures_price", "spot_price", "annual_basis_pct"}.issubset(cols)
     objs = _objects(db)
     assert ("index", "idx_tif_date") in objs
     assert ("trigger", "trg_tif_new_row") in objs
     assert _columns(db, "new_row_log")
 
     con = sqlite3.connect(db)
+    con.row_factory = sqlite3.Row
     try:
-        assert con.execute("SELECT COUNT(*) FROM trade_index_futures_raw").fetchone()[0] == 0
-        remaining = con.execute("SELECT category, code FROM new_row_log ORDER BY id").fetchall()
-        assert ("交易", "margin") in remaining
-        assert ("宏观", "M1") in remaining
-        assert ("交易", "index_futures") not in remaining
+        assert con.execute("SELECT COUNT(*) FROM trade_index_futures_raw").fetchone()[0] == 1
+        row = con.execute("SELECT * FROM trade_index_futures_raw").fetchone()
+        # 旧行保留、旧值不变；新列为 NULL
+        assert row["main_contract"] == "IF2612"
+        assert row["futures_price"] == 4000.0
+        assert row["annual_basis_pct"] == 1.5
+        assert row["long_oi"] is None and row["contract"] is None
 
-        # 新结构写入命中触发器，写入 new_row_log
+        # 旧 new_row_log 流水不清理
+        logs = con.execute("SELECT category, code FROM new_row_log ORDER BY id").fetchall()
+        assert [tuple(r) for r in logs].count(("交易", "index_futures")) == 2
+        assert ("交易", "margin") in [tuple(r) for r in logs]
+        assert ("宏观", "M1") in [tuple(r) for r in logs]
+
+        # 回补按 biz_key 幂等 upsert 覆盖新口径列，旧列保留
+        con.execute(
+            "INSERT INTO trade_index_futures_raw(biz_key, trade_date, variety, contract,"
+            " long_oi, long_oi_chg, short_oi, short_oi_chg, net_position, futures_settle,"
+            " spot_close, spot_change, basis, source, collected_at, run_id)"
+            " VALUES('IF_20261217', '2026-12-17', 'IF', 'IF2612', 112113, 5684, 137263,"
+            " 6208, -25150, 4426.60, 4507.39, 47.237, 80.793, 'new-source',"
+            " '2026-12-18 15:10:00', 'new-run')"
+            " ON CONFLICT(biz_key) DO UPDATE SET contract=excluded.contract,"
+            " long_oi=excluded.long_oi, long_oi_chg=excluded.long_oi_chg,"
+            " short_oi=excluded.short_oi, short_oi_chg=excluded.short_oi_chg,"
+            " net_position=excluded.net_position, futures_settle=excluded.futures_settle,"
+            " spot_close=excluded.spot_close, spot_change=excluded.spot_change,"
+            " basis=excluded.basis, source=excluded.source,"
+            " collected_at=excluded.collected_at, run_id=excluded.run_id"
+        )
         con.execute(
             "INSERT INTO trade_index_futures_raw(biz_key, trade_date, variety, contract,"
             " long_oi, short_oi, collected_at, run_id)"
-            " VALUES('IF_20261218', '2026-12-18', 'IF', 'IF2612', 112113, 137263,"
-            " '2026-12-18 15:10:00', 'new-run')"
+            " VALUES('IF_20261218', '2026-12-18', 'IF', 'IF2612', 1, 2,"
+            " '2026-12-18 15:10:00', 'new-run-2')"
         )
         con.commit()
+        assert con.execute("SELECT COUNT(*) FROM trade_index_futures_raw").fetchone()[0] == 2
+        row = con.execute(
+            "SELECT * FROM trade_index_futures_raw WHERE biz_key='IF_20261217'").fetchone()
+        assert row["long_oi"] == 112113 and row["basis"] == 80.793
+        assert row["futures_price"] == 4000.0 and row["main_contract"] == "IF2612"
+        # 触发器只对真正 INSERT 生效（ON CONFLICT UPDATE 不记新流水）
         assert con.execute(
-            "SELECT run_id, run_date, category, code FROM new_row_log WHERE run_id='new-run'"
-        ).fetchone() == ("new-run", "2026-12-18", "交易", "index_futures")
+            "SELECT COUNT(*) FROM new_row_log WHERE run_id='new-run'").fetchone()[0] == 0
+        assert tuple(con.execute(
+            "SELECT run_id, run_date, category, code FROM new_row_log"
+            " WHERE run_id='new-run-2'").fetchone()) == (
+                "new-run-2", "2026-12-18", "交易", "index_futures")
     finally:
         con.close()
 
-    # 重建前自动备份，备份保留旧表旧数据
-    backups = list(tmp_path.glob("market_data.db.bak-*"))
-    assert len(backups) == 1
-    bcon = sqlite3.connect(backups[0])
-    try:
-        assert "long_oi" not in _columns(backups[0])
-        assert bcon.execute("SELECT COUNT(*) FROM trade_index_futures_raw").fetchone()[0] == 1
-    finally:
-        bcon.close()
+    # 增量变更默认不生成备份
+    assert list(tmp_path.glob("market_data.db.bak-*")) == []
 
 
-def test_default_is_dry_run_and_changes_nothing(tmp_path):
+def test_default_is_dry_run_and_changes_nothing(tmp_path, capsys):
     db = tmp_path / "market_data.db"
     _make_legacy_db(db)
     before_objs = _objects(db)
 
     assert mig.main(["--db", str(db)]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["dry_run"] is True
+    assert report["action"] == "add_columns"
+    assert report["added_columns"] == OLD_MISSING_COLUMNS
+    assert report["before_rows"] == 1 and report["after_rows"] is None
 
     assert "long_oi" not in _columns(db)
+    assert "futures_price" in _columns(db)
     assert _objects(db) == before_objs
     con = sqlite3.connect(db)
     try:
@@ -201,7 +247,6 @@ def test_current_schema_is_noop_and_keeps_rows(tmp_path, capsys):
     con = sqlite3.connect(db)
     try:
         assert con.execute("SELECT contract FROM trade_index_futures_raw").fetchone()[0] == "IF2612"
-        # 幂等重跑后触发器仍可继续记录新增流水
         assert con.execute(
             "SELECT COUNT(*) FROM new_row_log WHERE code='index_futures'").fetchone()[0] == 1
     finally:
@@ -235,7 +280,35 @@ def test_current_schema_repairs_missing_trigger_and_index(tmp_path, capsys):
     assert ("trigger", "trg_tif_new_row") in objs
 
 
-def test_unknown_partial_schema_is_refused(tmp_path):
+def test_partial_new_schema_adds_missing_and_keeps_data(tmp_path, capsys):
+    db = tmp_path / "partial.db"
+    con = sqlite3.connect(db)
+    try:
+        con.execute(
+            "CREATE TABLE trade_index_futures_raw (biz_key TEXT PRIMARY KEY,"
+            " trade_date TEXT, variety TEXT, long_oi INTEGER)")
+        con.execute(
+            "INSERT INTO trade_index_futures_raw VALUES('IF_20261218', '2026-12-18', 'IF', 5)")
+        con.commit()
+    finally:
+        con.close()
+
+    assert mig.main(["--db", str(db), "--apply"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["action"] == "add_columns"
+    assert "long_oi" not in report["added_columns"]
+    assert "contract" in report["added_columns"]
+
+    assert set(mig.NEW_COLUMN_NAMES).issubset(_columns(db))
+    con = sqlite3.connect(db)
+    try:
+        assert con.execute(
+            "SELECT long_oi FROM trade_index_futures_raw").fetchone()[0] == 5
+    finally:
+        con.close()
+
+
+def test_unknown_schema_missing_base_columns_is_refused(tmp_path):
     db = tmp_path / "partial.db"
     con = sqlite3.connect(db)
     try:
@@ -259,27 +332,68 @@ def test_missing_db_file_returns_error(tmp_path):
     assert mig.main(["--db", str(tmp_path / "nope.db"), "--apply"]) == 1
 
 
-def test_sql_file_migrates_legacy_db(tmp_path):
+def test_backup_option_creates_consistent_backup(tmp_path, capsys):
+    db = tmp_path / "market_data.db"
+    backup_dir = tmp_path / "backups"
+    _make_legacy_db(db)
+
+    assert mig.main(["--db", str(db), "--apply", "--backup",
+                     "--backup-dir", str(backup_dir)]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["action"] == "add_columns"
+    backup = Path(report["backup"])
+    assert backup.parent == backup_dir and backup.is_file()
+    assert "long_oi" not in _columns(backup)
+    bcon = sqlite3.connect(backup)
+    try:
+        assert bcon.execute("SELECT COUNT(*) FROM trade_index_futures_raw").fetchone()[0] == 1
+    finally:
+        bcon.close()
+
+
+def test_print_sql_is_additive_only(tmp_path, capsys):
+    db = tmp_path / "market_data.db"
+    _make_legacy_db(db)
+
+    assert mig.main(["--db", str(db), "--print-sql"]) == 0
+    sql_out = capsys.readouterr().out
+    assert "ALTER TABLE trade_index_futures_raw ADD COLUMN contract TEXT" in sql_out
+    assert "ALTER TABLE trade_index_futures_raw ADD COLUMN long_oi INTEGER" in sql_out
+    assert "CREATE INDEX IF NOT EXISTS idx_tif_date" in sql_out
+    assert "CREATE TRIGGER IF NOT EXISTS trg_tif_new_row" in sql_out
+    assert "DROP TABLE" not in sql_out and "DELETE FROM" not in sql_out
+    assert "long_oi" not in _columns(db)
+    assert list(tmp_path.glob("market_data.db.bak-*")) == []
+
+
+def test_sql_file_incremental_migrates_legacy_db(tmp_path):
     sql_file = _SCRIPTS_OPS / "migrate_index_futures_schema.sql"
     db = tmp_path / "market_data.db"
     _make_legacy_db(db)
 
-    con = sqlite3.connect(db)
+    sql = "\n".join(line for line in sql_file.read_text(encoding="utf-8").splitlines()
+                    if not line.lstrip().startswith("."))
+    con = sqlite3.connect(db, isolation_level=None)
     try:
-        con.executescript(sql_file.read_text(encoding="utf-8"))
+        con.executescript(sql)
     finally:
         con.close()
 
-    assert _columns(db) == mig.NEW_COLUMN_NAMES
+    cols = _columns(db)
+    assert set(mig.NEW_COLUMN_NAMES).issubset(cols)
+    assert {"main_contract", "futures_price"}.issubset(cols)
     objs = _objects(db)
     assert ("index", "idx_tif_date") in objs
     assert ("trigger", "trg_tif_new_row") in objs
     con = sqlite3.connect(db)
     try:
-        assert con.execute("SELECT COUNT(*) FROM trade_index_futures_raw").fetchone()[0] == 0
-        remaining = con.execute("SELECT category, code FROM new_row_log").fetchall()
-        assert ("交易", "margin") in remaining
-        assert ("交易", "index_futures") not in remaining
+        assert con.execute("SELECT COUNT(*) FROM trade_index_futures_raw").fetchone()[0] == 1
+        assert con.execute(
+            "SELECT COUNT(*) FROM new_row_log WHERE code='index_futures'").fetchone()[0] == 2
+        assert con.execute(
+            "SELECT run_id, run_date, category, code FROM new_row_log"
+            " WHERE run_id='old-run-3'").fetchone() == (
+                "old-run-3", "2026-12-18", "交易", "margin")
         con.execute(
             "INSERT INTO trade_index_futures_raw(biz_key, trade_date, variety, collected_at, run_id)"
             " VALUES('IF_20261218', '2026-12-18', 'IF', '2026-12-18 15:10:00', 'sql-run')"
@@ -289,22 +403,3 @@ def test_sql_file_migrates_legacy_db(tmp_path):
             "SELECT code FROM new_row_log WHERE run_id='sql-run'").fetchone()[0] == "index_futures"
     finally:
         con.close()
-
-
-def test_no_backup_and_print_sql(tmp_path, capsys):
-    db = tmp_path / "market_data.db"
-    _make_legacy_db(db)
-
-    assert mig.main(["--db", str(db), "--apply", "--no-backup"]) == 0
-    assert list(tmp_path.glob("market_data.db.bak-*")) == []
-
-    db2 = tmp_path / "legacy2.db"
-    _make_legacy_db(db2)
-    capsys.readouterr()
-    assert mig.main(["--db", str(db2), "--print-sql"]) == 0
-    sql_out = capsys.readouterr().out
-    assert "CREATE TABLE IF NOT EXISTS trade_index_futures_raw" in sql_out
-    assert "DROP TABLE IF EXISTS trade_index_futures_raw" in sql_out
-    assert "DELETE FROM new_row_log" in sql_out
-    assert "long_oi" not in _columns(db2)
-    assert list(tmp_path.glob("legacy2.db.bak-*")) == []

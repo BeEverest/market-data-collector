@@ -1622,6 +1622,12 @@ def build_index_futures_charts(df: pd.DataFrame, months: int = 12,
 
     data = df.copy()
     data["trade_date"] = data["trade_date"].astype(str).str[:10]
+    # 线上旧表增量补列后可能还留有未回补的旧口径行（新列为 NULL、basis 为旧值），
+    # 过滤掉以免与中金所持仓口径混画；回补完成后全部为新口径行。
+    if "long_oi" in data.columns:
+        data = data[data["long_oi"].notna()]
+        if data.empty:
+            return [_chart(spec, []) for spec in specs]
     data = data.sort_values(["trade_date", "variety"]).reset_index(drop=True)
     if start or end:
         data, _, _, _ = _date_window(data, 0, start, end, "trade_date")

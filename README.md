@@ -597,6 +597,8 @@ docker image prune -f              # 清掉 <none> 悬空镜像，旧镜像不�
 ```
 
 > 数据库无需任何操作：`./database` 与 `./data` 全程挂在宿主机，`down` / `up` / 重建镜像都不影响；只有手动 `rm -rf database/ data/` 才会删数据。
+>
+> **2026-12-19 股指期货表口径变更（`trade_index_futures_raw`）**：新代码启动时会自动把旧 TinySoft 基差口径表（无 `long_oi` 列）重建为 18 列新结构并清理旧的 `new_row_log` 流水，但旧口径数据作废，启动后需回补一次：`docker compose exec market-data python scripts/backfill/backfill_index_futures.py --start 2024-01-01`。如需在升级前/停机窗口先改库：幂等变更脚本 `python3 scripts/ops/migrate_index_futures_schema.py --dry-run` 查看计划、`--apply` 执行（旧表重建前自动备份，支持 `--db/--backup-dir/--print-sql`）；旧结构库也可直接执行 SQL `sqlite3 database/market_data.db < scripts/ops/migrate_index_futures_schema.sql`（仅限无 `long_oi` 列的旧结构，执行前先确认）。
 
 ### 常用运维命令
 

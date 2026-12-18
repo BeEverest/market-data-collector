@@ -1,10 +1,11 @@
 """股指期货持仓与基差历史回补：中金所会员持仓排名 + 期指结算价 + 新浪基准指数。
 
-指标（IF/IH/IC/IM 四品种当月合约，前20名会员合计）：
+指标（IF/IH/IC/IM 四品种主力合约，前20名会员合计；主力按东财主力连续规则切换）：
 多单量/多单增减、空单量/空单增减、净仓位、期指结算价、基准指数、指数涨跌、基差。
 历史默认自 2024-01-01 起；逐交易日取数（每个交易日 1 次排名 + 1 次日行情，指数全历史
 四品种各一次/批次），按批次落库 trade_index_futures_raw（业务键 品种_日期 幂等 upsert）。
-已完整覆盖（同一交易日四品种齐全）的日期自动跳过，可断点续跑。
+已完整覆盖（同一交易日四品种齐全）的日期自动跳过，可断点续跑；主力合约口径变更后
+可用 --force 强制重采全部日期（按 品种_日期 主键幂等 upsert 覆盖合约与数值）。
 
 用法：
     python scripts/backfill/backfill_index_futures.py
@@ -38,6 +39,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--end", default=None, help="默认今天")
     parser.add_argument("--chunk", type=int, default=DEFAULT_CHUNK,
                         help="每批交易日数（每批拉一次指数历史并落库一次，便于断点续跑）")
+    parser.add_argument("--force", action="store_true",
+                        help="忽略库内已有数据，强制重采区间内全部交易日")
     return parser.parse_args(argv)
 
 
@@ -65,7 +68,7 @@ def main(argv: list[str] | None = None) -> int:
     dates = trade_calendar.trade_dates_between(args.start, end)
     if not dates:
         logger.warning("区间 %s ~ %s 无交易日，未采集", args.start, end)
-    existing = _complete_dates(args.db, args.start, end)
+    existing = set() if args.force else _complete_dates(args.db, args.start, end)
     pending = [d for d in dates if d not in existing]
     skipped = len(dates) - len(pending)
     logger.info("计划回补 %d 个交易日（%s ~ %s），已有完整数据跳过 %d 天，待采 %d 天",
@@ -89,7 +92,8 @@ def main(argv: list[str] | None = None) -> int:
         batches += 1
         try:
             raw = trade_collector.collect_trade(
-                sources=["index_futures"], start_date=b_start, end_date=b_end)
+                sources=["index_futures"], start_date=b_start, end_date=b_end,
+                db_path=args.db)
             df = raw.get("index_futures")
         except Exception as exc:  # noqa: BLE001 - 单批异常记录后继续下一批
             logger.error("批次 %d（%s ~ %s）采集异常：%s", bidx, b_start, b_end, exc)

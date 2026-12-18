@@ -12,8 +12,9 @@
   - 股债性价比：韭圈儿/投研工作台 api/equity-bond（三级源，沪深300 FED 风险溢价日频直采）
   - 中美国债收益率：中债曲线 + 东财中美国债 + 新浪美国 1 年，按交易日合并
   - 股指期货持仓与基差：中金所会员持仓排名（前20名会员合计，rank=999）+ 中金所期指
-    日行情结算价 + 新浪基准指数收盘（akshare 封装）；IF/IH/IC/IM 四品种当月合约，
-    落库多单量/增减、空单量/增减、净仓位、期指结算价、基准指数、指数涨跌、基差
+    日行情结算价 + 新浪基准指数收盘（akshare 封装）；IF/IH/IC/IM 四品种主力合约
+    （东方财富主力连续切换规则，收盘后判定次日生效），落库多单量/增减、空单量/增减、
+    净仓位、期指结算价、基准指数、指数涨跌、基差
 
 范围：默认最近一个已结束交易日；可用 start_date/end_date 覆盖。
 快照接口只返回当日数据，指定历史区间时只对当日快照落库（历史靠逐日采集积累）。
@@ -66,8 +67,11 @@ SOURCES_KEYS = RAW_KEYS + ("breadth", "congestion", "risk_premium", "bond_yield"
 BOND_YIELD_TERMS = (1, 5, 10, 30)
 
 # 股指期货持仓与基差（中金所官方数据，经 akshare 封装）：
-# (品种, 品种名称, 基准指数代码)。每交易日取「当月合约」（合约月份最小）的前20名会员
-# 持仓汇总行（rank=999）与同合约结算价，再关联对应基准指数收盘与涨跌。
+# (品种, 品种名称, 基准指数代码)。每交易日取「主力合约」的前20名会员持仓汇总行
+# （rank=999）与同合约结算价，再关联对应基准指数收盘与涨跌。主力合约按东方财富
+# 主力连续切换规则确定：每日收盘后判断、下一交易日生效——当日成交量与持仓量
+# 同为最大的合约成为新主力；当前主力失去成交量/持仓量双最大时，中金所品种让位给
+# 当日成交量最大合约；其余情况维持原主力不变。
 SOURCE_INDEX_FUTURES = "中金所会员持仓排名/期指日行情 + 新浪指数（akshare）"
 INDEX_FUTURES_SPECS: tuple[tuple[str, str, str], ...] = (
     ("IF", "沪深300股指期货", "000300"),
@@ -110,7 +114,7 @@ def catalog() -> list[dict]:
         {"code": "index_futures", "name": "股指期货持仓与基差（IF/IH/IC/IM）",
          "iface": "futures_rank_table_cffex+futures_daily_cffex+index_zh_daily_sina",
          "unit": "手/点", "granularity": "交易日", "source": SOURCE_INDEX_FUTURES,
-         "fields": "IF沪深300/IH上证50/IC中证500/IM中证1000 四品种当月合约（前20名会员合计）：多单量/多单增减、空单量/空单增减、净仓位（多−空）、期指结算价、基准指数、指数涨跌、基差（基准指数−期指结算价）"},
+         "fields": "IF沪深300/IH上证50/IC中证500/IM中证1000 四品种主力合约（前20名会员合计，东财主力连续规则）：多单量/多单增减、空单量/空单增减、净仓位（多−空）、期指结算价、基准指数、指数涨跌、基差（基准指数−期指结算价）"},
     ]
 
 
@@ -657,24 +661,68 @@ def _load_index_series(*, retries: int = 3,
     return series, errors
 
 
-def _select_current_contract(rank_df: pd.DataFrame, variety: str) -> pd.Series | None:
-    """从排名数据中选当月合约（该品种所有出现合约里月份最小），再取 rank=999 汇总行。
+def _futures_contract_stats(daily_df: pd.DataFrame, variety: str) -> pd.DataFrame:
+    """从日行情中提取某品种各合约的成交量/持仓量（按合约代码解析校验）。"""
+    cols = ["symbol", "volume", "open_interest"]
+    if daily_df is None or daily_df.empty or "symbol" not in daily_df.columns:
+        return pd.DataFrame(columns=cols)
+    symbols = daily_df["symbol"].astype(str).str.strip()
+    valid = symbols.map(lambda sym: _futures_contract_key(sym, variety)).notna()
+    if not valid.any():
+        return pd.DataFrame(columns=cols)
+    sub = daily_df.loc[valid, ["symbol"]].copy()
+    sub["symbol"] = symbols[valid].to_numpy()
+    sub["volume"] = (
+        pd.to_numeric(daily_df.loc[valid, "volume"], errors="coerce").fillna(0)
+        if "volume" in daily_df.columns
+        else pd.Series(0.0, index=sub.index)
+    )
+    sub["open_interest"] = (
+        pd.to_numeric(daily_df.loc[valid, "open_interest"], errors="coerce").fillna(0)
+        if "open_interest" in daily_df.columns
+        else pd.Series(0.0, index=sub.index)
+    )
+    return sub.reset_index(drop=True)
 
-    交割日仍含当月合约且汇总持仓为 0；若当月合约的汇总行缺失返回 None（不误取远月）。
+
+def _max_contract_symbol(stats: pd.DataFrame, primary: str, secondary: str) -> str:
+    ordered = stats.sort_values([primary, secondary, "symbol"],
+                                ascending=[False, False, True])
+    return str(ordered.iloc[0]["symbol"])
+
+
+def _advance_main_contract(current: str | None, daily_df: pd.DataFrame,
+                           variety: str) -> str | None:
+    """按东财主力连续规则（中金所）返回下一交易日生效的主力合约。
+
+    - 收盘后判定、下一交易日切换；
+    - 当日成交量与持仓量同为最大的合约 → 成为新主力；
+    - 当前主力既非成交量最大也非持仓量最大 → 必须让位，中金所新主力取成交量最大合约；
+    - 其余情况维持当前主力不变；无当前主力（区间首日）取成交量最大合约。
     """
+    stats = _futures_contract_stats(daily_df, variety)
+    if stats.empty:
+        return current
+    vol_best = _max_contract_symbol(stats, "volume", "open_interest")
+    oi_best = _max_contract_symbol(stats, "open_interest", "volume")
+    if current is None:
+        return vol_best
+    if vol_best == oi_best:
+        return vol_best
+    if current != vol_best and current != oi_best:
+        return vol_best
+    return current
+
+
+def _rank_summary_for(rank_df: pd.DataFrame, contract: str) -> pd.Series | None:
+    """从排名数据中取指定合约的 rank=999 前20会员汇总行。"""
     if rank_df is None or rank_df.empty:
         return None
     if "rank" not in rank_df.columns or "symbol" not in rank_df.columns:
         return None
     symbols = rank_df["symbol"].astype(str).str.strip()
-    keys = symbols.map(lambda s: _futures_contract_key(s, variety))
-    valid = keys.notna()
-    if not valid.any():
-        return None
-    valid_pairs = [(keys[idx], str(symbols[idx])) for idx in keys[valid].index]
-    near_symbol = min(valid_pairs, key=lambda item: item[0])[1]
     ranks = pd.to_numeric(rank_df["rank"], errors="coerce")
-    hit = rank_df[(ranks == 999) & (symbols == near_symbol)]
+    hit = rank_df[(ranks == 999) & (symbols == str(contract or "").strip())]
     if hit.empty:
         return None
     return hit.iloc[0]
@@ -683,10 +731,13 @@ def _select_current_contract(rank_df: pd.DataFrame, variety: str) -> pd.Series |
 def _build_futures_day_rows(trade_date: str, rank_df: pd.DataFrame, daily_df: pd.DataFrame,
                             index_series: dict[str, pd.DataFrame], *,
                             collected_at: str,
-                            index_errors: dict[str, str] | None = None
+                            index_errors: dict[str, str] | None = None,
+                            main_contracts: dict[str, str | None] | None = None
                             ) -> tuple[list[dict], dict[str, str]]:
-    """单交易日四品种：汇总持仓 + 当月合约结算价 + 基准指数 → 一行/品种。
+    """单交易日四品种：主力合约汇总持仓 + 同合约结算价 + 基准指数 → 一行/品种。
 
+    main_contracts 为当日生效的主力合约（由前一交易日收盘量仓按东财主力连续规则判定）；
+    缺省时按当日成交量最大合约（区间首日/单日采集）初始化。
     返回 (rows, errors)，errors 为品种 → 缺失原因；缺任一项不落该品种，避免半行数据。
     """
     rows: list[dict] = []
@@ -697,11 +748,17 @@ def _build_futures_day_rows(trade_date: str, rank_df: pd.DataFrame, daily_df: pd
             daily_by_symbol[str(rec.get("symbol") or "").strip()] = rec
 
     for variety, variety_name, spot_code in INDEX_FUTURES_SPECS:
-        summary = _select_current_contract(rank_df, variety)
-        if summary is None:
-            errors[variety] = "未找到前20会员持仓汇总行（rank=999）"
+        contract = (main_contracts or {}).get(variety)
+        if not contract:
+            contract = _advance_main_contract(None, daily_df, variety)
+        if not contract:
+            errors[variety] = "未找到可用合约（日行情为空）"
             continue
-        contract = str(summary.get("symbol") or "").strip()
+        summary = _rank_summary_for(rank_df, contract)
+        if summary is None:
+            errors[variety] = f"未找到主力合约 {contract} 的前20会员持仓汇总行（rank=999）"
+            continue
+        contract = str(summary.get("symbol") or contract).strip()
         long_oi = _futures_int(summary.get("long_open_interest"))
         long_chg = _futures_int(summary.get("long_open_interest_chg"))
         short_oi = _futures_int(summary.get("short_open_interest"))
@@ -766,16 +823,69 @@ def _retry_fetch(fn, *args, retries: int = 3, retry_interval: float = 2.0):
     return None, attempts, last_exc
 
 
+def _load_prior_main_state(db_path, first_date: str, retries: int,
+                           retry_interval: float) -> tuple[dict[str, str | None], int]:
+    """读取上一交易日已落库的主力合约，并按上一交易日收盘量仓推进到 first_date。
+
+    仅当库内该品种最近一行恰为 first_date 的前一交易日时使用；否则返回 None
+    （区间首日按当日成交量最大初始化）。返回 (state, 额外接口尝试次数)。
+    """
+    state: dict[str, str | None] = {v: None for v, _, _ in INDEX_FUTURES_SPECS}
+    if not db_path:
+        return state, 0
+    try:
+        raw = storage.read_trade_raw(db_path, "index_futures")
+    except Exception as read_exc:  # noqa: BLE001 - 无历史库/空库时按区间首日初始化
+        logger.debug("读取股指期货历史主力状态失败：%s", read_exc)
+        return state, 0
+    if (raw is None or raw.empty or "contract" not in raw.columns
+            or "trade_date" not in raw.columns or "variety" not in raw.columns):
+        return state, 0
+    raw = raw.copy()
+    raw["trade_date"] = raw["trade_date"].astype(str).str[:10]
+    prev = raw[raw["trade_date"] < first_date]
+    if prev.empty:
+        return state, 0
+    from . import trade_calendar
+    extra_attempts = 0
+    daily_cache: dict[str, pd.DataFrame | None] = {}
+    for variety, _, _ in INDEX_FUTURES_SPECS:
+        rows = prev[prev["variety"].astype(str).str.upper() == variety]
+        if rows.empty:
+            continue
+        last = rows.sort_values("trade_date").iloc[-1]
+        prev_date = str(last["trade_date"])
+        prev_contract = str(last.get("contract") or "").strip()
+        if not prev_contract:
+            continue
+        between = trade_calendar.trade_dates_between(prev_date, first_date)
+        if len(between) != 2 or between[0] != prev_date or between[1] != first_date:
+            continue  # 中间有缺口：不猜状态，首日按量最大初始化
+        if prev_date not in daily_cache:
+            daily, attempts, fetch_exc = _retry_fetch(
+                _fetch_futures_daily, prev_date,
+                retries=retries, retry_interval=retry_interval)
+            extra_attempts = max(extra_attempts, attempts)
+            daily_cache[prev_date] = None if fetch_exc is not None else daily
+        prev_daily = daily_cache[prev_date]
+        if prev_daily is None or prev_daily.empty:
+            continue
+        state[variety] = _advance_main_contract(prev_contract, prev_daily, variety)
+    return state, extra_attempts
+
+
 def _collect_index_futures(start_date: str, end_date: str, *, monitor,
                            collected_at: str, retries: int = 3,
                            retry_interval: float = 2.0,
-                           trade_dates: list[str] | None = None) -> pd.DataFrame:
+                           trade_dates: list[str] | None = None,
+                           db_path=None) -> pd.DataFrame:
     """采集 IF/IH/IC/IM 四品种股指期货持仓与基差（中金所官方数据，akshare）。
 
     每个交易日：中金所会员持仓排名（一次返回四品种，rank=999 为前20合计）+ 中金所
-    期指日行情（取当月合约结算价）；基准指数收盘/涨跌由新浪指数接口按品种一次拉全历史。
-    单日/单品种失败只记 `trade.index_futures.{品种}` failed、不影响其它品种；区间内
-    非交易日自动跳过（交易日历）；返回成功品种-日的行集合。
+    期指日行情（取主力合约结算价）；基准指数收盘/涨跌由新浪指数接口按品种一次拉全历史。
+    主力合约按东财主力连续规则确定（收盘后判定次日生效；有 db_path 时先读库内上一行
+    主力合同并用上一交易日量仓推进）。单日/单品种失败只记 `trade.index_futures.{品种}`
+    failed、不影响其它品种；区间内非交易日自动跳过（交易日历）；返回成功品种-日的行集合。
     """
     dates: list[str]
     if trade_dates is not None:
@@ -798,11 +908,13 @@ def _collect_index_futures(start_date: str, end_date: str, *, monitor,
                    started=started, attempts=1, rows=0)
         return pd.DataFrame()
 
+    main_state, state_attempts = _load_prior_main_state(
+        db_path, dates[0], retries, retry_interval)
     index_series, index_errors = _load_index_series(
         retries=retries, retry_interval=retry_interval)
 
     frames: list[pd.DataFrame] = []
-    total_attempts = 1
+    total_attempts = max(1, state_attempts)
     for day in dates:
         rank_df, rank_attempts, rank_exc = _retry_fetch(
             _fetch_futures_rank, day, retries=retries, retry_interval=retry_interval)
@@ -818,21 +930,37 @@ def _collect_index_futures(start_date: str, end_date: str, *, monitor,
             for variety, _, _ in INDEX_FUTURES_SPECS:
                 errors_by_variety[variety].append(reason)
             continue
+        daily_frame = daily_df if daily_df is not None else pd.DataFrame()
         if rank_df is None or rank_df.empty:
             reason = f"{day} 会员持仓排名返回空数据"
             for variety, _, _ in INDEX_FUTURES_SPECS:
                 errors_by_variety[variety].append(reason)
+            # 排名缺失但日行情已取到时，主力状态仍按当日量仓推进，避免次日指向漂移
+            if not daily_frame.empty:
+                for variety, _, _ in INDEX_FUTURES_SPECS:
+                    current = main_state.get(variety) or _advance_main_contract(
+                        None, daily_frame, variety)
+                    main_state[variety] = _advance_main_contract(
+                        current, daily_frame, variety)
             continue
 
         day_rows, day_errors = _build_futures_day_rows(
-            day, rank_df, daily_df if daily_df is not None else pd.DataFrame(),
-            index_series, collected_at=collected_at, index_errors=index_errors)
+            day, rank_df, daily_frame, index_series,
+            collected_at=collected_at, index_errors=index_errors,
+            main_contracts=main_state)
         for variety, reason in day_errors.items():
             errors_by_variety[variety].append(f"{day}: {reason}")
         if day_rows:
             frames.append(pd.DataFrame(day_rows))
             for rec in day_rows:
                 rows_by_variety[rec["variety"]] += 1
+        # 收盘后判定主力，次日生效；当日日行情缺失时不推进
+        if not daily_frame.empty:
+            for variety, _, _ in INDEX_FUTURES_SPECS:
+                current = main_state.get(variety) or _advance_main_contract(
+                    None, daily_frame, variety)
+                main_state[variety] = _advance_main_contract(
+                    current, daily_frame, variety)
 
     for variety, variety_name, _ in INDEX_FUTURES_SPECS:
         errs = errors_by_variety[variety]
@@ -920,6 +1048,6 @@ def collect_trade(codes: list[str] | None = None, start_date: str | None = None,
     if "index_futures" in selected:
         result["index_futures"] = _collect_index_futures(
             start_date, end_date, monitor=monitor, collected_at=collected_at,
-            retries=retries, retry_interval=retry_interval,
+            retries=retries, retry_interval=retry_interval, db_path=db_path,
         )
     return result

@@ -637,7 +637,7 @@ class TestBondYield:
 
 
 class TestIndexFutures:
-    """日交易 · 股指期货持仓与基差（中金所官方数据：前20会员合计、当月合约）。"""
+    """日交易 · 股指期货持仓与基差（中金所官方数据：前20会员合计、主力合约）。"""
 
     SPECS = (
         ("IF", "沪深300股指期货", "000300"),
@@ -698,17 +698,128 @@ class TestIndexFutures:
             }))
         return raw
 
-    def test_select_current_contract(self):
-        rank = self._rank_df()
-        picked = trade_collector._select_current_contract(rank, "IF")
-        assert picked is not None and picked["symbol"] == "IF2612"
-        assert int(picked["long_open_interest"]) == 34229
-        assert trade_collector._select_current_contract(rank, "IM")["symbol"] == "IM2612"
-        assert trade_collector._select_current_contract(pd.DataFrame(), "IF") is None
-        assert trade_collector._select_current_contract(rank, "XX") is None
+    def test_advance_main_contract_rule(self):
+        """东财主力连续切换规则：收盘判定、次日生效；中金所失去双最大则取成交量最大。"""
+        def daily(variety, rows):
+            return pd.DataFrame([
+                {"symbol": f"{variety}{month}", "volume": vol, "open_interest": oi}
+                for month, vol, oi in rows])
+
+        advance = trade_collector._advance_main_contract
+        # 9-16：IF2609 成交量最大、IF2612 持仓量最大，当前主力 IF2609 仍为成交量最大 → 维持
+        d0916 = daily("IF", [("2609", 60392, 57081), ("2612", 51984, 145927)])
+        assert advance("IF2609", d0916, "IF") == "IF2609"
+        # 9-17：IF2612 成交量与持仓量同时最大 → 次日(9-18)切到 IF2612
+        d0917 = daily("IF", [("2609", 43664, 34034), ("2612", 52271, 153599)])
+        assert advance("IF2609", d0917, "IF") == "IF2612"
+        # 12-17：IF2612 成交量最大、IF2703 持仓量最大，当前主力 IF2612 保住 → 12-18 不切
+        d1217 = daily("IF", [("2612", 44172, 42598), ("2703", 38547, 135719)])
+        assert advance("IF2612", d1217, "IF") == "IF2612"
+        # 12-18：IF2703 成交量与持仓量同时最大 → 12-21 切到 IF2703
+        d1218 = daily("IF", [("2612", 25397, 0), ("2703", 52804, 145979)])
+        assert advance("IF2612", d1218, "IF") == "IF2703"
+        # 当前主力既非成交量最大也非持仓量最大 → 让位给成交量最大合约
+        d_lost = daily("IF", [("2612", 10, 100), ("2701", 20, 200), ("2703", 999, 50)])
+        assert advance("IF2612", d_lost, "IF") == "IF2703"
+        # 无历史状态时取当日成交量最大
+        assert advance(None, d0916, "IF") == "IF2609"
+        # 空日行情保持原状态
+        assert advance("IF2612", pd.DataFrame(), "IF") == "IF2612"
         assert trade_collector._futures_contract_key("IF2612", "IF") == (26, 12)
         assert trade_collector._futures_contract_key("IF2613", "IF") is None
         assert trade_collector._futures_contract_key("IH2701", "IF") is None
+
+    def test_collect_switches_main_contract_after_close(self, monkeypatch):
+        """9/16~9/18：9-16/9-17 仍为 IF2609，9-17 收盘量仓双最大切换后 9-18 取 IF2612。
+
+        9-18 的数值与用户提供的东财主连截图逐字段对齐（多单 112113/5684、
+        空单 137263/6208、净仓 -25150、结算价 4426.60、基准指数 4507.39、
+        涨跌 47.24、基差 80.79）。
+        """
+        specs = {
+            "2026-09-16": {
+                "2609": (60392, 57081, 4476.8), "2610": (19809, 40301, 4447.8),
+                "2612": (51984, 145927, 4388.0), "2703": (9799, 48195, 4309.4)},
+            "2026-09-17": {
+                "2609": (43664, 34034, 4460.8), "2610": (24016, 47375, 4430.8),
+                "2612": (52271, 153599, 4369.6), "2703": (9865, 51671, 4286.8)},
+            "2026-09-18": {
+                "2609": (24622, 0, 4508.38), "2610": (28325, 54976, 4482.0),
+                "2612": (60879, 161098, 4426.60), "2703": (11403, 54137, 4347.2)},
+        }
+
+        def fake_daily(day):
+            rows = []
+            for month, (vol, oi, settle) in specs[day].items():
+                rows.append({"symbol": f"IF{month}", "date": day.replace("-", ""),
+                             "settle": settle, "volume": vol, "open_interest": oi})
+            return pd.DataFrame(rows)
+
+        def fake_rank(day):
+            rows = []
+            for month in specs[day]:
+                long_oi, long_chg, short_oi, short_chg = 100, 1, 120, 2
+                if day == "2026-09-18" and month == "2612":
+                    long_oi, long_chg, short_oi, short_chg = 112113, 5684, 137263, 6208
+                rows.append({
+                    "symbol": f"IF{month}", "variety": "IF", "rank": 999,
+                    "long_open_interest": long_oi, "long_open_interest_chg": long_chg,
+                    "short_open_interest": short_oi, "short_open_interest_chg": short_chg,
+                })
+            return pd.DataFrame(rows)
+
+        def fake_index(spot_code):
+            return pd.DataFrame({
+                "date": ["2026-09-15", "2026-09-16", "2026-09-17", "2026-09-18"],
+                "close": [4460.15, 4460.15, 4460.15, 4507.39],
+            })
+
+        monkeypatch.setattr(trade_collector, "_fetch_futures_rank", fake_rank)
+        monkeypatch.setattr(trade_collector, "_fetch_futures_daily", fake_daily)
+        monkeypatch.setattr(trade_collector, "_fetch_futures_index", fake_index)
+        mon = _FakeMonitor()
+        df = trade_collector._collect_index_futures(
+            "2026-09-16", "2026-09-18", monitor=mon,
+            collected_at="2026-09-19 01:00:00", retries=1, retry_interval=0,
+            trade_dates=["2026-09-16", "2026-09-17", "2026-09-18"])
+        by_day = {str(r["trade_date"]): r for _, r in df.iterrows()}
+        assert by_day["2026-09-16"]["contract"] == "IF2609"
+        assert by_day["2026-09-17"]["contract"] == "IF2609"
+        hit = by_day["2026-09-18"]
+        assert hit["contract"] == "IF2612"
+        assert (hit["long_oi"], hit["long_oi_chg"]) == (112113, 5684)
+        assert (hit["short_oi"], hit["short_oi_chg"]) == (137263, 6208)
+        assert hit["net_position"] == -25150
+        assert hit["futures_settle"] == pytest.approx(4426.60)
+        assert hit["spot_close"] == pytest.approx(4507.39)
+        assert hit["spot_change"] == pytest.approx(47.24)
+        assert hit["basis"] == pytest.approx(80.79)
+
+    def test_prior_state_from_db_advances_next_day(self, monkeypatch, db_path):
+        """库内上一交易日主力 + 上一交易日量仓 → 次日生效主力。"""
+        rec = {
+            "trade_date": "2026-12-17", "variety": "IF", "variety_name": "沪深300股指期货",
+            "spot_code": "000300", "contract": "IF2612",
+            "long_oi": 34229, "long_oi_chg": -18744,
+            "short_oi": 36788, "short_oi_chg": -20062, "net_position": -2559,
+            "futures_settle": 3993.4, "spot_close": 3992.542, "spot_change": -2.661, "basis": -0.858,
+        }
+        storage.upsert_trade_index_futures(db_path, pd.DataFrame([rec]), "t")
+        daily_1217 = pd.DataFrame([
+            {"symbol": "IF2612", "volume": 44172, "open_interest": 42598},
+            {"symbol": "IF2703", "volume": 38547, "open_interest": 135719},
+        ])
+        monkeypatch.setattr(trade_collector, "_fetch_futures_daily", lambda day: daily_1217)
+        state, _ = trade_collector._load_prior_main_state(db_path, "2026-12-18", 1, 0)
+        assert state["IF"] == "IF2612"
+        # 若上一交易日量仓双最大为 IF2703，则次日切到 IF2703
+        daily_1217_both = pd.DataFrame([
+            {"symbol": "IF2612", "volume": 25397, "open_interest": 0},
+            {"symbol": "IF2703", "volume": 52804, "open_interest": 145979},
+        ])
+        monkeypatch.setattr(trade_collector, "_fetch_futures_daily", lambda day: daily_1217_both)
+        state2, _ = trade_collector._load_prior_main_state(db_path, "2026-12-18", 1, 0)
+        assert state2["IF"] == "IF2703"
 
     def test_normalize_index_series_change(self):
         raw = pd.DataFrame({"date": ["2026-12-16", "2026-12-17"], "close": [2772.236, 2782.572]})
@@ -746,7 +857,7 @@ class TestIndexFutures:
         rank = self._rank_df()
         rank = rank[~((rank["symbol"] == "IH2612") & (rank["rank"] == 999))]
         daily = self._daily_df()
-        daily = daily[daily["symbol"] != "IC2612"]
+        daily = daily[~daily["symbol"].astype(str).str.startswith("IC")]
         series = self._index_series()
         series.pop("000852")
         rows, errors = trade_collector._build_futures_day_rows(
@@ -754,7 +865,7 @@ class TestIndexFutures:
         assert [r["variety"] for r in rows] == ["IF"]
         assert set(errors) == {"IH", "IC", "IM"}
         assert "汇总行" in errors["IH"]
-        assert "IC2612" in errors["IC"] and "未找到合约" in errors["IC"]
+        assert "未找到可用合约" in errors["IC"]
         assert "000852" in errors["IM"]
 
     def test_collect_four_varieties_single_failure_isolated(self, monkeypatch):
@@ -906,8 +1017,9 @@ class TestIndexFutures:
             captured["dates_range"] = (start, end)
             return ["2024-01-02", "2026-12-17"]
 
-        def fake_collect(sources, start_date, end_date):
+        def fake_collect(sources, start_date, end_date, **kw):
             captured["args"] = (sources, start_date, end_date)
+            captured["db_path"] = kw.get("db_path")
             rows = []
             for day in ("2024-01-02", "2026-12-17"):
                 for code, name, spot in self.SPECS:
@@ -929,6 +1041,8 @@ class TestIndexFutures:
         assert bf.main(["--start", "2024-01-01", "--end", "2026-12-18"]) == 0
         assert captured["dates_range"] == ("2024-01-01", "2026-12-18")
         assert captured["args"] == (["index_futures"], "2024-01-02", "2026-12-17")
+        assert captured["db_path"] == str(bf.ROOT / "") or captured["db_path"] is not None
+        assert bf.parse_args(["--force"]).force is True
         report = json.loads((tmp_path / "data" / "index_futures_backfill_report.json").read_text())
         assert report["written"] == 8 and report["rows"] == 8
         assert report["failed_days"] == []

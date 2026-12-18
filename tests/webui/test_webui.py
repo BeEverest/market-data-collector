@@ -1085,6 +1085,33 @@ class TestWebPage:
         assert "出口额" not in text
         assert page._js_errors == []
 
+    def test_preview_trade_futures_grouped_header(self, page):
+        """日交易预览·股指期货：两行分组表头（多头/空头持仓、净仓位、基准指数与股指期货）。"""
+        _switch(page, "prev-trade")
+        page.locator('#v-prev-trade .em-tab[data-table="index_futures"]').click()
+        page.wait_for_function(
+            "() => document.querySelectorAll('#v-prev-trade [data-preview-table=\"trade\"] tbody tr').length > 0",
+            timeout=15000)
+        bar = page.locator("#v-prev-trade [data-preview-filter]")
+        bar.locator("[data-filter-start]").fill("2026-10-01")
+        bar.locator("[data-filter-end]").fill("2026-10-31")
+        bar.locator('[data-act="filter"]').click()
+        page.wait_for_timeout(500)
+        table = page.locator('#v-prev-trade [data-preview-table="trade"]')
+        head_rows = table.locator("thead tr")
+        assert head_rows.count() == 2
+        head_text = table.locator("thead").inner_text()
+        for label in ("多头持仓(手)", "空头持仓(手)", "净仓位(手)", "基准指数与股指期货",
+                      "多单量", "增减", "空单量", "期指结算价", "基准指数", "指数涨跌", "基差",
+                      "主力合约"):
+            assert label in head_text
+        assert table.locator('thead th[colspan="2"]').count() == 2
+        assert table.locator('thead th[colspan="4"]').count() == 1
+        assert head_rows.nth(1).locator("th").count() == 8
+        body = table.locator("tbody").inner_text()
+        assert "沪深300股指期货" in body and "2026-10-23" in body
+        assert page._js_errors == []
+
     def test_monitor_default_range_includes_today(self, page):
         """运维监控默认日期上限为今天，当日运行记录不能被最近交易日截掉。"""
         _switch(page, "mon-detail")

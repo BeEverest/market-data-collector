@@ -401,8 +401,10 @@ def _init_schema_impl(path: str | Path) -> None:
             CREATE INDEX IF NOT EXISTS idx_tbond_date ON trade_bond_yield_raw(trade_date DESC);
 
             -- 股指期货持仓与基差（中金所官方数据，akshare 封装，IF/IH/IC/IM）：
-            -- 一行一个「品种 × 交易日」，biz_key = {品种}_{YYYYMMDD}；取当月合约
-            -- 前20名会员合计持仓（rank=999）+ 官方结算价 + 基准指数收盘/涨跌。
+            -- 一行一个「品种 × 交易日」，biz_key = {品种}_{YYYYMMDD}；取主力合约
+            -- （东财主力连续规则：收盘后按成交量/持仓量判定，次日切换；中金所品种
+            -- 以成交量最大为准）前20名会员合计持仓（rank=999）+ 官方结算价 +
+            -- 基准指数收盘/涨跌。
             CREATE TABLE IF NOT EXISTS trade_index_futures_raw (
                 biz_key TEXT PRIMARY KEY,
                 trade_date TEXT NOT NULL,

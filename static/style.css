@@ -521,3 +521,8 @@ body,.app-shell,.layout,.main,#views{background:var(--bg)!important;color:var(--
   border:0;font:inherit;color:inherit}
 .hd-chip[data-act="auth-change-password"]:hover{background:rgba(255,255,255,.18)}
 .hd-chip[data-act="auth-change-password"]:focus-visible{outline:2px solid rgba(91,155,255,.65);outline-offset:2px}
+
+/* 股指期货持仓与基差预览：两行分组表头 */
+.table thead th.tbl-group-head{text-align:center;vertical-align:middle;border-bottom:1px solid var(--tblr-border-color,#2b3a52)}
+.table thead th.tbl-sub-head{text-align:center}
+.table thead th[rowspan="2"]{vertical-align:middle}

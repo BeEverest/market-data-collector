@@ -507,7 +507,7 @@ class TestTradeRawApi:
         assert fut["basis"] == pytest.approx(-0.858)
         view_fut = client.get("/api/data/trade?code=index_futures").json()["rows"][0]
         assert view_fut["品种"] == "IF"
-        assert view_fut["当月合约"] == "IF2612"
+        assert view_fut["主力合约"] == "IF2612"
         assert view_fut["多单量(手)"] == 34229
         assert view_fut["多单增减(手)"] == -18744
         assert view_fut["空单量(手)"] == 36788

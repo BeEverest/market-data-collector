@@ -85,7 +85,7 @@ TRADE_RAW_COLUMNS_CN = {
     "variety": "品种",
     "variety_name": "品种名称",
     "spot_code": "基准指数代码",
-    "contract": "当月合约",
+    "contract": "主力合约",
     "long_oi": "多单量(手)",
     "long_oi_chg": "多单增减(手)",
     "short_oi": "空单量(手)",

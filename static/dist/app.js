@@ -1512,7 +1512,7 @@ async function loadPreview(kind, opts={}){
       congestion:['交易日期','收盘价','前5%成交额(万亿)','全A成交额(万亿)','成交集中度前5%(%)','数据来源','采集时间'],
       risk_premium:['交易日期','沪深300风险溢价率(%)','股债比','沪深300收盘','70日均线','滚动均值','+1σ','-1σ','+2σ','-2σ','数据来源','采集时间'],
       bond_yield:['交易日期','中国国债收益率1年(%)','中国国债收益率5年(%)','中国国债收益率10年(%)','中国国债收益率30年(%)','美国国债收益率1年(%)','美国国债收益率5年(%)','美国国债收益率10年(%)','美国国债收益率30年(%)','数据来源','采集时间'],
-      index_futures:['交易日期','品种','品种名称','基准指数代码','当月合约','多单量(手)','多单增减(手)','空单量(手)','空单增减(手)','净仓位(手)','期指结算价(点)','基准指数(点)','指数涨跌(点)','基差(点)','数据来源','采集时间'],
+      index_futures:['交易日期','品种','品种名称','基准指数代码','主力合约','多单量(手)','多单增减(手)','空单量(手)','空单增减(手)','净仓位(手)','期指结算价(点)','基准指数(点)','指数涨跌(点)','基差(点)','数据来源','采集时间'],
     };
     let cols;
     if(kind==='trade'){
@@ -1821,16 +1821,56 @@ const tbl = (cols, rows, opts={}) => {
     const body = m ? `${m[1]}<br><span class="em-unit">(${m[2]})</span>` : text;
     return withIcon ? `${body} ` : body;
   };
-  const headCells = [...(opts.expand?['<th></th>']:[]), ...cols.map((c,ci)=>{
-    if(opts.sortFirst && ci===0){
-      const ord = opts.sortOrder||'desc';
-      const icon = ord==='asc'?'↑':'↓';
-      const next = ord==='asc'?'降序':'升序';
-      return `<th><button class="th-sort" data-act="sort-date" data-kind="${esc(opts.sortFirst)}" title="点击切换日期${next}">${headLabel(c,true)}<span class="sort-ico">${icon}</span></button></th>`;
-    }
-    return `<th>${headLabel(c)}</th>`;
-  }), ...(opts.action?['<th>操作</th>']:[])];
-  const h = `<thead><tr>${headCells.join('')}</tr></thead>`;
+  // 股指期货持仓与基差预览：两行分组表头（与东财持仓结构表一致）
+  const FUT_GROUPS = [
+    {label:'交易日期', keys:['交易日期']},
+    {label:'品种', keys:['品种']},
+    {label:'品种名称', keys:['品种名称']},
+    {label:'基准指数代码', keys:['基准指数代码']},
+    {label:'主力合约', keys:['主力合约']},
+    {label:'多头持仓(手)', children:[['多单量(手)','多单量'],['多单增减(手)','增减']]},
+    {label:'空头持仓(手)', children:[['空单量(手)','空单量'],['空单增减(手)','增减']]},
+    {label:'净仓位(手)', keys:['净仓位(手)']},
+    {label:'基准指数与股指期货', children:[
+      ['期指结算价(点)','期指结算价'],['基准指数(点)','基准指数'],
+      ['指数涨跌(点)','指数涨跌'],['基差(点)','基差']]},
+    {label:'数据来源', keys:['数据来源']},
+    {label:'采集时间', keys:['采集时间']},
+  ];
+  const futKeys = FUT_GROUPS.flatMap(g=>g.children ? g.children.map(x=>x[0]) : g.keys);
+  const useFutGroup = !!opts.groupedFutures && cols.length===futKeys.length
+    && futKeys.every((k,i)=>cols[i]===k);
+  let h;
+  if(useFutGroup){
+    const r1 = [], r2 = [];
+    FUT_GROUPS.forEach((g,gi)=>{
+      if(g.children){
+        r1.push(`<th colspan="${g.children.length}" class="tbl-group-head">${esc(g.label)}</th>`);
+        g.children.forEach(([,sub])=>r2.push(`<th class="tbl-sub-head">${esc(sub)}</th>`));
+      }else{
+        const sortable = opts.sortFirst && gi===0;
+        const inner = sortable
+          ? (()=>{ const ord=opts.sortOrder||'desc'; const icon=ord==='asc'?'↑':'↓';
+              const next=ord==='asc'?'降序':'升序';
+              return `<button class="th-sort" data-act="sort-date" data-kind="${esc(opts.sortFirst)}" title="点击切换日期${next}">${esc(g.label)}<span class="sort-ico">${icon}</span></button>`;
+            })()
+          : esc(g.label);
+        r1.push(`<th rowspan="2">${inner}</th>`);
+      }
+    });
+    h = `<thead><tr>${r1.join('')}</tr><tr>${r2.join('')}</tr></thead>`;
+  }else{
+    const headCells = [...(opts.expand?['<th></th>']:[]), ...cols.map((c,ci)=>{
+      if(opts.sortFirst && ci===0){
+        const ord = opts.sortOrder||'desc';
+        const icon = ord==='asc'?'↑':'↓';
+        const next = ord==='asc'?'降序':'升序';
+        return `<th><button class="th-sort" data-act="sort-date" data-kind="${esc(opts.sortFirst)}" title="点击切换日期${next}">${headLabel(c,true)}<span class="sort-ico">${icon}</span></button></th>`;
+      }
+      return `<th>${headLabel(c)}</th>`;
+    }), ...(opts.action?['<th>操作</th>']:[])];
+    h = `<thead><tr>${headCells.join('')}</tr></thead>`;
+  }
   const b = rows.map((r,i)=>{
     const lead = opts.expand ? `<td><button class="btn btn-sm" data-act="row-expand" data-i="${i}">▸</button></td>` : '';
     const cells = r.map(v=>`<td><div class="cell-clip">${v}</div></td>`).join('');
@@ -2052,8 +2092,10 @@ function renderPreviewTable(kind){
   const [cols,rows]=State.DATA_TABS[kind]||[[],[]];
   const sortOpts = kind==='files' ? {} : {sortFirst:kind, sortOrder:State.PREVIEW_STATE[kind]?.order||'desc'};
   // 两融表列名都带单位（融资余额(亿) 这类），按东财页面拆成「名称 / 单位」两行
-  const breakUnit = kind==='trade' && (State.PREVIEW_STATE.trade?.code||'exchange')==='margin';
-  box.innerHTML=rows.length ? tbl(cols,rows,{...sortOpts, breakUnit, action:kind==='files'?'download':null,actionLabel:'下载'})
+  const tradeCode = kind==='trade' ? (State.PREVIEW_STATE.trade?.code||'exchange') : '';
+  const breakUnit = tradeCode==='margin';
+  const groupedFutures = tradeCode==='index_futures';
+  box.innerHTML=rows.length ? tbl(cols,rows,{...sortOpts, breakUnit, groupedFutures, action:kind==='files'?'download':null,actionLabel:'下载'})
     : '<p class="hint">暂无数据，请调整筛选条件</p>';
 }
 function renderPreviewPager(kind){
@@ -2291,7 +2333,7 @@ function dashShell(grp){
   const hintText = grp==='macro' ? '数据来源：宏观指标 / 宏观观测 / 上交所日线'
     : grp==='macro_us' ? '数据来源：FRED（美联储 / BLS / BEA）'
     : grp==='fund' ? '数据来源：中国证券投资基金业协会（AMAC）月度统计，2018 年起，缺月留空不插值'
-    : grp==='futures' ? '数据来源：中金所会员持仓排名（前20合计）+ 期指日行情 + 新浪基准指数（akshare）· IF 沪深300 / IH 上证50 / IC 中证500 / IM 中证1000 · 当月合约'
+    : grp==='futures' ? '数据来源：中金所会员持仓排名（前20合计）+ 期指日行情 + 新浪基准指数（akshare）· IF 沪深300 / IH 上证50 / IC 中证500 / IM 中证1000 · 主力合约（东财主力连续规则）'
     : grp==='bond' ? '中国 1/5/10/30 年（中债曲线）· 美国 1/5/10/30 年（中美国债 + 新浪），单位 %'
     : grp==='valuation' ? '百分位以全部历史为基准，不随日期窗口变化' : '';
   const ctl = `${overlay}${grp==='bond'?bondTermPicker():''}${grp==='fund'?fundTypePicker():''}

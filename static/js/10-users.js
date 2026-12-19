@@ -361,6 +361,9 @@ function renderChartNode(node, chart, months, opts){
   // 未传 group 的复用场景（单测）按图表 id 兜底，保证同一套格式化生效。
   const isMacroDim = !!(opts && (opts.group==='macro' || opts.group==='macro_us'))
     || MACRO_CHART_IDS.has(chart.id);
+  // 国债收益率图（中国 / 美国各一张）：% 轴、10BP 刻度、自适应非 0 起点、横轴缩放
+  const isBond = chart.layout==='trade_bond_yield'
+    || chart.id==='trade_bond' || chart.id==='trade_bond_cn' || chart.id==='trade_bond_us';
   const ins = initChart(node);
   const categories = filteredData(chart, months);
   const dataOf = s=>{ const m=new Map(s.data||[]); return categories.map(c=>m.has(c)?m.get(c):null); };
@@ -433,7 +436,7 @@ function renderChartNode(node, chart, months, opts){
     };
   }
   // 国债收益率：所有序列均为百分比，tooltip 统一带 %
-  if(chart.id==='trade_bond'){
+  if(isBond){
     tooltip.formatter = params => {
       const rows = Array.isArray(params) ? params : (params ? [params] : []);
       if(!rows.length) return '';
@@ -451,7 +454,6 @@ function renderChartNode(node, chart, months, opts){
   }
   // 国债收益率曲线横轴支持滚动/滑动：inside 滚轮缩放 + slider 底部滑块。
   // 用户显式选定时间区间时（快捷范围/日期框），横轴默认铺满整个区间；未选区间时保留近 1 年（约 250 交易日）窗口，避免全历史过密。
-  const isBond = chart.id==='trade_bond';
   // 基金行业两图：横轴可滑动 + 更大留白 + 两位小数，避免轴名/图例遮挡文字
   const isFund = chart.id==='amac_fund_scale' || chart.id==='amac_fund_class';
   if(isFund){
@@ -508,8 +510,13 @@ function renderChartNode(node, chart, months, opts){
         const unit = macroAxisUnit(a.name);
         opt.axisLabel.formatter = v => macroAxisText(v, unit);
       }
-      // 国债收益率两个轴都是 %，刻度统一加百分号
-      if(isBond) opt.axisLabel.formatter = v => (v==null?'':`${v}%`);
+      // 国债收益率轴（中美分图）：10BP(0.1%) 一个刻度、按数据自适应、不从 0 起；刻度统一加百分号
+      if(isBond){
+        opt.scale = true;
+        opt.interval = 0.1;
+        opt.axisLabel.formatter = v => (v==null||v==='')
+          ? '' : `${Number(v).toFixed(1)}%`;
+      }
       // 基金图刻度保留两位小数，名称与刻度不重叠
       if(isFund) opt.axisLabel.formatter = v => (v==null||v==='')?'':Number(v).toFixed(2);
       // 图3 两轴取对称范围 [-M, M]，0 落在正中同一水平线；刻度两位小数并补零。

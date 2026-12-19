@@ -612,7 +612,7 @@ class TestBondYield:
     def test_bond_yield_is_immutable_raw_table(self):
         assert "trade_bond_yield_raw" in storage.IMMUTABLE_RAW_TABLES
 
-    def test_bond_chart_is_separate_from_trade_with_two_axes(self):
+    def test_bond_charts_china_us_separate_single_axis(self):
         df = pd.DataFrame([
             {"trade_date": "2026-11-30", "cn_1y": 1.17, "cn_5y": 1.31, "cn_10y": 1.58,
              "cn_30y": 2.07, "us_1y": 4.64, "us_5y": 4.76, "us_10y": 4.93, "us_30y": 5.31},
@@ -622,18 +622,25 @@ class TestBondYield:
         trade = build_trade_charts(df, months=0)
         assert [c["id"] for c in trade] == ["trade_market", "trade_margin", "trade_margin_flow"]
         charts = build_bond_charts(df, months=0)
-        assert [c["id"] for c in charts] == ["trade_bond"]
-        bond = charts[0]
-        assert bond["title"] == "国债收益率曲线"
-        assert bond["layout"] == "trade_bond_yield"
-        assert [a["name"] for a in bond["y_axes"]] == ["中国国债 (%)", "美国国债 (%)"]
-        series = {s["name"]: s for s in bond["series"]}
-        assert series["中国国债10年"]["y_axis_index"] == 0
-        assert series["美国国债10年"]["y_axis_index"] == 1
-        assert series["中国国债10年"]["data"] == [
+        assert [c["id"] for c in charts] == ["trade_bond_cn", "trade_bond_us"]
+        assert [c["title"] for c in charts] == ["中国国债收益率曲线", "美国国债收益率曲线"]
+        assert all(c["layout"] == "trade_bond_yield" for c in charts)
+        assert [a["name"] for a in charts[0]["y_axes"]] == ["中国国债 (%)"]
+        assert [a["name"] for a in charts[1]["y_axes"]] == ["美国国债 (%)"]
+        cn = {s["name"]: s for s in charts[0]["series"]}
+        us = {s["name"]: s for s in charts[1]["series"]}
+        assert set(cn) == {"中国国债1年", "中国国债5年", "中国国债10年", "中国国债30年"}
+        assert set(us) == {"美国国债1年", "美国国债5年", "美国国债10年", "美国国债30年"}
+        # 两个图各自单轴（y_axis_index 恒为 0）
+        assert all(s["y_axis_index"] == 0 for s in charts[0]["series"] + charts[1]["series"])
+        assert cn["中国国债10年"]["data"] == [
             ["2026-11-30", 1.58], ["2026-12-01", 1.56]]
-        assert series["美国国债30年"]["data"] == [
+        assert us["美国国债30年"]["data"] == [
             ["2026-11-30", 5.31], ["2026-12-01", 5.41]]
+        # 空数据仍返回两张空图
+        empty = build_bond_charts(pd.DataFrame(), months=0)
+        assert [c["id"] for c in empty] == ["trade_bond_cn", "trade_bond_us"]
+        assert all(c["series"] == [] for c in empty)
 
 
 class TestIndexFutures:

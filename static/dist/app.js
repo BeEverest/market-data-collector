@@ -2185,7 +2185,7 @@ const DASH_SUB = {
   etf:'汇金 / 黄金 / 宽基 · 顶部标签切换 · 日/周/月时间维度 · 日期联动',
   trade:'3 张图 · 图1图2各一行 · 两融双 grid 联动',
   futures:'4 品种 × 双口径（默认当前主力单合约 / 可切滚动主力）· 多空单量/净仓位 + 结算价/基准指数/基差 · 上下双图联动 · 横轴可滚动',
-  bond:'中美国债收益率曲线 · 期限多选 · 默认 1 年 / 10 年',
+  bond:'中国 / 美国各 1 图 · 10BP 刻度 · 纵轴自适应 · 期限多选（默认 1 年 / 10 年）',
   valuation:'沪深300风险溢价率（FED 差值）· ±1σ/±2σ 通道 · 全历史百分位',
 };
 /* 债券看板期限多选：后端一次给全 8 条序列，前端只控制显示哪几条。
@@ -2235,8 +2235,8 @@ function bondTermPicker(){
     <div class="bond-term-menu" data-bond-menu hidden>
       <div class="bond-term-head"><b>国债期限</b><span class="hint">可多选，至少保留 1 项</span></div>
       <div class="bond-term-cols">
-        <div><div class="bond-term-grp">中国国债 · 左轴</div>${cn.map(item).join('')}</div>
-        <div><div class="bond-term-grp">美国国债 · 右轴</div>${us.map(item).join('')}</div>
+        <div><div class="bond-term-grp">中国国债 · 中国图</div>${cn.map(item).join('')}</div>
+        <div><div class="bond-term-grp">美国国债 · 美国图</div>${us.map(item).join('')}</div>
       </div>
       <div class="bond-term-foot"><button type="button" class="btn btn-sm" data-act="bond-term-reset">恢复默认（1年 / 10年）</button></div>
     </div>
@@ -2371,7 +2371,7 @@ function dashShell(grp){
     : grp==='macro_us' ? '数据来源：FRED（美联储 / BLS / BEA）'
     : grp==='fund' ? '数据来源：中国证券投资基金业协会（AMAC）月度统计，2018 年起，缺月留空不插值'
     : grp==='futures' ? '数据来源：中金所会员持仓排名（前20合计）+ 期指日行情 + 新浪基准指数（akshare）· IF 沪深300 / IH 上证50 / IC 中证500 / IM 中证1000 · 主力合约（东财主力连续规则）；当前主力单合约取全合约表该合约完整历史，滚动主力取主力表逐日拼接'
-    : grp==='bond' ? '中国 1/5/10/30 年（中债曲线）· 美国 1/5/10/30 年（中美国债 + 新浪），单位 %'
+    : grp==='bond' ? '中国 / 美国各一张图 · 1/5/10/30 年（中债曲线 / 中美国债 + 新浪）· 单位 % · 10BP 一格自适应纵轴'
     : grp==='valuation' ? '百分位以全部历史为基准，不随日期窗口变化' : '';
   const ctl = `${overlay}${grp==='bond'?bondTermPicker():''}${grp==='fund'?fundTypePicker():''}
        <label class="prec-field">开始 <input class="prec-input" type="date" data-range-start value="" style="width:125px"></label>
@@ -3219,6 +3219,9 @@ function renderChartNode(node, chart, months, opts){
   // 未传 group 的复用场景（单测）按图表 id 兜底，保证同一套格式化生效。
   const isMacroDim = !!(opts && (opts.group==='macro' || opts.group==='macro_us'))
     || MACRO_CHART_IDS.has(chart.id);
+  // 国债收益率图（中国 / 美国各一张）：% 轴、10BP 刻度、自适应非 0 起点、横轴缩放
+  const isBond = chart.layout==='trade_bond_yield'
+    || chart.id==='trade_bond' || chart.id==='trade_bond_cn' || chart.id==='trade_bond_us';
   const ins = initChart(node);
   const categories = filteredData(chart, months);
   const dataOf = s=>{ const m=new Map(s.data||[]); return categories.map(c=>m.has(c)?m.get(c):null); };
@@ -3291,7 +3294,7 @@ function renderChartNode(node, chart, months, opts){
     };
   }
   // 国债收益率：所有序列均为百分比，tooltip 统一带 %
-  if(chart.id==='trade_bond'){
+  if(isBond){
     tooltip.formatter = params => {
       const rows = Array.isArray(params) ? params : (params ? [params] : []);
       if(!rows.length) return '';
@@ -3309,7 +3312,6 @@ function renderChartNode(node, chart, months, opts){
   }
   // 国债收益率曲线横轴支持滚动/滑动：inside 滚轮缩放 + slider 底部滑块。
   // 用户显式选定时间区间时（快捷范围/日期框），横轴默认铺满整个区间；未选区间时保留近 1 年（约 250 交易日）窗口，避免全历史过密。
-  const isBond = chart.id==='trade_bond';
   // 基金行业两图：横轴可滑动 + 更大留白 + 两位小数，避免轴名/图例遮挡文字
   const isFund = chart.id==='amac_fund_scale' || chart.id==='amac_fund_class';
   if(isFund){
@@ -3366,8 +3368,13 @@ function renderChartNode(node, chart, months, opts){
         const unit = macroAxisUnit(a.name);
         opt.axisLabel.formatter = v => macroAxisText(v, unit);
       }
-      // 国债收益率两个轴都是 %，刻度统一加百分号
-      if(isBond) opt.axisLabel.formatter = v => (v==null?'':`${v}%`);
+      // 国债收益率轴（中美分图）：10BP(0.1%) 一个刻度、按数据自适应、不从 0 起；刻度统一加百分号
+      if(isBond){
+        opt.scale = true;
+        opt.interval = 0.1;
+        opt.axisLabel.formatter = v => (v==null||v==='')
+          ? '' : `${Number(v).toFixed(1)}%`;
+      }
       // 基金图刻度保留两位小数，名称与刻度不重叠
       if(isFund) opt.axisLabel.formatter = v => (v==null||v==='')?'':Number(v).toFixed(2);
       // 图3 两轴取对称范围 [-M, M]，0 落在正中同一水平线；刻度两位小数并补零。
@@ -4408,7 +4415,7 @@ function renderDash(){
   if(meta) meta.textContent = grp==='valuation'
     ? `风险溢价率 · 均值±1σ/±2σ · 全历史百分位 · 2 图`
     : grp==='etf' ? `当前维度：${dimLabel} · 时间维度：${periodLabel} · 已渲染 ${list.length} 图`
-    : grp==='bond' ? `已选 ${State.bondTerms.length} 项期限（${bondTermLabel()}）· ${list[0]?.series?.length||0} 条曲线`
+    : grp==='bond' ? `已选 ${State.bondTerms.length} 项期限（${bondTermLabel()}）· 中美各 1 图 · ${list.reduce((n,c)=>n+(c.series?.length||0),0)} 条曲线`
     : grp==='futures' ? `${State.futuresMode==='rolling'?'滚动主力':'当前主力单合约'} · 4 品种 · 每图上下双 grid · 多空单量/净仓位 + 结算价/基准指数/基差 · 已渲染 ${list.length} 图`
     : `已渲染 ${list.length} 图`;
   // ETF 顶部标签的点击由全局事件委托统一处理（见 bindEvents），

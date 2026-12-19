@@ -1314,22 +1314,31 @@ TRADE_CHART_SPECS: list[dict[str, Any]] = [
     },
 ]
 
-# 债券看板（1 图）：从日交易迁出的国债收益率曲线，期限由前端多选控制显示
+# 债券看板（2 图）：中国 / 美国国债收益率曲线各一张图，各自独立 Y 轴（%）。
+# 期限由前端多选控制显示；Y 轴固定 10BP(0.1%) 一格并按数据自适应、不从 0 起（前端渲染）。
 BOND_CHART_SPECS: list[dict[str, Any]] = [
     {
-        "id": "trade_bond", "title": "国债收益率曲线",
-        "note": "中国国债 1/5/10/30 年（左轴）与美国国债 1/5/10/30 年（右轴），单位均为 %；"
-                "顶部「期限」可多选，默认展示 1 年与 10 年；"
-                "美国 1 年期自 2023-01 起有值，更早区间该线自然留空",
+        "id": "trade_bond_cn", "title": "中国国债收益率曲线",
+        "note": "中国国债 1/5/10/30 年，单位 %；顶部「期限」可多选，默认展示 1 年与 10 年；"
+                "Y 轴每 10BP(0.1%) 一格，按所选期限数值自适应范围（不从 0 起）",
         "layout": "trade_bond_yield",
         "y_axes": [
             {"name": "中国国债 (%)", "position": "left"},
-            {"name": "美国国债 (%)", "position": "right"},
+        ],
+    },
+    {
+        "id": "trade_bond_us", "title": "美国国债收益率曲线",
+        "note": "美国国债 1/5/10/30 年，单位 %；顶部「期限」可多选，默认展示 1 年与 10 年；"
+                "Y 轴每 10BP(0.1%) 一格，按所选期限数值自适应范围（不从 0 起）；"
+                "美国 1 年期自 2023-01 起有值，更早区间该线自然留空",
+        "layout": "trade_bond_yield",
+        "y_axes": [
+            {"name": "美国国债 (%)", "position": "left"},
         ],
     },
 ]
 
-# 债券图可选期限：code → (序列名, 原始列, Y 轴序号)
+# 债券图可选期限：code → (序列名, 原始列, 所属图序号：0=中国图 / 1=美国图)
 BOND_TERMS = [
     ("cn_1y", "中国国债1年", "cn_1y", 0),
     ("cn_5y", "中国国债5年", "cn_5y", 0),
@@ -1570,18 +1579,16 @@ def build_trade_charts(trade_df: pd.DataFrame, days: int | None = None,
 
 def build_bond_charts(trade_df: pd.DataFrame, months: int = 12,
                       start: str | None = None, end: str | None = None) -> list[dict]:
-    """装配债券看板的国债收益率曲线（中/美各 1·5·10·30 年，双 % 轴）。
+    """装配债券看板：中国、美国国债收益率曲线各一张图（各 1/5/10/30 年，单 % 轴）。
 
     数据与日交易共用 trade_observation 宽表，日期口径也一致：
     start/end 任一给出即按精确区间过滤，优先于 months；否则按近 months 个月
-    （基于最大交易日回推，0=全部）。后端一次装配全部 8 条序列，
-    前端「期限」多选只负责显示哪些，不做二次取数或插值。
-
-    y_axis_index: 0=左轴(中国国债收益率%), 1=右轴(美国国债收益率%)。
+    （基于最大交易日回推，0=全部）。后端一次装配全部 8 条序列（分属中美两图，
+    每图各自 y_axis_index=0），前端「期限」多选只负责显示哪些，不做二次取数或插值。
+    前端对债券图 Y 轴固定 10BP(0.1%) 间隔、scale 自适应且不从 0 起。
     """
-    spec = BOND_CHART_SPECS[0]
     if trade_df is None or trade_df.empty:
-        return [_chart(spec, [])]
+        return [_chart(spec, []) for spec in BOND_CHART_SPECS]
 
     df = trade_df.sort_values("trade_date").reset_index(drop=True)
     if start or end:
@@ -1589,10 +1596,10 @@ def build_bond_charts(trade_df: pd.DataFrame, months: int = 12,
     else:
         df, _, _, _ = _date_window(df, months, None, None, "trade_date")
 
-    def series(name: str, col: str, axis: int) -> dict:
+    def series(name: str, col: str) -> dict:
         # 向量化取数：债券图 8 条序列逐行 iterrows 在长窗口下开销明显。
         if col not in df.columns:
-            return {"name": name, "data": [], "y_axis_index": axis, "type": "line"}
+            return {"name": name, "data": [], "y_axis_index": 0, "type": "line"}
         values = pd.to_numeric(df[col], errors="coerce").to_numpy(dtype="float64", na_value=float("nan"))
         dates = df["trade_date"].astype(str).to_numpy()
         data = []
@@ -1600,10 +1607,12 @@ def build_bond_charts(trade_df: pd.DataFrame, months: int = 12,
             if v != v:  # NaN，源缺该期限即留空，不用其它期限/相邻交易日填充
                 continue
             data.append([dates[i], float(v)])
-        return {"name": name, "data": data, "y_axis_index": axis, "type": "line"}
+        return {"name": name, "data": data, "y_axis_index": 0, "type": "line"}
 
-    rows = [series(name, col, axis) for _, name, col, axis in BOND_TERMS]
-    return [_chart(spec, rows)]
+    by_chart: list[list[dict]] = [[] for _ in BOND_CHART_SPECS]
+    for _, name, col, chart_idx in BOND_TERMS:
+        by_chart[chart_idx].append(series(name, col))
+    return [_chart(spec, rows) for spec, rows in zip(BOND_CHART_SPECS, by_chart)]
 
 
 def _futures_clean(df: pd.DataFrame | None) -> pd.DataFrame:

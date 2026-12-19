@@ -431,7 +431,7 @@ const DASH_SUB = {
   etf:'汇金 / 黄金 / 宽基 · 顶部标签切换 · 日/周/月时间维度 · 日期联动',
   trade:'3 张图 · 图1图2各一行 · 两融双 grid 联动',
   futures:'4 品种 × 双口径（默认当前主力单合约 / 可切滚动主力）· 多空单量/净仓位 + 结算价/基准指数/基差 · 上下双图联动 · 横轴可滚动',
-  bond:'中美国债收益率曲线 · 期限多选 · 默认 1 年 / 10 年',
+  bond:'中国 / 美国各 1 图 · 10BP 刻度 · 纵轴自适应 · 期限多选（默认 1 年 / 10 年）',
   valuation:'沪深300风险溢价率（FED 差值）· ±1σ/±2σ 通道 · 全历史百分位',
 };
 /* 债券看板期限多选：后端一次给全 8 条序列，前端只控制显示哪几条。
@@ -481,8 +481,8 @@ function bondTermPicker(){
     <div class="bond-term-menu" data-bond-menu hidden>
       <div class="bond-term-head"><b>国债期限</b><span class="hint">可多选，至少保留 1 项</span></div>
       <div class="bond-term-cols">
-        <div><div class="bond-term-grp">中国国债 · 左轴</div>${cn.map(item).join('')}</div>
-        <div><div class="bond-term-grp">美国国债 · 右轴</div>${us.map(item).join('')}</div>
+        <div><div class="bond-term-grp">中国国债 · 中国图</div>${cn.map(item).join('')}</div>
+        <div><div class="bond-term-grp">美国国债 · 美国图</div>${us.map(item).join('')}</div>
       </div>
       <div class="bond-term-foot"><button type="button" class="btn btn-sm" data-act="bond-term-reset">恢复默认（1年 / 10年）</button></div>
     </div>
@@ -617,7 +617,7 @@ function dashShell(grp){
     : grp==='macro_us' ? '数据来源：FRED（美联储 / BLS / BEA）'
     : grp==='fund' ? '数据来源：中国证券投资基金业协会（AMAC）月度统计，2018 年起，缺月留空不插值'
     : grp==='futures' ? '数据来源：中金所会员持仓排名（前20合计）+ 期指日行情 + 新浪基准指数（akshare）· IF 沪深300 / IH 上证50 / IC 中证500 / IM 中证1000 · 主力合约（东财主力连续规则）；当前主力单合约取全合约表该合约完整历史，滚动主力取主力表逐日拼接'
-    : grp==='bond' ? '中国 1/5/10/30 年（中债曲线）· 美国 1/5/10/30 年（中美国债 + 新浪），单位 %'
+    : grp==='bond' ? '中国 / 美国各一张图 · 1/5/10/30 年（中债曲线 / 中美国债 + 新浪）· 单位 % · 10BP 一格自适应纵轴'
     : grp==='valuation' ? '百分位以全部历史为基准，不随日期窗口变化' : '';
   const ctl = `${overlay}${grp==='bond'?bondTermPicker():''}${grp==='fund'?fundTypePicker():''}
        <label class="prec-field">开始 <input class="prec-input" type="date" data-range-start value="" style="width:125px"></label>

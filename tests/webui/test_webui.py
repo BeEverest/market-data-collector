@@ -1689,7 +1689,7 @@ class TestDashboardNewViews:
         view = page.locator("#v-dashtrade")
         assert view.locator('[data-chart-card="trade_market"]').count() == 1
         assert view.locator('[data-chart-card="trade_margin"]').count() == 1
-        assert view.locator('[data-chart-card="trade_bond"]').count() == 0
+        assert view.locator('[data-chart-card="trade_bond_cn"], [data-chart-card="trade_bond_us"]').count() == 0
         assert view.locator('[data-chart-card="trade_risk"]').count() == 0
         assert page._js_errors == []
 
@@ -1936,18 +1936,18 @@ class TestDashboardNewViews:
         assert page.locator("#v-dashbond").is_visible()
         assert page._js_errors == []
 
-    def test_bond_chart_has_two_percent_axes(self, page):
-        """债券图双 % 轴，期限下拉默认只勾选 1 年/10 年（4 条曲线）。"""
+    def test_bond_charts_china_us_each_single_axis_with_10bp_ticks(self, page):
+        """债券页中/美各一张图（单 % 轴）：10BP 一格、纵轴自适应非 0 起点；默认 1/10 年。"""
         _switch(page, "dashbond")
-        # ECharts 实例在数据到位后异步创建，固定 sleep 在并发跑（-n 8）时会偶发抢跑，
-        # 表现为「卡片已存在但 getInstanceByDom 还是 null」。这里显式等实例与 y 轴就绪。
         page.wait_for_function(
             """() => {
-                 const card = document.querySelector('[data-chart-card="trade_bond"]');
-                 if (!card) return false;
-                 const dom = card.querySelector('.chart-box');
-                 const ins = dom && echarts.getInstanceByDom(dom);
-                 return !!(ins && (ins.getOption().yAxis || []).length === 2);
+                 const cards = [...document.querySelectorAll('#v-dashbond [data-chart-card]')];
+                 if (cards.length !== 2) return false;
+                 return cards.every(card => {
+                   const dom = card.querySelector('.chart-box');
+                   const ins = dom && echarts.getInstanceByDom(dom);
+                   return !!(ins && (ins.getOption().yAxis || []).length === 1);
+                 });
                }""",
             timeout=20000,
         )
@@ -1959,53 +1959,81 @@ class TestDashboardNewViews:
         assert checked == default
         detail = page.evaluate(
             """() => {
-              const card = document.querySelector('[data-chart-card="trade_bond"]');
-              if (!card) return {found: false};
-              const dom = card.querySelector('.chart-box');
-              const ins = echarts.getInstanceByDom(dom);
-              if (!ins) return {found: false};
-              const opt = ins.getOption();
-              const axes = opt.yAxis || [];
-              const fmt0 = axes[0] && axes[0].axisLabel && axes[0].axisLabel.formatter;
-              const zooms = opt.dataZoom || [];
-              const tt = Array.isArray(opt.tooltip) ? opt.tooltip[0] : opt.tooltip;
-              let tip = '';
-              try {
-                tip = String(tt.formatter([
-                  {seriesName:'中国国债10年', value:[1685577600000, 1.56],
-                   axisValue:'2026-12-01', color:'#f00'},
-                ]));
-              } catch (e) { tip = 'ERR:' + e.message; }
+              const pick = id => {
+                const card = document.querySelector(`[data-chart-card="${id}"]`);
+                if (!card) return null;
+                const dom = card.querySelector('.chart-box');
+                const ins = dom && echarts.getInstanceByDom(dom);
+                if (!ins) return null;
+                const opt = ins.getOption();
+                const axes = opt.yAxis || [];
+                const zooms = opt.dataZoom || [];
+                const tt = Array.isArray(opt.tooltip) ? opt.tooltip[0] : opt.tooltip;
+                let tip = '';
+                try {
+                  tip = String(tt.formatter([
+                    {seriesName:'test', value:1.56, axisValue:'2026-12-01', color:'#f00'},
+                  ]));
+                } catch (e) { tip = 'ERR:' + e.message; }
+                return {
+                  axisCount: axes.length,
+                  axisNames: axes.map(a => a.name),
+                  axisScales: axes.map(a => a.scale),
+                  axisIntervals: axes.map(a => a.interval),
+                  labelTexts: axes.map(a => {
+                    const f = a.axisLabel && a.axisLabel.formatter;
+                    return typeof f === 'function' ? String(f(1.5)) : String(f);
+                  }),
+                  series: (opt.series || []).map(s => [s.name, s.yAxisIndex]),
+                  tooltip: tip,
+                  zoomTypes: zooms.map(z => z.type),
+                  zoomRange: zooms.map(z => [z.start, z.end]),
+                  yExtent: (() => {
+                    try {
+                      const model = ins.getModel ? ins.getModel() : ins._model;
+                      const axis = model.getComponent('yAxis', 0).axis;
+                      return axis.scale.getExtent();
+                    } catch (e) { return 'ERR:' + e.message; }
+                  })(),
+                  titleText: card.innerText,
+                };
+              };
               return {
-                found: true,
-                axisCount: axes.length,
-                axisNames: axes.map(a => a.name),
-                axisIndexes: (opt.series || []).map(s => [s.name, s.yAxisIndex]),
-                labelText: typeof fmt0 === 'function' ? String(fmt0(1.5)) : String(fmt0),
-                tooltip: tip,
-                zoomTypes: zooms.map(z => z.type),
-                zoomRange: zooms.map(z => [z.start, z.end]),
-                titleText: card.innerText,
+                cards: [...document.querySelectorAll('#v-dashbond [data-chart-card]')]
+                  .map(c => c.dataset.chartCard),
+                cn: pick('trade_bond_cn'),
+                us: pick('trade_bond_us'),
               };
             }"""
         )
-        assert detail["found"] is True, "债券页未渲染国债收益率卡片"
-        assert detail["axisCount"] == 2
-        assert detail["axisNames"] == ["中国国债 (%)", "美国国债 (%)"], detail["axisNames"]
-        names = [n for n, _ in detail["axisIndexes"]]
-        assert names, f"国债图未渲染任何序列；卡片文本={detail['titleText']!r}"
-        axes = dict(detail["axisIndexes"])
-        # 默认 4 条：中美各 1 年 / 10 年
-        assert set(names) == {"中国国债1年", "中国国债10年", "美国国债1年", "美国国债10年"}
-        assert axes["中国国债1年"] == 0 and axes["中国国债10年"] == 0
-        assert axes["美国国债1年"] == 1 and axes["美国国债10年"] == 1
-        assert "%" in detail["labelText"]
-        assert "%" in detail["tooltip"]
-        assert "国债收益率曲线" in detail["titleText"]
-        # 横轴可滚动/滑动：inside 滚轮缩放 + slider 底部滑块
-        assert detail["zoomTypes"] == ["inside", "slider"], detail["zoomTypes"]
-        assert all(r == [0, 100] or (r[1] == 100 and 0 <= r[0] < 100)
-                   for r in detail["zoomRange"])
+        assert detail["cards"] == ["trade_bond_cn", "trade_bond_us"], detail["cards"]
+        cn, us = detail["cn"], detail["us"]
+        assert cn and us
+        # 每张图只有 1 个 Y 轴（中国 / 美国各自独立）
+        assert cn["axisCount"] == 1 and cn["axisNames"] == ["中国国债 (%)"], cn["axisNames"]
+        assert us["axisCount"] == 1 and us["axisNames"] == ["美国国债 (%)"], us["axisNames"]
+        # 10BP=0.1% 一个刻度、scale 自适应（不从 0 开始）、刻度带 %
+        for ch, side in ((cn, "中国"), (us, "美国")):
+            assert ch["axisScales"] == [True], (side, ch["axisScales"])
+            assert ch["axisIntervals"] == [0.1], (side, ch["axisIntervals"])
+            # 实际刻度范围按数据自适应、不从 0 起（种子：中国 ~1.2% / 美国 ~5%）
+            assert isinstance(ch["yExtent"], list) and len(ch["yExtent"]) == 2, (side, ch["yExtent"])
+            assert 0 < ch["yExtent"][0] < ch["yExtent"][1], (side, ch["yExtent"])
+            if side == "中国":
+                assert ch["yExtent"][0] >= 1.0, (side, ch["yExtent"])
+            else:
+                assert ch["yExtent"][0] >= 4.0, (side, ch["yExtent"])
+            assert ch["labelTexts"] == ["1.5%"], (side, ch["labelTexts"])
+            assert "%" in ch["tooltip"], (side, ch["tooltip"])
+            # 横轴可滚动/滑动：inside 滚轮缩放 + slider 底部滑块
+            assert ch["zoomTypes"] == ["inside", "slider"], (side, ch["zoomTypes"])
+            assert all(r == [0, 100] or (r[1] == 100 and 0 <= r[0] < 100)
+                       for r in ch["zoomRange"]), (side, ch["zoomRange"])
+        # 默认 4 条：中美各 1 年 / 10 年且分别落在自己图里
+        assert dict(cn["series"]) == {"中国国债1年": 0, "中国国债10年": 0}, cn["series"]
+        assert dict(us["series"]) == {"美国国债1年": 0, "美国国债10年": 0}, us["series"]
+        assert "中国国债收益率曲线" in cn["titleText"]
+        assert "美国国债收益率曲线" in us["titleText"]
         assert page._js_errors == []
 
     def test_bond_term_picker_multi_select(self, page):
@@ -2023,30 +2051,47 @@ class TestDashboardNewViews:
         assert picker.locator("[data-bond-term]:checked").count() == 4
         assert "1年 / 10年" in picker.locator("[data-bond-term-label]").inner_text()
 
-        def series_names():
-            # renderDash 重建 DOM 后用 setTimeout 异步初始化 ECharts，等实例就绪再读
+        def series_by_chart():
+            # renderDash 重建 DOM 后用 setTimeout 异步初始化 ECharts，等两张实例就绪再读
             page.wait_for_function("""() => {
-              const dom = document.querySelector('#v-dashbond [data-chart-card="trade_bond"] .chart-box');
-              const ins = dom && echarts.getInstanceByDom(dom);
-              return !!(ins && (ins.getOption().series||[]).length === State.bondTerms.length);
+              const boxes = [...document.querySelectorAll(
+                '#v-dashbond [data-chart-card="trade_bond_cn"] .chart-box,' +
+                '#v-dashbond [data-chart-card="trade_bond_us"] .chart-box')];
+              const insList = boxes.map(b => echarts.getInstanceByDom(b)).filter(Boolean);
+              if (insList.length !== 2) return false;
+              const names = insList.flatMap(ins => (ins.getOption().series||[]).map(s=>s.name));
+              return names.length === State.bondTerms.length;
             }""", timeout=5000)
             return page.evaluate("""() => {
-              const dom = document.querySelector('#v-dashbond [data-chart-card="trade_bond"] .chart-box');
-              const ins = dom && echarts.getInstanceByDom(dom);
-              return ins ? (ins.getOption().series||[]).map(s=>s.name) : [];
+              const pick = id => {
+                const dom = document.querySelector(
+                  `#v-dashbond [data-chart-card="${id}"] .chart-box`);
+                const ins = dom && echarts.getInstanceByDom(dom);
+                return ins ? (ins.getOption().series||[]).map(s=>s.name) : [];
+              };
+              return {cn: pick('trade_bond_cn'), us: pick('trade_bond_us')};
             }""")
 
-        assert set(series_names()) == {"中国国债1年", "中国国债10年", "美国国债1年", "美国国债10年"}
+        def series_names():
+            got = series_by_chart()
+            return got["cn"] + got["us"]
 
-        # 勾选中国 5 年 → 立刻多一条曲线
+        got = series_by_chart()
+        assert set(got["cn"]) == {"中国国债1年", "中国国债10年"}
+        assert set(got["us"]) == {"美国国债1年", "美国国债10年"}
+
+        # 勾选中国 5 年 → 只在中国图多一条曲线
         picker.locator('[data-bond-term="cn_5y"]').check()
-        assert "中国国债5年" in series_names()
+        got = series_by_chart()
+        assert "中国国债5年" in got["cn"]
+        assert len(got["cn"]) == 3 and len(got["us"]) == 2
         assert len(series_names()) == 5
 
         # 取消全部原有 4 项中的 3 项，仅留 cn_5y 时也正常
         for code in ("cn_1y", "cn_10y", "us_1y", "us_10y"):
             picker.locator(f'[data-bond-term="{code}"]').uncheck()
-        assert series_names() == ["中国国债5年"]
+        got = series_by_chart()
+        assert got["cn"] == ["中国国债5年"] and got["us"] == []
 
         # 最后一项不允许取消：业务会主动恢复勾选，故用 click 而非 uncheck
         # （uncheck 会因状态被业务改回 true 而抛 "did not change its state"）
@@ -2057,11 +2102,14 @@ class TestDashboardNewViews:
         # 恢复默认
         picker.locator('[data-act="bond-term-reset"]').click()
         assert page.evaluate("() => State.bondTerms") == ["cn_1y", "cn_10y", "us_1y", "us_10y"]
-        assert set(series_names()) == {"中国国债1年", "中国国债10年", "美国国债1年", "美国国债10年"}
+        got = series_by_chart()
+        assert set(got["cn"]) == {"中国国债1年", "中国国债10年"}
+        assert set(got["us"]) == {"美国国债1年", "美国国债10年"}
 
         # 刷新后保留上次选择
         picker.locator('[data-bond-term="us_30y"]').check()
-        assert "美国国债30年" in series_names()
+        got = series_by_chart()
+        assert "美国国债30年" in got["us"]
         page.reload(wait_until="domcontentloaded")
         page.wait_for_selector("#views .view.active", timeout=15000)
         page.wait_for_function("() => window.__APP_DATA_READY === true", timeout=20000)
@@ -2085,19 +2133,23 @@ class TestDashboardNewViews:
               cats.push(d.toISOString().slice(0, 10));
             }
             const chart = {
-              id: 'trade_bond',
-              y_axes: [{name:'中国国债 (%)',position:'left'}, {name:'美国国债 (%)',position:'right'}],
+              id: 'trade_bond_cn',
+              layout: 'trade_bond_yield',
+              y_axes: [{name:'中国国债 (%)',position:'left'}],
               series: [{name:'中国国债1年', type:'line', y_axis_index:0,
                         data: cats.map((c, i) => [c, 1.5 + i * 0.001])}],
             };
             const ins = renderChartNode(node, chart, null, opts);
             const o = ins.getOption();
             const lab = (o.xAxis[0] || {}).axisLabel || {};
+            const yax = (o.yAxis[0] || {});
             const res = {
               zoom: (o.dataZoom || []).map(z => [z.type, z.start, z.end]),
               rotate: lab.rotate,
               interval: lab.interval,
               fmt: typeof lab.formatter === 'function' ? lab.formatter('2026-12-01') : String(lab.formatter),
+              yScale: yax.scale,
+              yInterval: yax.interval,
             };
             ins.dispose(); node.remove();
             return res;
@@ -2109,6 +2161,8 @@ class TestDashboardNewViews:
         assert out["full"]["rotate"] == 0
         assert out["full"]["interval"] == "auto"
         assert out["full"]["fmt"] == "2026-12", out["full"]["fmt"]
+        assert out["full"]["yScale"] is True
+        assert out["full"]["yInterval"] == 0.1
 
         # 2) 真实页面：切到近3年，横轴铺满整个所选区间
         _switch(page, "dashbond")
@@ -2118,7 +2172,8 @@ class TestDashboardNewViews:
         assert resp_info.value.status == 200
         page.wait_for_timeout(900)
         state = page.evaluate("""() => {
-          const dom = document.querySelector('#v-dashbond [data-chart-card="trade_bond"] .chart-box');
+          const dom = document.querySelector(
+            '#v-dashbond [data-chart-card="trade_bond_cn"] .chart-box');
           const ins = dom ? echarts.getInstanceByDom(dom) : null;
           if (!ins) return null;
           const o = ins.getOption();

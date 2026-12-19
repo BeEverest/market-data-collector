@@ -25,7 +25,9 @@ class TestNotes:
     def test_notes_include_rate_lower_upper(self):
         notes = exporter._notes_for({"宏观-美国"})
         text = " ".join(notes["口径说明"].astype(str))
-        assert "DFEDTARU" in text and "DFEDTARL" in text
+        assert "RPT_ECONOMICVALUE_USA" in text
+        assert "联邦基金利率目标上限" in text
+        assert "DFEDTARU" not in text
 
 
 class TestZip:

@@ -177,7 +177,7 @@ function switchView(id, forceDash=false){
   if(id==='ovCollect') setTimeout(()=>{ renderOverview(); loadOverviewFlow(); }, 60);
   // 进入采集控制台立即补最新状态并回放日志，不等 15s 定时周期
   if(id==='console'){ refreshSummaryCards(); replayLiveLogs(); }
-  if(id==='macrocalc') setTimeout(()=>loadDerived(State.DERIVED_MONTH||CURRENT_MONTH), 30);
+  if(id==='macrocalc') setTimeout(()=>loadDerived(State.DERIVED_MONTH||PREV_MONTH), 30);
   if(id==='etfcalc'){ syncEtfCalcDimTabs(byId('v-etfcalc')); setTimeout(()=>loadEtfCalc(), 30); }
   if(id.startsWith('prev-')) setTimeout(()=>loadPreview(id.replace('prev-','')).then(()=>rerenderView(id)), 30);
   if(id==='mon-timing') setTimeout(()=>loadApiTiming().then(()=>{ rerenderView(id); renderTimingTable(); }), 30);
@@ -300,7 +300,7 @@ function axisOpt(ax,i){
  * 359.62897000000004 这类浮点噪声，也让 5.0 与 4.55 不再混排成两种位数。 */
 const MACRO_CHART_IDS = new Set([
   'gdp_trade','price','credit','money_gap','m2_market','hh_deposit','gold','loan_new_chart',  // 中国宏观 8 图
-  'us_gdp','us_prices','us_rates',                                                            // 美国宏观 3 图
+  'us_gdp','us_prices','us_employment','us_rates',                                           // 美国宏观 4 图
 ]);
 // 轴名里的单位：优先取括号内（「同比 (%)」→ %、「非农就业人数 (千人)」→ 千人）；
 // 无括号时仅当轴名本身是纯单位（如「万亿元」）才当作单位，避免把「% / 百分点」当单位拼接。
@@ -452,7 +452,7 @@ function renderChartNode(node, chart, months, opts){
     transitionDuration:0,backgroundColor:'rgba(14,22,38,.97)',borderColor:'#2b3a52',borderWidth:1,
     textStyle:{color:'#e9eef7',fontSize:11},
     extraCssText:'box-shadow:0 8px 24px rgba(0,0,0,.45);border-radius:6px;'};
-  // 宏观图（中国 8 图 / 美国 3 图）的 tooltip 在下方统一挂载：两位小数 + 各轴单位。
+  // 宏观图（中国 8 图 / 美国 4 图）的 tooltip 在下方统一挂载：两位小数 + 各轴单位。
   // 图3 两融资金流：两条序列单位都是亿元，tooltip 固定两位小数（后端已 round(2)，
   // 这里统一补零，避免 1750.7 与 1750.70 混排）；color_by_sign 的柱值在 p.value.value。
   if(isMarginFlow){

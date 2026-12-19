@@ -85,6 +85,23 @@ def _seed_data(root: Path) -> tuple[Path, dict]:
             "数值": value, "单位": "亿元", "同比(%)": yoy, "环比(%)": None,
             "数据源": "国家统计局", "采集时间": "2026-11-26 10:00:00",
         })
+    # 美国宏观观测（东财口径）：数据处理页「宏观指标卡片」与新口径看板共用
+    for month in ("2026-09", "2026-10", "2026-11"):
+        for code, name, unit, value in [
+            ("US_CPI", "美国CPI同比", "%", 3.7),
+            ("US_CORE_CPI", "美国核心CPI同比", "%", 2.9),
+            ("US_CORE_PPI_YOY", "美国核心PPI同比", "%", 4.9),
+            ("US_NONFARM", "美国新增非农就业人数", "千人", -6.0),
+            ("US_UNEMPLOYMENT_RATE", "美国失业率", "%", 4.0),
+            ("US_RATE_UPPER", "美国联邦基金目标利率上限", "%", 4.25),
+            ("US_RATE_LOWER", "美国联邦基金目标利率下限", "%", 4.0),
+            ("US_GDP", "美国GDP季调环比", "%", 2.0),
+        ]:
+            macro_rows.append({
+                "指标代码": code, "指标名称": name, "日期": month, "数值": value,
+                "单位": unit, "同比(%)": None, "环比(%)": None,
+                "数据源": "东方财富（美国经济数据）", "采集时间": "2026-11-26 10:00:00",
+            })
     storage.upsert_macro(db_path, pd.DataFrame(macro_rows), "webui_test")
 
     trade_yoy_values = [3.2682, 16.1405, 21.3822, 18.2998, 18.3804, 19.2561,
@@ -2454,19 +2471,18 @@ class TestDashboardNewViews:
         assert page._js_errors == []
 
     def test_us_macro_price_tooltip_uses_percent(self, page):
-        """美国宏观图2：CPI/PPI 显示同比百分数，非农显示千人，左轴标签带 %。"""
+        """美国宏观图2（东财直接同比率）：CPI/核心PPI 显示百分数，左轴标签带 %。"""
         out = page.evaluate("""() => {
           const node = document.createElement('div');
           node.style.cssText = 'width:600px;height:320px;position:absolute;left:-9999px;top:0';
           document.body.appendChild(node);
           const chart = {
             id:'us_prices',
-            y_axes:[{name:'同比 (%)',position:'left'},
-                    {name:'非农就业人数 (千人)',position:'right'}],
+            y_axes:[{name:'同比 (%)',position:'left'}],
             series:[
               {name:'美国CPI同比',type:'line',y_axis_index:0,data:[['2026-10',3.35]]},
-              {name:'美国PPI同比',type:'line',y_axis_index:0,data:[['2026-10',12.79]]},
-              {name:'美国非农就业人数',type:'line',y_axis_index:1,data:[['2026-10',250]]},
+              {name:'美国核心CPI同比',type:'line',y_axis_index:0,data:[['2026-10',2.85]]},
+              {name:'美国核心PPI同比',type:'line',y_axis_index:0,data:[['2026-10',12.79]]},
             ],
           };
           const ins = renderChartNode(node, chart, 6);
@@ -2474,19 +2490,42 @@ class TestDashboardNewViews:
           const f = Array.isArray(tip) ? tip[0].formatter : tip.formatter;
           const html = f([
             {axisValueLabel:'2026-10', seriesName:'美国CPI同比', value:3.35, marker:'<span>●</span>'},
-            {axisValueLabel:'2026-10', seriesName:'美国PPI同比', value:12.79, marker:'<span>●</span>'},
-            {axisValueLabel:'2026-10', seriesName:'美国非农就业人数', value:250, marker:'<span>●</span>'},
+            {axisValueLabel:'2026-10', seriesName:'美国核心PPI同比', value:12.79, marker:'<span>●</span>'},
           ]);
           const axisFmt = ins.getOption().yAxis[0].axisLabel.formatter;
           return {html, axis: axisFmt(3.35)};
         }""")
         assert "3.35 %" in out["html"]
         assert "12.79 %" in out["html"]
-        # 宏观数值统一两位小数（保留两位，不足补零），非农千人同样补零
-        assert "250.00 千人" in out["html"]
         assert "3.35 千人" not in out["html"]
-        assert "250 %" not in out["html"]
         assert out["axis"] == "3.35%"
+        assert page._js_errors == []
+
+    def test_us_employment_chart_axis_units(self, page):
+        """美国就业图：非农（千人，左轴）与失业率（%，右轴）tooltip 单位区分。"""
+        html = page.evaluate("""() => {
+          const node = document.createElement('div');
+          node.style.cssText = 'width:600px;height:320px;position:absolute;left:-9999px;top:0';
+          document.body.appendChild(node);
+          const chart = {
+            id:'us_employment',
+            y_axes:[{name:'新增非农就业人数 (千人)',position:'left'},
+                    {name:'失业率 (%)',position:'right'}],
+            series:[
+              {name:'美国新增非农就业人数',type:'line',y_axis_index:0,data:[['2026-10',250]]},
+              {name:'美国失业率',type:'line',y_axis_index:1,data:[['2026-10',4.0]]},
+            ],
+          };
+          const ins = renderChartNode(node, chart, 6);
+          const tip = ins.getOption().tooltip;
+          const f = Array.isArray(tip) ? tip[0].formatter : tip.formatter;
+          return f([
+            {axisValueLabel:'2026-10', seriesName:'美国新增非农就业人数', value:250, marker:'<span>●</span>'},
+            {axisValueLabel:'2026-10', seriesName:'美国失业率', value:4.0, marker:'<span>●</span>'},
+          ]);
+        }""")
+        assert "250.00 千人" in html
+        assert "4.00 %" in html
         assert page._js_errors == []
 
     def test_macro_charts_use_two_decimals(self, page):
@@ -2619,7 +2658,7 @@ class TestDashboardNewViews:
         assert page._js_errors == []
 
     def test_macro_nav_country_split_and_us_charts(self, page):
-        """左侧导航只保留「宏观指标」；顶部中国/美国标签切到美国渲染 3 张 FRED 图。
+        """左侧导航只保留「宏观指标」；顶部中国/美国标签切到美国渲染 4 张东财图。
 
         回归：静态资源已更新但后端进程未重启时，顶部标签会出现却没有 macro_us 数据。
         必须从左侧导航真实点击进入，覆盖 switchView 程序化调用无法发现的部署时序问题。
@@ -2642,19 +2681,21 @@ class TestDashboardNewViews:
             " && (State.DB.macro?.charts || []).length > 0", timeout=30000)
         _click_tab_and_wait(page, '#v-dashmacro .macro-dim-tab[data-macro-dim="macro_us"]', "dashmacro_us")
         # 切到美国标签后才按需加载 macro_us 分组
-        page.wait_for_function("() => (State.DB.macro_us?.charts || []).length === 3", timeout=30000)
+        page.wait_for_function("() => (State.DB.macro_us?.charts || []).length === 4", timeout=30000)
         assert page.evaluate("() => State.DB.macro_us.charts.map(c => c.id)") == [
-            "us_gdp", "us_prices", "us_rates"
+            "us_gdp", "us_prices", "us_employment", "us_rates"
         ]
         assert page.evaluate("document.querySelector('.view.active')?.id") == "v-dashmacro_us"
         # 切到美国后左侧导航仍统一高亮「宏观指标」
         assert page.evaluate("document.querySelector('.fn.active')?.dataset.view") == "dashmacro"
         view = page.locator("#v-dashmacro_us")
-        assert view.locator("[data-chart-card]").count() == 3
+        assert view.locator("[data-chart-card]").count() == 4
         assert view.locator('[data-chart-card="us_gdp"]').count() == 1
         assert view.locator('[data-chart-card="us_prices"]').count() == 1
+        assert view.locator('[data-chart-card="us_employment"]').count() == 1
         assert view.locator('[data-chart-card="us_rates"]').count() == 1
-        assert "FRED" in view.inner_text()
+        assert "东方财富" in view.inner_text()
+        assert "FRED" not in view.inner_text()
         assert page._js_errors == []
 
     def test_macro_top_tabs_switch_country(self, page):
@@ -3442,6 +3483,48 @@ class TestAuthWebUI:
 
 
 
+class TestDerivedMonthAndUsCards:
+    """数据处理·宏观指标：默认上一个月，美国宏观观测同卡片展示。"""
+
+    def test_default_prev_month_and_us_macro_cards(self, page):
+        prev = page.evaluate("() => PREV_MONTH")
+        now = page.evaluate("() => CURRENT_MONTH")
+        assert prev != now
+        api = page.evaluate("async () => (await fetch('/api/derived')).json()")
+        months = [str(m) for m in api["months"]]
+        older = [m for m in months if m <= prev]
+        expect = prev if prev in months else (max(older) if older else (months[0] if months else prev))
+        assert api["month"] == expect
+        assert api["month"] <= prev
+        # 美国宏观观测随当月派生指标一并返回，含新增失业率、核心 PPI 同比，不含旧 US_PPI
+        us_codes = {r["code"] for r in api["us_rows"]}
+        assert "US_UNEMPLOYMENT_RATE" in us_codes
+        assert "US_CORE_PPI_YOY" in us_codes
+        assert "US_PPI" not in us_codes
+        assert all(r["grp"] == "美国宏观观测" for r in api["us_rows"])
+        assert any("东方财富" in str(r["source"]) for r in api["us_rows"])
+
+        _switch(page, "macrocalc")
+        page.wait_for_function(
+            "() => document.querySelector('#v-macrocalc [data-derived-body]')?.dataset.filled === '1'",
+            timeout=20000)
+        view = page.locator("#v-macrocalc")
+        assert view.locator("[data-derived-view-month]").input_value() == expect
+        assert view.locator("[data-derived-recalc-month]").input_value() == expect
+        body = view.locator("[data-derived-body]")
+        assert "美国宏观观测" in body.inner_text()
+        assert "US_UNEMPLOYMENT_RATE" in body.inner_text()
+        assert "美国失业率" in body.inner_text()
+        # 「本月」快捷按钮保留，可随时切回当前月
+        assert view.locator('[data-act="derived-month-now"]').inner_text() == "本月"
+        view.locator('[data-act="derived-month-now"]').click()
+        page.wait_for_function(
+            "m => document.querySelector('#v-macrocalc [data-derived-view-month]')?.value === m",
+            arg=now, timeout=20000)
+        assert page.evaluate("() => State.DERIVED_MONTH") == now
+        assert page._js_errors == []
+
+
 class TestDashboardGroupSplit:
     """看板按展示内容拆接口后，前端默认走分组接口，不再拉聚合大响应。"""
 
@@ -3458,7 +3541,7 @@ class TestDashboardGroupSplit:
         page.on("request", lambda r: reqs.append(r.url) if "/api/dashboard" in r.url else None)
 
         expected = {
-            "dashmacro": 8, "dashmacro_us": 3, "dashfund": 2,
+            "dashmacro": 8, "dashmacro_us": 4, "dashfund": 2,
             "dashtrade": 3, "dashfutures": 4, "dashbond": 1, "dashval": 2,
         }
         for view, count in expected.items():

@@ -261,37 +261,51 @@ class TestFundDashboard:
 
 
 class TestUsMacroDashboard:
-    """美国宏观 3 图：数据来自 FRED 序列，独立于中国宏观 8 图。"""
+    """美国宏观 4 图：数据来自东财 RPT_ECONOMICVALUE_USA 直接发布值。"""
 
     def test_us_charts_order_and_series(self):
-        codes = ["US_GDP", "US_CPI", "US_CORE_CPI", "US_PPI", "US_NONFARM",
-                 "US_RATE_UPPER", "US_RATE_LOWER"]
-        yoy_map = {"US_CPI": 3.2, "US_CORE_CPI": 2.8, "US_PPI": 9.1}
+        codes = ["US_GDP", "US_CPI", "US_CORE_CPI", "US_CORE_PPI_YOY", "US_NONFARM",
+                 "US_UNEMPLOYMENT_RATE", "US_RATE_UPPER", "US_RATE_LOWER"]
+        values = {"US_GDP": 2.0, "US_CPI": 3.7, "US_CORE_CPI": 2.9,
+                  "US_CORE_PPI_YOY": 4.9, "US_NONFARM": -6.0,
+                  "US_UNEMPLOYMENT_RATE": 4.0, "US_RATE_UPPER": 4.25,
+                  "US_RATE_LOWER": 4.0}
         rows = []
-        for date in ("2026-08", "2026-09", "2026-10"):
+        for date in ("2026-09", "2026-10", "2026-11"):
             for code in codes:
                 rows.append({
                     "指标代码": code, "指标名称": code, "日期": date,
-                    "数值": 300.0 if code.endswith(("CPI", "PPI")) else 2.5,
-                    "单位": "", "同比(%)": yoy_map.get(code), "环比(%)": None,
-                    "数据源": "FRED", "采集时间": "test", "run_id": "test",
+                    "数值": values[code], "单位": "%", "同比(%)": None, "环比(%)": None,
+                    "数据源": "东方财富（美国经济数据）", "采集时间": "test", "run_id": "test",
                 })
         charts = build_us_macro_charts(pd.DataFrame(rows), months=3)
-        assert [c["id"] for c in charts] == ["us_gdp", "us_prices", "us_rates"]
-        assert charts[0]["title"] == "图1：美国GDP环比折年率"
-        assert charts[1]["title"] == "图2：CPI、核心CPI、PPI同比与非农就业人数"
-        assert charts[2]["title"] == "图3：联邦基金目标利率上下限"
+        assert [c["id"] for c in charts] == [
+            "us_gdp", "us_prices", "us_employment", "us_rates"]
+        assert charts[0]["title"] == "图1：美国GDP季调环比"
+        assert charts[1]["title"] == "图2：美国CPI、核心CPI与核心PPI同比"
+        assert charts[2]["title"] == "图3：美国新增非农就业人数与失业率"
+        assert charts[3]["title"] == "图4：联邦基金目标利率上下限"
+        assert "FRED" not in str(charts)
         assert charts[1]["y_axes"][0]["name"] == "同比 (%)"
         assert [s["name"] for s in charts[1]["series"]] == [
-            "美国CPI同比", "美国核心CPI同比", "美国PPI同比", "美国非农就业人数"]
-        assert [d for d, _ in charts[1]["series"][0]["data"]] == ["2026-08", "2026-09", "2026-10"]
-        # CPI/核心CPI/PPI 展示同比百分数，而不是 FRED 指数量级。
-        assert [v for _, v in charts[1]["series"][0]["data"]] == [3.2, 3.2, 3.2]
-        assert [v for _, v in charts[1]["series"][1]["data"]] == [2.8, 2.8, 2.8]
-        assert [v for _, v in charts[1]["series"][2]["data"]] == [9.1, 9.1, 9.1]
+            "美国CPI同比", "美国核心CPI同比", "美国核心PPI同比"]
+        assert [d for d, _ in charts[1]["series"][0]["data"]] == ["2026-09", "2026-10", "2026-11"]
+        # 东财已给出同比率，直接落库展示，不再由指数水平二次计算
+        assert [v for _, v in charts[1]["series"][0]["data"]] == [3.7, 3.7, 3.7]
+        assert [v for _, v in charts[1]["series"][1]["data"]] == [2.9, 2.9, 2.9]
+        assert [v for _, v in charts[1]["series"][2]["data"]] == [4.9, 4.9, 4.9]
         assert [s["name"] for s in charts[2]["series"]] == [
+            "美国新增非农就业人数", "美国失业率"]
+        assert charts[2]["series"][1]["y_axis_index"] == 1
+        assert [v for _, v in charts[2]["series"][1]["data"]] == [4.0, 4.0, 4.0]
+        assert [s["name"] for s in charts[3]["series"]] == [
             "联邦基金目标利率上限", "联邦基金目标利率下限"]
-        assert charts[1]["series"][3]["y_axis_index"] == 1
+
+    def test_no_data_returns_four_empty_charts(self):
+        charts = build_us_macro_charts(pd.DataFrame(), months=3)
+        assert [c["id"] for c in charts] == [
+            "us_gdp", "us_prices", "us_employment", "us_rates"]
+        assert all(c["series"] == [] for c in charts)
 
 
 class TestEtfDashboard:
@@ -658,7 +672,7 @@ class TestDashboardApi:
         assert [c["id"] for c in fund["charts"]] == [
             "amac_fund_scale", "amac_fund_class"]
         assert [c["id"] for c in us["charts"]] == [
-            "us_gdp", "us_prices", "us_rates"]
+            "us_gdp", "us_prices", "us_employment", "us_rates"]
         charts = etf["charts"]
         assert [c["id"] for c in charts] == [
             "etf_huijin", "etf_huijin_detail", "etf_gold", "etf_gold_cumulative",

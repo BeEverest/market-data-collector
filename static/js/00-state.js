@@ -55,7 +55,7 @@ const State = {
     [k,{page:1,size:25,pages:1,total:0,code:'',start:'',end:'',order:'desc',variety:''}])),
 
   /* ---------------- 派生指标 ---------------- */
-  DERIVED_ROWS: [], DERIVED_MONTH: '',
+  DERIVED_ROWS: [], US_MACRO_ROWS: [], DERIVED_MONTH: '',
 
   /* ---------------- 采集监控 ---------------- */
   MONITOR_DATA: {overview:[],failures:[],health:[],detail:[],stats:[]},

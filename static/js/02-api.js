@@ -55,10 +55,12 @@ function shiftMonth(iso, months){
   return d.toISOString().slice(0,10);
 }
 const CURRENT_MONTH = new Date().toISOString().slice(0,7);
+/* 数据处理·宏观指标导航默认上一个月（宏观数据次月发布）；「本月」按钮仍可回到当前月 */
+const PREV_MONTH = shiftMonth(CURRENT_MONTH+'-01', -1).slice(0,7);
 /* 本地自然日：运维监控按运行日期筛选，需覆盖当日（不能截到最近交易日） */
 const TODAY = (()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;})();
-/* 派生月份默认取当前月：依赖上面的 CURRENT_MONTH，只能在此处赋值 */
-State.DERIVED_MONTH = CURRENT_MONTH;
+/* 派生月份默认取上一个月：依赖上面的 PREV_MONTH，只能在此处赋值 */
+State.DERIVED_MONTH = PREV_MONTH;
 /* 定时调度宏观滚动窗口：当前月往前 lookback 个月（默认 2），返回 YYYY-MM 起止 */
 function macroSchedWindow(){
   const lb = Number(State.S.scheduler?.macro_lookback_months ?? 2);

@@ -75,24 +75,29 @@ VALUATION_CHART_SPECS: list[dict[str, Any]] = [
     },
 ]
 
-# 美国宏观图：FRED 官方序列，独立于中国宏观 8 图，避免中国视图混入不同量纲数据。
+# 美国宏观图：东财 RPT_ECONOMICVALUE_USA，独立于中国宏观 8 图，避免混入不同量纲数据。
 US_MACRO_CHART_SPECS: list[dict[str, Any]] = [
     {
-        "id": "us_gdp", "title": "图1：美国GDP环比折年率",
-        "note": "FRED A191RL1Q225SBEA，实际GDP环比折年率（%），季度频率",
-        "y_axes": [{"name": "环比折年率 (%)", "position": "left"}],
+        "id": "us_gdp", "title": "图1：美国GDP季调环比",
+        "note": "东方财富美国经济数据：美国:GDP:2017价:季调:环比，单位 %，季度频率（季末月展示）",
+        "y_axes": [{"name": "季调环比 (%)", "position": "left"}],
     },
     {
-        "id": "us_prices", "title": "图2：CPI、核心CPI、PPI同比与非农就业人数",
-        "note": "CPI/核心CPI/PPI取采集时计算的同比（%），左轴；非农就业人数为千人（右轴），均为 FRED 官方序列",
+        "id": "us_prices", "title": "图2：美国CPI、核心CPI与核心PPI同比",
+        "note": "东方财富美国经济数据：CPI 非季调当月同比 / 核心CPI 季调当月同比 / 核心PPI 同比，单位 %",
+        "y_axes": [{"name": "同比 (%)", "position": "left"}],
+    },
+    {
+        "id": "us_employment", "title": "图3：美国新增非农就业人数与失业率",
+        "note": "东方财富美国经济数据：新增非农就业人数（千人，季调）与失业率（%，季调），双轴",
         "y_axes": [
-            {"name": "同比 (%)", "position": "left"},
-            {"name": "非农就业人数 (千人)", "position": "right"},
+            {"name": "新增非农就业人数 (千人)", "position": "left"},
+            {"name": "失业率 (%)", "position": "right"},
         ],
     },
     {
-        "id": "us_rates", "title": "图3：联邦基金目标利率上下限",
-        "note": "FRED DFEDTARU / DFEDTARL，单位 %；上下限构成目标区间",
+        "id": "us_rates", "title": "图4：联邦基金目标利率上下限",
+        "note": "东方财富美国经济数据：联邦基金利率目标上限 / 下限，单位 %；上下限构成目标区间",
         "y_axes": [{"name": "利率 (%)", "position": "left"}],
     },
 ]
@@ -495,17 +500,20 @@ def build_fund_charts(macro_df: pd.DataFrame, months: int | None = 60,
 
 def build_us_macro_charts(macro_df: pd.DataFrame, months: int | None = 60,
                           start: str | None = None, end: str | None = None) -> list[dict]:
-    """装配美国宏观 3 图；数据来自 FRED 采集链路，口径与中国宏观视图分离。
+    """装配美国宏观 4 图；数据来自东财 RPT_ECONOMICVALUE_USA，口径与中国宏观视图分离。
 
+    `macro_observation` 里美国指标直接存东财比率/水平值（同比、环比、失业率、非农
+    新增、利率上下限），不再由指数水平二次计算同比。
     months 控制展示最近 N 个月（None/0 为全部）；start/end 为绝对日期区间，
     任一给出即优先于 months，与中国宏观/ETF/交易看板的日期口径保持一致。
     """
     raw = {
         "us_gdp": _macro_value(macro_df, "US_GDP"),
-        "us_cpi": _macro_yoy(macro_df, "US_CPI"),
-        "us_core_cpi": _macro_yoy(macro_df, "US_CORE_CPI"),
-        "us_ppi": _macro_yoy(macro_df, "US_PPI"),
+        "us_cpi": _macro_value(macro_df, "US_CPI"),
+        "us_core_cpi": _macro_value(macro_df, "US_CORE_CPI"),
+        "us_core_ppi": _macro_value(macro_df, "US_CORE_PPI_YOY"),
         "us_nonfarm": _macro_value(macro_df, "US_NONFARM"),
+        "us_unemployment": _macro_value(macro_df, "US_UNEMPLOYMENT_RATE"),
         "us_rate_upper": _macro_value(macro_df, "US_RATE_UPPER"),
         "us_rate_lower": _macro_value(macro_df, "US_RATE_LOWER"),
     }
@@ -517,9 +525,11 @@ def build_us_macro_charts(macro_df: pd.DataFrame, months: int | None = 60,
         return {"name": name, "data": data, "y_axis_index": axis, "type": chart_type}
 
     grouped = {
-        "us_gdp": [s("美国GDP环比折年率", "us_gdp", 0, "bar")],
+        "us_gdp": [s("美国GDP季调环比", "us_gdp", 0, "bar")],
         "us_prices": [s("美国CPI同比", "us_cpi"), s("美国核心CPI同比", "us_core_cpi"),
-                      s("美国PPI同比", "us_ppi"), s("美国非农就业人数", "us_nonfarm", 1)],
+                      s("美国核心PPI同比", "us_core_ppi")],
+        "us_employment": [s("美国新增非农就业人数", "us_nonfarm", 0),
+                          s("美国失业率", "us_unemployment", 1)],
         "us_rates": [s("联邦基金目标利率上限", "us_rate_upper"),
                      s("联邦基金目标利率下限", "us_rate_lower")],
     }

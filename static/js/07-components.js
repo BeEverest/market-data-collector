@@ -426,7 +426,7 @@ function hydrateTables(){
 const DASH_TITLE = {macro:'中国宏观',macro_us:'美国宏观',fund:'基金行业',etf:'ETF 维度',trade:'市场成交与两融',futures:'股指期货',bond:'债券',valuation:'估值'};
 const DASH_SUB = {
   macro:'8 张图 · 统一日期联动',
-  macro_us:'3 张图 · FRED 官方口径 · 统一日期联动',
+  macro_us:'4 张图 · 东方财富美国经济数据口径 · 统一日期联动',
   fund:'2 张图 · AMAC 公募基金月度统计 · 统一日期联动',
   etf:'汇金 / 黄金 / 宽基 · 顶部标签切换 · 日/周/月时间维度 · 日期联动',
   trade:'3 张图 · 图1图2各一行 · 两融双 grid 联动',
@@ -614,7 +614,7 @@ function dashShell(grp){
   // ETF 维度：四窗口资金流卡片（汇金/黄金/宽基各自取数，数据到达后由 renderDash 填充）
   const flowCards = grp==='etf' ? `<div class="etf-flow-cards" data-etf-flow-cards hidden></div>` : '';
   const hintText = grp==='macro' ? '数据来源：宏观指标 / 宏观观测 / 上交所日线'
-    : grp==='macro_us' ? '数据来源：FRED（美联储 / BLS / BEA）'
+    : grp==='macro_us' ? '数据来源：东方财富 RPT_ECONOMICVALUE_USA（美国经济数据）'
     : grp==='fund' ? '数据来源：中国证券投资基金业协会（AMAC）月度统计，2018 年起，缺月留空不插值'
     : grp==='futures' ? '数据来源：中金所会员持仓排名（前20合计）+ 期指日行情 + 新浪基准指数（akshare）· IF 沪深300 / IH 上证50 / IC 中证500 / IM 中证1000 · 主力合约（东财主力连续规则）；当前主力单合约取全合约表该合约完整历史，滚动主力取主力表逐日拼接'
     : grp==='bond' ? '中国 / 美国各一张图 · 1/5/10/30 年（中债曲线 / 中美国债 + 新浪）· 单位 % · 10BP 一格自适应纵轴'

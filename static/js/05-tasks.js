@@ -537,10 +537,12 @@ async function loadDerived(month){
     const res = await api('/api/derived' + (month ? '?month='+encodeURIComponent(month) : ''));
     State.DERIVED_MONTH = res.month || '';
     State.DERIVED_ROWS = res.rows || [];
+    State.US_MACRO_ROWS = res.us_rows || [];
     const box = $('.view.active [data-derived-body]');
     if(box){
       const groups = {};
-      State.DERIVED_ROWS.forEach(r=>{ (groups[r.grp||'其他'] ||= []).push(r); });
+      // 美国宏观观测（东财口径）与 14 项中国派生指标同卡片展示，分组名区分
+      State.DERIVED_ROWS.concat(State.US_MACRO_ROWS).forEach(r=>{ (groups[r.grp||'其他'] ||= []).push(r); });
       box.innerHTML = Object.entries(groups).map(([title,items])=>`<div class="ind-group"><h4>${esc(title)}</h4><div class="indicator-card-grid">${items.map(x=>`<div class="indicator-card">
         <div class="ic-top"><span class="code">${esc(x.code)}</span><span class="mini_tag">${esc(x.unit||'')}</span></div>
         <div class="ic-name">${esc(x.name)}</div>

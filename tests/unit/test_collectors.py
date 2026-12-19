@@ -6,6 +6,7 @@ from unittest.mock import Mock
 import pandas as pd
 
 from market_data.collectors import macro
+from market_data.collectors import macro_usa_em
 
 
 class TestNormalizeMonth:
@@ -47,8 +48,9 @@ class TestToFloat:
 class TestCatalog:
     def test_codes_are_unique_and_complete(self):
         codes = [item["code"] for item in macro.catalog()]
-        assert len(codes) == len(set(codes)) == 52
-        for code in ("M2", "CN_GDP", "US_GDP", "US_CORE_CPI", "US_RATE_UPPER", "US_RATE_LOWER",
+        assert len(codes) == len(set(codes)) == 53
+        for code in ("M2", "CN_GDP", "US_GDP", "US_CORE_CPI", "US_CORE_PPI_YOY",
+                     "US_RATE_UPPER", "US_RATE_LOWER", "US_UNEMPLOYMENT_RATE",
                      "AMAC_FUND_NUM", "AMAC_NAV_TOTAL", "AMAC_SHARE_TOTAL"):
             assert code in codes
 
@@ -67,7 +69,10 @@ class TestCatalog:
 
     def test_code_to_iface_mapping(self):
         assert macro.CODE_TO_IFACE["M2"] == "macro_china_money_supply"
-        assert macro.CODE_TO_IFACE["US_RATE_LOWER"] == "fred_DFEDTARL"
+        assert macro.CODE_TO_IFACE["US_RATE_LOWER"] == "em_usa_rate_lower"
+        assert macro.CODE_TO_IFACE["US_CORE_PPI_YOY"] == "em_usa_core_ppi_yoy"
+        assert macro.CODE_TO_IFACE["US_UNEMPLOYMENT_RATE"] == "em_usa_unemployment_rate"
+        assert not any(k.startswith("fred_") for k in macro.CODE_TO_IFACE.values())
 
 
 class TestFetch:
@@ -139,3 +144,39 @@ class TestMacroScopeLog:
         assert f"{len(macro.CODE_TO_IFACE)} 项指标" in msg
         assert f"{len(set(macro.CODE_TO_IFACE.values()))} 个接口" in msg
         assert "25 项指标" not in msg
+
+
+class TestUsMacroEm:
+    """东财美国经济数据：报告期归一、空值过滤与指标口径映射。"""
+
+    def test_normalize_em_period(self):
+        assert macro_usa_em.normalize_em_period("2026-11-01") == "2026-11"
+        assert macro_usa_em.normalize_em_period("2026-03-01 00:00:00") == "2026-03"
+        assert macro_usa_em.normalize_em_period("", "2026年11月") == "2026-11"
+        assert macro_usa_em.normalize_em_period("", "2026第1季度") == "2026-03"
+        assert macro_usa_em.normalize_em_period("", "2026第4季度") == "2026-12"
+        assert macro_usa_em.normalize_em_period("202611") == "2026-11"
+        assert macro_usa_em.normalize_em_period("bad") == ""
+
+    def test_parse_us_em_rows_filters_unpublished_and_dedups(self):
+        rows = [
+            {"REPORT_DATE": "2026-11-01", "REPORT_DATE_CH": "", "VALUE": 3.7},
+            {"REPORT_DATE": "2026-10-01", "REPORT_DATE_CH": "", "VALUE": 3.4},
+            {"REPORT_DATE": "2026-12-01", "REPORT_DATE_CH": "", "VALUE": None},
+            {"REPORT_DATE": "2026-11-01", "REPORT_DATE_CH": "", "VALUE": "3.8%"},
+        ]
+        df = macro_usa_em.parse_us_em_rows(rows)
+        assert list(df["日期"]) == ["2026-10", "2026-11"]
+        assert list(df["数值"]) == [3.4, 3.8]
+        assert macro_usa_em.parse_us_em_rows([]).empty
+
+    def test_series_uses_eastmoney_and_no_fred(self):
+        codes = macro_usa_em.US_EM_CODES
+        assert "US_UNEMPLOYMENT_RATE" in codes
+        assert "US_CORE_PPI_YOY" in codes
+        assert "US_PPI" not in codes
+        assert len(codes) == len(set(codes)) == 8
+        assert set(codes) == {i[1] for i in macro_usa_em.US_EM_SERIES.values()}
+        assert set(macro_usa_em.US_EM_SERIES) == set(macro.CUSTOM_FETCHERS) & set(macro_usa_em.US_EM_SERIES)
+        assert all(v[0].startswith("EMG") for v in macro_usa_em.US_EM_SERIES.values())
+        assert all(v[3] for v in macro_usa_em.US_EM_SERIES.values())

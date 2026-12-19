@@ -1,30 +1,39 @@
 """
-宏观数据采集：央行 / 统计局 / 交易所 / FRED / 美国经济日历口径，月度与季度混合频率。
+宏观数据采集：央行 / 统计局 / 交易所 / 东财美国经济数据，月度与季度混合频率。
 
 指标组：
   货币与信贷：M0 / M1 / M2、居民储蓄存款、人民币存款、人民币贷款、社会融资规模存量
   外贸：出口额、进口额、进出口总额
   消费与物价：社会消费品零售总额、CPI、PPI
   景气与市场：制造业PMI、非制造业PMI、A股总市值、央行黄金储备
-  增长与美国：中国GDP、美国GDP、美国CPI/核心CPI/PPI、非农新增就业、联邦基金目标利率上下限
+  增长与美国：中国GDP、美国GDP、美国CPI/核心CPI/核心PPI同比、新增非农就业、失业率、联邦基金目标利率上下限
+
+美国指标统一来自东方财富数据中心 `RPT_ECONOMICVALUE_USA`（与 akshare 同源），
+由 `macro_usa_em` 按指标 ID 抓取全历史并按月份归一。
 
 统一输出：指标代码 / 指标名称 / 日期 / 数值 / 单位 / 同比(%) / 环比(%) / 数据源 / 采集时间
 
-运维监控：每个 akshare 接口调用经 _fetch 记录到 Monitor（成功/失败/失败原因/耗时/行数），
+运维监控：每个宏观接口调用经 _fetch 记录到 Monitor（成功/失败/失败原因/耗时/行数），
 支持 only 参数只采集指定接口，用于失败接口重跑。
 """
 from __future__ import annotations
 
-import io
 import logging
 import re
 import time
 from datetime import datetime
 
 import pandas as pd
-import requests
 
 from . import ak_compat
+from .macro_usa_em import (
+    US_EM_REPORT,
+    US_EM_SERIES,
+    US_EM_SOURCE,
+    US_EM_SOURCE_SHORT,
+    US_EM_URL,
+    fetch_us_indicator,
+)
 from market_data.monitoring import describe_failure, describe_http_failure
 
 logger = logging.getLogger(__name__)
@@ -37,7 +46,6 @@ OUTPUT_COLUMNS = [
 PBC = "中国人民银行（akshare 封装）"
 NBS = "国家统计局（akshare 封装）"
 EXCHANGE = "交易所/第三方（akshare 封装）"
-FRED = "FRED（美联储 / BLS / BEA）"
 
 # 社融存量改由央行《社会融资规模存量统计表》官方接口提供，不再走锚点+增量插值
 SFR_STOCK_IFACE = "sfr_stock_official"
@@ -63,13 +71,14 @@ IFACE_NAMES = {
     "macro_china_stock_market_cap": "A股总市值（沪深）",
     "macro_china_foreign_exchange_gold": "央行黄金储备",
     "macro_china_gdp": "中国GDP（季度绝对值）",
-    "fred_A191RL1Q225SBEA": "美国GDP环比折年率(FRED)",
-    "fred_CPIAUCSL": "美国CPI指数(FRED)",
-    "fred_CPILFESL": "美国核心CPI指数(FRED)",
-    "fred_PPIACO": "美国PPI指数(FRED)",
-    "fred_PAYEMS": "美国非农就业人数(FRED)",
-    "fred_DFEDTARU": "美国联邦基金目标利率上限(FRED)",
-    "fred_DFEDTARL": "美国联邦基金目标利率下限(FRED)",
+    "em_usa_gdp": "美国GDP季调环比(东财)",
+    "em_usa_cpi_yoy": "美国CPI同比(东财)",
+    "em_usa_core_cpi_yoy": "美国核心CPI同比(东财)",
+    "em_usa_core_ppi_yoy": "美国核心PPI同比(东财)",
+    "em_usa_nonfarm": "美国新增非农就业人数(东财)",
+    "em_usa_rate_upper": "美国联邦基金目标利率上限(东财)",
+    "em_usa_rate_lower": "美国联邦基金目标利率下限(东财)",
+    "em_usa_unemployment_rate": "美国失业率(东财)",
 }
 
 # 权威指标目录：供 Web 精确采集下拉与代码→接口推导使用。
@@ -93,13 +102,14 @@ CATALOG: list[dict] = [
     {"code": "A_SHARE_MC", "name": "A股总市值(沪深)", "iface": "macro_china_stock_market_cap", "unit": "亿元", "granularity": "月度", "source": EXCHANGE},
     {"code": "GOLD_RESERVE", "name": "央行黄金储备", "iface": "macro_china_foreign_exchange_gold", "unit": "万盎司", "granularity": "月度", "source": "国家外汇管理局（akshare 封装）"},
     {"code": "CN_GDP", "name": "中国GDP(季度绝对值)", "iface": "macro_china_gdp", "unit": "亿元", "granularity": "季度", "source": NBS},
-    {"code": "US_GDP", "name": "美国GDP环比折年率", "iface": "fred_A191RL1Q225SBEA", "unit": "%", "granularity": "季度", "source": FRED},
-    {"code": "US_CPI", "name": "美国CPI指数", "iface": "fred_CPIAUCSL", "unit": "1982-84=100", "granularity": "月度", "source": FRED},
-    {"code": "US_CORE_CPI", "name": "美国核心CPI指数", "iface": "fred_CPILFESL", "unit": "1982-84=100", "granularity": "月度", "source": FRED},
-    {"code": "US_PPI", "name": "美国PPI指数", "iface": "fred_PPIACO", "unit": "指数", "granularity": "月度", "source": FRED},
-    {"code": "US_NONFARM", "name": "美国非农新增就业", "iface": "fred_PAYEMS", "unit": "千人", "granularity": "月度", "source": FRED},
-    {"code": "US_RATE_UPPER", "name": "美国联邦基金目标利率上限", "iface": "fred_DFEDTARU", "unit": "%", "granularity": "月度", "source": FRED},
-    {"code": "US_RATE_LOWER", "name": "美国联邦基金目标利率下限", "iface": "fred_DFEDTARL", "unit": "%", "granularity": "月度", "source": FRED},
+    {"code": "US_GDP", "name": "美国GDP季调环比", "iface": "em_usa_gdp", "unit": "%", "granularity": "季度", "source": US_EM_SOURCE},
+    {"code": "US_CPI", "name": "美国CPI同比", "iface": "em_usa_cpi_yoy", "unit": "%", "granularity": "月度", "source": US_EM_SOURCE},
+    {"code": "US_CORE_CPI", "name": "美国核心CPI同比", "iface": "em_usa_core_cpi_yoy", "unit": "%", "granularity": "月度", "source": US_EM_SOURCE},
+    {"code": "US_CORE_PPI_YOY", "name": "美国核心PPI同比", "iface": "em_usa_core_ppi_yoy", "unit": "%", "granularity": "月度", "source": US_EM_SOURCE},
+    {"code": "US_NONFARM", "name": "美国新增非农就业人数", "iface": "em_usa_nonfarm", "unit": "千人", "granularity": "月度", "source": US_EM_SOURCE},
+    {"code": "US_RATE_UPPER", "name": "美国联邦基金目标利率上限", "iface": "em_usa_rate_upper", "unit": "%", "granularity": "月度", "source": US_EM_SOURCE},
+    {"code": "US_RATE_LOWER", "name": "美国联邦基金目标利率下限", "iface": "em_usa_rate_lower", "unit": "%", "granularity": "月度", "source": US_EM_SOURCE},
+    {"code": "US_UNEMPLOYMENT_RATE", "name": "美国失业率", "iface": "em_usa_unemployment_rate", "unit": "%", "granularity": "月度", "source": US_EM_SOURCE},
     # ---- 公募基金行业数据（AMAC，月度）----
     {"code": "AMAC_FUND_NUM", "name": "公募基金数量", "iface": AMAC_FUND_IFACE, "unit": "只", "granularity": "月度", "source": AMAC_FUND_SOURCE},
     {"code": "AMAC_FUND_SCALE", "name": "公募基金规模", "iface": AMAC_FUND_IFACE, "unit": "万亿元", "granularity": "月度", "source": AMAC_FUND_SOURCE},
@@ -132,34 +142,10 @@ def catalog() -> list[dict]:
     return [dict(item) for item in CATALOG]
 
 
-# FRED 公共 CSV 接口（无需 API Key），用于补齐 akshare 美国宏观数据更新滞后的问题
-FRED_CSV_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv"
-FRED_SERIES = {
-    "fred_A191RL1Q225SBEA": "A191RL1Q225SBEA",  # 美国实际GDP环比折年率
-    "fred_CPIAUCSL": "CPIAUCSL",                # 美国CPI指数（季调）
-    "fred_CPILFESL": "CPILFESL",                # 美国核心CPI指数（季调）
-    "fred_PPIACO": "PPIACO",                    # 美国PPI指数（全部商品）
-    "fred_PAYEMS": "PAYEMS",                    # 美国非农就业人数（千人）
-    "fred_DFEDTARU": "DFEDTARU",                # 美国联邦基金目标利率上限
-    "fred_DFEDTARL": "DFEDTARL",                # 美国联邦基金目标利率下限
-}
-
-
-def _fred_frame(series_id: str) -> pd.DataFrame:
-    resp = requests.get(FRED_CSV_URL, params={"id": series_id}, timeout=20)
-    resp.raise_for_status()
-    df = pd.read_csv(io.StringIO(resp.text))
-    if df.shape[1] < 2:
-        return pd.DataFrame(columns=["日期", "数值"])
-    df = df.iloc[:, :2].copy()
-    df.columns = ["日期", "数值"]
-    df["数值"] = pd.to_numeric(df["数值"], errors="coerce")
-    return df
-
-
+# 美国指标走东财 RPT_ECONOMICVALUE_USA：每个逻辑接口对应一个 INDICATOR_ID。
 CUSTOM_FETCHERS = {
-    name: (lambda sid=series_id: _fred_frame(sid))
-    for name, series_id in FRED_SERIES.items()
+    name: (lambda iid=meta[0]: fetch_us_indicator(iid))
+    for name, meta in US_EM_SERIES.items()
 }
 
 
@@ -213,25 +199,28 @@ def _fetch(ak, fn_name: str, *, monitor=None, retries: int = 1,
     if only is not None and fn_name not in only:
         return pd.DataFrame()
 
-    # 完整调用参数：函数级时间范围 + 具体接口标识 + 数据源 + FRED 序列 ID
+    # 完整调用参数：函数级时间范围 + 具体接口标识 + 数据源 + 东财报表/指标 ID
     call_params: dict = dict(params or {})
     call_params.setdefault("interface", fn_name)
-    is_fred = fn_name.startswith("fred_")
-    call_params.setdefault("source", "FRED CSV" if is_fred else "akshare")
-    if not is_fred:
+    em_meta = US_EM_SERIES.get(fn_name)
+    if em_meta:
+        call_params.setdefault("source", US_EM_SOURCE_SHORT)
+        call_params.setdefault("reportName", US_EM_REPORT)
+        call_params.setdefault("indicator_id", em_meta[0])
+        call_params.setdefault("url", US_EM_URL)
+    else:
+        call_params.setdefault("source", "akshare")
         # 仅在「实际调的接口名 ≠ 逻辑名」时标注（例如 akshare 改名），
         # 未改名时不重复记录，避免监控参数里出现与 interface 相同的冗余字段。
         actual_name = ak_compat.resolve_name(fn_name)
         if actual_name and actual_name != fn_name:
             call_params.setdefault("akshare_interface", actual_name)
-    if is_fred and fn_name in FRED_SERIES:
-        call_params.setdefault("series_id", FRED_SERIES[fn_name])
-    if is_fred:
-        call_params.setdefault("url", FRED_CSV_URL)
-    # 受影响标的：宏观接口对应指标名 + FRED 序列 ID，便于失败明细定位
+    # 受影响标的：宏观接口对应指标名 + 东财指标 ID，便于失败明细定位
     target_label = IFACE_NAMES.get(fn_name, fn_name)
-    series_id = call_params.get("series_id", "")
-    call_params["受影响标的"] = f"{target_label}({series_id})" if series_id else target_label
+    indicator_id = call_params.get("indicator_id", "")
+    call_params["受影响标的"] = (
+        f"{target_label}({indicator_id})" if indicator_id else target_label
+    )
 
     started = time.time()
     last_exc: Exception | None = None
@@ -267,7 +256,7 @@ def _fetch(ak, fn_name: str, *, monitor=None, retries: int = 1,
             except Exception:  # noqa: BLE001 - 响应片段仅用于失败原因描述，取不到就留空
                 snippet = ""
         reason = describe_http_failure(
-            last_exc, url=FRED_CSV_URL if is_fred else "", response_text=snippet,
+            last_exc, url=US_EM_URL if em_meta else "", response_text=snippet,
             extra=f"受影响标的={call_params['受影响标的']}",
         )
     else:
@@ -367,43 +356,6 @@ def collect_macro(
             "数据源": source,
             "采集时间": fetch_time,
         })
-
-    def add_fred_level(code, name, fn, unit, source):
-        """FRED 水平序列：同时按 12 期/1 期计算同比、环比（%）。"""
-        d = fetch(fn)
-        if d.empty or not {"日期", "数值"}.issubset(d.columns):
-            return
-        d = d.copy().sort_values("日期").reset_index(drop=True)
-        vals = pd.to_numeric(d["数值"], errors="coerce")
-        keys = d["日期"].astype(str).str[:7].tolist()
-        val_map = {k: v for k, v in zip(keys, vals) if pd.notna(v)}
-
-        def prev_month(key: str) -> str:
-            ys, ms = key.split("-")[:2]
-            y, m = int(ys), int(ms)
-            return f"{y - 1:04d}-12" if m == 1 else f"{y:04d}-{m - 1:02d}"
-
-        for i, r in d.iterrows():
-            value = vals.iloc[i]
-            if pd.isna(value):
-                continue
-            key = keys[i]
-            yoy_key = f"{int(key[:4]) - 1:04d}-{key[5:7]}"
-            mom_key = prev_month(key)
-            yoy = (value / val_map[yoy_key] - 1) * 100 if yoy_key in val_map else None
-            mom = (value / val_map[mom_key] - 1) * 100 if mom_key in val_map else None
-            add(code, name, r["日期"], value, unit, yoy, mom, source)
-
-    def add_fred_monthly_latest(code, name, fn, unit, source):
-        """FRED 日频序列按月取最新有效值，避免同月重复行。"""
-        d = fetch(fn)
-        if d.empty or not {"日期", "数值"}.issubset(d.columns):
-            return
-        d = d.copy()
-        d["_月"] = d["日期"].astype(str).str[:7]
-        d = d.dropna(subset=["数值"]).sort_values("日期").drop_duplicates("_月", keep="last")
-        for _, r in d.iterrows():
-            add(code, name, r["日期"], r["数值"], unit, source=source)
 
     logger.info("  [宏观采集] 分步明细：区间 %s ~ %s，本次调用 %d 个接口",
                 start_date or "起", end_date or "今", total_ifaces)
@@ -672,34 +624,15 @@ def collect_macro(
             add("CN_GDP", "中国GDP(季度绝对值)", _normalize_quarter(r["季度"]),
                 r["国内生产总值-绝对值"], "亿元", r.get("国内生产总值-同比增长"), source=NBS)
 
-    logger.info("  ├ 美国 FRED：GDP / CPI / 核心CPI / PPI / 非农 / 利率")
-    # ============ 美国 GDP（FRED 环比折年率） ============
-    us_gdp = fetch("fred_A191RL1Q225SBEA")
-    if not us_gdp.empty and {"日期", "数值"}.issubset(us_gdp.columns):
-        for _, r in us_gdp.iterrows():
-            add("US_GDP", "美国GDP环比折年率", r["日期"], r["数值"], "%",
-                source=FRED)
-
-    # ============ 美国 CPI / 核心 CPI / PPI（FRED 指数，自动计算同比/环比） ============
-    add_fred_level("US_CPI", "美国CPI指数", "fred_CPIAUCSL", "1982-84=100", FRED)
-    add_fred_level("US_CORE_CPI", "美国核心CPI指数", "fred_CPILFESL", "1982-84=100", FRED)
-    add_fred_level("US_PPI", "美国PPI指数", "fred_PPIACO", "指数", FRED)
-
-    # ============ 美国非农新增就业（由 FRED 总就业人数月度差分得到） ============
-    nfp = fetch("fred_PAYEMS")
-    if not nfp.empty and {"日期", "数值"}.issubset(nfp.columns):
-        nfp = nfp.copy().sort_values("日期").reset_index(drop=True)
-        vals = pd.to_numeric(nfp["数值"], errors="coerce")
-        change = vals.diff()
-        for i, r in nfp.iterrows():
-            add("US_NONFARM", "美国非农新增就业", r["日期"], change.iloc[i], "千人",
-                source=FRED)
-
-    # ============ 美国实际利率上下限（联邦基金目标利率，FRED 日频按月取最新） ============
-    add_fred_monthly_latest(
-        "US_RATE_UPPER", "美国联邦基金目标利率上限", "fred_DFEDTARU", "%", FRED)
-    add_fred_monthly_latest(
-        "US_RATE_LOWER", "美国联邦基金目标利率下限", "fred_DFEDTARL", "%", FRED)
+    logger.info("  ├ 美国宏观：东财 RPT_ECONOMICVALUE_USA")
+    # ============ 美国 GDP / CPI / 核心CPI / 核心PPI / 非农 / 失业率 / 利率 ============
+    # 东财返回值本身即为同比(%) / 环比 / 千人 / 利率(%)等口径，直接落库，不再做二次换算。
+    for fn_name, (_iid, code, name, unit, _gran) in US_EM_SERIES.items():
+        d = fetch(fn_name)
+        if d.empty or not {"日期", "数值"}.issubset(d.columns):
+            continue
+        for _, r in d.iterrows():
+            add(code, name, r["日期"], r["数值"], unit, source=US_EM_SOURCE)
 
     # ============ 长周期历史补全：存贷款余额 / 社零1-2月 ============
     # 仅当对应接口在采集范围内时补全；重建结果用同 biz_key 覆盖，与近期真实余额拼接。

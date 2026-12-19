@@ -103,18 +103,18 @@ const VIEWS = {
   macrocalc:()=>`<div class="trigger-grid" style="grid-template-columns:1fr">
     <div class="trigger-card"><div class="tc-head"><h3>🔁 手动重算 <small>兜底</small></h3><span class="badge bg-blue-lt">已就绪</span></div><div class="tc-body">
       <div class="tc-row"><button class="btn btn-primary btn-sm" data-act="recalc-all">重新计算全部</button><button class="btn btn-sm" data-act="export" data-k="derived">导出 CSV</button></div>
-      <div class="tc-row"><label class="prec-field">按月 <input class="prec-input" type="month" value="${esc(State.DERIVED_MONTH||CURRENT_MONTH)}" style="width:110px" data-derived-recalc-month></label><button class="btn btn-sm" data-act="recalc-month">重算该月</button></div>
+      <div class="tc-row"><label class="prec-field">按月 <input class="prec-input" type="month" value="${esc(State.DERIVED_MONTH||PREV_MONTH)}" style="width:110px" data-derived-recalc-month></label><button class="btn btn-sm" data-act="recalc-month">重算该月</button></div>
       <div class="tc-row"><label class="prec-field">按指标 <select class="form-select" style="width:150px"><option>M1 同比</option><option>社融增量</option><option>CPI-PPI 剪刀差</option></select></label><button class="btn btn-sm" data-act="recalc-code">重算该指标</button></div>
-      <div class="tc-note">默认月份为当前月；局部重算按业务键幂等覆盖，全量重算才整表替换清理陈旧口径行</div></div></div></div>
+      <div class="tc-note">默认月份为上一个月（宏观数据次月发布）；局部重算按业务键幂等覆盖，全量重算才整表替换清理陈旧口径行</div></div></div></div>
     <div class="card"><div class="card-header"><h3><i class="ti ti-list-check" style="color:var(--blue)"></i> 宏观指标卡片</h3>
       <div class="month-switch" style="margin-left:auto">
         <button class="btn btn-sm" data-act="derived-month-step" data-step="-1" title="上个月"><i class="ti ti-chevron-left"></i></button>
-        <input class="prec-input" type="month" value="${esc(State.DERIVED_MONTH||CURRENT_MONTH)}" style="width:120px;text-align:center" data-derived-view-month>
+        <input class="prec-input" type="month" value="${esc(State.DERIVED_MONTH||PREV_MONTH)}" style="width:120px;text-align:center" data-derived-view-month>
         <button class="btn btn-sm" data-act="derived-month-step" data-step="1" title="下个月"><i class="ti ti-chevron-right"></i></button>
         <button class="btn btn-sm" data-act="derived-month-now" title="回到当前月">本月</button>
       </div>
     </div><div class="card-body" data-derived-body></div></div>
-    <div class="card"><div class="card-header"><h3><i class="ti ti-info-circle" style="color:var(--muted)"></i> 指标口径说明</h3><span class="sub">随当前月份指标自动更新</span></div><div class="card-body" data-derived-formulas><p class="hint">加载中…</p></div></div>`,
+    <div class="card"><div class="card-header"><h3><i class="ti ti-info-circle" style="color:var(--muted)"></i> 指标口径说明</h3><span class="sub">随当前月份指标自动更新 · 美国宏观观测见上方卡片</span></div><div class="card-body" data-derived-formulas><p class="hint">加载中…</p></div></div>`,
 
   etfcalc:()=>`<div class="card"><div class="card-header"><h3><i class="ti ti-calculator" style="color:var(--blue)"></i> ETF 计算</h3><span class="sub">数据来自 etf_observation 全量历史 · 日期区间与 ETF 看板一致</span></div><div class="card-body">
     <div class="etf-dim-tabs" style="display:flex;gap:6px;margin-bottom:10px">${ETF_CALC_DIMS.map(([k,l])=>`<button type="button" class="btn btn-sm etf-dim-tab ${k===State.etfCalcDim?'active':''}" data-calc-dim="${k}">${l}</button>`).join('')}</div>

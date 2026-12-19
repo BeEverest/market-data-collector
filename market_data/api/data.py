@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
 
 import pandas as pd
 from fastapi import APIRouter, HTTPException
@@ -200,22 +201,79 @@ def api_data_trade(code: str | None = None, start: str | None = None,
         "rows": rows,
     }
 
+def _prev_month() -> str:
+    """服务器当前月的上一个月（YYYY-MM）。"""
+    now = datetime.now()
+    idx = now.year * 12 + now.month - 2  # 0 基月份序号再减 1
+    return f"{idx // 12:04d}-{idx % 12 + 1:02d}"
+
+
+def _default_derived_month(months: list[str]) -> str:
+    """数据处理·宏观指标导航默认上一个月。
+
+    上月无派生数据时回退到不晚于上月的最近有数据月份；仍无则取最新有数据月份，
+    避免页面空白。显式传入 month 时不走该逻辑。
+    """
+    prev = _prev_month()
+    if not months:
+        return prev
+    if prev in months:
+        return prev
+    older = [m for m in months if m <= prev]
+    return max(older) if older else months[0]
+
+
+def _us_macro_cards(db: str | Path, month: str) -> list[dict]:
+    """当月美国宏观观测（东财口径），拼成与派生卡片同构的行供数据处理页展示。"""
+    if not month:
+        return []
+    from ..collectors.macro import catalog as macro_catalog
+    from ..collectors.macro_usa_em import US_EM_CODES
+
+    _, df = storage.read_macro(db, start=month, end=month, limit=None)
+    if df.empty:
+        return []
+    meta = {it["code"]: it for it in macro_catalog() if it["code"] in US_EM_CODES}
+    cards: list[dict] = []
+    for r in df.to_dict("records"):
+        code = str(r.get("指标代码") or "").strip()
+        if code not in US_EM_CODES:
+            continue
+        m = meta.get(code, {})
+        gran = str(m.get("granularity") or "月度")
+        unit = str(m.get("unit") or r.get("单位") or "")
+        cards.append({
+            "code": code,
+            "name": str(m.get("name") or r.get("指标名称") or code),
+            "date": str(r.get("日期") or month),
+            "value": r.get("数值"),
+            "unit": unit,
+            "formula": f"东财 RPT_ECONOMICVALUE_USA 直接发布值（{gran}）",
+            "grp": "美国宏观观测",
+            "source": str(r.get("数据源") or m.get("source") or ""),
+        })
+    return cards
+
+
 @router.get("/api/derived")
 def api_derived(month: str | None = None):
-    """数据处理模块：返回指定月份的宏观指标与可选月份列表。"""
+    """数据处理模块：返回指定月份的宏观指标与可选月份列表。
+
+    month 省略时默认取上一个月（含派生数据回退逻辑）；`us_rows` 为同月美国宏观观测，
+    仅用于「宏观指标卡片」展示，不参与派生指标导出/重算。
+    """
     db = dataio._require_db(runtime._cfg())
     months = storage.derived_months(db)
-    target = month or (months[0] if months else "")
-    if not target:
-        _, macro_df = storage.read_macro(db, limit=None)
-        if not macro_df.empty:
-            target = str(macro_df["日期"].max())[:7]
+    target = month or _default_derived_month(months)
     rows = storage.read_derived(db, target) if target else pd.DataFrame()
+    us_rows = _us_macro_cards(db, target)
     return {
         "month": target,
         "months": months,
         "rows": rows.to_dict("records"),
         "count": len(rows),
+        "us_rows": us_rows,
+        "us_count": len(us_rows),
     }
 
 @router.post("/api/derived/recompute")
@@ -267,7 +325,7 @@ def api_derived_recompute(payload: dict | None = None):
 @router.get("/api/derived/export")
 def api_derived_export(month: str | None = None):
     db = dataio._require_db(runtime._cfg())
-    target = month or (storage.derived_months(db) or [""])[0]
+    target = month or _default_derived_month(storage.derived_months(db))
     df = storage.read_derived(db, target) if target else pd.DataFrame()
     if df.empty:
         text = "code,name,date,value,unit,formula,grp,source,computed_at\n"

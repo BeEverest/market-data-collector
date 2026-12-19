@@ -60,7 +60,7 @@ const State = {
     [k,{page:1,size:25,pages:1,total:0,code:'',start:'',end:'',order:'desc',variety:''}])),
 
   /* ---------------- 派生指标 ---------------- */
-  DERIVED_ROWS: [], DERIVED_MONTH: '',
+  DERIVED_ROWS: [], US_MACRO_ROWS: [], DERIVED_MONTH: '',
 
   /* ---------------- 采集监控 ---------------- */
   MONITOR_DATA: {overview:[],failures:[],health:[],detail:[],stats:[]},
@@ -274,10 +274,12 @@ function shiftMonth(iso, months){
   return d.toISOString().slice(0,10);
 }
 const CURRENT_MONTH = new Date().toISOString().slice(0,7);
+/* 数据处理·宏观指标导航默认上一个月（宏观数据次月发布）；「本月」按钮仍可回到当前月 */
+const PREV_MONTH = shiftMonth(CURRENT_MONTH+'-01', -1).slice(0,7);
 /* 本地自然日：运维监控按运行日期筛选，需覆盖当日（不能截到最近交易日） */
 const TODAY = (()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;})();
-/* 派生月份默认取当前月：依赖上面的 CURRENT_MONTH，只能在此处赋值 */
-State.DERIVED_MONTH = CURRENT_MONTH;
+/* 派生月份默认取上一个月：依赖上面的 PREV_MONTH，只能在此处赋值 */
+State.DERIVED_MONTH = PREV_MONTH;
 /* 定时调度宏观滚动窗口：当前月往前 lookback 个月（默认 2），返回 YYYY-MM 起止 */
 function macroSchedWindow(){
   const lb = Number(State.S.scheduler?.macro_lookback_months ?? 2);
@@ -1175,10 +1177,12 @@ async function loadDerived(month){
     const res = await api('/api/derived' + (month ? '?month='+encodeURIComponent(month) : ''));
     State.DERIVED_MONTH = res.month || '';
     State.DERIVED_ROWS = res.rows || [];
+    State.US_MACRO_ROWS = res.us_rows || [];
     const box = $('.view.active [data-derived-body]');
     if(box){
       const groups = {};
-      State.DERIVED_ROWS.forEach(r=>{ (groups[r.grp||'其他'] ||= []).push(r); });
+      // 美国宏观观测（东财口径）与 14 项中国派生指标同卡片展示，分组名区分
+      State.DERIVED_ROWS.concat(State.US_MACRO_ROWS).forEach(r=>{ (groups[r.grp||'其他'] ||= []).push(r); });
       box.innerHTML = Object.entries(groups).map(([title,items])=>`<div class="ind-group"><h4>${esc(title)}</h4><div class="indicator-card-grid">${items.map(x=>`<div class="indicator-card">
         <div class="ic-top"><span class="code">${esc(x.code)}</span><span class="mini_tag">${esc(x.unit||'')}</span></div>
         <div class="ic-name">${esc(x.name)}</div>
@@ -2180,7 +2184,7 @@ function hydrateTables(){
 const DASH_TITLE = {macro:'中国宏观',macro_us:'美国宏观',fund:'基金行业',etf:'ETF 维度',trade:'市场成交与两融',futures:'股指期货',bond:'债券',valuation:'估值'};
 const DASH_SUB = {
   macro:'8 张图 · 统一日期联动',
-  macro_us:'3 张图 · FRED 官方口径 · 统一日期联动',
+  macro_us:'4 张图 · 东方财富美国经济数据口径 · 统一日期联动',
   fund:'2 张图 · AMAC 公募基金月度统计 · 统一日期联动',
   etf:'汇金 / 黄金 / 宽基 · 顶部标签切换 · 日/周/月时间维度 · 日期联动',
   trade:'3 张图 · 图1图2各一行 · 两融双 grid 联动',
@@ -2368,7 +2372,7 @@ function dashShell(grp){
   // ETF 维度：四窗口资金流卡片（汇金/黄金/宽基各自取数，数据到达后由 renderDash 填充）
   const flowCards = grp==='etf' ? `<div class="etf-flow-cards" data-etf-flow-cards hidden></div>` : '';
   const hintText = grp==='macro' ? '数据来源：宏观指标 / 宏观观测 / 上交所日线'
-    : grp==='macro_us' ? '数据来源：FRED（美联储 / BLS / BEA）'
+    : grp==='macro_us' ? '数据来源：东方财富 RPT_ECONOMICVALUE_USA（美国经济数据）'
     : grp==='fund' ? '数据来源：中国证券投资基金业协会（AMAC）月度统计，2018 年起，缺月留空不插值'
     : grp==='futures' ? '数据来源：中金所会员持仓排名（前20合计）+ 期指日行情 + 新浪基准指数（akshare）· IF 沪深300 / IH 上证50 / IC 中证500 / IM 中证1000 · 主力合约（东财主力连续规则）；当前主力单合约取全合约表该合约完整历史，滚动主力取主力表逐日拼接'
     : grp==='bond' ? '中国 / 美国各一张图 · 1/5/10/30 年（中债曲线 / 中美国债 + 新浪）· 单位 % · 10BP 一格自适应纵轴'
@@ -2650,18 +2654,18 @@ const VIEWS = {
   macrocalc:()=>`<div class="trigger-grid" style="grid-template-columns:1fr">
     <div class="trigger-card"><div class="tc-head"><h3>🔁 手动重算 <small>兜底</small></h3><span class="badge bg-blue-lt">已就绪</span></div><div class="tc-body">
       <div class="tc-row"><button class="btn btn-primary btn-sm" data-act="recalc-all">重新计算全部</button><button class="btn btn-sm" data-act="export" data-k="derived">导出 CSV</button></div>
-      <div class="tc-row"><label class="prec-field">按月 <input class="prec-input" type="month" value="${esc(State.DERIVED_MONTH||CURRENT_MONTH)}" style="width:110px" data-derived-recalc-month></label><button class="btn btn-sm" data-act="recalc-month">重算该月</button></div>
+      <div class="tc-row"><label class="prec-field">按月 <input class="prec-input" type="month" value="${esc(State.DERIVED_MONTH||PREV_MONTH)}" style="width:110px" data-derived-recalc-month></label><button class="btn btn-sm" data-act="recalc-month">重算该月</button></div>
       <div class="tc-row"><label class="prec-field">按指标 <select class="form-select" style="width:150px"><option>M1 同比</option><option>社融增量</option><option>CPI-PPI 剪刀差</option></select></label><button class="btn btn-sm" data-act="recalc-code">重算该指标</button></div>
-      <div class="tc-note">默认月份为当前月；局部重算按业务键幂等覆盖，全量重算才整表替换清理陈旧口径行</div></div></div></div>
+      <div class="tc-note">默认月份为上一个月（宏观数据次月发布）；局部重算按业务键幂等覆盖，全量重算才整表替换清理陈旧口径行</div></div></div></div>
     <div class="card"><div class="card-header"><h3><i class="ti ti-list-check" style="color:var(--blue)"></i> 宏观指标卡片</h3>
       <div class="month-switch" style="margin-left:auto">
         <button class="btn btn-sm" data-act="derived-month-step" data-step="-1" title="上个月"><i class="ti ti-chevron-left"></i></button>
-        <input class="prec-input" type="month" value="${esc(State.DERIVED_MONTH||CURRENT_MONTH)}" style="width:120px;text-align:center" data-derived-view-month>
+        <input class="prec-input" type="month" value="${esc(State.DERIVED_MONTH||PREV_MONTH)}" style="width:120px;text-align:center" data-derived-view-month>
         <button class="btn btn-sm" data-act="derived-month-step" data-step="1" title="下个月"><i class="ti ti-chevron-right"></i></button>
         <button class="btn btn-sm" data-act="derived-month-now" title="回到当前月">本月</button>
       </div>
     </div><div class="card-body" data-derived-body></div></div>
-    <div class="card"><div class="card-header"><h3><i class="ti ti-info-circle" style="color:var(--muted)"></i> 指标口径说明</h3><span class="sub">随当前月份指标自动更新</span></div><div class="card-body" data-derived-formulas><p class="hint">加载中…</p></div></div>`,
+    <div class="card"><div class="card-header"><h3><i class="ti ti-info-circle" style="color:var(--muted)"></i> 指标口径说明</h3><span class="sub">随当前月份指标自动更新 · 美国宏观观测见上方卡片</span></div><div class="card-body" data-derived-formulas><p class="hint">加载中…</p></div></div>`,
 
   etfcalc:()=>`<div class="card"><div class="card-header"><h3><i class="ti ti-calculator" style="color:var(--blue)"></i> ETF 计算</h3><span class="sub">数据来自 etf_observation 全量历史 · 日期区间与 ETF 看板一致</span></div><div class="card-body">
     <div class="etf-dim-tabs" style="display:flex;gap:6px;margin-bottom:10px">${ETF_CALC_DIMS.map(([k,l])=>`<button type="button" class="btn btn-sm etf-dim-tab ${k===State.etfCalcDim?'active':''}" data-calc-dim="${k}">${l}</button>`).join('')}</div>
@@ -3035,7 +3039,7 @@ function switchView(id, forceDash=false){
   if(id==='ovCollect') setTimeout(()=>{ renderOverview(); loadOverviewFlow(); }, 60);
   // 进入采集控制台立即补最新状态并回放日志，不等 15s 定时周期
   if(id==='console'){ refreshSummaryCards(); replayLiveLogs(); }
-  if(id==='macrocalc') setTimeout(()=>loadDerived(State.DERIVED_MONTH||CURRENT_MONTH), 30);
+  if(id==='macrocalc') setTimeout(()=>loadDerived(State.DERIVED_MONTH||PREV_MONTH), 30);
   if(id==='etfcalc'){ syncEtfCalcDimTabs(byId('v-etfcalc')); setTimeout(()=>loadEtfCalc(), 30); }
   if(id.startsWith('prev-')) setTimeout(()=>loadPreview(id.replace('prev-','')).then(()=>rerenderView(id)), 30);
   if(id==='mon-timing') setTimeout(()=>loadApiTiming().then(()=>{ rerenderView(id); renderTimingTable(); }), 30);
@@ -3158,7 +3162,7 @@ function axisOpt(ax,i){
  * 359.62897000000004 这类浮点噪声，也让 5.0 与 4.55 不再混排成两种位数。 */
 const MACRO_CHART_IDS = new Set([
   'gdp_trade','price','credit','money_gap','m2_market','hh_deposit','gold','loan_new_chart',  // 中国宏观 8 图
-  'us_gdp','us_prices','us_rates',                                                            // 美国宏观 3 图
+  'us_gdp','us_prices','us_employment','us_rates',                                           // 美国宏观 4 图
 ]);
 // 轴名里的单位：优先取括号内（「同比 (%)」→ %、「非农就业人数 (千人)」→ 千人）；
 // 无括号时仅当轴名本身是纯单位（如「万亿元」）才当作单位，避免把「% / 百分点」当单位拼接。
@@ -3310,7 +3314,7 @@ function renderChartNode(node, chart, months, opts){
     transitionDuration:0,backgroundColor:'rgba(14,22,38,.97)',borderColor:'#2b3a52',borderWidth:1,
     textStyle:{color:'#e9eef7',fontSize:11},
     extraCssText:'box-shadow:0 8px 24px rgba(0,0,0,.45);border-radius:6px;'};
-  // 宏观图（中国 8 图 / 美国 3 图）的 tooltip 在下方统一挂载：两位小数 + 各轴单位。
+  // 宏观图（中国 8 图 / 美国 4 图）的 tooltip 在下方统一挂载：两位小数 + 各轴单位。
   // 图3 两融资金流：两条序列单位都是亿元，tooltip 固定两位小数（后端已 round(2)，
   // 这里统一补零，避免 1750.7 与 1750.70 混排）；color_by_sign 的柱值在 p.value.value。
   if(isMarginFlow){
@@ -5105,7 +5109,7 @@ function handleAction(act, btn, e){
     /* 宏观指标 / 交易计算 */
     case 'derived-month-step': case 'derived-month-now': {
       const inp = view?.querySelector('[data-derived-view-month]');
-      let m = (inp?.value || State.DERIVED_MONTH || CURRENT_MONTH).slice(0,7);
+      let m = (inp?.value || State.DERIVED_MONTH || PREV_MONTH).slice(0,7);
       if(act==='derived-month-now') m = CURRENT_MONTH;
       else {
         const step = Number(btn.dataset.step||0);

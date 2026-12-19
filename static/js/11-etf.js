@@ -1095,7 +1095,7 @@ function handleAction(act, btn, e){
     /* 宏观指标 / 交易计算 */
     case 'derived-month-step': case 'derived-month-now': {
       const inp = view?.querySelector('[data-derived-view-month]');
-      let m = (inp?.value || State.DERIVED_MONTH || CURRENT_MONTH).slice(0,7);
+      let m = (inp?.value || State.DERIVED_MONTH || PREV_MONTH).slice(0,7);
       if(act==='derived-month-now') m = CURRENT_MONTH;
       else {
         const step = Number(btn.dataset.step||0);

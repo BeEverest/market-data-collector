@@ -201,6 +201,60 @@ class TestIndexCollector:
         # 涨跌幅按相邻收盘算：106.31 / 106.04 - 1
         assert round(df.iloc[1]["涨跌幅(%)"], 2) == round((106.31 / 106.04 - 1) * 100, 2)
 
+    def test_usd_rate_limit_does_not_retry_eastmoney(self, monkeypatch):
+        """东财 push2 限流时只调用一次（重试会延长封禁），随后回退 ECB。"""
+        calls = []
+
+        def boom(symbol):
+            calls.append(symbol)
+            raise RuntimeError("Push2RateLimitError: 断开了连接")
+
+        monkeypatch.setattr(idx_mod, "index_global_daily", boom)
+        fb = pd.DataFrame({
+            "date": ["2026-12-15", "2026-12-16"],
+            "open": [106.04, 106.31], "high": [106.04, 106.31],
+            "low": [106.04, 106.31], "close": [106.04, 106.31], "volume": [0.0, 0.0],
+        })
+        monkeypatch.setattr(idx_mod, "_fetch_dxy_ecb", lambda *a, **kw: fb.copy())
+        raw = idx_mod._fetch_index("美元指数", iface="index_global_hist_em",
+                                   retries=3, retry_interval=2.0)
+        assert calls == ["美元指数"]
+        assert raw.attrs["source"] == idx_mod.ECB_DXY_SOURCE
+
+    def test_usd_fallback_monitor_params_match_original_failure(self, monkeypatch, tmp_path):
+        """回退 ECB 成功时监控参数仍用标准目录来源，与失败记录参数一致可判定已重跑成功。"""
+        import json
+
+        from market_data.monitoring import Monitor, failure_task_id
+
+        def boom(symbol):
+            raise RuntimeError("Push2RateLimitError: 断开了连接")
+
+        monkeypatch.setattr(idx_mod, "index_global_daily", boom)
+        fb = pd.DataFrame({
+            "date": ["2025-01-01", "2025-01-02", "2025-01-03"],
+            "open": [106.0, 106.1, 106.2], "high": [106.0, 106.1, 106.2],
+            "low": [106.0, 106.1, 106.2],
+            "close": [106.0, 106.1, 106.2], "volume": [0.0, 0.0, 0.0],
+        })
+        monkeypatch.setattr(idx_mod, "_fetch_dxy_ecb", lambda *a, **kw: fb.copy())
+        mon = Monitor(tmp_path)
+        df = idx_mod.collect_index(codes=["990002"], start_date="2025-01-01",
+                                   end_date="2025-01-03", lookback_days=1, monitor=mon)
+        assert df["数据源"].tolist() == [idx_mod.ECB_DXY_SOURCE] * 3
+        rec = mon.records[0]
+        assert rec["status"] == "success"
+        params = json.loads(rec["params"])
+        original = {
+            "code": "990002", "symbol": "美元指数", "start": "2025-01-01",
+            "end": "2025-01-03", "interface": "index_global_hist_em",
+            "source": "东方财富全球指数（akshare 封装）", "lookback_days": 1,
+            "受影响标的": "美元指数(990002)",
+        }
+        assert params == original
+        assert failure_task_id(rec["interface_key"], params) == failure_task_id(
+            "index.UDI", original)
+
     def test_non_usd_index_does_not_fall_back(self, monkeypatch):
         def boom(symbol):
             raise RuntimeError("limit")

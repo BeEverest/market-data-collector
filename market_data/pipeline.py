@@ -611,6 +611,48 @@ def _finish(monitor: Monitor, macro_df: pd.DataFrame, etf_df: pd.DataFrame,
     return files
 
 
+def _index_retry_codes(tasks: list[dict]) -> set[str]:
+    """从失败任务解析需要重跑的指数代码（不沿用失败记录里的旧区间）。
+
+    失败记录可能来自精确采集/历史区间（如 start=2025-01-01~2026-12-16）；重跑统一
+    锚定最近一个已结束交易日，由调用方显式传入。指数任务 interface_key 除普通
+    ``index.<symbol>`` 外，还覆盖目录声明的 ``iface_key``（美元指数 ``index.UDI``、
+    COMEX 黄金 ``futures.GC``）；优先用失败参数里的 ``code``，旧记录缺失时再按
+    interface_key 反查目录/解析 symbol。
+    """
+    iface_to_code: dict[str, str] = {}
+    symbol_to_code: dict[str, str] = {}
+    for catalog_code, meta in INDEX_CATALOG.items():
+        iface_to_code[str(meta.get("iface_key") or f"index.{meta['symbol']}")] = catalog_code
+        symbol_to_code[str(meta["symbol"])] = catalog_code
+
+    codes: set[str] = set()
+    for task in tasks:
+        key = str(task.get("interface_key") or "")
+        if task.get("category") != "指数" and not key.startswith(("index.", "futures.")):
+            continue
+        params = task.get("params")
+        params = params if isinstance(params, dict) else {}
+        code: str | None = None
+        raw_code = str(params.get("code") or "").strip()
+        if raw_code:
+            code = raw_code.zfill(6) if raw_code.isdigit() and len(raw_code) <= 6 else raw_code
+        if code is None:
+            code = iface_to_code.get(key)
+        if code is None and key.startswith("index."):
+            token = key.split(".", 1)[1]
+            if token in symbol_to_code:
+                code = symbol_to_code[token]
+            elif token.isdigit():
+                code = token.zfill(6)
+            elif token[:2].lower() in ("sh", "sz") and token[2:].isdigit():
+                # 目录外新增的指数（如 sz399330 深证100）：接口 key 带交易所前缀
+                code = token[2:].zfill(6)
+        if code is not None:
+            codes.add(code)
+    return codes
+
+
 def _retry_failed(config: dict, monitor_cfg: dict,
                   tasks: list[dict] | None = None) -> int:
     """重跑失败接口，合并到最新数据并导出。
@@ -727,29 +769,18 @@ def _retry_failed(config: dict, monitor_cfg: dict,
         etf_patch = nav_patch[["基金代码", "交易日期", "单位净值(元)"]]
 
     # ---- 指数失败接口 ----
-    symbol_to_code = {meta["symbol"]: code for code, meta in INDEX_CATALOG.items()}
-    index_codes: set[str] = set()
-    for task in tasks:
-        key = task["interface_key"]
-        if key.startswith("index."):
-            symbol = key.split(".", 1)[1]
-            if symbol in symbol_to_code:
-                index_codes.add(symbol_to_code[symbol])
-            elif symbol.isdigit():
-                index_codes.add(str(symbol).zfill(6))
-            elif symbol[:2].lower() in ("sh", "sz") and symbol[2:].isdigit():
-                # 目录外新增的指数（如 sz399330 深证100）：接口 key 带交易所前缀，
-                # 直接取后 6 位，失败重跑才不会漏掉这些标的
-                index_codes.add(symbol[2:].zfill(6))
+    index_codes = _index_retry_codes(tasks)
     index_patch = pd.DataFrame()
     if index_codes:
-        logger.info("重跑指数接口：%s", sorted(index_codes))
         index_cfg = config.get("index", {})
-        # 失败重跑同样按最近已结束交易日锚点，不读取持久化 start_date/end_date
+        # 失败记录里的旧区间（可能是历史精确采集）不沿用：start/end 统一取最近一个已结束交易日
+        recent_day = resolve_default_end(None)
+        logger.info("重跑指数接口：%s（区间 %s~%s，最近已结束交易日）",
+                    sorted(index_codes), recent_day, recent_day)
         index_patch = collect_index(
             codes=sorted(index_codes),
-            start_date=None,
-            end_date=None,
+            start_date=recent_day,
+            end_date=recent_day,
             lookback_days=index_cfg.get("lookback_days", _INDEX_DEFAULT_DAYS),
             retries=retries, retry_interval=retry_interval, monitor=retry_monitor,
             names=index_cfg.get("names") or {},

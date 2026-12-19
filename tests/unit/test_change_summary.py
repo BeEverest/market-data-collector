@@ -102,3 +102,59 @@ class TestRetryReusesListingDates:
         rc = main._retry_failed(config, monitor_cfg, tasks)
         assert rc == 0
         assert seen["listing_dates"]["510050"] == "2004-12-30"
+
+
+class TestRetryIndexTasks:
+    def test_index_retry_codes_maps_catalog_iface_keys(self):
+        tasks = [
+            {"interface_key": "index.UDI", "category": "指数",
+             "params": {"code": "990002", "symbol": "美元指数",
+                        "start": "2025-01-01", "end": "2026-12-16"}},
+            # 旧记录缺 code：仍按目录 iface_key=index.UDI 识别
+            {"interface_key": "index.UDI", "category": "指数",
+             "params": {"symbol": "美元指数", "start": "2025-01-01", "end": "2026-12-16"}},
+            # COMEX 黄金接口键是 futures.GC，原逻辑只认 index.* 会漏跑
+            {"interface_key": "futures.GC", "category": "指数",
+             "params": {"code": "990001", "start": "2026-12-17", "end": "2026-12-17"}},
+            # 目录外自定义 A 股指数仍按 index.sz<code> 解析
+            {"interface_key": "index.sz399330", "category": "指数",
+             "params": {"start": "2026-12-17", "end": "2026-12-17"}},
+            {"interface_key": "etf.nav.510050", "category": "ETF",
+             "params": {"code": "510050"}},
+        ]
+        assert main._index_retry_codes(tasks) == {"990002", "990001", "399330"}
+
+    def test_retry_failed_index_uses_recent_trade_day_not_old_range(self, monkeypatch, tmp_path):
+        """失败记录里的旧区间（2025-01-01~2026-12-16）不沿用：start/end 取最近交易日。"""
+        db = tmp_path / "market_data.db"
+        storage.init_schema(db)
+        config = {
+            "storage": {"backend": "sqlite", "db_path": str(db)},
+            "index": {"codes": ["990002"], "lookback_days": 1},
+        }
+        monitor_cfg = {"history_file": str(tmp_path / "interface_runs.jsonl")}
+        called = {}
+
+        def fake_collect_index(**kwargs):
+            called.update(kwargs)
+            return pd.DataFrame()
+
+        monkeypatch.setattr(main, "collect_index", fake_collect_index)
+        monkeypatch.setattr(main, "resolve_default_end", lambda _: "2026-12-18")
+        monkeypatch.setattr(main, "_finish", lambda *_a, **_k: [])
+        tasks = [{
+            "interface_key": "index.UDI", "interface_name": "美元指数",
+            "category": "指数", "failed_date": "2026-12-17", "status": "failed",
+            "params": {"code": "990002", "symbol": "美元指数", "start": "2025-01-01",
+                       "end": "2026-12-16", "interface": "index_global_hist_em",
+                       "source": "东方财富全球指数（akshare 封装）", "lookback_days": 1,
+                       "受影响标的": "美元指数(990002)"},
+            "last_error": "Push2RateLimitError",
+        }]
+        rc = main._retry_failed(config, monitor_cfg, tasks)
+        assert rc == 0
+        assert called["codes"] == ["990002"]
+        assert called["start_date"] == "2026-12-18"
+        assert called["end_date"] == "2026-12-18"
+        assert called["lookback_days"] == 1
+        assert called["monitor"] is not None

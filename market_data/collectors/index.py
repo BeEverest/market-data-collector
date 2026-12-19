@@ -243,17 +243,27 @@ def _fetch_index(symbol: str, *, retries: int = 1, retry_interval: float = 0.0,
     """
     if iface == "index_global_hist_em":
         try:
+            # 东财 push2 按 IP 限流：等待期间重试会延长封禁，美元指数只调用一次，
+            # 失败立即回退 ECB 参考汇率合成，避免连续重试加重限流。
             raw = fetch_with_retry(lambda: index_global_daily(symbol),
-                                   retries=retries, retry_interval=retry_interval)
-            return _normalize_global(raw)
+                                   retries=1, retry_interval=0.0)
+            norm = _normalize_global(raw)
+            if norm.empty:
+                raise ValueError("东财全球指数返回空数据")
+            return norm
         except Exception as exc:  # noqa: BLE001 - 东财 push2 按 IP 限流，美元指数回退 ECB 合成
             if symbol != "美元指数":
                 raise
             logger.warning("东财美元指数接口不可用（%s），回退 ECB 参考汇率合成 DXY",
                            type(exc).__name__)
-            fb = _fetch_dxy_ecb()
+            try:
+                fb = _fetch_dxy_ecb()
+            except Exception as fb_exc:  # noqa: BLE001 - 备用源失败时保留东财原始失败原因
+                logger.error("ECB 参考汇率备用源也不可用：%s", fb_exc)
+                raise exc from fb_exc
             if fb.empty:
-                raise
+                logger.error("ECB 参考汇率备用源返回空数据")
+                raise exc
             fb.attrs["source"] = ECB_DXY_SOURCE
             return fb
     fetch = (futures_foreign_daily if iface == "futures_foreign_hist_sina"
@@ -313,7 +323,8 @@ def collect_index(
     for code, meta in metas.items():
         symbol = meta["symbol"]
         iface = meta.get("iface", "index_zh_daily_sina")
-        source = meta.get("source", SOURCE)
+        catalog_source = meta.get("source", SOURCE)
+        source = catalog_source
         interface_name = (futures_foreign_daily_name() if iface == "futures_foreign_hist_sina"
                           else index_global_daily_name() if iface == "index_global_hist_em"
                           else index_daily_name())
@@ -324,8 +335,9 @@ def collect_index(
             raw = _fetch_index(symbol, retries=retries, retry_interval=retry_interval,
                                iface=iface)
             attempts = max(1, retries)
-            # 备用源的 _fetch_index 会在返回 frame 的 attrs 里标明真实来源（如 ECB 合成）
-            source = getattr(raw, "attrs", {}).get("source") or source
+            # 备用源的 _fetch_index 会在返回 frame 的 attrs 里标明真实来源（如 ECB 合成）；
+            # 监控参数仍记录目录标准来源，保证重跑成功记录与失败记录参数一致可判定已解决。
+            source = getattr(raw, "attrs", {}).get("source") or catalog_source
             if raw.empty:
                 raise ValueError("接口返回空数据（无有效记录）")
             df = raw.copy()
@@ -358,7 +370,7 @@ def collect_index(
             report(monitor, category="指数", key=key, name=meta["name"], status="success",
                    params={"code": code, "symbol": symbol, "start": start_date,
                            "end": end_date, "interface": interface_name,
-                           "source": source, "lookback_days": lookback_days,
+                           "source": catalog_source, "lookback_days": lookback_days,
                            "受影响标的": f"{meta['name']}({code})"},
                    started=started, attempts=attempts, rows=len(out))
             logger.info("指数 %s %s 采集完成：%d 行（%s ~ %s）",
@@ -371,7 +383,7 @@ def collect_index(
             report(monitor, category="指数", key=key, name=meta["name"], status="failed",
                    params={"code": code, "symbol": symbol, "start": start_date,
                            "end": end_date, "interface": interface_name,
-                           "source": source, "lookback_days": lookback_days,
+                           "source": catalog_source, "lookback_days": lookback_days,
                            "受影响标的": f"{meta['name']}({code})"},
                    started=started, attempts=max(1, attempts or 1),
                    rows=0, error=reason)

@@ -43,11 +43,9 @@ _HERE = Path(__file__).resolve().parent
 ROOT = _HERE.parents[1]
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
 
 import migrate_index_futures_schema as mig  # noqa: E402
-from market_data.collectors.macro_usa_em import US_EM_CODES, US_LEGACY_CODES  # noqa: E402
+from usa_macro_meta import US_EM_CODES, US_LEGACY_CODES  # noqa: E402
 
 DEFAULT_DB = ROOT / "database" / "market_data.db"
 DATA_SQL = _HERE / "macro_usa_em_incremental.sql"

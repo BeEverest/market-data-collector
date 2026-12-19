@@ -25,13 +25,11 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT))
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
 
-from market_data.collectors.macro_usa_em import (  # noqa: E402
-    US_EM_CODES,
-    US_EM_SOURCE,
-    US_LEGACY_CODES,
-)
+from usa_macro_meta import US_EM_CODES, US_EM_SOURCE, US_LEGACY_CODES  # noqa: E402
 
 BATCH = 200
 MACRO_COLUMNS = (

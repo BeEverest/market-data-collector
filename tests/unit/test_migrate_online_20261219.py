@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import subprocess
 import sys
 from pathlib import Path
 
@@ -12,6 +13,12 @@ if str(_OPS) not in sys.path:
 
 import generate_macro_usa_em_incremental as gen  # noqa: E402
 import migrate_online_20261219 as online  # noqa: E402
+import usa_macro_meta as ops_meta  # noqa: E402
+from market_data.collectors.macro_usa_em import (  # noqa: E402
+    US_EM_CODES as REAL_EM_CODES,
+    US_EM_SOURCE as REAL_EM_SOURCE,
+    US_LEGACY_CODES as REAL_LEGACY_CODES,
+)
 
 LEGACY = (
     "US_GDP", "US_CPI", "US_CORE_CPI", "US_PPI",
@@ -191,3 +198,31 @@ class TestIncrementalSqlGenerator:
         stale = tmp_path / "stale.sql"
         stale.write_text("-- 陈旧产物", encoding="utf-8")
         assert gen.main(["--db", str(db), "--out", str(stale), "--check"]) == 1
+
+
+class TestBarePythonCompatibility:
+    def test_ops_constants_match_collector(self):
+        """运维脚本常量与采集模块保持同源，防止口径漂移。"""
+        assert ops_meta.US_EM_CODES == REAL_EM_CODES
+        assert ops_meta.US_LEGACY_CODES == REAL_LEGACY_CODES
+        assert ops_meta.US_EM_SOURCE == REAL_EM_SOURCE
+
+    def test_ops_scripts_run_without_third_party_packages(self, tmp_path):
+        """服务器系统 python3 没有 pandas，运维脚本必须只依赖标准库。"""
+        db = tmp_path / "market_data.db"
+        _baseline(db)
+        for script in ("migrate_online_20261219.py", "generate_macro_usa_em_incremental.py"):
+            result = subprocess.run(
+                [sys.executable, "-S", str(_OPS / script), "--help"],
+                capture_output=True, text=True,
+            )
+            assert result.returncode == 0, result.stderr
+            assert "ModuleNotFoundError" not in result.stderr + result.stdout
+            assert "pandas" not in result.stderr
+        # 真实执行路径（--verify）同样不能拉起 pandas
+        result = subprocess.run(
+            [sys.executable, "-S", str(_OPS / "migrate_online_20261219.py"),
+             "--db", str(db), "--verify"],
+            capture_output=True, text=True,
+        )
+        assert "pandas" not in result.stderr

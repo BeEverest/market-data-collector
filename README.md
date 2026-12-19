@@ -600,6 +600,13 @@ docker image prune -f              # 清掉 <none> 悬空镜像，旧镜像不�
 > 数据库无需任何操作：`./database` 与 `./data` 全程挂在宿主机，`down` / `up` / 重建镜像都不影响；只有手动 `rm -rf database/ data/` 才会删数据。
 >
 > **2026-12-19 股指期货表口径变更与双视图（`trade_index_futures_raw` + 新增 `trade_index_futures_contract_raw`）**：最近一天功能未上线，线上基线无这两张表；新代码启动时自动按标准 18 列建主力表（只保留新口径列：`contract`/`long_oi`/…/`spot_change` 等，不含任何旧 TinySoft 列）并建 `idx_tif_date`、`trg_tif_new_row`，同时幂等新建全合约每日汇总表 `trade_index_futures_contract_raw`（`biz_key={合约}_{YYYYMMDD}`，索引 `idx_tifc_contract_date`、`idx_tifc_date`，不挂流水触发器、不单独计源）。若历史库存在旧 TinySoft 26 列同名主力表，启动时重建为标准 18 列：删除全部旧列，旧行按标准列拷贝保留（缺失新列为 NULL，回补时按 `biz_key` 幂等 upsert 覆盖），`new_row_log` 旧流水不动。历史回补（**同时写主力表与全合约表**）：`docker compose exec market-data python scripts/backfill/backfill_index_futures.py --start 2024-01-01`。如需在升级前先改库：`python3 scripts/ops/migrate_index_futures_schema.py --dry-run` 查看计划、`--apply` 执行（按需加 `--backup` 先备份）；线上无表基线可直接执行 `sqlite3 database/market_data.db < scripts/ops/migrate_index_futures_schema.sql`。完整增量说明见 `docs/增量变更-2026-12-19.md`。
+>
+> **线上增量变更（2026-12-19 下午）**：美国宏观口径切换为东财后，`macro_observation` 结构不变，
+> 只需一次性替换存量数据。统一入口 `python3 scripts/ops/migrate_online_20261219.py --apply --backup`
+> （默认 dry-run，`--verify` 只读验收，`--only schema|data` 分段），数据段为离线幂等 SQL
+> `scripts/ops/macro_usa_em_incremental.sql`（1507 行、单事务、无需联网），结构段复用上面的
+> `migrate_index_futures_schema.py`。部署后用 `python3 scripts/ops/verify_online_20261219.py`
+> 做只读验收；完整顺序、验收清单与回滚见 `docs/线上部署-2026-12-19.md`。
 
 ### 常用运维命令
 

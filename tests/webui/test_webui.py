@@ -181,6 +181,9 @@ def _seed_data(root: Path) -> tuple[Path, dict]:
                 "source": "webui_test", "collected_at": "2026-11-26 10:00:00",
             })
     storage.upsert_trade_index_futures(db_path, pd.DataFrame(futures_rows), "webui_test")
+    # 全合约每日汇总（当前主力单合约完整历史来源）：同值种子，供默认 current 视图使用
+    storage.upsert_trade_index_futures_contracts(
+        db_path, pd.DataFrame(futures_rows), "webui_test")
 
     storage.append_interface_runs(db_path, [
         {
@@ -1683,15 +1686,20 @@ class TestDashboardNewViews:
         _click_tab_and_wait(
             page, '#v-dashtrade .trade-dim-tab[data-trade-dim="futures"]', "dashfutures")
         page.wait_for_function(
-            "() => (State.DB.futures?.charts || []).length === 4", timeout=20000)
+            "() => (State.DB.futures?.charts || []).length === 8", timeout=20000)
         assert page.evaluate("document.querySelector('.fn.active')?.dataset.view") == "dashtrade"
         assert "active" in (fut_view.locator('[data-trade-dim="futures"]').get_attribute("class") or "")
         assert "股指期货" in fut_view.locator(".card-header h3").first.inner_text()
+        # 默认展示「当前主力单合约」4 图；滚动主力 4 图同批返回、切换无需重新请求
         assert fut_view.locator("[data-chart-card]").count() == 4
         ids = page.evaluate(
             "() => [...document.querySelectorAll('#v-dashfutures [data-chart-card]')]"
             ".map(x => x.dataset.chartCard)")
         assert ids == ["futures_IF", "futures_IH", "futures_IC", "futures_IM"]
+        assert [b.inner_text() for b in fut_view.locator(".futures-mode-btn").all()] == [
+            "当前主力单合约", "滚动主力"]
+        assert "active" in (fut_view.locator('[data-futures-mode="current"]').get_attribute("class") or "")
+        assert "IF2612" in fut_view.locator('[data-chart-card="futures_IF"] .futures-subtitle').inner_text()
         page.wait_for_function(
             """() => {
                  const dom = document.querySelector('[data-chart-card="futures_IF"] .chart-box');
@@ -1755,7 +1763,7 @@ class TestDashboardNewViews:
         _click_tab_and_wait(
             page, '#v-dashtrade .trade-dim-tab[data-trade-dim="futures"]', "dashfutures")
         page.wait_for_function(
-            "() => (State.DB.futures?.charts || []).length === 4", timeout=20000)
+            "() => (State.DB.futures?.charts || []).length === 8", timeout=20000)
         fut_view = page.locator("#v-dashfutures")
         fut_view.locator("[data-range-start]").fill("2026-10-23")
         fut_view.locator("[data-range-end]").fill("2026-10-23")
@@ -1771,6 +1779,67 @@ class TestDashboardNewViews:
           return {db: s.map(p => p[0]), x: (opt?.xAxis?.[0]?.data || [])};
         }""")
         assert out["db"] == ["2026-10-23"] and out["x"] == ["2026-10-23"]
+
+    def test_trade_futures_mode_toggle_and_filter_keep_mode(self, page):
+        """股指期货双口径切换：默认当前主力单合约，可切滚动主力；切换不重新请求，日期筛选保持所选口径。"""
+        page.locator('.mod[data-mod="dashboard"]').click()
+        page.wait_for_timeout(250)
+        reqs: list[str] = []
+        page.on("request", lambda r: reqs.append(r.url) if "/api/dashboard/futures" in r.url else None)
+        _switch(page, "dashtrade")
+        _click_tab_and_wait(
+            page, '#v-dashtrade .trade-dim-tab[data-trade-dim="futures"]', "dashfutures")
+        page.wait_for_function(
+            "() => (State.DB.futures?.charts || []).length === 8", timeout=20000)
+        fut_view = page.locator("#v-dashfutures")
+        assert page.evaluate("State.futuresMode") == "current"
+        assert fut_view.locator("[data-chart-card]").count() == 4
+        assert "当前主力单合约" in fut_view.locator('[data-dash-meta]').inner_text()
+        n_before = len(reqs)
+
+        # 切到滚动主力：仅本地重渲染 4 张滚动图，不再请求接口
+        fut_view.locator('[data-futures-mode="rolling"]').click()
+        page.wait_for_function(
+            "() => [...document.querySelectorAll('#v-dashfutures [data-chart-card]')]"
+            ".map(x => x.dataset.chartCard).join(',') === "
+            "'futures_IF_rolling,futures_IH_rolling,futures_IC_rolling,futures_IM_rolling'",
+            timeout=10000)
+        assert page.evaluate("State.futuresMode") == "rolling"
+        assert "active" in (fut_view.locator('[data-futures-mode="rolling"]').get_attribute("class") or "")
+        assert "滚动主力" in fut_view.locator('[data-dash-meta]').inner_text()
+        assert len(reqs) == n_before
+        assert "滚动主力" in fut_view.locator('[data-chart-card="futures_IF_rolling"] .futures-subtitle').inner_text()
+        # 滚动图带换月元信息（种子无换月：空列表）且正常绘制
+        page.wait_for_function(
+            """() => {
+                 const dom = document.querySelector('[data-chart-card="futures_IF_rolling"] .chart-box');
+                 return !!(dom && window.echarts && echarts.getInstanceByDom(dom));
+               }""", timeout=15000)
+
+        # 日期筛选重拉后仍保持滚动主力口径
+        fut_view.locator("[data-range-start]").fill("2026-10-23")
+        fut_view.locator("[data-range-end]").fill("2026-10-23")
+        fut_view.locator("[data-range-end]").dispatch_event("change")
+        page.wait_for_function(
+            "() => State.DB.futures?.charts?.[4]?.series?.[0]?.data?.length === 1",
+            timeout=10000)
+        page.wait_for_timeout(200)
+        assert page.evaluate("State.futuresMode") == "rolling"
+        ids = page.evaluate(
+            "() => [...document.querySelectorAll('#v-dashfutures [data-chart-card]')]"
+            ".map(x => x.dataset.chartCard)")
+        assert ids == ["futures_IF_rolling", "futures_IH_rolling",
+                       "futures_IC_rolling", "futures_IM_rolling"]
+
+        # 切回当前主力单合约同样本地切换
+        fut_view.locator('[data-futures-mode="current"]').click()
+        page.wait_for_function(
+            "() => [...document.querySelectorAll('#v-dashfutures [data-chart-card]')]"
+            ".map(x => x.dataset.chartCard).join(',') === "
+            "'futures_IF,futures_IH,futures_IC,futures_IM'",
+            timeout=10000)
+        assert page.evaluate("State.futuresMode") == "current"
+        assert page._js_errors == []
 
     def test_trade_futures_full_range_visible_and_scrollable(self, page):
         """长区间默认完整展示所选区间（日期筛选明显生效），仍保留滑块/滚轮缩放。"""

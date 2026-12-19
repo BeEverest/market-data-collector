@@ -794,6 +794,54 @@ class TestIndexFutures:
         assert hit["spot_close"] == pytest.approx(4507.39)
         assert hit["spot_change"] == pytest.approx(47.24)
         assert hit["basis"] == pytest.approx(80.79)
+        # 同批旁路产出全合约行（每合约一行），供看板「当前主力单合约」完整历史使用
+        cdf = df.attrs["contract_rows"]
+        assert len(cdf) == 3 * 4  # 3 个交易日 × 每日 4 个 IF 合约
+        c_by = {(str(r["trade_date"]), r["contract"]): r for _, r in cdf.iterrows()}
+        assert set(c_by) >= {("2026-09-18", "IF2609"), ("2026-09-18", "IF2612"),
+                             ("2026-09-18", "IF2703")}
+        c18 = c_by[("2026-09-18", "IF2612")]
+        assert (c18["long_oi"], c18["short_oi"], c18["net_position"]) == (112113, 137263, -25150)
+        assert c18["futures_settle"] == pytest.approx(4426.60)
+        assert c18["basis"] == pytest.approx(80.79)
+        # 9-18 当天非主力 IF2609 也保留真实结算价 4508.38（持仓归零）
+        c09 = c_by[("2026-09-18", "IF2609")]
+        assert c09["futures_settle"] == pytest.approx(4508.38)
+        # 9-17 的 IF2612（尚未成为主力）已入全合约表：净持仓 -247? 按夹具值 100-120=-20
+        c17 = c_by[("2026-09-17", "IF2612")]
+        assert c17["long_oi"] == 100 and c17["short_oi"] == 120 and c17["net_position"] == -20
+        # 监控口径不变：IF 成功（本夹具只构造 IF，其余品种按各自失败记录）
+        assert {r["interface_key"]: r["status"] for r in mon.records}[
+            "trade.index_futures.IF"] == "success"
+
+    def test_non_main_missing_component_skipped_with_warning(self):
+        """非主力合约缺结算价/汇总只跳过该合约并告警，不影响主力行成功。"""
+        rank = self._rank_df()
+        daily = self._daily_df()
+        # 去掉非主力合约 IF2703 的日行情（若有），保留主力 IF2612
+        daily = daily[daily["symbol"].astype(str) != "IF2703"]
+        # 夹具本身若含 IF2703，则其全合约行应被跳过并给出告警
+        rows, errors = trade_collector._build_futures_day_rows(
+            "2026-12-17", rank, daily, self._index_series(),
+            collected_at="2026-12-18 11:00:00",
+            contract_rows_out=[], contract_warnings_out=[])
+        assert errors == {}
+        # 主力行仍正常
+        assert {r["variety"] for r in rows} == {"IF", "IH", "IC", "IM"}
+        contracts = [r for r in rank[rank["rank"].astype(str) == "999"]["symbol"].astype(str)
+                     if r.startswith("IF")]
+        assert "IF2703" in contracts
+        found: list[dict] = []
+        warns: list[str] = []
+        rows2, errors2 = trade_collector._build_futures_day_rows(
+            "2026-12-17", rank, daily, self._index_series(),
+            collected_at="2026-12-18 11:00:00",
+            contract_rows_out=found, contract_warnings_out=warns)
+        assert errors2 == {}
+        assert len(rows2) == 4
+        assert all(r["contract"] != "IF2703" for r in found)
+        assert any(r["contract"] == "IF2612" for r in found)
+        assert any("IF2703" in w for w in warns)
 
     def test_prior_state_from_db_advances_next_day(self, monkeypatch, db_path):
         """库内上一交易日主力 + 上一交易日量仓 → 次日生效主力。"""
@@ -984,6 +1032,40 @@ class TestIndexFutures:
         assert row["run_id"] == "run2"
         assert "trade_index_futures_raw" in storage.IMMUTABLE_RAW_TABLES
 
+    def test_contracts_upsert_read_idempotent_and_no_new_row_log(self, db_path):
+        recs = [
+            {"trade_date": "2026-09-17", "variety": "IF", "variety_name": "沪深300股指期货",
+             "spot_code": "000300", "contract": "IF2612",
+             "long_oi": 106808, "long_oi_chg": 1, "short_oi": 131055, "short_oi_chg": 2,
+             "net_position": -24247, "futures_settle": 4369.6,
+             "spot_close": 4380.0, "spot_change": 1.2, "basis": 10.4,
+             "source": "test", "collected_at": "2026-09-17 15:10:00"},
+            {"trade_date": "2026-09-17", "variety": "IF", "variety_name": "沪深300股指期货",
+             "spot_code": "000300", "contract": "IF2609",
+             "long_oi": 26292, "long_oi_chg": -3, "short_oi": 28610, "short_oi_chg": -4,
+             "net_position": -2318, "futures_settle": 4460.8,
+             "spot_close": 4380.0, "spot_change": 1.2, "basis": -80.8,
+             "source": "test", "collected_at": "2026-09-17 15:10:00"},
+        ]
+        assert storage.upsert_trade_index_futures_contracts(db_path, pd.DataFrame(recs), "r1") == 2
+        got = storage.read_trade_index_futures_contracts(db_path)
+        assert list(got.columns) == list(storage.trade.INDEX_FUTURES_RAW_COLUMNS)
+        assert got["biz_key"].tolist() == ["IF2609_20260917", "IF2612_20260917"]
+        only = storage.read_trade_index_futures_contracts(db_path, contract="IF2612")
+        assert only["biz_key"].tolist() == ["IF2612_20260917"]
+        # 同 biz_key 幂等 upsert 覆盖且不写 new_row_log 流水（不挂触发器）
+        assert storage.upsert_trade_index_futures_contracts(
+            db_path, pd.DataFrame([{**recs[0], "basis": 99.9}]), "r2") == 1
+        got2 = storage.read_trade_index_futures_contracts(db_path, contract="IF2612")
+        assert len(got2) == 1 and got2.iloc[0]["basis"] == pytest.approx(99.9)
+        assert got2.iloc[0]["run_id"] == "r2"
+        assert "trade_index_futures_contract_raw" in storage.IMMUTABLE_RAW_TABLES
+        with storage.connect(db_path) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM new_row_log").fetchone()[0] == 0
+        # 跳过缺合约或日期的行
+        bad = pd.DataFrame([{"trade_date": "2026-09-17", "variety": "IF", "long_oi": 1}])
+        assert storage.upsert_trade_index_futures_contracts(db_path, bad, "r3") == 0
+
     def test_legacy_table_migrated_to_new_schema(self, tmp_path):
         """旧 TinySoft 表启动时重建为标准 18 列：旧列删除，旧行按标准列保留，旧流水不动。"""
         import sqlite3
@@ -1056,6 +1138,15 @@ class TestIndexFutures:
              "futures_settle": 1.0, "spot_close": 1.0, "spot_change": 0.0, "basis": 0.0}
             for code in ("IH", "IC", "IM")
         ]), "new2")
+        # 主力表四品种齐全，但全合约表尚未回补 → 仍不算完成
+        assert bf._complete_dates(str(db), "2026-12-17", "2026-12-17") == set()
+        # 补齐四个主力合约在全合约表的当日行后，该日才算完整可跳过
+        storage.upsert_trade_index_futures_contracts(db, pd.DataFrame([
+            {"trade_date": "2026-12-17", "variety": code, "contract": f"{code}2612",
+             "long_oi": 1, "short_oi": 2, "net_position": -1,
+             "futures_settle": 1.0, "spot_close": 1.0, "spot_change": 0.0, "basis": 0.0}
+            for code in ("IF", "IH", "IC", "IM")
+        ]), "new3")
         assert bf._complete_dates(str(db), "2026-12-17", "2026-12-17") == {"2026-12-17"}
 
     def test_backfill_script_defaults_and_run(self, monkeypatch, tmp_path):
@@ -1083,11 +1174,20 @@ class TestIndexFutures:
                         "spot_change": 0.0, "basis": 0.0,
                         "source": "test", "collected_at": "now",
                     })
-            return {"index_futures": pd.DataFrame(rows)}
+            main_df = pd.DataFrame(rows)
+            contracts = pd.DataFrame([
+                {**r, "contract": f"{r['variety']}2612"} for r in rows
+            ] + [
+                {**r, "contract": f"{r['variety']}2703"} for r in rows
+            ])
+            main_df.attrs["contract_rows"] = contracts
+            return {"index_futures": main_df}
 
         monkeypatch.setattr(bf.trade_calendar, "trade_dates_between", fake_dates)
         monkeypatch.setattr(bf.trade_collector, "collect_trade", fake_collect)
         monkeypatch.setattr(bf.storage, "upsert_trade_index_futures",
+                            lambda db, df, rid: len(df))
+        monkeypatch.setattr(bf.storage, "upsert_trade_index_futures_contracts",
                             lambda db, df, rid: len(df))
         monkeypatch.setattr(bf, "ROOT", tmp_path)
         assert bf.main(["--start", "2024-01-01", "--end", "2026-12-18"]) == 0
@@ -1097,6 +1197,7 @@ class TestIndexFutures:
         assert bf.parse_args(["--force"]).force is True
         report = json.loads((tmp_path / "data" / "index_futures_backfill_report.json").read_text())
         assert report["written"] == 8 and report["rows"] == 8
+        assert report["written_contracts"] == 16 and report["contract_rows"] == 16
         assert report["failed_days"] == []
         assert report["per_variety"]["IF"]["rows"] == 2
         assert report["per_variety"]["IF"]["start"] == "2024-01-02"
@@ -1154,6 +1255,42 @@ class TestFinishTradeStats:
         main._finish_trade(mon2, {"index_futures": pd.DataFrame([{"trade_date": "2026-12-18"}])}, config)
         stats2 = storage.read_collection_stats(db_path)
         assert "index_futures" in set(stats2.loc[stats2["category"] == "交易", "code"])
+
+    def test_index_futures_writes_contract_table_without_new_source(self, base, config, db_path):
+        """_finish_trade（定时全量/精确采集/任务中心共用）双写主力表与全合约表，不新增采集源。"""
+        mon = self._monitor(base, db_path)
+        mon.records = [
+            {"interface_key": f"trade.index_futures.{h}", "status": "success", "rows": 1}
+            for h in ("IF", "IH", "IC", "IM")
+        ]
+        main_rows = pd.DataFrame([
+            {"trade_date": "2026-09-17", "variety": code, "contract": f"{code}2609",
+             "long_oi": 10, "short_oi": 12, "net_position": -2,
+             "futures_settle": 4000.0, "spot_close": 4001.0, "spot_change": 1.0,
+             "basis": 1.0, "source": "test", "collected_at": "2026-09-17 15:10:00"}
+            for code in ("IF", "IH", "IC", "IM")
+        ])
+        contracts = pd.DataFrame([
+            {"trade_date": "2026-09-17", "variety": code, "contract": f"{code}{month}",
+             "long_oi": 10, "short_oi": 12, "net_position": -2,
+             "futures_settle": 4000.0, "spot_close": 4001.0, "spot_change": 1.0,
+             "basis": 1.0, "source": "test", "collected_at": "2026-09-17 15:10:00"}
+            for code in ("IF", "IH", "IC", "IM") for month in ("2609", "2612")
+        ])
+        main_rows.attrs["contract_rows"] = contracts
+        written = main._finish_trade(mon, {"index_futures": main_rows}, config)
+        assert written["index_futures"] == 4
+        assert written["index_futures_contracts"] == 8
+        got_main = storage.read_trade_raw(db_path, "index_futures")
+        got_contracts = storage.read_trade_index_futures_contracts(db_path)
+        assert len(got_main) == 4 and len(got_contracts) == 8
+        assert set(got_contracts["contract"]) == {f"{c}{m}" for c in ("IF", "IH", "IC", "IM")
+                                                  for m in ("2609", "2612")}
+        # 采集统计仍只记 index_futures 一个源（全合约表不单独计源）
+        stats = storage.read_collection_stats(db_path)
+        trade_codes = set(stats.loc[stats["category"] == "交易", "code"])
+        assert trade_codes == {"index_futures"}
+        assert "index_futures_contract" not in trade_codes
 
     def test_failed_source_excluded_from_stats(self, base, config, db_path):
         """接口失败的源不计入当日完成度，即使返回了部分数据。"""

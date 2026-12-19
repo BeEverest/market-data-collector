@@ -625,20 +625,47 @@ function renderTradeFuturesSplitNode(node, chart, months){
   const ins = initChart(node);
   const categories = filteredData(chart, months);
   const dataOf = s=>{ const m=new Map(s.data||[]); return categories.map(c=>m.has(c)?m.get(c):null); };
+  // 滚动主力换月标记：只在当前横轴可见日期上画竖虚线，默认视图（当前主力单合约）无 roll_dates
+  const rollDates = (Array.isArray(chart.roll_dates)?chart.roll_dates:[])
+    .filter(r=>r && r.date && categories.includes(String(r.date)));
+  const marked = {top:false, bottom:false};
   const line = (s,i)=>{
     const ax = Number(s.y_axis_index)||0;
     const lower = ax>=2;
-    return {
+    const out = {
       name:s.name, type:s.type||'line', xAxisIndex:lower?1:0, yAxisIndex:ax,
       data:dataOf(s), smooth:true, showSymbol:false, symbolSize:5, connectNulls:true,
       lineStyle:{width:2,color:CLR[i%CLR.length]}, itemStyle:{color:CLR[i%CLR.length]},
     };
+    const key = lower ? 'bottom' : 'top';
+    if(rollDates.length && !marked[key]){
+      marked[key]=true;
+      out.markLine = {
+        silent:true, symbol:'none', animation:false,
+        lineStyle:{color:'#e6a23c', type:'dashed', width:1},
+        label:{show:!lower, position:'insideEndTop', fontSize:9, color:'#d48806'},
+        data:rollDates.map(r=>({xAxis:r.date, label:{formatter:`${r.from}→${r.to}`}})),
+      };
+    }
+    return out;
+  };
+  // 每根日期对应合约（当前视图固定 chart.contract；滚动视图查 contract_segments）
+  const segs = Array.isArray(chart.contract_segments) ? chart.contract_segments : [];
+  const contractOf = day=>{
+    const d = String(day||'').slice(0,10);
+    if(segs.length){
+      const hit = segs.find(x=>String(x.start||'')<=d && d<=String(x.end||''));
+      if(hit) return hit.contract || '';
+    }
+    return chart.contract || '';
   };
   // 显式日期区间（renderDash 已按 rangeChart 过滤）默认全量铺满，保留缩放/滑块交互。
   const tipFmt = params => {
     const rows = Array.isArray(params) ? params : (params ? [params] : []);
     if(!rows.length) return '';
     const title = esc(rows[0]?.axisValueLabel ?? rows[0]?.name ?? '');
+    const day = rows[0]?.axisValue ?? rows[0]?.axisValueLabel ?? rows[0]?.name ?? '';
+    const ct = contractOf(day);
     const body = rows.map(p=>{
       const raw = (p.value && typeof p.value==='object' && 'value' in p.value) ? p.value.value : p.value;
       const name = String(p.seriesName||'');
@@ -653,7 +680,10 @@ function renderTradeFuturesSplitNode(node, chart, months){
         + `<span style="display:inline-flex;align-items:center;gap:5px">${p.marker||''}${esc(name)}</span>`
         + `<b style="color:#fff;margin-left:auto">${val}</b></div>`;
     }).join('');
-    return `<div style="min-width:200px"><div style="font-weight:600;margin-bottom:4px">${title}</div>${body}</div>`;
+    const ctHtml = ct
+      ? `<span style="font-size:9px;color:#8fb8ff;background:rgba(59,130,246,.15);border:1px solid rgba(59,130,246,.3);border-radius:3px;padding:0 4px;margin-left:6px">${esc(ct)}</span>`
+      : '';
+    return `<div style="min-width:200px"><div style="font-weight:600;margin-bottom:4px">${title}${ctHtml}</div>${body}</div>`;
   };
   const axisName = {fontSize:9,color:'#8a97ac'};
   const axisLabel = {fontSize:9,color:'#8a97ac'};

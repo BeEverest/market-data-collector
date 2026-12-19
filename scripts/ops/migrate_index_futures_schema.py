@@ -52,6 +52,7 @@ logger = logging.getLogger("migrate_index_futures_schema")
 
 TABLE = "trade_index_futures_raw"
 TEMP_TABLE = f"{TABLE}__v2"
+CONTRACT_TABLE = "trade_index_futures_contract_raw"
 
 STD_COLUMNS: list[tuple[str, str]] = [
     ("biz_key", "TEXT PRIMARY KEY"),
@@ -97,6 +98,14 @@ TRIGGER_SQL = """CREATE TRIGGER IF NOT EXISTS trg_tif_new_row
                 VALUES (NEW.run_id, COALESCE(NULLIF(substr(NEW.collected_at,1,10),''), date('now')), '交易', 'index_futures', NEW.collected_at);
             END"""
 
+# 股指期货全合约每日汇总表（供看板「当前主力单合约」完整历史）：纯新增对象，不挂流水触发器。
+CONTRACT_INDEX_SQL = [
+    """CREATE INDEX IF NOT EXISTS idx_tifc_contract_date
+    ON trade_index_futures_contract_raw(contract, trade_date DESC)""",
+    """CREATE INDEX IF NOT EXISTS idx_tifc_date
+    ON trade_index_futures_contract_raw(trade_date DESC, variety)""",
+]
+
 
 def _create_table_sql(name: str) -> str:
     cols = ",\n    ".join(f"{col} {dtype}" for col, dtype in STD_COLUMNS)
@@ -104,6 +113,8 @@ def _create_table_sql(name: str) -> str:
 
 
 TABLE_SQL = _create_table_sql(TABLE)
+CONTRACT_TABLE_SQL = _create_table_sql(CONTRACT_TABLE).replace(
+    "CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ", 1)
 
 
 class MigrationError(RuntimeError):
@@ -185,6 +196,8 @@ def _build_plan(conn: sqlite3.Connection, state: str, cols: list[str]) -> list[s
             NEW_ROW_LOG_INDEX_DDL,
             INDEX_SQL,
             TRIGGER_SQL,
+            CONTRACT_TABLE_SQL,
+            *CONTRACT_INDEX_SQL,
         ]
     if state == "fresh":
         return [
@@ -193,6 +206,8 @@ def _build_plan(conn: sqlite3.Connection, state: str, cols: list[str]) -> list[s
             TABLE_SQL,
             INDEX_SQL,
             TRIGGER_SQL,
+            CONTRACT_TABLE_SQL,
+            *CONTRACT_INDEX_SQL,
         ]
     if state == "current":
         return [
@@ -200,9 +215,23 @@ def _build_plan(conn: sqlite3.Connection, state: str, cols: list[str]) -> list[s
             NEW_ROW_LOG_INDEX_DDL,
             INDEX_SQL,
             TRIGGER_SQL,
+            CONTRACT_TABLE_SQL,
+            *CONTRACT_INDEX_SQL,
         ]
     raise MigrationError(
         f"{TABLE} 缺少基础列 {sorted(set(BASE_COLUMNS) - set(cols))}，无法识别为可迁移结构：{cols}"
+    )
+
+
+def _contract_objects_complete(conn: sqlite3.Connection) -> bool:
+    return (
+        _table_columns(conn, CONTRACT_TABLE) == NEW_COLUMN_NAMES
+        and conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='index' AND name=? AND tbl_name=?",
+            ("idx_tifc_contract_date", CONTRACT_TABLE)).fetchone() is not None
+        and conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='index' AND name=? AND tbl_name=?",
+            ("idx_tifc_date", CONTRACT_TABLE)).fetchone() is not None
     )
 
 
@@ -211,6 +240,7 @@ def _objects_complete(conn: sqlite3.Connection) -> bool:
         _object_exists(conn, "index", "idx_tif_date")
         and _object_exists(conn, "trigger", "trg_tif_new_row")
         and _table_columns(conn, "new_row_log") != []
+        and _contract_objects_complete(conn)
     )
 
 
@@ -253,6 +283,8 @@ def _verify(conn: sqlite3.Connection) -> dict:
         raise MigrationError("变更后缺少索引 idx_tif_date")
     if not _object_exists(conn, "trigger", "trg_tif_new_row"):
         raise MigrationError("变更后缺少触发器 trg_tif_new_row")
+    if not _contract_objects_complete(conn):
+        raise MigrationError(f"变更后全合约表 {CONTRACT_TABLE} 结构/索引不完整")
     rows = int(conn.execute(f"SELECT COUNT(*) FROM {TABLE}").fetchone()[0])
     return {"columns": cols, "rows": rows}
 

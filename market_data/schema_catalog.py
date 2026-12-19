@@ -34,7 +34,8 @@ GROUPS: list[dict] = [
         "tables": [
             "trade_exchange_raw", "trade_margin_raw", "trade_snapshot_raw",
             "trade_breadth_raw", "trade_congestion_raw", "trade_risk_premium_raw",
-            "trade_bond_yield_raw", "trade_index_futures_raw", "trade_observation",
+            "trade_bond_yield_raw", "trade_index_futures_raw",
+            "trade_index_futures_contract_raw", "trade_observation",
         ],
     },
     {
@@ -245,6 +246,31 @@ TABLES: dict[str, dict] = {
             "short_oi_chg": "空单增减（手）",
             "net_position": "净仓位（手）= 多单量 − 空单量（正净多/负净空）",
             "futures_settle": "期指结算价（点，中金所主力合约 settle）",
+            "spot_close": "基准指数收盘（点）",
+            "spot_change": "指数涨跌（点）= 当日收盘 − 前一交易日收盘",
+            "basis": "基差（点）= 基准指数收盘 − 期指结算价（正=期货贴水）",
+        },
+    },
+    "trade_index_futures_contract_raw": {
+        "purpose": "股指期货全合约每日汇总：中金所会员持仓排名（前20名会员合计，rank=999）"
+                   "+ 中金所期指日行情结算价 + 新浪基准指数，"
+                   "一行一个「合约 × 交易日」（biz_key = 合约_YYYYMMDD，如 IF2612_20260917）。",
+        "note": "同一批次与主力表 trade_index_futures_raw 一并写入（不新增采集源/监控键）；"
+                "列口径与主力表一致，但覆盖当日全部挂牌合约。看板「当前主力单合约」视图取当前主力合约"
+                "在本表的完整生命周期历史（单一合约无换月跳变）；「滚动主力」视图仍读主力表。"
+                "本表不挂 new_row_log 触发器，不计入当日净新增。",
+        "columns": {
+            "trade_date": "交易日 YYYY-MM-DD",
+            "variety": "品种代码：IF / IH / IC / IM",
+            "variety_name": "品种名称（如 沪深300股指期货）",
+            "spot_code": "基准指数代码（000300 / 000016 / 000905 / 000852）",
+            "contract": "合约代码（如 IF2612，全部挂牌合约）",
+            "long_oi": "多单量（手，前20会员合计）",
+            "long_oi_chg": "多单增减（手）",
+            "short_oi": "空单量（手，前20会员合计）",
+            "short_oi_chg": "空单增减（手）",
+            "net_position": "净仓位（手）= 多单量 − 空单量（正净多/负净空）",
+            "futures_settle": "期指结算价（点，中金所日行情 settle）",
             "spot_close": "基准指数收盘（点）",
             "spot_change": "指数涨跌（点）= 当日收盘 − 前一交易日收盘",
             "basis": "基差（点）= 基准指数收盘 − 期指结算价（正=期货贴水）",
@@ -559,6 +585,8 @@ INDEXES = {
     "idx_trisk_date": "按交易日倒序",
     "idx_tbond_date": "按交易日倒序",
     "idx_tif_date": "按交易日倒序 + 品种过滤（股指期货持仓与基差）",
+    "idx_tifc_contract_date": "按合约取完整历史时间序列（当前主力单合约视图）",
+    "idx_tifc_date": "按交易日倒序 + 品种过滤（全合约表）",
     "idx_tobs_date": "按交易日倒序（看板与导出主查询）",
     "idx_newlog_date": "按日期 + 分类统计当日净新增",
     "idx_dws_etf_date": "按交易日取全市场横截面",

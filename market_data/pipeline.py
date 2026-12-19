@@ -498,6 +498,9 @@ def _finish_trade(monitor: Monitor, raw: dict[str, pd.DataFrame], config: dict) 
         "bond_yield": storage.upsert_trade_bond_yield(db_path, raw.get("bond_yield"), monitor.run_id),
         "index_futures": storage.upsert_trade_index_futures(
             db_path, raw.get("index_futures"), monitor.run_id),
+        "index_futures_contracts": storage.upsert_trade_index_futures_contracts(
+            db_path, getattr(raw.get("index_futures"), "attrs", {}).get("contract_rows"),
+            monitor.run_id),
     }
     # 采集统计：交易按原始源类别细分。
     # 完成度口径 = 当日接口是否成功执行，而非是否有新行：两融/快照等源在回溯日
@@ -540,10 +543,11 @@ def _finish_trade(monitor: Monitor, raw: dict[str, pd.DataFrame], config: dict) 
             "collected_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         })
     storage.append_collection_stats(db_path, stat_records)
-    logger.info("[交易] 原始落库完成：交易所 %d / 两融 %d / 快照 %d / 涨跌家数 %d / 成交集中度 %d / 风险溢价 %d / 国债 %d / 股指期货 %d 行（业务键幂等）",
+    logger.info("[交易] 原始落库完成：交易所 %d / 两融 %d / 快照 %d / 涨跌家数 %d / 成交集中度 %d / 风险溢价 %d / 国债 %d / 股指期货主力 %d 行 / 股指期货全合约 %d 行（业务键幂等）",
                 written["exchange"], written["margin"], written["snapshot"],
                 written["breadth"], written["congestion"], written["risk_premium"],
-                written["bond_yield"], written["index_futures"])
+                written["bond_yield"], written["index_futures"],
+                written["index_futures_contracts"])
     return written
 
 
@@ -850,7 +854,9 @@ def collect_interface(
         written = _finish_trade(monitor, raw, config)
         failed = sum(1 for r in monitor.records if r["status"] == "failed")
         summary = (f"交易原始采集完成（{scope}）：交易所 {written.get('exchange', 0)} 行 / "
-                   f"两融 {written.get('margin', 0)} 行 / 快照 {written.get('snapshot', 0)} 行，"
+                   f"两融 {written.get('margin', 0)} 行 / 快照 {written.get('snapshot', 0)} 行 / "
+                   f"股指期货主力 {written.get('index_futures', 0)} 行 / "
+                   f"全合约 {written.get('index_futures_contracts', 0)} 行，"
                    f"接口失败 {failed} 次。计算请到「数据处理·交易」Tab 执行。")
         logger.info(summary)
         return summary

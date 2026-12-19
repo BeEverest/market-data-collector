@@ -466,6 +466,34 @@ def _init_schema_impl(path: str | Path) -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_tif_date ON trade_index_futures_raw(trade_date DESC, variety);
 
+            -- 股指期货全合约每日汇总：一行一个「合约 × 交易日」，biz_key = {合约}_{YYYYMMDD}。
+            -- 供看板「当前主力单合约」完整历史使用（单一合约无换月跳变）；不挂 new_row_log 触发器，
+            -- 不计入当日净新增。列口径与主力表标准 18 列一致。
+            CREATE TABLE IF NOT EXISTS trade_index_futures_contract_raw (
+                biz_key TEXT PRIMARY KEY,
+                trade_date TEXT NOT NULL,
+                variety TEXT NOT NULL,
+                variety_name TEXT,
+                spot_code TEXT,
+                contract TEXT,
+                long_oi INTEGER,
+                long_oi_chg INTEGER,
+                short_oi INTEGER,
+                short_oi_chg INTEGER,
+                net_position INTEGER,
+                futures_settle REAL,
+                spot_close REAL,
+                spot_change REAL,
+                basis REAL,
+                source TEXT,
+                collected_at TEXT,
+                run_id TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_tifc_contract_date
+                ON trade_index_futures_contract_raw(contract, trade_date DESC);
+            CREATE INDEX IF NOT EXISTS idx_tifc_date
+                ON trade_index_futures_contract_raw(trade_date DESC, variety);
+
             CREATE TABLE IF NOT EXISTS trade_observation (
                 biz_key TEXT PRIMARY KEY,
                 trade_date TEXT NOT NULL,

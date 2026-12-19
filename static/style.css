@@ -526,3 +526,9 @@ body,.app-shell,.layout,.main,#views{background:var(--bg)!important;color:var(--
 .table thead th.tbl-group-head{text-align:center;vertical-align:middle;border-bottom:1px solid var(--tblr-border-color,#2b3a52)}
 .table thead th.tbl-sub-head{text-align:center}
 .table thead th[rowspan="2"]{vertical-align:middle}
+
+/* 股指期货双口径（当前主力单合约 / 滚动主力） */
+.futures-mode-tabs{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+.futures-subtitle{display:inline-block;margin-left:8px;padding:1px 6px;border-radius:4px;font-size:10px;
+  color:#8fb8ff;background:rgba(59,130,246,.12);border:1px solid rgba(59,130,246,.25);
+  white-space:nowrap;max-width:300px;overflow:hidden;text-overflow:ellipsis;vertical-align:middle}

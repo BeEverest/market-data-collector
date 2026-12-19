@@ -263,9 +263,13 @@ def test_online_baseline_adds_table_without_touching_existing_data(tmp_path, cap
         ("table", "trade_index_futures_raw"),
         ("index", "idx_tif_date"),
         ("trigger", "trg_tif_new_row"),
+        ("table", "trade_index_futures_contract_raw"),
+        ("index", "idx_tifc_contract_date"),
+        ("index", "idx_tifc_date"),
     }
     assert before - after == set()
     assert _columns(db) == mig.NEW_COLUMN_NAMES
+    assert _columns(db, "trade_index_futures_contract_raw") == mig.NEW_COLUMN_NAMES
     con = sqlite3.connect(db)
     try:
         assert con.execute("SELECT biz_key FROM trade_exchange_raw").fetchone()[0] == "EX_20261217"
@@ -331,6 +335,33 @@ def test_current_schema_repairs_missing_trigger_and_index(tmp_path, capsys):
     objs = _objects(db)
     assert ("index", "idx_tif_date") in objs
     assert ("trigger", "trg_tif_new_row") in objs
+
+
+def test_current_schema_creates_missing_contract_table(tmp_path, capsys):
+    """已是标准主力表但缺全合约表（旧版本库）：ensure 补齐全合约表与索引。"""
+    db = tmp_path / "market_data.db"
+    sqlite3.connect(db).close()
+    assert mig.main(["--db", str(db), "--apply"]) == 0
+    capsys.readouterr()
+    con = sqlite3.connect(db)
+    try:
+        con.execute("DROP TABLE trade_index_futures_contract_raw")
+        con.execute(
+            "INSERT INTO trade_index_futures_raw(biz_key, trade_date, variety, contract)"
+            " VALUES('IF_20261218', '2026-12-18', 'IF', 'IF2612')"
+        )
+        con.commit()
+    finally:
+        con.close()
+
+    assert mig.main(["--db", str(db), "--apply"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["action"] == "ensure"
+    assert report["after_rows"] == 1
+    assert _columns(db, "trade_index_futures_contract_raw") == mig.NEW_COLUMN_NAMES
+    objs = _objects(db)
+    assert ("index", "idx_tifc_contract_date") in objs
+    assert ("index", "idx_tifc_date") in objs
 
 
 def test_current_18_columns_with_extra_legacy_column_rebuilt(tmp_path, capsys):
@@ -475,9 +506,12 @@ def test_sql_file_creates_table_on_online_baseline_and_is_idempotent(tmp_path):
         con.executescript(sql)
 
         assert _columns(db) == mig.NEW_COLUMN_NAMES
+        assert _columns(db, "trade_index_futures_contract_raw") == mig.NEW_COLUMN_NAMES
         objs = _objects(db)
         assert ("index", "idx_tif_date") in objs
         assert ("trigger", "trg_tif_new_row") in objs
+        assert ("index", "idx_tifc_contract_date") in objs
+        assert ("index", "idx_tifc_date") in objs
         assert con.execute("SELECT COUNT(*) FROM new_row_log WHERE run_id='keep'").fetchone()[0] == 1
 
         con.execute(

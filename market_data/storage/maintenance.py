@@ -22,6 +22,7 @@ IMMUTABLE_RAW_TABLES = (
     "trade_exchange_raw", "trade_margin_raw", "trade_snapshot_raw",
     "trade_breadth_raw", "trade_congestion_raw", "trade_risk_premium_raw",
     "trade_bond_yield_raw", "trade_index_futures_raw",
+    "trade_index_futures_contract_raw",
 )
 
 COLLECTED_DATA_TABLES = IMMUTABLE_RAW_TABLES + tuple(

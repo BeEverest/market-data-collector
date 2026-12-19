@@ -120,6 +120,10 @@ class DashDataLoader:
         return self._get(("index_futures",), lambda: storage.read_trade_raw(
             self.db, "index_futures"))
 
+    def index_futures_contracts(self):
+        return self._get(("index_futures_contracts",),
+                         lambda: storage.read_trade_index_futures_contracts(self.db))
+
     def risk_premium(self):
         return self._get(("risk",), lambda: storage.read_trade_raw(self.db, "risk_premium"))
 
@@ -232,8 +236,8 @@ def _dash_group_trade(loader, p, db, cfg):
 
 def _dash_group_futures(loader, p, db, cfg):
     return {"charts": build_index_futures_charts(
-        loader.index_futures(), months=p["months"],
-        start=p.get("start"), end=p.get("end"))}
+        loader.index_futures(), loader.index_futures_contracts(),
+        months=p["months"], start=p.get("start"), end=p.get("end"))}
 
 def _dash_group_bond(loader, p, db, cfg):
     return {
@@ -574,7 +578,10 @@ def api_dash_trade(request: Request, response: Response,
 @router.get("/api/dashboard/futures")
 def api_dash_futures(request: Request, response: Response,
                      months: int = 12, start: str | None = None, end: str | None = None):
-    """股指期货看板：IF/IH/IC/IM 四品种，各上下双图（多空单量/净仓位 + 结算价/基准指数/基差）。"""
+    """股指期货看板：IF/IH/IC/IM 四品种 × 双口径（current 当前主力单合约 / rolling 滚动主力），共 8 图。
+
+    每张图上下双图（多空单量/净仓位 + 结算价/基准指数/基差），两口径同批返回，前端默认 current。
+    """
     return _serve_group("futures", {"months": months, "start": start, "end": end},
                         request, response)
 

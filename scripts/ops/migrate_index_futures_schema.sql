@@ -47,4 +47,32 @@ CREATE TRIGGER IF NOT EXISTS trg_tif_new_row AFTER INSERT ON trade_index_futures
     VALUES (NEW.run_id, COALESCE(NULLIF(substr(NEW.collected_at,1,10),''), date('now')), '交易', 'index_futures', NEW.collected_at);
 END;
 
+-- 股指期货全合约每日汇总表（看板「当前主力单合约」完整历史）：一行一个「合约 × 交易日」，
+-- biz_key = {合约}_{YYYYMMDD}；不挂 new_row_log 触发器，不计入当日净新增。
+CREATE TABLE IF NOT EXISTS trade_index_futures_contract_raw (
+    biz_key TEXT PRIMARY KEY,
+    trade_date TEXT NOT NULL,
+    variety TEXT NOT NULL,
+    variety_name TEXT,
+    spot_code TEXT,
+    contract TEXT,
+    long_oi INTEGER,
+    long_oi_chg INTEGER,
+    short_oi INTEGER,
+    short_oi_chg INTEGER,
+    net_position INTEGER,
+    futures_settle REAL,
+    spot_close REAL,
+    spot_change REAL,
+    basis REAL,
+    source TEXT,
+    collected_at TEXT,
+    run_id TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_tifc_contract_date
+    ON trade_index_futures_contract_raw(contract, trade_date DESC);
+CREATE INDEX IF NOT EXISTS idx_tifc_date
+    ON trade_index_futures_contract_raw(trade_date DESC, variety);
+
 COMMIT;

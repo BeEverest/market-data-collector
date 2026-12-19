@@ -115,6 +115,18 @@ function bindEvents(){
       else syncTradeDimTabs(tradeTab.closest('.view'));
       return;
     }
+    // 股指期货口径切换：当前主力单合约 / 滚动主力（仅重渲染已加载的两套图，不重新请求）
+    const futuresModeBtn = e.target.closest('.futures-mode-btn');
+    if(futuresModeBtn){
+      const next = futuresModeBtn.dataset.futuresMode==='rolling' ? 'rolling' : 'current';
+      const host = futuresModeBtn.closest('.view') || activeView();
+      if(next!==State.futuresMode){
+        State.futuresMode = next;
+        syncFuturesModeBtns(host);
+        renderDash();
+      }else syncFuturesModeBtns(host);
+      return;
+    }
     // ETF 维度标签：全局委托，数据加载前点击也能立即切换并高亮
     const dim = e.target.closest('.etf-dim-tab');
     if(dim){

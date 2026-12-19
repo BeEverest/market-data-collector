@@ -114,7 +114,7 @@ def catalog() -> list[dict]:
         {"code": "index_futures", "name": "股指期货持仓与基差（IF/IH/IC/IM）",
          "iface": "futures_rank_table_cffex+futures_daily_cffex+index_zh_daily_sina",
          "unit": "手/点", "granularity": "交易日", "source": SOURCE_INDEX_FUTURES,
-         "fields": "IF沪深300/IH上证50/IC中证500/IM中证1000 四品种主力合约（前20名会员合计，东财主力连续规则）：多单量/多单增减、空单量/空单增减、净仓位（多−空）、期指结算价、基准指数、指数涨跌、基差（基准指数−期指结算价）"},
+         "fields": "IF沪深300/IH上证50/IC中证500/IM中证1000 四品种主力合约（前20名会员合计，东财主力连续规则）：多单量/多单增减、空单量/空单增减、净仓位（多−空）、期指结算价、基准指数、指数涨跌、基差（基准指数−期指结算价）；同批全合约每日汇总写入 trade_index_futures_contract_raw（不单独计源）"},
     ]
 
 
@@ -728,17 +728,49 @@ def _rank_summary_for(rank_df: pd.DataFrame, contract: str) -> pd.Series | None:
     return hit.iloc[0]
 
 
+def _futures_metric_row(trade_date: str, variety: str, variety_name: str, spot_code: str,
+                        contract: str, summary, settle: float, spot_close: float,
+                        spot_change: float | None, collected_at: str) -> dict:
+    """拼一行标准 18 列口径的持仓+基差记录（主力表与全合约表共用）。"""
+    long_oi = _futures_int(summary.get("long_open_interest"))
+    long_chg = _futures_int(summary.get("long_open_interest_chg"))
+    short_oi = _futures_int(summary.get("short_open_interest"))
+    short_chg = _futures_int(summary.get("short_open_interest_chg"))
+    return {
+        "trade_date": trade_date,
+        "variety": variety,
+        "variety_name": variety_name,
+        "spot_code": spot_code,
+        "contract": contract,
+        "long_oi": long_oi,
+        "long_oi_chg": long_chg,
+        "short_oi": short_oi,
+        "short_oi_chg": short_chg,
+        "net_position": long_oi - short_oi,
+        "futures_settle": settle,
+        "spot_close": spot_close,
+        "spot_change": round(spot_change, 4) if spot_change is not None else None,
+        "basis": round(spot_close - settle, 4),
+        "source": SOURCE_INDEX_FUTURES,
+        "collected_at": collected_at,
+    }
+
+
 def _build_futures_day_rows(trade_date: str, rank_df: pd.DataFrame, daily_df: pd.DataFrame,
                             index_series: dict[str, pd.DataFrame], *,
                             collected_at: str,
                             index_errors: dict[str, str] | None = None,
-                            main_contracts: dict[str, str | None] | None = None
+                            main_contracts: dict[str, str | None] | None = None,
+                            contract_rows_out: list[dict] | None = None,
+                            contract_warnings_out: list[str] | None = None
                             ) -> tuple[list[dict], dict[str, str]]:
-    """单交易日四品种：主力合约汇总持仓 + 同合约结算价 + 基准指数 → 一行/品种。
+    """单交易日四品种：主力合约汇总持仓+结算价+基准指数→一行/品种，并产出全合约行。
 
     main_contracts 为当日生效的主力合约（由前一交易日收盘量仓按东财主力连续规则判定）；
     缺省时按当日成交量最大合约（区间首日/单日采集）初始化。
-    返回 (rows, errors)，errors 为品种 → 缺失原因；缺任一项不落该品种，避免半行数据。
+    返回 (主力 rows, errors)，errors 为品种 → 缺失原因；主力缺任一项不落该品种，避免半行数据。
+    传入 ``contract_rows_out`` 时追加当日全部挂牌合约行（每合约一行，同一口径）；
+    非主力合约缺汇总行/结算价则跳过并记入 ``contract_warnings_out``，不影响主力行成败。
     """
     rows: list[dict] = []
     errors: dict[str, str] = {}
@@ -746,24 +778,79 @@ def _build_futures_day_rows(trade_date: str, rank_df: pd.DataFrame, daily_df: pd
     if daily_df is not None and not daily_df.empty and "symbol" in daily_df.columns:
         for _, rec in daily_df.iterrows():
             daily_by_symbol[str(rec.get("symbol") or "").strip()] = rec
+    summaries: dict[str, pd.Series] = {}
+    if (rank_df is not None and not rank_df.empty
+            and "rank" in rank_df.columns and "symbol" in rank_df.columns):
+        ranks = pd.to_numeric(rank_df["rank"], errors="coerce")
+        for _, rec in rank_df[ranks == 999].iterrows():
+            sym = str(rec.get("symbol") or "").strip()
+            if sym and sym not in summaries:
+                summaries[sym] = rec
+
+    def _warn(msg: str) -> None:
+        logger.warning("[交易·股指期货] %s %s", trade_date, msg)
+        if contract_warnings_out is not None:
+            contract_warnings_out.append(f"{trade_date}: {msg}")
 
     for variety, variety_name, spot_code in INDEX_FUTURES_SPECS:
+        idx_df = index_series.get(spot_code)
+        spot_close: float | None = None
+        spot_change: float | None = None
+        index_reason: str | None = None
+        if idx_df is None or idx_df.empty:
+            detail = (index_errors or {}).get(spot_code)
+            index_reason = f"未取到基准指数 {spot_code} 收盘" + (f"（{detail}）" if detail else "")
+        else:
+            hit = idx_df[idx_df["trade_date"] == trade_date]
+            if hit.empty:
+                index_reason = f"基准指数 {spot_code} 缺少 {trade_date} 收盘"
+            else:
+                spot_close = _futures_num(hit.iloc[-1].get("close"))
+                if spot_close is None:
+                    index_reason = f"基准指数 {spot_code} {trade_date} 收盘为空"
+                else:
+                    spot_change = _futures_num(hit.iloc[-1].get("spot_change"))
+        if index_reason is not None:
+            errors[variety] = index_reason
+
+        # 全合约行：汇总行（rank=999）中属于该品种的每个合约，同合约日行情结算价
+        if contract_rows_out is not None and spot_close is not None:
+            matched = [sym for sym in summaries
+                       if _futures_contract_key(sym, variety) is not None]
+            for sym in sorted(matched):
+                summary = summaries[sym]
+                daily_row = daily_by_symbol.get(sym)
+                if daily_row is None:
+                    _warn(f"{sym} 期指日行情未找到该合约，跳过全合约行")
+                    continue
+                settle = _futures_num(daily_row.get("settle"))
+                if settle is None:
+                    _warn(f"{sym} 期指结算价缺失，跳过全合约行")
+                    continue
+                if any(_futures_int(summary.get(col)) is None for col in (
+                        "long_open_interest", "long_open_interest_chg",
+                        "short_open_interest", "short_open_interest_chg")):
+                    _warn(f"{sym} 持仓汇总字段缺失，跳过全合约行")
+                    continue
+                contract_rows_out.append(_futures_metric_row(
+                    trade_date, variety, variety_name, spot_code, sym, summary,
+                    settle, spot_close, spot_change, collected_at))
+
+        # 主力行：优先按主力状态取合约；无状态时取当日成交量最大合约
         contract = (main_contracts or {}).get(variety)
         if not contract:
             contract = _advance_main_contract(None, daily_df, variety)
         if not contract:
             errors[variety] = "未找到可用合约（日行情为空）"
             continue
-        summary = _rank_summary_for(rank_df, contract)
+        summary = summaries.get(str(contract).strip())
         if summary is None:
             errors[variety] = f"未找到主力合约 {contract} 的前20会员持仓汇总行（rank=999）"
             continue
         contract = str(summary.get("symbol") or contract).strip()
-        long_oi = _futures_int(summary.get("long_open_interest"))
-        long_chg = _futures_int(summary.get("long_open_interest_chg"))
-        short_oi = _futures_int(summary.get("short_open_interest"))
-        short_chg = _futures_int(summary.get("short_open_interest_chg"))
-        if any(v is None for v in (long_oi, long_chg, short_oi, short_chg)):
+        if any(_futures_int(summary.get(col)) is None for col in (
+                "long_open_interest", "long_open_interest_chg",
+                "short_open_interest", "short_open_interest_chg")):
             errors[variety] = f"{contract} 持仓汇总字段缺失"
             continue
         daily_row = daily_by_symbol.get(contract)
@@ -774,38 +861,12 @@ def _build_futures_day_rows(trade_date: str, rank_df: pd.DataFrame, daily_df: pd
         if settle is None:
             errors[variety] = f"{contract} 期指结算价缺失"
             continue
-        idx_df = index_series.get(spot_code)
-        if idx_df is None or idx_df.empty:
-            detail = (index_errors or {}).get(spot_code)
-            errors[variety] = f"未取到基准指数 {spot_code} 收盘" + (f"（{detail}）" if detail else "")
-            continue
-        hit = idx_df[idx_df["trade_date"] == trade_date]
-        if hit.empty:
-            errors[variety] = f"基准指数 {spot_code} 缺少 {trade_date} 收盘"
-            continue
-        spot_close = _futures_num(hit.iloc[-1].get("close"))
         if spot_close is None:
-            errors[variety] = f"基准指数 {spot_code} {trade_date} 收盘为空"
+            errors.setdefault(variety, f"基准指数 {spot_code} 缺少 {trade_date} 收盘")
             continue
-        spot_change = _futures_num(hit.iloc[-1].get("spot_change"))
-        rows.append({
-            "trade_date": trade_date,
-            "variety": variety,
-            "variety_name": variety_name,
-            "spot_code": spot_code,
-            "contract": contract,
-            "long_oi": long_oi,
-            "long_oi_chg": long_chg,
-            "short_oi": short_oi,
-            "short_oi_chg": short_chg,
-            "net_position": long_oi - short_oi,
-            "futures_settle": settle,
-            "spot_close": spot_close,
-            "spot_change": round(spot_change, 4) if spot_change is not None else None,
-            "basis": round(spot_close - settle, 4),
-            "source": SOURCE_INDEX_FUTURES,
-            "collected_at": collected_at,
-        })
+        rows.append(_futures_metric_row(
+            trade_date, variety, variety_name, spot_code, contract, summary,
+            settle, spot_close, spot_change, collected_at))
     return rows, errors
 
 
@@ -916,6 +977,8 @@ def _collect_index_futures(start_date: str, end_date: str, *, monitor,
         retries=retries, retry_interval=retry_interval)
 
     frames: list[pd.DataFrame] = []
+    contract_rows: list[dict] = []
+    contract_warnings: list[str] = []
     total_attempts = max(1, state_attempts)
     for day in dates:
         rank_df, rank_attempts, rank_exc = _retry_fetch(
@@ -949,7 +1012,9 @@ def _collect_index_futures(start_date: str, end_date: str, *, monitor,
         day_rows, day_errors = _build_futures_day_rows(
             day, rank_df, daily_frame, index_series,
             collected_at=collected_at, index_errors=index_errors,
-            main_contracts=main_state)
+            main_contracts=main_state,
+            contract_rows_out=contract_rows,
+            contract_warnings_out=contract_warnings)
         for variety, reason in day_errors.items():
             errors_by_variety[variety].append(f"{day}: {reason}")
         if day_rows:
@@ -984,9 +1049,11 @@ def _collect_index_futures(start_date: str, end_date: str, *, monitor,
                    rows=rows_by_variety[variety])
             logger.info("[交易·股指期货] %s 采集 %d 行（%d 个交易日）",
                         variety, rows_by_variety[variety], len(dates))
-    if not frames:
-        return pd.DataFrame()
-    return pd.concat(frames, ignore_index=True, sort=False)
+    out = pd.concat(frames, ignore_index=True, sort=False) if frames else pd.DataFrame()
+    # 全合约行作为旁路数据附带，不新增采集源/监控键；调用方落库到全合约表
+    out.attrs["contract_rows"] = pd.DataFrame(contract_rows)
+    out.attrs["contract_warnings"] = contract_warnings
+    return out
 
 
 def _default_range() -> tuple[str, str]:

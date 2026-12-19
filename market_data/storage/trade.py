@@ -332,6 +332,93 @@ def upsert_trade_index_futures(path: str | Path, df: pd.DataFrame, run_id: str =
     return len(records)
 
 
+@_bumps_version
+def upsert_trade_index_futures_contracts(path: str | Path, df: pd.DataFrame,
+                                         run_id: str = "") -> int:
+    """幂等写入股指期货全合约每日汇总表（主键 `{合约}_{YYYYMMDD}`）。
+
+    一行 = 一个「合约 × 交易日」，列口径与主力表标准 18 列一致；全合约数据只供
+    看板「当前主力单合约」完整历史使用，不挂 new_row_log 触发器、不改变主力表的
+    完成度/监控口径。缺日期/品种/合约的行跳过；缺值存 NULL，不做跨日回填。
+    """
+    if df is None or df.empty:
+        return 0
+    init_schema(path)
+    records = []
+    for _, r in df.iterrows():
+        day = str(r.get("trade_date", ""))[:10]
+        variety = str(r.get("variety", "") or "").strip().upper()
+        contract = str(r.get("contract", "") or "").strip().upper()
+        if not day or not variety or not contract:
+            continue
+
+        def txt(col: str):
+            val = _clean(r.get(col))
+            return None if val is None else (str(val).strip() or None)
+
+        records.append((
+            trade_raw_biz_key(contract, day), day, variety,
+            txt("variety_name"), txt("spot_code"), contract,
+            _clean(r.get("long_oi")), _clean(r.get("long_oi_chg")),
+            _clean(r.get("short_oi")), _clean(r.get("short_oi_chg")),
+            _clean(r.get("net_position")), _clean(r.get("futures_settle")),
+            _clean(r.get("spot_close")), _clean(r.get("spot_change")),
+            _clean(r.get("basis")),
+            str(r.get("source", "") or ""), str(r.get("collected_at", "") or ""), run_id,
+        ))
+    if not records:
+        return 0
+    with connect(path) as conn:
+        conn.executemany(
+            """INSERT INTO trade_index_futures_contract_raw(
+                biz_key, trade_date, variety, variety_name, spot_code, contract,
+                long_oi, long_oi_chg, short_oi, short_oi_chg, net_position,
+                futures_settle, spot_close, spot_change, basis,
+                source, collected_at, run_id
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(biz_key) DO UPDATE SET
+                trade_date=excluded.trade_date, variety=excluded.variety,
+                variety_name=excluded.variety_name, spot_code=excluded.spot_code,
+                contract=excluded.contract,
+                long_oi=excluded.long_oi, long_oi_chg=excluded.long_oi_chg,
+                short_oi=excluded.short_oi, short_oi_chg=excluded.short_oi_chg,
+                net_position=excluded.net_position,
+                futures_settle=excluded.futures_settle,
+                spot_close=excluded.spot_close, spot_change=excluded.spot_change,
+                basis=excluded.basis,
+                source=excluded.source, collected_at=excluded.collected_at,
+                run_id=excluded.run_id""",
+            records,
+        )
+    return len(records)
+
+
+def read_trade_index_futures_contracts(path: str | Path, contract: str | None = None,
+                                       start: str | None = None,
+                                       end: str | None = None) -> pd.DataFrame:
+    """读取股指期货全合约每日汇总表（标准 18 列，按交易日升序）。"""
+    init_schema(path)
+    select_cols = ", ".join(INDEX_FUTURES_RAW_COLUMNS)
+    sql = f"SELECT {select_cols} FROM trade_index_futures_contract_raw"
+    args: list = []
+    where = []
+    if contract:
+        where.append("contract=?")
+        args.append(str(contract).strip().upper())
+    if start:
+        where.append("trade_date>=?")
+        args.append(str(start)[:10])
+    if end:
+        where.append("trade_date<=?")
+        args.append(str(end)[:10])
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY trade_date ASC, variety ASC, contract ASC"
+    with connect(path) as conn:
+        rows = conn.execute(sql, args).fetchall()
+    return pd.DataFrame([dict(r) for r in rows], columns=list(INDEX_FUTURES_RAW_COLUMNS))
+
+
 def read_trade_raw(path: str | Path, table: str, start: str | None = None,
                    end: str | None = None) -> pd.DataFrame:
     """读取交易原始表（含 risk_premium / bond_yield / index_futures），可按日期范围过滤。"""

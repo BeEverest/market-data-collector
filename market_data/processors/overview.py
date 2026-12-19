@@ -29,6 +29,12 @@ _TRADE_NAMES = {str(it["code"]): str(it["name"]) for it in trade_catalog()}
 
 _TRADE_TABLE_PREFIX = "trade_"
 _TRADE_TABLE_SUFFIX = "_raw"
+# 伴随源表写入的辅助表（不作为独立采集源，不计入交易资产分布/「其他」分组）：
+# 股指期货全合约表由 index_futures 源双写，供看板当前主力单合约视图使用。
+_TRADE_AUX_TABLES = {"trade_index_futures_contract_raw"}
+# 伴随源表写入的辅助表（不作为独立采集源，不计入交易资产分布/「其他」分组）：
+# 股指期货全合约表由 index_futures 源双写，供看板当前主力单合约视图使用。
+_TRADE_AUX_TABLES = {"trade_index_futures_contract_raw"}
 
 
 def _trade_tables(conn) -> list[tuple[str, str]]:
@@ -40,6 +46,10 @@ def _trade_tables(conn) -> list[tuple[str, str]]:
     found = []
     for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'"):
         name = str(row[0])
+        if name in _TRADE_AUX_TABLES:
+            continue
+        if name in _TRADE_AUX_TABLES:
+            continue
         if name.startswith(_TRADE_TABLE_PREFIX) and name.endswith(_TRADE_TABLE_SUFFIX):
             code = name[len(_TRADE_TABLE_PREFIX):-len(_TRADE_TABLE_SUFFIX)]
             if code:

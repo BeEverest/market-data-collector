@@ -1606,35 +1606,106 @@ def build_bond_charts(trade_df: pd.DataFrame, months: int = 12,
     return [_chart(spec, rows)]
 
 
-def build_index_futures_charts(df: pd.DataFrame, months: int = 12,
-                               start: str | None = None,
-                               end: str | None = None) -> list[dict]:
-    """股指期货看板 4 图：IF/IH/IC/IM 各一张上下双图。
-
-    上图 多单量/空单量(手, 左轴) + 净仓位(手, 右轴)；
-    下图 期指结算价/基准指数(点, 左轴) + 基差(点, 右轴)。
-    数据来自 trade_index_futures_raw（前20会员合计、主力合约，2024-01 起），日期口径
-    同交易看板：start/end 任一给定优先于 months；否则按近 months 个月（0=全部）。
-    """
-    specs = FUTURES_CHART_SPECS
-    if df is None or df.empty or "trade_date" not in df.columns or "variety" not in df.columns:
-        return [_chart(spec, []) for spec in specs]
-
+def _futures_clean(df: pd.DataFrame | None) -> pd.DataFrame:
+    """清洗股指期货原始表：过滤未回补旧行（long_oi 为空）与缺失合约的行，统一日期/代码格式。"""
+    if df is None or not isinstance(df, pd.DataFrame) or df.empty:
+        return pd.DataFrame()
+    if "trade_date" not in df.columns or "variety" not in df.columns:
+        return pd.DataFrame()
     data = df.copy()
     data["trade_date"] = data["trade_date"].astype(str).str[:10]
-    # 线上旧表增量补列后可能还留有未回补的旧口径行（新列为 NULL、basis 为旧值），
-    # 过滤掉以免与中金所持仓口径混画；回补完成后全部为新口径行。
+    data["variety"] = data["variety"].astype(str).str.strip().str.upper()
     if "long_oi" in data.columns:
-        data = data[data["long_oi"].notna()]
-        if data.empty:
-            return [_chart(spec, []) for spec in specs]
-    data = data.sort_values(["trade_date", "variety"]).reset_index(drop=True)
-    if start or end:
-        data, _, _, _ = _date_window(data, 0, start, end, "trade_date")
+        data = data[data["long_oi"].notna()].copy()
+    if data.empty:
+        return data
+    if "contract" in data.columns:
+        contract = data["contract"].astype(str).str.strip()
+        contract = contract.where(~contract.isin(["None", "nan", "<NA>", ""]), "")
+        data = data[contract != ""].copy()
+        data["contract"] = contract[contract != ""].str.upper()
     else:
-        data, _, _, _ = _date_window(data, months, None, None, "trade_date")
+        data["contract"] = ""
+    if data.empty:
+        return data
+    return data.sort_values(["trade_date", "variety", "contract"]).reset_index(drop=True)
 
-    def series(sub: pd.DataFrame, name: str, col: str, axis: int) -> dict:
+
+def _futures_roll_info(sub: pd.DataFrame) -> tuple[list[dict], list[dict]]:
+    """滚动主力序列 → 换月记录（date/from/to）与合约分段（contract/start/end）。"""
+    rolls: list[dict] = []
+    segments: list[dict] = []
+    if sub is None or sub.empty:
+        return rolls, segments
+    prev_contract = ""
+    seg_start = ""
+    prev_date = ""
+    for rec in sub.itertuples(index=False):
+        day = str(getattr(rec, "trade_date"))
+        contract = str(getattr(rec, "contract") or "")
+        if not prev_contract:
+            prev_contract, seg_start = contract, day
+        elif contract != prev_contract:
+            segments.append({"contract": prev_contract, "start": seg_start, "end": prev_date})
+            rolls.append({"date": day, "from": prev_contract, "to": contract})
+            prev_contract, seg_start = contract, day
+        prev_date = day
+    if prev_contract:
+        segments.append({"contract": prev_contract, "start": seg_start, "end": prev_date})
+    return rolls, segments
+
+
+def build_index_futures_charts(df: pd.DataFrame, contracts_df: pd.DataFrame | None = None,
+                               months: int = 12,
+                               start: str | None = None,
+                               end: str | None = None) -> list[dict]:
+    """股指期货看板 8 图：4 品种 × 2 口径（current 当前主力单合约 / rolling 滚动主力）。
+
+    - current（默认，id 仍为 futures_IF/IH/IC/IM）：每品种取最新主力表行的合约代码，
+      从全合约表 trade_index_futures_contract_raw 取该合约自挂牌日起完整历史；单一合约
+      没有换月，净持仓/基差连续。若全合约表未回补则用主力表中同一合约的行兜底（fallback=True），
+      不混入旧主力合约数据。
+    - rolling（id futures_IF_rolling 等）：沿用 trade_index_futures_raw 逐日主力拼接序列，
+      附带 roll_dates / contract_segments 供前端标出换月日期与合约分段。
+
+    每张图仍为上下双图：上图 多单量/空单量(左轴) + 净仓位(右轴)；下图 期指结算价/基准指数(左轴)
+    + 基差(右轴)。两口径共用同一日期窗口：start/end 任一给出优先，否则按近 months 个月（0=全部）。
+    """
+    main = _futures_clean(df)
+    contracts = _futures_clean(contracts_df)
+
+    # 统一日期窗口：以两张表的日期并集最大日为基准，保证两口径切片范围一致
+    date_values: list[str] = []
+    if "trade_date" in main.columns:
+        date_values.extend(list(main["trade_date"]))
+    if "trade_date" in contracts.columns:
+        date_values.extend(list(contracts["trade_date"]))
+    ref_dates = pd.DataFrame({"trade_date": sorted(set(date_values))})
+    if start or end:
+        win_start = str(start)[:10] if start else ""
+        win_end = str(end)[:10] if end else ""
+        use_exact = True
+    else:
+        _, _, cutoff, _ = _date_window(ref_dates, months, None, None, "trade_date")
+        win_start, win_end = (cutoff or ""), ""
+        use_exact = False
+
+    def _apply_window(frame: pd.DataFrame) -> pd.DataFrame:
+        if frame.empty:
+            return frame
+        dates = frame["trade_date"].astype(str)
+        if use_exact:
+            mask = pd.Series(True, index=frame.index)
+            if win_start:
+                mask &= dates >= win_start
+            if win_end:
+                mask &= dates <= win_end
+            return frame[mask]
+        if win_start:
+            return frame[dates.str[:7] >= win_start]
+        return frame
+
+    def _series(sub: pd.DataFrame, name: str, col: str, axis: int) -> dict:
         points: list[list] = []
         if col in sub.columns:
             values = pd.to_numeric(sub[col], errors="coerce").to_numpy(
@@ -1646,17 +1717,92 @@ def build_index_futures_charts(df: pd.DataFrame, months: int = 12,
                 points.append([dates[i], float(v)])
         return {"name": name, "data": points, "y_axis_index": axis, "type": "line"}
 
-    varieties = data["variety"].astype(str).str.upper()
-    charts = []
-    for spec, (code, _name, _spot) in zip(specs, FUTURES_CHART_VARIETIES):
-        sub = data[varieties == code]
-        rows = [
-            series(sub, "多单量", "long_oi", 0),
-            series(sub, "空单量", "short_oi", 0),
-            series(sub, "净仓位", "net_position", 1),
-            series(sub, "期指结算价", "futures_settle", 2),
-            series(sub, "基准指数", "spot_close", 2),
-            series(sub, "基差", "basis", 3),
+    def _rows(sub: pd.DataFrame) -> list[dict]:
+        return [
+            _series(sub, "多单量", "long_oi", 0),
+            _series(sub, "空单量", "short_oi", 0),
+            _series(sub, "净仓位", "net_position", 1),
+            _series(sub, "期指结算价", "futures_settle", 2),
+            _series(sub, "基准指数", "spot_close", 2),
+            _series(sub, "基差", "basis", 3),
         ]
-        charts.append(_chart(spec, rows))
-    return charts
+
+    def _mode_spec(spec: dict, code: str, mode: str) -> dict:
+        out = dict(spec)
+        if mode == "current":
+            out["note"] = (f"当前主力单合约口径（{code}）：取该品种最新主力合约自挂牌日起完整历史，"
+                           "单一合约无换月跳变；上图 多单量/空单量(手)（左轴）/ 净仓位(手)（右轴），"
+                           "下图 期指结算价与基准指数(点)（左轴）/ 基差(点, 基准指数−期指结算价)（右轴）；"
+                           "持仓为前20名会员合计；横轴支持滚轮缩放与底部滑块滚动")
+        else:
+            out["note"] = (f"滚动主力口径（{code}）：按东财主力连续规则逐日切换主力合约拼接历史序列，"
+                           "换月日以竖虚线标出（净持仓/基差跨合约存在跳变）；上图 多单量/空单量(手)（左轴）/ "
+                           "净仓位(手)（右轴），下图 期指结算价与基准指数(点)（左轴）/ 基差(点)（右轴）；"
+                           "持仓为前20名会员合计；横轴支持滚轮缩放与底部滑块滚动")
+        return out
+
+    # 各品种当前主力合约：取主力表（有效新口径行）最新交易日的合约
+    latest_contract: dict[str, str] = {}
+    if not main.empty:
+        for code, grp in main.groupby("variety", sort=False):
+            ordered = grp.sort_values("trade_date")
+            latest_contract[str(code)] = str(ordered.iloc[-1]["contract"]).strip()
+
+    specs = FUTURES_CHART_SPECS
+    current_charts: list[dict] = []
+    rolling_charts: list[dict] = []
+    for spec, (code, _name, _spot) in zip(specs, FUTURES_CHART_VARIETIES):
+        # ---------- 当前主力单合约 ----------
+        contract = latest_contract.get(code)
+        current_full = pd.DataFrame()
+        fallback = False
+        if contract:
+            if not contracts.empty:
+                current_full = contracts[(contracts["variety"] == code)
+                                         & (contracts["contract"] == contract)]
+            if current_full.empty and not main.empty:
+                current_full = main[(main["variety"] == code)
+                                    & (main["contract"] == contract)]
+                fallback = not current_full.empty
+        current_win = _apply_window(current_full)
+        chart = _chart(_mode_spec(spec, code, "current"), _rows(current_win))
+        if contract and not current_full.empty:
+            first = str(current_full["trade_date"].iloc[0])
+            last = str(current_full["trade_date"].iloc[-1])
+            subtitle = f"{contract} · {first} ~ {last}"
+        elif contract:
+            subtitle = f"{contract} · 暂无数据"
+        else:
+            subtitle = "暂无当前主力数据"
+        chart.update({
+            "mode": "current",
+            "variety": code,
+            "contract": contract,
+            "subtitle": subtitle,
+            "fallback": fallback,
+        })
+        current_charts.append(chart)
+
+        # ---------- 滚动主力 ----------
+        rolling_full = main[main["variety"] == code] if not main.empty else pd.DataFrame()
+        rolling_win = _apply_window(rolling_full)
+        rolls, segments = _futures_roll_info(rolling_win)
+        roll_spec = _mode_spec(spec, code, "rolling")
+        roll_spec["id"] = f"{spec['id']}_rolling"
+        roll_chart = _chart(roll_spec, _rows(rolling_win))
+        if rolling_win.empty:
+            roll_subtitle = "滚动主力 · 暂无数据"
+            last_contract = latest_contract.get(code)
+        else:
+            roll_subtitle = f"滚动主力 · 换月 {len(rolls)} 次"
+            last_contract = str(rolling_win.iloc[-1]["contract"])
+        roll_chart.update({
+            "mode": "rolling",
+            "variety": code,
+            "contract": last_contract,
+            "subtitle": roll_subtitle,
+            "roll_dates": rolls,
+            "contract_segments": segments,
+        })
+        rolling_charts.append(roll_chart)
+    return current_charts + rolling_charts

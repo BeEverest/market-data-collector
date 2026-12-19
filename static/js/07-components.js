@@ -420,7 +420,7 @@ const DASH_SUB = {
   fund:'2 张图 · AMAC 公募基金月度统计 · 统一日期联动',
   etf:'汇金 / 黄金 / 宽基 · 顶部标签切换 · 日/周/月时间维度 · 日期联动',
   trade:'3 张图 · 图1图2各一行 · 两融双 grid 联动',
-  futures:'4 品种 · 多空单量/净仓位 + 结算价/基准指数/基差 · 上下双图联动 · 横轴可滚动',
+  futures:'4 品种 × 双口径（默认当前主力单合约 / 可切滚动主力）· 多空单量/净仓位 + 结算价/基准指数/基差 · 上下双图联动 · 横轴可滚动',
   bond:'中美国债收益率曲线 · 期限多选 · 默认 1 年 / 10 年',
   valuation:'沪深300风险溢价率（FED 差值）· ±1σ/±2σ 通道 · 全历史百分位',
 };
@@ -528,6 +528,8 @@ const ETF_PERIODS = [['day','日'],['week','周'],['month','月']];
 const MACRO_DIMS = [['macro','中国'],['macro_us','美国'],['fund','基金行业']];
 // 日交易维度顶部标签：市场成交与两融 / 股指期货（与宏观/ETF 顶部标签同形式）
 const TRADE_DIMS = [['trade','市场成交与两融'],['futures','股指期货']];
+// 股指期货双口径：默认当前主力单合约（无换月跳变），可切滚动主力（逐日主力拼接 + 换月标记）
+const FUTURES_MODE_DIMS = [['current','当前主力单合约'],['rolling','滚动主力']];
 // 同步标签高亮：renderDash 与切换时共用，确保任何时刻只有一个维度处于激活态
 function syncEtfDimTabs(view){
   (view||$('.view.active'))?.querySelectorAll('.etf-dim-tab').forEach(b=>{
@@ -546,6 +548,17 @@ function syncTradeDimTabs(view){
   (view||$('.view.active'))?.querySelectorAll('.trade-dim-tab').forEach(b=>{
     b.classList.toggle('active', b.dataset.tradeDim===grp);
   });
+}
+function syncFuturesModeBtns(view){
+  const mode = State.futuresMode==='rolling' ? 'rolling' : 'current';
+  const host = view || $('.view.active');
+  host?.querySelectorAll('.futures-mode-btn').forEach(b=>{
+    b.classList.toggle('active', b.dataset.futuresMode===mode);
+  });
+  const hint = host?.querySelector('[data-futures-mode-hint]');
+  if(hint) hint.textContent = mode==='rolling'
+    ? '逐日主力拼接，换月处以虚线标出合约切换'
+    : '默认：当前主力合约自挂牌日起完整历史（无换月跳变）';
 }
 // 时间维度按钮高亮：与 etfDim 标签同理，数据加载前点击也能立即生效
 function syncEtfPeriodBtns(view){
@@ -576,6 +589,15 @@ function dashShell(grp){
     ? `<div class="trade-dim-tabs" style="display:flex;gap:6px;margin-bottom:10px">${TRADE_DIMS.map(([k,l])=>
         `<button type="button" class="btn btn-sm trade-dim-tab ${k===grp?'active':''}" data-trade-dim="${k}">${l}</button>`).join('')}</div>`
     : '';
+  const futuresMode = State.futuresMode==='rolling' ? 'rolling' : 'current';
+  const futuresModeTabs = grp==='futures'
+    ? `<div class="futures-mode-tabs" style="display:flex;gap:6px;align-items:center;margin-bottom:10px">
+        <span class="hint">口径</span>
+        <span class="seg">${FUTURES_MODE_DIMS.map(([k,l])=>
+          `<button type="button" class="seg-btn futures-mode-btn ${k===futuresMode?'active':''}" data-futures-mode="${k}">${l}</button>`).join('')}</span>
+        <span class="hint" data-futures-mode-hint>${futuresMode==='rolling'?'逐日主力拼接，换月处以虚线标出合约切换':'默认：当前主力合约自挂牌日起完整历史（无换月跳变）'}</span>
+      </div>`
+    : '';
   // 估值当前摘要卡片（数据到达后由 renderDash 填充）
   const valSummary = grp==='valuation'
     ? `<div class="row row-cards" data-val-summary style="margin-bottom:12px"></div>` : '';
@@ -584,7 +606,7 @@ function dashShell(grp){
   const hintText = grp==='macro' ? '数据来源：宏观指标 / 宏观观测 / 上交所日线'
     : grp==='macro_us' ? '数据来源：FRED（美联储 / BLS / BEA）'
     : grp==='fund' ? '数据来源：中国证券投资基金业协会（AMAC）月度统计，2018 年起，缺月留空不插值'
-    : grp==='futures' ? '数据来源：中金所会员持仓排名（前20合计）+ 期指日行情 + 新浪基准指数（akshare）· IF 沪深300 / IH 上证50 / IC 中证500 / IM 中证1000 · 主力合约（东财主力连续规则）'
+    : grp==='futures' ? '数据来源：中金所会员持仓排名（前20合计）+ 期指日行情 + 新浪基准指数（akshare）· IF 沪深300 / IH 上证50 / IC 中证500 / IM 中证1000 · 主力合约（东财主力连续规则）；当前主力单合约取全合约表该合约完整历史，滚动主力取主力表逐日拼接'
     : grp==='bond' ? '中国 1/5/10/30 年（中债曲线）· 美国 1/5/10/30 年（中美国债 + 新浪），单位 %'
     : grp==='valuation' ? '百分位以全部历史为基准，不随日期窗口变化' : '';
   const ctl = `${overlay}${grp==='bond'?bondTermPicker():''}${grp==='fund'?fundTypePicker():''}
@@ -594,6 +616,6 @@ function dashShell(grp){
   const title=DASH_TITLE[grp]||'数据看板';
   return `<div class="card"><div class="card-header"><h3><i class="ti ti-chart-line" style="color:var(--blue)"></i> ${title}</h3>
       <div style="flex:1"></div><button class="btn btn-sm" data-act="dash-refresh"><i class="ti ti-refresh"></i> 刷新图表</button><span class="hint" data-dash-meta></span></div>
-    <div class="card-body">${valSummary}${dimTabs}${tradeTabs}${flowCards}<div class="ctl-params" style="margin-bottom:12px">${ctl}</div>
+    <div class="card-body">${valSummary}${dimTabs}${tradeTabs}${futuresModeTabs}${flowCards}<div class="ctl-params" style="margin-bottom:12px">${ctl}</div>
       <div class="grid-2 ${(grp==='trade'||grp==='futures')?'one-col':''}" data-dash-charts></div></div></div>`;
 }

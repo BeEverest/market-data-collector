@@ -1474,7 +1474,7 @@ class TestEtfTimeDimension:
 
 
 class TestFuturesDashboard:
-    """股指期货看板：IF/IH/IC/IM 四张上下双图（多空单量/净仓位 + 结算价/基准指数/基差）。"""
+    """股指期货看板：4 品种 × 双口径（current 当前主力单合约 / rolling 滚动主力），各 4 张上下双图。"""
 
     @staticmethod
     def _df():
@@ -1500,16 +1500,63 @@ class TestFuturesDashboard:
                 })
         return pd.DataFrame(rows)
 
-    def test_four_dual_charts_and_series(self):
-        charts = build_index_futures_charts(self._df(), months=0)
+    @classmethod
+    def _contracts(cls):
+        # 与主力表同值的全合约表样本（只有各品种当前主力合约 IF2612 等）
+        return pd.DataFrame(cls._df())
+
+    @staticmethod
+    def _roll_data():
+        """IF 9-16~9-18：9-17 仍 IF2609、9-18 切 IF2612；全合约表提前保存 IF2612 全生命周期。"""
+        main_rows = []
+        for day, ct, lo, so, settle, spot in (
+            ("2026-09-16", "IF2609", 40000, 43000, 4476.8, 4460.0),
+            ("2026-09-17", "IF2609", 26292, 28610, 4460.8, 4380.0),
+            ("2026-09-18", "IF2612", 112113, 137263, 4426.6, 4507.39),
+        ):
+            main_rows.append({
+                "trade_date": day, "variety": "IF", "variety_name": "沪深300股指期货",
+                "spot_code": "000300", "contract": ct,
+                "long_oi": lo, "long_oi_chg": 1, "short_oi": so, "short_oi_chg": 2,
+                "net_position": lo - so, "futures_settle": settle,
+                "spot_close": spot, "spot_change": 1.0, "basis": spot - settle,
+                "source": "test", "collected_at": "2026-09-18 15:10:00",
+            })
+        contract_rows = []
+        for day, ct, lo, so, settle, spot in (
+            ("2026-09-16", "IF2609", 40000, 43000, 4476.8, 4460.0),
+            ("2026-09-17", "IF2609", 26292, 28610, 4460.8, 4380.0),
+            ("2026-09-18", "IF2609", 0, 0, 4508.38, 4507.39),
+            ("2026-09-16", "IF2612", 60000, 80000, 4388.0, 4460.0),
+            ("2026-09-17", "IF2612", 106808, 131055, 4369.6, 4380.0),
+            ("2026-09-18", "IF2612", 112113, 137263, 4426.6, 4507.39),
+        ):
+            contract_rows.append({
+                "trade_date": day, "variety": "IF", "variety_name": "沪深300股指期货",
+                "spot_code": "000300", "contract": ct,
+                "long_oi": lo, "long_oi_chg": 1, "short_oi": so, "short_oi_chg": 2,
+                "net_position": lo - so, "futures_settle": settle,
+                "spot_close": spot, "spot_change": 1.0, "basis": spot - settle,
+                "source": "test", "collected_at": "2026-09-18 15:10:00",
+            })
+        return pd.DataFrame(main_rows), pd.DataFrame(contract_rows)
+
+    def test_eight_charts_current_and_rolling_series(self):
+        charts = build_index_futures_charts(self._df(), self._contracts(), months=0)
         assert [c["id"] for c in charts] == [
-            "futures_IF", "futures_IH", "futures_IC", "futures_IM"]
-        assert [c["layout"] for c in charts] == ["trade_futures_split"] * 4
-        assert [c["title"] for c in charts] == [
+            "futures_IF", "futures_IH", "futures_IC", "futures_IM",
+            "futures_IF_rolling", "futures_IH_rolling", "futures_IC_rolling", "futures_IM_rolling"]
+        assert [c["mode"] for c in charts] == ["current"] * 4 + ["rolling"] * 4
+        assert [c["layout"] for c in charts] == ["trade_futures_split"] * 8
+        assert [c["title"] for c in charts[:4]] == [
             "图1：IF 沪深300股指期货", "图2：IH 上证50股指期货",
             "图3：IC 中证500股指期货", "图4：IM 中证1000股指期货"]
         assert all(c["wide"] and c["tall"] for c in charts)
+        assert [c["variety"] for c in charts[:4]] == ["IF", "IH", "IC", "IM"]
+        assert all(c["contract"] == f"{c['variety']}2612" for c in charts)
+        assert all(c["fallback"] is False for c in charts[:4])
         first = charts[0]
+        assert first["subtitle"] == "IF2612 · 2026-11-10 ~ 2026-12-01"
         assert [a["name"] for a in first["y_axes"]] == [
             "多 / 空单量 (手)", "净仓位 (手)",
             "期指结算价 / 基准指数 (点)", "基差 (点)"]
@@ -1527,6 +1574,45 @@ class TestFuturesDashboard:
         # 第二品种数值独立，不串品种
         assert charts[1]["series"][0]["data"][0] == ["2026-11-10", 31000.0]
         assert charts[1]["series"][3]["data"][0] == ["2026-11-10", 4300.0]
+        # 滚动主力：无换月时标记为空，副标题标明口径
+        roll = charts[4]
+        assert roll["subtitle"] == "滚动主力 · 换月 0 次"
+        assert roll["roll_dates"] == []
+        assert len(roll["contract_segments"]) == 1
+        assert roll["series"][0]["data"] == by_name["多单量"]["data"]
+
+    def test_current_view_uses_current_contract_lifecycle_without_roll_jump(self):
+        main, contracts = self._roll_data()
+        charts = build_index_futures_charts(main, contracts, months=0)
+        cur = charts[0]
+        roll = charts[4]
+        assert cur["mode"] == "current" and cur["contract"] == "IF2612"
+        assert cur["subtitle"] == "IF2612 · 2026-09-16 ~ 2026-09-18"
+        assert cur["fallback"] is False
+        cur_net = {s["name"]: s for s in cur["series"]}["净仓位"]["data"]
+        # 当前主力单合约取 IF2612 自身全生命周期：9-17 已是 -24247（不是当时主力 IF2609 的 -2318）
+        assert cur_net == [
+            ["2026-09-16", -20000.0], ["2026-09-17", -24247.0], ["2026-09-18", -25150.0]]
+        assert roll["mode"] == "rolling"
+        assert roll["subtitle"] == "滚动主力 · 换月 1 次"
+        assert roll["roll_dates"] == [
+            {"date": "2026-09-18", "from": "IF2609", "to": "IF2612"}]
+        assert [seg["contract"] for seg in roll["contract_segments"]] == ["IF2609", "IF2612"]
+        assert roll["contract_segments"][0]["start"] == "2026-09-16"
+        assert roll["contract_segments"][0]["end"] == "2026-09-17"
+        roll_net = {s["name"]: s for s in roll["series"]}["净仓位"]["data"]
+        assert roll_net == [
+            ["2026-09-16", -3000.0], ["2026-09-17", -2318.0], ["2026-09-18", -25150.0]]
+
+    def test_current_view_falls_back_to_main_same_contract_only(self):
+        """全合约表未回补/为空：当前视图仍只取主力表里当前合约的行，不混入旧主力。"""
+        main, _ = self._roll_data()
+        charts = build_index_futures_charts(main, None, months=0)
+        cur = charts[0]
+        assert cur["mode"] == "current" and cur["contract"] == "IF2612"
+        assert cur["fallback"] is True
+        assert [p[0] for p in cur["series"][0]["data"]] == ["2026-09-18"]
+        assert [s["name"] for s in cur["series"]][0] == "多单量"
 
     def test_unbackfilled_legacy_rows_are_excluded(self):
         """线上增量补列后未回补的旧口径行（新列为 NULL、basis 旧值）不参与绘图。"""
@@ -1535,44 +1621,61 @@ class TestFuturesDashboard:
             "trade_date": "2026-12-02", "variety": "IF", "spot_code": "000300",
             "basis": 999.0,
         }])
-        charts = build_index_futures_charts(pd.concat([df, legacy], ignore_index=True), months=0)
+        merged = pd.concat([df, legacy], ignore_index=True)
+        charts = build_index_futures_charts(merged, self._contracts(), months=0)
         first = {s["name"]: s for s in charts[0]["series"]}
         dates = {p[0] for p in first["基差"]["data"]}
         assert dates == {"2026-11-10", "2026-11-11", "2026-12-01"}
         assert 999.0 not in [p[1] for p in first["基差"]["data"]]
         assert all("2026-12-02" not in p[0] for s in charts[0]["series"] for p in s["data"])
+        assert all("2026-12-02" not in p[0] for c in charts for s in c["series"] for p in s["data"])
 
-    def test_months_and_date_range_filter(self):
-        df = self._df()
-        recent = build_index_futures_charts(df, months=1)
+    def test_months_and_date_range_filter_both_modes(self):
+        df, contracts = self._df(), self._contracts()
+        recent = build_index_futures_charts(df, contracts, months=1)
+        assert recent[0]["mode"] == "current"
         assert recent[0]["series"][4]["data"][0][0] == "2026-12-01"
+        assert recent[4]["mode"] == "rolling"
+        assert recent[4]["series"][4]["data"][0][0] == "2026-12-01"
         ranged = build_index_futures_charts(
-            df, months=12, start="2026-11-11", end="2026-11-11")
-        for s in ranged[0]["series"]:
-            assert [p[0] for p in s["data"]] == ["2026-11-11"]
-        empty = build_index_futures_charts(pd.DataFrame(), months=12)
+            df, contracts, months=12, start="2026-11-11", end="2026-11-11")
+        for c in ranged:
+            for s in c["series"]:
+                assert [p[0] for p in s["data"]] == ["2026-11-11"], c["id"]
+        empty = build_index_futures_charts(pd.DataFrame(), pd.DataFrame(), months=12)
         assert [c["id"] for c in empty] == [
-            "futures_IF", "futures_IH", "futures_IC", "futures_IM"]
+            "futures_IF", "futures_IH", "futures_IC", "futures_IM",
+            "futures_IF_rolling", "futures_IH_rolling", "futures_IC_rolling", "futures_IM_rolling"]
         assert all(c["series"] == [] for c in empty)
+        assert all(c["mode"] == "current" for c in empty[:4])
+        assert all(c["mode"] == "rolling" for c in empty[4:])
 
     def test_futures_group_api_and_snapshot(self, client, db_path):
         storage.upsert_trade_index_futures(db_path, self._df(), "test")
+        storage.upsert_trade_index_futures_contracts(db_path, self._contracts(), "test")
         runtime._invalidate_dash_cache()
         res = client.get("/api/dashboard/futures?months=0")
         assert res.status_code == 200
         data = res.json()
         assert data["group"] == "futures"
         assert [c["id"] for c in data["charts"]] == [
-            "futures_IF", "futures_IH", "futures_IC", "futures_IM"]
+            "futures_IF", "futures_IH", "futures_IC", "futures_IM",
+            "futures_IF_rolling", "futures_IH_rolling", "futures_IC_rolling", "futures_IM_rolling"]
+        assert [c["mode"] for c in data["charts"]] == ["current"] * 4 + ["rolling"] * 4
+        assert data["charts"][0]["contract"] == "IF2612"
         assert data["charts"][0]["series"][0]["data"][-1] == ["2026-12-01", 30200.0]
         assert data["charts"][0]["series"][5]["data"][-1] == ["2026-12-01", 22.0]
         again = client.get("/api/dashboard/futures?months=0")
         assert again.json()["charts"] == data["charts"]
         assert again.headers.get("x-dash-cache") == "snapshot"
-        # 自定义区间走切片，仍只返回区间内交易日
+        # 自定义区间走切片：两口径同时按同一区间裁剪，模式元信息保留
         sliced = client.get(
             "/api/dashboard/futures?months=12&start=2026-11-11&end=2026-11-11").json()
-        assert [p[0] for p in sliced["charts"][0]["series"][0]["data"]] == ["2026-11-11"]
+        assert len(sliced["charts"]) == 8
+        for c in sliced["charts"]:
+            assert [p[0] for p in c["series"][0]["data"]] == ["2026-11-11"]
+        assert sliced["charts"][0]["mode"] == "current"
+        assert sliced["charts"][4]["mode"] == "rolling"
 
 
 class TestDashboardGroups:

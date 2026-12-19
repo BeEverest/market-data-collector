@@ -21,6 +21,8 @@ const State = {
         trade:{charts:[]}, bond:{charts:[],terms:[],default_terms:[]},
         valuation:{charts:[],summary:{}} },
   LAST: '', WEEK_START: '',
+  // 股指期货看板口径：current=当前主力单合约（默认）/ rolling=滚动主力
+  futuresMode: 'current',
 
   /* ---------------- 定时调度 ---------------- */
   SCHED_WINDOWS: {macro:{start:'',end:'',months:1}, etf:{start:'',end:'',days:1}, index:{start:'',end:''}, trade:{start:'',end:''}, last_trade_date:''},

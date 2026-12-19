@@ -598,7 +598,7 @@ docker image prune -f              # 清掉 <none> 悬空镜像，旧镜像不�
 
 > 数据库无需任何操作：`./database` 与 `./data` 全程挂在宿主机，`down` / `up` / 重建镜像都不影响；只有手动 `rm -rf database/ data/` 才会删数据。
 >
-> **2026-12-19 股指期货表口径变更（`trade_index_futures_raw`）**：线上**只做增量变更**——新代码启动时会自动为旧 TinySoft 基差口径表（无 `long_oi` 列）增量补齐新列（`contract`/`long_oi`/…/`spot_change`），保留旧列、全部旧行与 `new_row_log` 流水，不 DROP、不删数据；旧口径未回补行新列为 NULL（读取接口只取标准 18 列，不泄露旧列），回补时按 `biz_key` 幂等 upsert 覆盖为新口径。新口径历史需回补一次：`docker compose exec market-data python scripts/backfill/backfill_index_futures.py --start 2024-01-01`（未回补的旧行不会被当作已完成跳过）。如需在升级前/停机窗口先改库：幂等增量脚本 `python3 scripts/ops/migrate_index_futures_schema.py --dry-run` 查看计划、`--apply` 执行（按需加 `--backup` 先备份，支持 `--db/--backup-dir/--print-sql`）；旧结构库纯 SQL 版 `scripts/ops/migrate_index_futures_schema.sql`（`sqlite3 database/market_data.db < scripts/ops/migrate_index_futures_schema.sql`，仅限旧结构首次执行）。
+> **2026-12-19 股指期货表口径变更（`trade_index_futures_raw`）**：最近一天功能未上线，线上基线无该表；新代码启动时自动按标准 18 列建表（只保留新口径列：`contract`/`long_oi`/…/`spot_change` 等，不含任何旧 TinySoft 列）并建 `idx_tif_date`、`trg_tif_new_row`。若历史库存在旧 TinySoft 26 列同名表，启动时重建为标准 18 列：删除全部旧列，旧行按标准列拷贝保留（缺失新列为 NULL，回补时按 `biz_key` 幂等 upsert 覆盖），`new_row_log` 旧流水不动。历史回补：`docker compose exec market-data python scripts/backfill/backfill_index_futures.py --start 2024-01-01`。如需在升级前先改库：`python3 scripts/ops/migrate_index_futures_schema.py --dry-run` 查看计划、`--apply` 执行（按需加 `--backup` 先备份）；线上无表基线可直接执行 `sqlite3 database/market_data.db < scripts/ops/migrate_index_futures_schema.sql`。完整增量说明见 `docs/增量变更-2026-12-19.md`。
 
 ### 常用运维命令
 

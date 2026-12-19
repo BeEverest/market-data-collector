@@ -48,12 +48,13 @@ RUN_FIELDS = [
     "params", "status", "attempts", "rows", "error", "duration_sec", "biz_key",
 ]
 
-# 股指期货原始表由旧 TinySoft 口径升级为中金所持仓+基差口径时需补齐的新列。
-# 线上只做增量变更：只 ALTER ADD COLUMN，保留旧列与旧数据（未回补的老行新列为 NULL，
-# 回补时按 biz_key 幂等 upsert 覆盖），不重建表、不清理 new_row_log。
-INDEX_FUTURES_INCREMENTAL_COLUMNS = [
-    ("trade_date", "TEXT"),
-    ("variety", "TEXT"),
+# 股指期货原始表标准结构（18 列，只保留新口径列）。历史旧 TinySoft 口径表
+# （26 列）启动时重建为以下 18 列：删除全部旧 TinySoft 列，旧行仅保留标准列值
+# （缺失新列留 NULL，回补时按 biz_key 幂等 upsert 覆盖），不清理 new_row_log 旧流水。
+INDEX_FUTURES_COLUMNS = [
+    ("biz_key", "TEXT PRIMARY KEY"),
+    ("trade_date", "TEXT NOT NULL"),
+    ("variety", "TEXT NOT NULL"),
     ("variety_name", "TEXT"),
     ("spot_code", "TEXT"),
     ("contract", "TEXT"),
@@ -70,6 +71,31 @@ INDEX_FUTURES_INCREMENTAL_COLUMNS = [
     ("collected_at", "TEXT"),
     ("run_id", "TEXT"),
 ]
+INDEX_FUTURES_COLUMN_NAMES = [name for name, _ in INDEX_FUTURES_COLUMNS]
+
+
+def _migrate_index_futures_table(conn: sqlite3.Connection) -> None:
+    """旧 TinySoft 表重建为标准 18 列：删除旧列、保留旧行、不清理 new_row_log。"""
+    cols = [str(r["name"]) for r in conn.execute(
+        "PRAGMA table_info(trade_index_futures_raw)")]
+    if not cols or cols == INDEX_FUTURES_COLUMN_NAMES:
+        return
+    if not {"biz_key", "trade_date", "variety"}.issubset(cols):
+        logger.warning("trade_index_futures_raw 结构异常（缺基础列），跳过重建：%s", cols)
+        return
+    legacy = [c for c in cols if c not in INDEX_FUTURES_COLUMN_NAMES]
+    copy_cols = [c for c in INDEX_FUTURES_COLUMN_NAMES if c in cols]
+    logger.warning("trade_index_futures_raw 重建为标准 18 列（删除旧列 %s，保留旧行 %d 列）",
+                   ", ".join(legacy) or "无", len(copy_cols))
+    temp = "trade_index_futures_raw__v2"
+    col_ddl = ",\n                ".join(f"{name} {dtype}" for name, dtype in INDEX_FUTURES_COLUMNS)
+    conn.execute(f"DROP TABLE IF EXISTS {temp}")
+    conn.execute(f"CREATE TABLE {temp} (\n                {col_ddl}\n            )")
+    names_sql = ", ".join(f'"{c}"' for c in copy_cols)
+    conn.execute(f"INSERT INTO {temp} ({names_sql}) SELECT {names_sql} "
+                 "FROM trade_index_futures_raw")
+    conn.execute("DROP TABLE trade_index_futures_raw")
+    conn.execute(f"ALTER TABLE {temp} RENAME TO trade_index_futures_raw")
 
 def db_path(config: dict, base_dir: Path) -> Path:
     raw = config.get("storage", {}).get("db_path", DEFAULT_DB_PATH)
@@ -126,20 +152,9 @@ def init_schema(path: str | Path) -> None:
 
 def _init_schema_impl(path: str | Path) -> None:
     with connect(path) as conn:
-        # 2026-12-19：股指期货表由旧 TinySoft 基差口径改为中金所持仓+基差口径。
-        # 线上只做增量变更：旧表存在时仅补齐缺失的新列（保留旧列与旧数据，不 DROP、
-        # 不删 new_row_log）；旧口径数据在回补时按 biz_key 幂等 upsert 覆盖为新口径。
-        _tif_cols = {str(r["name"]) for r in conn.execute(
-            "PRAGMA table_info(trade_index_futures_raw)")}
-        if _tif_cols:
-            _missing = [(name, dtype) for name, dtype in INDEX_FUTURES_INCREMENTAL_COLUMNS
-                        if name not in _tif_cols]
-            if _missing:
-                logger.warning("trade_index_futures_raw 为旧基差口径，增量补列（保留旧列与旧数据）：%s",
-                               ", ".join(name for name, _ in _missing))
-                for name, dtype in _missing:
-                    conn.execute(f"ALTER TABLE trade_index_futures_raw "
-                                 f"ADD COLUMN {name} {dtype}")
+        # 2026-12-19：股指期货表只保留新口径标准 18 列；若历史旧 TinySoft 表存在，
+        # 重建为 18 列（删除旧 TinySoft 列、保留旧行/标准列值、不清理 new_row_log）。
+        _migrate_index_futures_table(conn)
         conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS macro_observation (

@@ -1310,6 +1310,10 @@ TRADE_CHART_SPECS: list[dict[str, Any]] = [
             {"name": "比例 (%)", "position": "right", "offset": 0},
             {"name": "两融余额 (亿元)", "position": "right", "offset": 52},
         ],
+        "mark_lines": [
+            {"y": 240, "label": "240% 警戒线", "color": "#e5484d", "text_color": "#c5282d",
+             "series": "平均维持担保比例"},
+        ],
     },
     {
         "id": "trade_margin_flow", "title": "图3：两融资金流",
@@ -1389,6 +1393,9 @@ FUTURES_CHART_SPECS: list[dict[str, Any]] = [
             {"name": "净仓位 (手)", "position": "right"},
             {"name": "期指结算价 / 基准指数 (点)", "position": "left"},
             {"name": "基差 (点)", "position": "right"},
+        ],
+        "mark_lines": [
+            {"y": 0, "label": "0 分界线", "color": "#e0a100", "text_color": "#a87900"},
         ],
     }
     for i, (code, name, spot) in enumerate(FUTURES_CHART_VARIETIES, start=1)

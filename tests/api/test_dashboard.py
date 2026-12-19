@@ -876,6 +876,11 @@ class TestTradeDashboardLayout:
         assert {"两融余额", "参与交易投资者数", "平均维持担保比例", "融资买入额占比"} <= names
         assert "有负债投资者数" not in names
         assert charts[1]["y_axes"][0]["name"] == "亿元 / 万名"
+        # 图2 带维持担保比例 240% 警戒线配置；图1/图3 不配置参考线
+        assert charts[1]["mark_lines"] == [{
+            "y": 240, "label": "240% 警戒线", "color": "#e5484d",
+            "text_color": "#c5282d", "series": "平均维持担保比例"}]
+        assert "mark_lines" not in charts[0] and "mark_lines" not in charts[2]
         investors = next(s for s in charts[1]["series"] if s["name"] == "参与交易投资者数")
         assert investors["data"][0] == ["2026-11-10", 54.0]
 
@@ -1568,6 +1573,10 @@ class TestFuturesDashboard:
             "futures_IF_rolling", "futures_IH_rolling", "futures_IC_rolling", "futures_IM_rolling"]
         assert [c["mode"] for c in charts] == ["current"] * 4 + ["rolling"] * 4
         assert [c["layout"] for c in charts] == ["trade_futures_split"] * 8
+        # 8 张图（两口径 × 4 品种）均带基差 0 分界线配置
+        assert all(c["mark_lines"] == [{
+            "y": 0, "label": "0 分界线", "color": "#e0a100", "text_color": "#a87900",
+        }] for c in charts)
         assert [c["title"] for c in charts[:4]] == [
             "图1：IF 沪深300股指期货", "图2：IH 上证50股指期货",
             "图3：IC 中证500股指期货", "图4：IM 中证1000股指期货"]

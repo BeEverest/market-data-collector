@@ -3455,9 +3455,15 @@ function renderMarginSplitNode(node, chart, months){
   const lower = chart.series.filter(s=>s.y_axis_index===1);
   const lowerRight = chart.series.filter(s=>s.y_axis_index===3);
   const dataOf = s=>{ const m=new Map(s.data||[]); return categories.map(c=>m.has(c)?m.get(c):null); };
-  const line = (s,i,gi,yi)=>({name:s.name,type:'line',xAxisIndex:gi,yAxisIndex:yi,data:dataOf(s),
-    smooth:true,showSymbol:false,symbolSize:5,connectNulls:true,
-    lineStyle:{width:2,color:CLR[i%CLR.length]},itemStyle:{color:CLR[i%CLR.length]}});
+  const line = (s,i,gi,yi)=>{
+    const out = {name:s.name,type:'line',xAxisIndex:gi,yAxisIndex:yi,data:dataOf(s),
+      smooth:true,showSymbol:false,symbolSize:5,connectNulls:true,
+      lineStyle:{width:2,color:CLR[i%CLR.length]},itemStyle:{color:CLR[i%CLR.length]}};
+    // 参考线由后端 chart.mark_lines 驱动（如平均维持担保比例 240% 警戒线），按 series 只挂对应序列
+    const lines = (chart.mark_lines||[]).filter(l=>l && (!l.series || l.series===s.name));
+    if(lines.length) out.markLine = macroMarkLine(lines);
+    return out;
+  };
   ins.setOption({animation:false,color:CLR,
     grid:[{left:62,right:158,top:54,height:'27%'},{left:62,right:158,top:'50%',bottom:96}],
     axisPointer:{link:[{xAxisIndex:'all'}]},
@@ -3560,15 +3566,20 @@ function renderTradeFuturesSplitNode(node, chart, months){
       lineStyle:{width:2,color:CLR[i%CLR.length]}, itemStyle:{color:CLR[i%CLR.length]},
     };
     const key = lower ? 'bottom' : 'top';
+    const mlBase = {silent:true, symbol:'none', animation:false};
+    const mlData = [];
     if(rollDates.length && !marked[key]){
       marked[key]=true;
-      out.markLine = {
-        silent:true, symbol:'none', animation:false,
-        lineStyle:{color:'#e6a23c', type:'dashed', width:1},
-        label:{show:!lower, position:'insideEndTop', fontSize:9, color:'#d48806'},
-        data:rollDates.map(r=>({xAxis:r.date, label:{formatter:`${r.from}→${r.to}`}})),
-      };
+      mlBase.lineStyle = {color:'#e6a23c', type:'dashed', width:1};
+      mlBase.label = {show:!lower, position:'insideEndTop', fontSize:9, color:'#d48806'};
+      mlData.push(...rollDates.map(r=>({xAxis:r.date, label:{formatter:`${r.from}→${r.to}`}})));
     }
+    // 下图基差参考线（0 分界线）：后端 chart.mark_lines 驱动，只挂基差序列（右轴）
+    if(lower && s.name==='基差' && (chart.mark_lines||[]).length){
+      const ml = macroMarkLine(chart.mark_lines);
+      if(ml && ml.data) mlData.push(...ml.data);
+    }
+    if(mlData.length) out.markLine = {...mlBase, data:mlData};
     return out;
   };
   // 每根日期对应合约（当前视图固定 chart.contract；滚动视图查 contract_segments）

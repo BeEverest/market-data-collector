@@ -1766,6 +1766,7 @@ class TestDashboardNewViews:
                 zoom: (opt.dataZoom || []).map(z => ({type:z.type, xAxisIndex:z.xAxisIndex})),
                 series: (opt.series || []).map(s => ({
                   name:s.name, yAxisIndex:s.yAxisIndex, xAxisIndex:s.xAxisIndex})),
+                basisMarkLine: ((opt.series || []).find(s => s.name === '基差')?.markLine || null),
                 linked: (Array.isArray(opt.axisPointer) ? opt.axisPointer : [opt.axisPointer])
                   .some(p => p && p.link && p.link.length),
                 tipText: tip,
@@ -1785,6 +1786,10 @@ class TestDashboardNewViews:
             "多单量", "空单量", "净仓位", "期指结算价", "基准指数", "基差"]
         assert [s["yAxisIndex"] for s in detail["series"]] == [0, 0, 1, 2, 2, 3]
         assert [s["xAxisIndex"] for s in detail["series"]] == [0, 0, 0, 1, 1, 1]
+        basis_ml = detail["basisMarkLine"]
+        assert basis_ml and len(basis_ml["data"]) == 1
+        assert basis_ml["data"][0]["yAxis"] == 0
+        assert basis_ml["data"][0]["label"]["formatter"] == "0 分界线"
         assert "30,200 手" in detail["tipText"]
         assert "-2,559 手" in detail["tipText"]
         assert "20.50 点" in detail["tipText"]
@@ -1918,6 +1923,96 @@ class TestDashboardNewViews:
         assert [z["type"] for z in out] == ["inside", "slider"]
         assert all(z["start"] == 0 and z["end"] == 100 for z in out)
         assert all(z["xAxisIndex"] == [0, 1] for z in out)
+        assert page._js_errors == []
+
+    def test_trade_futures_basis_zero_markline_on_bottom_grid(self, page):
+        """股指期货下图基差序列挂 0 分界线；只挂基差，换月竖线仍只在首条下图序列。"""
+        out = page.evaluate("""() => {
+          const node = document.createElement('div');
+          node.style.cssText = 'width:800px;height:600px;position:absolute;left:-9999px;top:0';
+          document.body.appendChild(node);
+          const dates = ['2026-11-10','2026-11-11','2026-12-01'];
+          const mk = (name, yi, base) => ({
+            name, type:'line', y_axis_index:yi,
+            data:dates.map((d, i) => [d, base + i]),
+          });
+          const chart = {
+            id:'futures_IF_rolling', layout:'trade_futures_split',
+            y_axes:[{name:'多 / 空单量 (手)',position:'left'},
+                    {name:'净仓位 (手)',position:'right'},
+                    {name:'期指结算价 / 基准指数 (点)',position:'left'},
+                    {name:'基差 (点)',position:'right'}],
+            mark_lines:[{y:0,label:'0 分界线',color:'#e0a100',text_color:'#a87900'}],
+            roll_dates:[{date:'2026-11-11', from:'IF2611', to:'IF2612'}],
+            contract_segments:[{start:'2026-11-10', end:'2026-11-10', contract:'IF2611'},
+                               {start:'2026-11-11', end:'2026-12-01', contract:'IF2612'}],
+            series:[mk('多单量',0,30000), mk('空单量',0,28000),
+                    mk('净仓位',1,2000), mk('期指结算价',2,4000),
+                    mk('基准指数',2,4020), mk('基差',3,20)],
+          };
+          const ins = renderTradeFuturesSplitNode(node, chart, 0);
+          const opt = ins.getOption();
+          const res = {};
+          (opt.series || []).forEach(s => {
+            if (s.markLine) res[s.name] = {
+              yAxisIndex: s.yAxisIndex,
+              data: s.markLine.data || [],
+            };
+          });
+          node.remove();
+          return res;
+        }""")
+        # 换月竖虚线：上图首条序列与下图首条序列各画一次；0 分界线只挂在基差（右轴）
+        assert set(out) == {"多单量", "期指结算价", "基差"}
+        assert any(x.get("xAxis") == "2026-11-11" for x in out["多单量"]["data"])
+        assert any(x.get("xAxis") == "2026-11-11" for x in out["期指结算价"]["data"])
+        basis = out["基差"]
+        assert basis["yAxisIndex"] == 3
+        assert len(basis["data"]) == 1
+        assert basis["data"][0]["yAxis"] == 0
+        assert basis["data"][0]["label"]["formatter"] == "0 分界线"
+        assert basis["data"][0]["lineStyle"]["type"] == "dashed"
+        assert page._js_errors == []
+
+    def test_trade_margin_240pct_warning_markline(self, page):
+        """图2 两融核心指标：平均维持担保比例挂 240% 警戒线，仅该序列、位于下图左轴。"""
+        out = page.evaluate("""() => {
+          const node = document.createElement('div');
+          node.style.cssText = 'width:800px;height:600px;position:absolute;left:-9999px;top:0';
+          document.body.appendChild(node);
+          const dates = ['2026-11-10','2026-11-11'];
+          const mk = (name, yi, base) => ({
+            name, type:'line', y_axis_index:yi,
+            data:dates.map((d, i) => [d, base + i]),
+          });
+          const chart = {
+            id:'trade_margin', layout:'trade_margin_split',
+            mark_lines:[{y:240,label:'240% 警戒线',color:'#e5484d',text_color:'#c5282d',
+                         series:'平均维持担保比例'}],
+            series:[mk('两融余额',0,18000), mk('参与交易投资者数',2,540),
+                    mk('平均维持担保比例',1,280), mk('融资保证金比例',1,80),
+                    mk('融资买入额占比',3,8.5)],
+          };
+          const ins = renderMarginSplitNode(node, chart, 0);
+          const opt = ins.getOption();
+          const res = {};
+          (opt.series || []).forEach(s => {
+            if (s.markLine) res[s.name] = {
+              yAxisIndex: s.yAxisIndex,
+              data: s.markLine.data || [],
+            };
+          });
+          node.remove();
+          return res;
+        }""")
+        assert set(out) == {"平均维持担保比例"}
+        base = out["平均维持担保比例"]
+        assert base["yAxisIndex"] == 2
+        assert len(base["data"]) == 1
+        assert base["data"][0]["yAxis"] == 240
+        assert base["data"][0]["label"]["formatter"] == "240% 警戒线"
+        assert base["data"][0]["lineStyle"]["color"] == "#e5484d"
+        assert base["data"][0]["lineStyle"]["type"] == "dashed"
         assert page._js_errors == []
 
     def test_trade_margin_balance_axis_is_scale(self, page):

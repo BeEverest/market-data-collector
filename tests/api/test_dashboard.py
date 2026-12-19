@@ -287,6 +287,12 @@ class TestUsMacroDashboard:
         assert charts[3]["title"] == "图4：联邦基金目标利率上下限"
         assert "FRED" not in str(charts)
         assert charts[1]["y_axes"][0]["name"] == "同比 (%)"
+        # 图2 带 3% 分界线配置，其余美国图不配置参考线
+        assert charts[1]["mark_lines"] == [{
+            "y": 3, "label": "3% 分界线", "color": "#e0a100", "text_color": "#a87900"}]
+        assert "mark_lines" not in charts[0]
+        assert "mark_lines" not in charts[2]
+        assert "mark_lines" not in charts[3]
         assert [s["name"] for s in charts[1]["series"]] == [
             "美国CPI同比", "美国核心CPI同比", "美国核心PPI同比"]
         assert [d for d, _ in charts[1]["series"][0]["data"]] == ["2026-09", "2026-10", "2026-11"]

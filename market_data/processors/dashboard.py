@@ -86,6 +86,9 @@ US_MACRO_CHART_SPECS: list[dict[str, Any]] = [
         "id": "us_prices", "title": "图2：美国CPI、核心CPI与核心PPI同比",
         "note": "东方财富美国经济数据：CPI 非季调当月同比 / 核心CPI 季调当月同比 / 核心PPI 同比，单位 %",
         "y_axes": [{"name": "同比 (%)", "position": "left"}],
+        # 美联储 2% 目标上方的 3% 参考线：前端在首条序列上画水平 markLine
+        "mark_lines": [{"y": 3, "label": "3% 分界线", "color": "#e0a100",
+                        "text_color": "#a87900"}],
     },
     {
         "id": "us_employment", "title": "图3：美国新增非农就业人数与失业率",
@@ -378,6 +381,7 @@ def _chart(spec: dict, series: list[dict]) -> dict:
         "note": spec["note"],
         "y_axes": spec["y_axes"],
         "series": [s for s in series if s["data"]],
+        **({"mark_lines": spec["mark_lines"]} if spec.get("mark_lines") else {}),
         **({"layout": spec["layout"]} if spec.get("layout") else {}),
         # wide：单图也占满整行，与同组上下分图的视觉宽度对齐（见前端 dashCardHtml）
         **({"wide": True} if spec.get("wide") else {}),

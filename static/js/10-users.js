@@ -354,6 +354,19 @@ function macroTooltipFormatter(chart){
     return `<div style="min-width:190px"><div style="font-weight:600;margin-bottom:4px">${title}</div>${body}</div>`;
   };
 }
+/* 宏观图参考线：后端在 chart.mark_lines 给出 {y,label,color,text_color}；
+   水平 markLine 用 yAxis 指定轴上的值，只挂在首条序列上，避免多线重复绘制。 */
+function macroMarkLine(lines){
+  return {
+    silent:true, symbol:'none', animation:false,
+    data:(lines||[]).filter(l=>l && Number.isFinite(Number(l.y))).map(l=>({
+      yAxis:Number(l.y), name:String(l.label||''),
+      lineStyle:{color:l.color||'#e0a100', type:'dashed', width:1.5},
+      label:{show:true, formatter:String(l.label||''), position:'insideEndTop',
+             color:l.text_color||'#a87900', fontSize:10},
+    })),
+  };
+}
 /* 国债收益率：区间内每条曲线各自标出最高/最低点（空值不参与、并列取首个）。
    取值基于传入的 values（已经按当前横轴区间裁剪），因此随日期区间与期限多选重绘自动更新。 */
 function bondExtremaMarkPoint(values, categories, color){
@@ -410,6 +423,9 @@ function renderChartNode(node, chart, months, opts){
       : values;
     // 国债图：每条曲线在所选区间内标最高/最低点；其余图不加，避免信息过载
     const markPoint = isBond ? bondExtremaMarkPoint(values, categories, base) : null;
+    // 参考线（如图2 的 3% 分界线）：后端配置驱动，只在首条序列画一次
+    const markLine = i===0 && (chart.mark_lines||[]).length
+      ? macroMarkLine(chart.mark_lines) : null;
     return {
       name:s.name, type:s.type||'line', data, yAxisIndex:s.y_axis_index||0,
       smooth:true, showSymbol:false, connectNulls:true,
@@ -419,6 +435,7 @@ function renderChartNode(node, chart, months, opts){
       // 用百分比而非固定像素，放大（dataZoom）后柱子会随类目自动变宽。
       ...(s.color_by_sign ? {barWidth:'55%'} : {}),
       ...(markPoint ? {markPoint} : {}),
+      ...(markLine ? {markLine} : {}),
     };
   });
   const maxIdx = Math.max(0,...series.map(s=>s.yAxisIndex));

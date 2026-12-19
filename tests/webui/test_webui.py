@@ -2501,6 +2501,40 @@ class TestDashboardNewViews:
         assert out["axis"] == "3.35%"
         assert page._js_errors == []
 
+    def test_us_macro_price_3pct_markline(self, page):
+        """图2：3% 分界线由 chart.mark_lines 驱动，只画在首条序列上。"""
+        out = page.evaluate("""() => {
+          const node = document.createElement('div');
+          node.style.cssText = 'width:600px;height:320px;position:absolute;left:-9999px;top:0';
+          document.body.appendChild(node);
+          const chart = {
+            id:'us_prices',
+            y_axes:[{name:'同比 (%)',position:'left'}],
+            mark_lines:[{y:3,label:'3% 分界线',color:'#e0a100',text_color:'#a87900'}],
+            series:[
+              {name:'美国CPI同比',type:'line',y_axis_index:0,
+               data:[['2026-10',3.4],['2026-11',3.7]]},
+              {name:'美国核心CPI同比',type:'line',y_axis_index:0,
+               data:[['2026-10',2.6],['2026-11',2.9]]},
+              {name:'美国核心PPI同比',type:'line',y_axis_index:0,
+               data:[['2026-10',4.7],['2026-11',4.9]]},
+            ],
+          };
+          const ins = renderChartNode(node, chart, 6);
+          const opt = ins.getOption();
+          return {
+            first:(opt.series[0].markLine||{}).data||[],
+            rest:opt.series.slice(1).map(s=>s.markLine||null),
+          };
+        }""")
+        assert len(out["first"]) == 1
+        line = out["first"][0]
+        assert line["yAxis"] == 3
+        assert line["label"]["formatter"] == "3% 分界线"
+        assert line["lineStyle"]["color"] == "#e0a100"
+        assert all(x is None for x in out["rest"])
+        assert page._js_errors == []
+
     def test_us_employment_chart_axis_units(self, page):
         """美国就业图：非农（千人，左轴）与失业率（%，右轴）tooltip 单位区分。"""
         html = page.evaluate("""() => {

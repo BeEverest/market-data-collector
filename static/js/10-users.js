@@ -354,6 +354,39 @@ function macroTooltipFormatter(chart){
     return `<div style="min-width:190px"><div style="font-weight:600;margin-bottom:4px">${title}</div>${body}</div>`;
   };
 }
+/* 国债收益率：区间内每条曲线各自标出最高/最低点（空值不参与、并列取首个）。
+   取值基于传入的 values（已经按当前横轴区间裁剪），因此随日期区间与期限多选重绘自动更新。 */
+function bondExtremaMarkPoint(values, categories, color){
+  let hi = -Infinity, lo = Infinity, hiIdx = -1, loIdx = -1;
+  (values||[]).forEach((raw, i)=>{
+    if(raw==null || raw==='') return;
+    const n = Number(raw);
+    if(!Number.isFinite(n)) return;
+    if(n > hi){ hi = n; hiIdx = i; }
+    if(n < lo){ lo = n; loIdx = i; }
+  });
+  if(hiIdx < 0 || loIdx < 0) return null;
+  const fmt = v=>`${String(Number(Number(v).toFixed(3)))}%`;
+  const mark = (idx, val, tag, position)=> ({
+    name: tag,
+    coord: [categories[idx], val],
+    value: val,
+    label: {
+      show: true, position, distance: 4, fontSize: 9, fontWeight: 600,
+      color: '#1f2937', backgroundColor: 'rgba(255,255,255,.92)',
+      borderColor: color, borderWidth: 1, borderRadius: 3, padding: [2, 4],
+      formatter: `${tag} ${fmt(val)}`,
+    },
+  });
+  return {
+    symbol: 'circle', symbolSize: 7, animation: false,
+    itemStyle: {color, borderColor: '#fff', borderWidth: 1.5},
+    data: [
+      mark(hiIdx, hi, '最高', 'top'),
+      mark(loIdx, lo, '最低', 'bottom'),
+    ],
+  };
+}
 function renderChartNode(node, chart, months, opts){
   if(!node) return;
   const fullRange = !!(opts && opts.fullRange);
@@ -375,6 +408,8 @@ function renderChartNode(node, chart, months, opts){
     const data = s.color_by_sign
       ? values.map(v=>v==null ? null : ({value:v, itemStyle:{color:Number(v)>=0?SIGN_UP:SIGN_DOWN}}))
       : values;
+    // 国债图：每条曲线在所选区间内标最高/最低点；其余图不加，避免信息过载
+    const markPoint = isBond ? bondExtremaMarkPoint(values, categories, base) : null;
     return {
       name:s.name, type:s.type||'line', data, yAxisIndex:s.y_axis_index||0,
       smooth:true, showSymbol:false, connectNulls:true,
@@ -383,6 +418,7 @@ function renderChartNode(node, chart, months, opts){
       // 增量柱日频一年 300 根：按类目宽度取 55%，避免柱子挤成色块盖住折线；
       // 用百分比而非固定像素，放大（dataZoom）后柱子会随类目自动变宽。
       ...(s.color_by_sign ? {barWidth:'55%'} : {}),
+      ...(markPoint ? {markPoint} : {}),
     };
   });
   const maxIdx = Math.max(0,...series.map(s=>s.yAxisIndex));

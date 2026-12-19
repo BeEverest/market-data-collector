@@ -2036,6 +2036,153 @@ class TestDashboardNewViews:
         assert "美国国债收益率曲线" in us["titleText"]
         assert page._js_errors == []
 
+    def test_bond_extrema_markers_per_series_in_range(self, page):
+        """国债两图每条曲线各自在区间内标最高/最低点：区间裁剪、空值忽略、期限多选与区间切换后重算。"""
+        # 1) 纯渲染：months 裁剪掉的旧高点不参与；空值不参与；非债券图不标
+        out = page.evaluate("""() => {
+          const draw = (id, layout, series, months) => {
+            const node = document.createElement('div');
+            node.style.cssText = 'width:600px;height:320px;position:absolute;left:-9999px;top:0';
+            document.body.appendChild(node);
+            const chart = {id, layout, y_axes:[{name:'中国国债 (%)',position:'left'}], series};
+            const ins = renderChartNode(node, chart, months, {fullRange:true});
+            const o = ins.getOption();
+            const res = {
+              cats: (o.xAxis[0] || {}).data || [],
+              series: (o.series || []).map(s => ({name:s.name, markPoint:s.markPoint || null})),
+            };
+            ins.dispose(); node.remove();
+            return res;
+          };
+          const bond = draw('trade_bond_cn', 'trade_bond_yield', [
+            {name:'中国国债1年', type:'line', y_axis_index:0, data:[
+              ['2024-06-03', 9.9], ['2025-11-03', 1.5],
+              ['2025-12-01', 2.8123], ['2026-01-05', 1.2]]},
+            {name:'中国国债10年', type:'line', y_axis_index:0, data:[
+              ['2024-06-03', 5.0], ['2025-11-03', null],
+              ['2025-12-01', 4.75], ['2026-01-05', 5.3]]},
+          ], 12);
+          const other = draw('price', 'default', [
+            {name:'CPI', type:'line', y_axis_index:0,
+             data:[['2026-01-01', 1.0], ['2026-02-01', 2.0]]},
+          ], null);
+          return {bond, other};
+        }""")
+        bond = out["bond"]
+        # months=12 自最后一点 2026-01-05 回推：2024-06-03（含 9.9 的旧高点）被裁剪在外
+        assert bond["cats"] == ["2025-11-03", "2025-12-01", "2026-01-05"], bond["cats"]
+        s0, s1 = bond["series"]
+        assert s0["markPoint"] and s1["markPoint"]
+        d0 = {d["name"]: d for d in s0["markPoint"]["data"]}
+        assert set(d0) == {"最高", "最低"}
+        assert d0["最高"]["coord"] == ["2025-12-01", 2.8123], d0["最高"]
+        assert d0["最低"]["coord"] == ["2026-01-05", 1.2], d0["最低"]
+        assert d0["最高"]["label"]["formatter"] == "最高 2.812%", d0["最高"]["label"]
+        assert d0["最低"]["label"]["formatter"] == "最低 1.2%", d0["最低"]["label"]
+        assert d0["最高"]["label"]["position"] == "top"
+        assert d0["最低"]["label"]["position"] == "bottom"
+        d1 = {d["name"]: d for d in s1["markPoint"]["data"]}
+        assert d1["最高"]["coord"] == ["2026-01-05", 5.3], d1["最高"]
+        assert d1["最低"]["coord"] == ["2025-12-01", 4.75], d1["最低"]
+        assert out["other"]["series"][0]["markPoint"] is None
+
+        # 2) 真实页面：默认 4 条曲线各自带最高/最低，点位与种子数据一致
+        _switch(page, "dashbond")
+        page.wait_for_function("""() => {
+             const cards = [...document.querySelectorAll('#v-dashbond [data-chart-card]')];
+             if (cards.length !== 2) return false;
+             return cards.every(card => {
+               const dom = card.querySelector('.chart-box');
+               const ins = dom && echarts.getInstanceByDom(dom);
+               const series = ins ? (ins.getOption().series || []) : [];
+               return series.length >= 2 &&
+                 series.every(s => (s.markPoint && s.markPoint.data || []).length === 2);
+             });
+           }""", timeout=20000)
+
+        def page_marks():
+            return page.evaluate("""() => {
+              const pick = id => {
+                const dom = document.querySelector(
+                  `#v-dashbond [data-chart-card="${id}"] .chart-box`);
+                const ins = dom && echarts.getInstanceByDom(dom);
+                return ins ? (ins.getOption().series || []).map(s => ({
+                  name: s.name,
+                  pts: (s.markPoint && s.markPoint.data || []).map(d => ({
+                    name: d.name, coord: d.coord,
+                    label: d.label && d.label.formatter,
+                  })),
+                })) : [];
+              };
+              return {cn: pick('trade_bond_cn'), us: pick('trade_bond_us')};
+            }""")
+
+        marks = page_marks()
+        cn_by = {x["name"]: {p["name"]: p for p in x["pts"]} for x in marks["cn"]}
+        us_by = {x["name"]: {p["name"]: p for p in x["pts"]} for x in marks["us"]}
+        assert set(cn_by) == {"中国国债1年", "中国国债10年"}, cn_by.keys()
+        assert set(us_by) == {"美国国债1年", "美国国债10年"}, us_by.keys()
+        expect = {
+            "中国国债1年": ("2026-10-26", 1.16, "2026-10-23", 1.15),
+            "中国国债10年": ("2026-10-26", 1.56, "2026-10-23", 1.55),
+        }
+        for name, (hi_d, hi_v, lo_d, lo_v) in expect.items():
+            got = cn_by[name]
+            assert got["最高"]["coord"] == [hi_d, hi_v], (name, got["最高"])
+            assert got["最低"]["coord"] == [lo_d, lo_v], (name, got["最低"])
+            assert got["最高"]["label"] == f"最高 {hi_v}%"
+            assert got["最低"]["label"] == f"最低 {lo_v}%"
+        assert us_by["美国国债1年"]["最高"]["coord"] == ["2026-10-26", 4.63]
+        assert us_by["美国国债1年"]["最低"]["coord"] == ["2026-10-23", 4.6]
+        assert us_by["美国国债10年"]["最高"]["coord"] == ["2026-10-26", 4.95]
+        assert us_by["美国国债10年"]["最低"]["coord"] == ["2026-10-23", 4.9]
+
+        # 3) 期限多选新增中国 5 年：新曲线同样带最高/最低
+        page.locator('#v-dashbond [data-act="bond-term-toggle"]').click()
+        page.locator('#v-dashbond [data-bond-term="cn_5y"]').check()
+        page.wait_for_function("""() => {
+             const dom = document.querySelector(
+               '#v-dashbond [data-chart-card="trade_bond_cn"] .chart-box');
+             const ins = dom && echarts.getInstanceByDom(dom);
+             const series = ins ? (ins.getOption().series || []) : [];
+             return series.length === 3 &&
+               series.every(s => (s.markPoint && s.markPoint.data || []).length === 2);
+           }""", timeout=10000)
+        marks = page_marks()
+        cn_by = {x["name"]: {p["name"]: p for p in x["pts"]} for x in marks["cn"]}
+        assert set(cn_by) == {"中国国债1年", "中国国债5年", "中国国债10年"}
+        assert cn_by["中国国债5年"]["最高"]["coord"] == ["2026-10-26", 1.31]
+        assert cn_by["中国国债5年"]["最低"]["coord"] == ["2026-10-23", 1.3]
+
+        # 4) 区间收窄到单日：最高/最低重算到该日，同一日期同值
+        view = page.locator("#v-dashbond")
+        view.locator("[data-range-start]").fill("2026-10-23")
+        view.locator("[data-range-end]").fill("2026-10-23")
+        view.locator("[data-range-end]").dispatch_event("change")
+        page.wait_for_function(
+            """() => {
+                 const dom = document.querySelector(
+                   '#v-dashbond [data-chart-card="trade_bond_cn"] .chart-box');
+                 const ins = dom && echarts.getInstanceByDom(dom);
+                 if (!ins) return false;
+                 const o = ins.getOption();
+                 const cats = (o.xAxis[0] || {}).data || [];
+                 const series = o.series || [];
+                 return cats.length === 1 && cats[0] === '2026-10-23' &&
+                   series.length === 3 && series.every(s =>
+                     (s.markPoint && s.markPoint.data || []).length === 2 &&
+                     s.markPoint.data.every(d =>
+                       String(d.coord && d.coord[0]) === '2026-10-23'));
+               }""", timeout=15000)
+        marks = page_marks()
+        for chart_key in ("cn", "us"):
+            for item in marks[chart_key]:
+                pts = {p["name"]: p for p in item["pts"]}
+                assert pts["最高"]["coord"][0] == "2026-10-23", (item["name"], pts["最高"])
+                assert pts["最低"]["coord"][0] == "2026-10-23", (item["name"], pts["最低"])
+                assert pts["最高"]["coord"][1] == pts["最低"]["coord"][1], (item["name"], pts)
+        assert page._js_errors == []
+
     def test_bond_term_picker_multi_select(self, page):
         """期限多选：下拉展开、取消/新增期限实时重绘、恢复默认、至少保留一项、跨刷新持久化。"""
         _switch(page, "dashbond")

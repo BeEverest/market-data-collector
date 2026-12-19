@@ -2016,7 +2016,7 @@ class TestDashboardNewViews:
         assert page._js_errors == []
 
     def test_trade_margin_aux_chart_axes_scale_and_tooltip(self, page):
-        """图4 独立双轴：融资保证金比例（左轴）/ 融资余额占流通市值比（右轴），两轴从 0 起（min=0、scale=false）。"""
+        """图4 独立双轴：左轴融资保证金比例从 0 起（min=0、scale=false）；右轴融资余额占流通市值比自适应非 0 起点。"""
         out = page.evaluate("""() => {
           const node = document.createElement('div');
           node.style.cssText = 'width:800px;height:480px;position:absolute;left:-9999px;top:0';
@@ -2038,7 +2038,7 @@ class TestDashboardNewViews:
           const opt = ins.getOption();
           const yAxes = (opt.yAxis || []).map(y => ({
             name:y.name, position:y.position, scale:y.scale === true,
-            min:(y.min && typeof y.min === 'object' && 'value' in y.min) ? y.min.value : y.min,
+            min:(y.min && typeof y.min === 'object' && 'value' in y.min) ? y.min.value : (y.min ?? null),
           }));
           const series = (opt.series || []).map(s => ({
             name:s.name, yAxisIndex:s.yAxisIndex, xAxisIndex:s.xAxisIndex,
@@ -2058,8 +2058,8 @@ class TestDashboardNewViews:
         assert [a["name"] for a in out["yAxes"]] == [
             "融资保证金比例 (%)", "融资余额占流通市值比 (%)"]
         assert [a["position"] for a in out["yAxes"]] == ["left", "right"]
-        assert all(a["scale"] is False for a in out["yAxes"]), out["yAxes"]
-        assert [a["min"] for a in out["yAxes"]] == [0, 0], out["yAxes"]
+        assert [a["scale"] for a in out["yAxes"]] == [False, True], out["yAxes"]
+        assert [a["min"] for a in out["yAxes"]] == [0, None], out["yAxes"]
         assert out["series"] == [
             {"name": "融资保证金比例", "yAxisIndex": 0, "xAxisIndex": 0},
             {"name": "融资余额占流通市值比", "yAxisIndex": 1, "xAxisIndex": 0},

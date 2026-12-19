@@ -3308,7 +3308,7 @@ function renderChartNode(node, chart, months, opts){
   // 这样 0 恒在两轴正中、像素高度一致；固定 interval/splitNumber 使正中恰有 0 刻度线。
   const isMarginFlow = chart.id==='trade_margin_flow';
   // 图4 两融杠杆指标（独立双轴）：融资保证金比例 / 融资余额占流通市值比，
-  // 两轴均从 0 起（显式 min=0、关闭 scale 自适应）。
+  // 左轴从 0 起（min=0、关闭 scale），右轴按可见区间自适应、不从 0 起。
   const isMarginAux = chart.id==='trade_margin_aux';
   // 向上取到「半档」整齐数：2736→3000、480→500，既留出余量又不把内容压成一小条。
   const niceCeil = v=>{
@@ -3461,10 +3461,15 @@ function renderChartNode(node, chart, months, opts){
         opt.min = -M; opt.max = M; opt.interval = M/2; opt.splitNumber = 5;
         opt.axisLabel.formatter = v => (v==null||v==='')?'':Number(v).toFixed(2);
       }
-      // 图4 两融杠杆指标：两轴均从 0 起（min=0、不带 scale 自适应）；刻度带 %（最多两位小数）
+      // 图4 两融杠杆指标：左轴从 0 起（min=0、scale=false），右轴自适应非 0 起点（scale=true）；
+      // 刻度带 %（最多两位小数）
       if(isMarginAux){
-        opt.scale = false;
-        opt.min = 0;
+        if(i===0){
+          opt.scale = false;
+          opt.min = 0;
+        }else{
+          opt.scale = true;
+        }
         opt.axisLabel.formatter = v => (v==null||v==='')
           ? '' : `${Number(Number(v).toFixed(2))}%`;
       }

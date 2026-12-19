@@ -1332,7 +1332,7 @@ TRADE_CHART_SPECS: list[dict[str, Any]] = [
     },
     {
         "id": "trade_margin_aux", "title": "图4：融资保证金比例与融资余额占流通市值比",
-        "note": "独立单图双轴（两轴均从 0 起）：左轴 融资保证金比例(%)（政策阶梯常量，当前 100%）；"
+        "note": "独立单图双轴（左轴从 0 起，右轴按可见区间自适应、不从 0 起）：左轴 融资保证金比例(%)（政策阶梯常量，当前 100%）；"
                 "右轴 融资余额占流通市值比(%)（融资余额 ÷ 沪深流通市值 ×100%）；横轴支持滚轮缩放与底部滑块滚动",
         "wide": True,
         "tall": True,
@@ -1601,7 +1601,8 @@ def build_trade_charts(trade_df: pd.DataFrame, days: int | None = None,
         ],
         "trade_margin_aux": [
             # 图4 独立双轴：左轴 融资保证金比例（政策阶梯常量，约 80~100%），
-            # 右轴 融资余额占流通市值比（个位数 %）；两轴前端均从 0 起（min=0、不启用 scale 自适应）。
+            # 右轴 融资余额占流通市值比（个位数 %）；前端左轴从 0 起（min=0、scale=false），
+            # 右轴自适应非 0 起点（scale=true）。
             series("融资保证金比例", "margin_financing_ratio", 0),
             series("融资余额占流通市值比", "financing_to_float_mv", 1),
         ],

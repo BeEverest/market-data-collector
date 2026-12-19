@@ -862,12 +862,13 @@ class TestTradeDashboardLayout:
     def test_three_charts_with_split_layout(self):
         charts = build_trade_charts(self.df, days=60)
         # 风险溢价率已迁至「估值」维度，国债收益率已迁至「债券」维度
-        assert [c["id"] for c in charts] == ["trade_market", "trade_margin", "trade_margin_flow"]
+        assert [c["id"] for c in charts] == [
+            "trade_market", "trade_margin", "trade_margin_flow", "trade_margin_aux"]
         assert charts[0]["layout"] == "trade_market_split"
         assert charts[1]["layout"] == "trade_margin_split"
-        # 图3 是单图，靠 wide 与上面两张上下分图对齐成同宽
-        assert "layout" not in charts[2]
-        assert charts[2]["wide"] is True
+        # 图3/图4 是单图，靠 wide 与上面两张上下分图对齐成同宽
+        assert "layout" not in charts[2] and "layout" not in charts[3]
+        assert charts[2]["wide"] is True and charts[3]["wide"] is True
         # 图1成交额按万亿元、两位小数展示：1000 亿元 -> 0.1 万亿元。
         amount = charts[0]["series"][0]
         assert amount["data"][0] == ["2026-11-10", 0.1]
@@ -875,14 +876,29 @@ class TestTradeDashboardLayout:
         names = {s["name"] for s in charts[1]["series"]}
         assert {"两融余额", "参与交易投资者数", "平均维持担保比例", "融资买入额占比"} <= names
         assert "有负债投资者数" not in names
+        # 融资保证金比例、融资余额占流通市值比已从图2移除，放到独立图4
+        assert "融资保证金比例" not in names
+        assert "融资余额占流通市值比" not in names
         assert charts[1]["y_axes"][0]["name"] == "亿元 / 万名"
         # 图2 带维持担保比例 240% 警戒线配置；图1/图3 不配置参考线
         assert charts[1]["mark_lines"] == [{
             "y": 240, "label": "240% 警戒线", "color": "#e5484d",
             "text_color": "#c5282d", "series": "平均维持担保比例"}]
-        assert "mark_lines" not in charts[0] and "mark_lines" not in charts[2]
+        assert all("mark_lines" not in charts[i] for i in (0, 2, 3))
         investors = next(s for s in charts[1]["series"] if s["name"] == "参与交易投资者数")
         assert investors["data"][0] == ["2026-11-10", 54.0]
+        # 图4：独立单图双轴，两指标分轴（左=融资保证金比例，右=融资余额占流通市值比）
+        aux = charts[3]
+        assert [a["name"] for a in aux["y_axes"]] == [
+            "融资保证金比例 (%)", "融资余额占流通市值比 (%)"]
+        assert [a["position"] for a in aux["y_axes"]] == ["left", "right"]
+        aux_series = {s["name"]: s for s in aux["series"]}
+        assert set(aux_series) == {"融资保证金比例", "融资余额占流通市值比"}
+        assert aux_series["融资保证金比例"]["y_axis_index"] == 0
+        assert aux_series["融资余额占流通市值比"]["y_axis_index"] == 1
+        assert aux_series["融资保证金比例"]["data"][0] == ["2026-11-10", 80.0]
+        assert aux_series["融资余额占流通市值比"]["data"][0] == ["2026-11-10", 2.3]
+        assert aux["tall"] is True and aux["zoom"] is True
 
     def test_margin_flow_chart_derives_delta_and_buy_amount(self):
         """图3：当日新增按相邻披露日求差，融资买入额按占比×成交额反推回亿元。"""
@@ -920,20 +936,21 @@ class TestTradeDashboardLayout:
         assert margin["两融余额"]["y_axis_index"] == 0
         assert margin["参与交易投资者数"]["y_axis_index"] == 2
         assert margin["平均维持担保比例"]["y_axis_index"] == 1
-        assert margin["融资保证金比例"]["y_axis_index"] == 1
+        assert "融资保证金比例" not in margin
 
     def test_small_ratio_series_on_secondary_axis(self):
-        """占流通市值比/融资买入额占比走下图右轴（次坐标 y_axis_index=3）。"""
+        """图2 融资买入额占比走下图右轴（y_axis_index=3）；融资余额占流通市值比改走图4右轴（=1）。"""
         charts = build_trade_charts(self.df, days=60)
         margin = {s["name"]: s for s in charts[1]["series"]}
-        assert margin["融资余额占流通市值比"]["y_axis_index"] == 3
         assert margin["融资买入额占比"]["y_axis_index"] == 3
+        aux = {s["name"]: s for s in charts[3]["series"]}
+        assert aux["融资余额占流通市值比"]["y_axis_index"] == 1
 
-    def test_empty_df_still_returns_three_charts(self):
+    def test_empty_df_still_returns_four_charts(self):
         charts = build_trade_charts(pd.DataFrame(), days=60)
-        assert len(charts) == 3
+        assert len(charts) == 4
         assert charts[1]["layout"] == "trade_margin_split"
-        assert charts[2]["wide"] is True
+        assert charts[2]["wide"] is True and charts[3]["wide"] is True
         assert charts[0]["series"] == [] and charts[2]["series"] == []
 
     def _dates(self, charts):

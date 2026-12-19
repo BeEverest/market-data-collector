@@ -2187,7 +2187,7 @@ const DASH_SUB = {
   macro_us:'4 张图 · 东方财富美国经济数据口径 · 统一日期联动',
   fund:'2 张图 · AMAC 公募基金月度统计 · 统一日期联动',
   etf:'汇金 / 黄金 / 宽基 · 顶部标签切换 · 日/周/月时间维度 · 日期联动',
-  trade:'3 张图 · 图1图2各一行 · 两融双 grid 联动',
+  trade:'4 张图 · 图1图2上下分图联动 · 图3图4独立双轴',
   futures:'4 品种 × 双口径（默认当前主力单合约 / 可切滚动主力）· 多空单量/净仓位 + 结算价/基准指数/基差 · 上下双图联动 · 横轴可滚动',
   bond:'中国 / 美国各 1 图 · 10BP 刻度 · 纵轴自适应 · 期限多选（默认 1 年 / 10 年）',
   valuation:'沪深300风险溢价率（FED 差值）· ±1σ/±2σ 通道 · 全历史百分位',
@@ -3307,6 +3307,9 @@ function renderChartNode(node, chart, months, opts){
   // 做法：每轴取对称范围 [-M, M]（M 为该轴数据绝对最大值的 nice 上取整），
   // 这样 0 恒在两轴正中、像素高度一致；固定 interval/splitNumber 使正中恰有 0 刻度线。
   const isMarginFlow = chart.id==='trade_margin_flow';
+  // 图4 两融杠杆指标（独立双轴）：融资保证金比例 / 融资余额占流通市值比，
+  // 两轴按数据自适应、不从 0 起（政策阶梯常量与个位数占比同图会贴边）。
+  const isMarginAux = chart.id==='trade_margin_aux';
   // 向上取到「半档」整齐数：2736→3000、480→500，既留出余量又不把内容压成一小条。
   const niceCeil = v=>{
     if(!(v>0)) return 1;
@@ -3348,6 +3351,23 @@ function renderChartNode(node, chart, months, opts){
           + `<b style="color:#fff;margin-left:auto">${val}</b></div>`;
       }).join('');
       return `<div style="min-width:200px"><div style="font-weight:600;margin-bottom:4px">${title}</div>${body}</div>`;
+    };
+  }
+  // 图4 两融杠杆指标：两条序列均以 % 为单位，tooltip 统一两位小数 + %
+  if(isMarginAux){
+    tooltip.formatter = params => {
+      const rows = Array.isArray(params) ? params : (params ? [params] : []);
+      if(!rows.length) return '';
+      const title = esc(rows[0]?.axisValueLabel ?? rows[0]?.name ?? '');
+      const body = rows.map(p=>{
+        const raw = (p.value && typeof p.value==='object' && 'value' in p.value) ? p.value.value : p.value;
+        const val = (raw==null||raw==='') ? '—'
+          : Number(raw).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2}) + ' %';
+        return `<div style="display:flex;justify-content:space-between;gap:18px;align-items:center;margin-top:3px">`
+          + `<span style="display:inline-flex;align-items:center;gap:5px">${p.marker||''}${esc(p.seriesName??'')}</span>`
+          + `<b style="color:#fff;margin-left:auto">${val}</b></div>`;
+      }).join('');
+      return `<div style="min-width:210px"><div style="font-weight:600;margin-bottom:4px">${title}</div>${body}</div>`;
     };
   }
   // 国债收益率：所有序列均为百分比，tooltip 统一带 %
@@ -3441,6 +3461,12 @@ function renderChartNode(node, chart, months, opts){
         opt.min = -M; opt.max = M; opt.interval = M/2; opt.splitNumber = 5;
         opt.axisLabel.formatter = v => (v==null||v==='')?'':Number(v).toFixed(2);
       }
+      // 图4 两融杠杆指标：两轴均自适应、不从 0 起；刻度带 %（最多两位小数）
+      if(isMarginAux){
+        opt.scale = true;
+        opt.axisLabel.formatter = v => (v==null||v==='')
+          ? '' : `${Number(Number(v).toFixed(2))}%`;
+      }
       return opt;
     }), series, ...zoomOpt,
   },{notMerge:true});
@@ -3478,8 +3504,8 @@ function renderMarginSplitNode(node, chart, months){
       // 这里按当前可见区间的数据范围自适应取轴，0 点不必落在图上。
       {type:'value',name:'两融余额 (亿元)',position:'left',gridIndex:0,scale:true,nameTextStyle:{fontSize:9},axisLabel:{fontSize:9},splitLine:{show:true,lineStyle:{color:'#e6eaf0'}}},
       {type:'value',name:'参与交易投资者数 (万名)',position:'right',gridIndex:0,nameTextStyle:{fontSize:9},axisLabel:{fontSize:9},splitLine:{show:false}},
-      {type:'value',name:'比例 (%)',position:'left',gridIndex:1,nameTextStyle:{fontSize:9},axisLabel:{fontSize:9},splitLine:{show:true,lineStyle:{color:'#e6eaf0'}}},
-      {type:'value',name:'占比 (%)',position:'right',gridIndex:1,nameTextStyle:{fontSize:9},axisLabel:{fontSize:9},splitLine:{show:false}},
+      {type:'value',name:'维持担保比例 (%)',position:'left',gridIndex:1,nameTextStyle:{fontSize:9},axisLabel:{fontSize:9},splitLine:{show:true,lineStyle:{color:'#e6eaf0'}}},
+      {type:'value',name:'融资买入额占比 (%)',position:'right',gridIndex:1,nameTextStyle:{fontSize:9},axisLabel:{fontSize:9},splitLine:{show:false}},
     ],
     dataZoom:[{type:'inside',xAxisIndex:[0,1]},{type:'slider',xAxisIndex:[0,1],height:20,bottom:8,brushSelect:false,showDetail:true,handleSize:'110%',dataBackground:{lineStyle:{opacity:.3},areaStyle:{opacity:.1}}}],
     series:[

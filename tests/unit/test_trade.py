@@ -507,13 +507,16 @@ class TestTradeCharts:
         }])
         charts = build_trade_charts(df)
         # 风险溢价率已迁至「估值」维度，国债收益率已迁至「债券」维度
-        assert [c["id"] for c in charts] == ["trade_market", "trade_margin", "trade_margin_flow"]
+        assert [c["id"] for c in charts] == [
+            "trade_market", "trade_margin", "trade_margin_flow", "trade_margin_aux"]
         # _chart 会过滤无数据的序列：图1 四序列中成交额/集中度/涨跌家数均有值
         assert {s["name"] for s in charts[0]["series"]} == {
             "全A成交额", "成交集中度(前5%)", "上涨家数", "下跌家数"}
-        # 图2 仅有值的三序列保留（维持担保比例/两融余额/参与交易投资者数）
+        # 图2 仅有值的三序列保留（维持担保比例/两融余额/参与交易投资者数）；
+        # 融资保证金比例、融资余额占流通市值比已拆至图4，本样本无这两列数据时序列为空
         assert {s["name"] for s in charts[1]["series"]} == {
             "平均维持担保比例", "两融余额", "参与交易投资者数"}
+        assert charts[3]["id"] == "trade_margin_aux" and charts[3]["series"] == []
         # 图3 只有单日样本：没有前值可比，增量序列为空被 _chart 过滤，整图无序列
         assert charts[2]["series"] == []
         investors = next(s for s in charts[1]["series"] if s["name"] == "参与交易投资者数")
@@ -524,7 +527,7 @@ class TestTradeCharts:
 
     def test_empty_df(self):
         charts = build_trade_charts(pd.DataFrame())
-        assert len(charts) == 3 and all(c["series"] == [] for c in charts)
+        assert len(charts) == 4 and all(c["series"] == [] for c in charts)
 
 
 def test_indicator_codes():
@@ -620,7 +623,8 @@ class TestBondYield:
              "cn_30y": 2.05, "us_1y": 4.70, "us_5y": 4.89, "us_10y": 5.06, "us_30y": 5.41},
         ])
         trade = build_trade_charts(df, months=0)
-        assert [c["id"] for c in trade] == ["trade_market", "trade_margin", "trade_margin_flow"]
+        assert [c["id"] for c in trade] == [
+            "trade_market", "trade_margin", "trade_margin_flow", "trade_margin_aux"]
         charts = build_bond_charts(df, months=0)
         assert [c["id"] for c in charts] == ["trade_bond_cn", "trade_bond_us"]
         assert [c["title"] for c in charts] == ["中国国债收益率曲线", "美国国债收益率曲线"]

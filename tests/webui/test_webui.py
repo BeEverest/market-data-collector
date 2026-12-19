@@ -1706,6 +1706,7 @@ class TestDashboardNewViews:
         view = page.locator("#v-dashtrade")
         assert view.locator('[data-chart-card="trade_market"]').count() == 1
         assert view.locator('[data-chart-card="trade_margin"]').count() == 1
+        assert view.locator('[data-chart-card="trade_margin_aux"]').count() == 1
         assert view.locator('[data-chart-card="trade_bond_cn"], [data-chart-card="trade_bond_us"]').count() == 0
         assert view.locator('[data-chart-card="trade_risk"]').count() == 0
         assert page._js_errors == []
@@ -1990,8 +1991,7 @@ class TestDashboardNewViews:
             mark_lines:[{y:240,label:'240% 警戒线',color:'#e5484d',text_color:'#c5282d',
                          series:'平均维持担保比例'}],
             series:[mk('两融余额',0,18000), mk('参与交易投资者数',2,540),
-                    mk('平均维持担保比例',1,280), mk('融资保证金比例',1,80),
-                    mk('融资买入额占比',3,8.5)],
+                    mk('平均维持担保比例',1,280), mk('融资买入额占比',3,8.5)],
           };
           const ins = renderMarginSplitNode(node, chart, 0);
           const opt = ins.getOption();
@@ -2013,6 +2013,57 @@ class TestDashboardNewViews:
         assert base["data"][0]["label"]["formatter"] == "240% 警戒线"
         assert base["data"][0]["lineStyle"]["color"] == "#e5484d"
         assert base["data"][0]["lineStyle"]["type"] == "dashed"
+        assert page._js_errors == []
+
+    def test_trade_margin_aux_chart_axes_scale_and_tooltip(self, page):
+        """图4 独立双轴：融资保证金比例（左轴）/ 融资余额占流通市值比（右轴），两轴自适应不从 0 起。"""
+        out = page.evaluate("""() => {
+          const node = document.createElement('div');
+          node.style.cssText = 'width:800px;height:480px;position:absolute;left:-9999px;top:0';
+          document.body.appendChild(node);
+          const chart = {
+            id:'trade_margin_aux', tall:true, zoom:true,
+            y_axes:[
+              {name:'融资保证金比例 (%)', position:'left'},
+              {name:'融资余额占流通市值比 (%)', position:'right'},
+            ],
+            series:[
+              {name:'融资保证金比例', type:'line', y_axis_index:0,
+               data:[['2026-11-10',80.0],['2026-11-11',100.0]]},
+              {name:'融资余额占流通市值比', type:'line', y_axis_index:1,
+               data:[['2026-11-10',2.3],['2026-11-11',2.4]]},
+            ],
+          };
+          const ins = renderChartNode(node, chart, 0);
+          const opt = ins.getOption();
+          const yAxes = (opt.yAxis || []).map(y => ({
+            name:y.name, position:y.position, scale:y.scale === true,
+          }));
+          const series = (opt.series || []).map(s => ({
+            name:s.name, yAxisIndex:s.yAxisIndex, xAxisIndex:s.xAxisIndex,
+          }));
+          const tt = (Array.isArray(opt.tooltip) ? opt.tooltip[0] : opt.tooltip) || {};
+          let tip = '';
+          try {
+            tip = String(tt.formatter([
+              {axisValueLabel:'2026-11-11', seriesName:'融资保证金比例', value:100.0, marker:'<span>●</span>', color:'#f00'},
+              {axisValueLabel:'2026-11-11', seriesName:'融资余额占流通市值比', value:2.4, marker:'<span>●</span>', color:'#00f'},
+            ]));
+          } catch (e) { tip = 'ERR:' + e.message; }
+          const zoom = (opt.dataZoom || []).map(z => z.type);
+          node.remove();
+          return {yAxes, series, tip, zoom};
+        }""")
+        assert [a["name"] for a in out["yAxes"]] == [
+            "融资保证金比例 (%)", "融资余额占流通市值比 (%)"]
+        assert [a["position"] for a in out["yAxes"]] == ["left", "right"]
+        assert all(a["scale"] is True for a in out["yAxes"]), out["yAxes"]
+        assert out["series"] == [
+            {"name": "融资保证金比例", "yAxisIndex": 0, "xAxisIndex": 0},
+            {"name": "融资余额占流通市值比", "yAxisIndex": 1, "xAxisIndex": 0},
+        ]
+        assert "100.00 %" in out["tip"] and "2.40 %" in out["tip"]
+        assert out["zoom"] == ["inside", "slider"]
         assert page._js_errors == []
 
     def test_trade_margin_balance_axis_is_scale(self, page):

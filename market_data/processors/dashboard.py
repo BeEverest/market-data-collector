@@ -1303,7 +1303,7 @@ TRADE_CHART_SPECS: list[dict[str, Any]] = [
     },
     {
         "id": "trade_margin", "title": "图2：两融核心指标",
-        "note": "上下两图联动（共享交易日轴）：上图 两融余额(亿元)/参与交易投资者数(万名)；下图 维持担保比例/融资保证金比例/占流通市值比/融资买入额占比(%)",
+        "note": "上下两图联动（共享交易日轴）：上图 两融余额(亿元)/参与交易投资者数(万名)；下图 平均维持担保比例(左轴, 含240%警戒线)/融资买入额占比(右轴)(%)",
         "layout": "trade_margin_split",
         "y_axes": [
             {"name": "亿元 / 万名", "position": "left"},
@@ -1328,6 +1328,18 @@ TRADE_CHART_SPECS: list[dict[str, Any]] = [
         "y_axes": [
             {"name": "当日新增 (亿元)", "position": "left"},
             {"name": "融资买入额 (亿元)", "position": "right", "offset": 0},
+        ],
+    },
+    {
+        "id": "trade_margin_aux", "title": "图4：融资保证金比例与融资余额占流通市值比",
+        "note": "独立单图双轴（两轴均按当前可见区间自适应、不从 0 起）：左轴 融资保证金比例(%)（政策阶梯常量，当前 100%）；"
+                "右轴 融资余额占流通市值比(%)（融资余额 ÷ 沪深流通市值 ×100%）；横轴支持滚轮缩放与底部滑块滚动",
+        "wide": True,
+        "tall": True,
+        "zoom": True,
+        "y_axes": [
+            {"name": "融资保证金比例 (%)", "position": "left"},
+            {"name": "融资余额占流通市值比 (%)", "position": "right"},
         ],
     },
 ]
@@ -1580,13 +1592,18 @@ def build_trade_charts(trade_df: pd.DataFrame, days: int | None = None,
         ],
         "trade_margin": [
             # y_axis_index: 0=上图左轴(两融余额亿元), 2=上图右轴(参与交易投资者数万名),
-            #              1=下图左轴(比例%), 3=下图右轴次坐标(占流通市值比/融资买入额占比%)
+            #              1=下图左轴(维持担保比例%), 3=下图右轴(融资买入额占比%)
+            # 融资保证金比例、融资余额占流通市值比已拆至独立图4（trade_margin_aux）
             series("平均维持担保比例", "margin_ratio", 1),
-            series("融资保证金比例", "margin_financing_ratio", 1),
-            series("融资余额占流通市值比", "financing_to_float_mv", 3),
             series("融资买入额占比", "financing_buy_pct", 3),
             series("两融余额", "margin_balance", 0),
             series("参与交易投资者数", "active_investors", 2, transform=lambda v: v / 1e4),
+        ],
+        "trade_margin_aux": [
+            # 图4 独立双轴：左轴 融资保证金比例（政策阶梯常量，约 80~100%），
+            # 右轴 融资余额占流通市值比（个位数 %）；两轴前端均 scale=true、不从 0 起。
+            series("融资保证金比例", "margin_financing_ratio", 0),
+            series("融资余额占流通市值比", "financing_to_float_mv", 1),
         ],
         "trade_margin_flow": [
             # 双轴：柱（当日净增，±数百亿）走左轴，线（融资买入额，数千亿）走右轴，

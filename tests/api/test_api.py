@@ -519,6 +519,46 @@ class TestTradeRawApi:
         assert view_fut["基差(点)"] == pytest.approx(-0.858)
         assert "variety" not in view_fut and "run_id" not in view_fut
 
+    def test_index_futures_preview_variety_filter(self, client, db_path):
+        """数据预览·股指期货：品种筛选缺省/空=全部，大小写不敏感，不影响其他表。"""
+        import pandas as pd
+        d = "2026-11-24"
+        rows = []
+        for code, name, spot in (("IF", "沪深300股指期货", "000300"),
+                                 ("IH", "上证50股指期货", "000016")):
+            rows.append({
+                "trade_date": d, "variety": code, "variety_name": name,
+                "spot_code": spot, "contract": f"{code}2612",
+                "long_oi": 100, "long_oi_chg": 1, "short_oi": 120, "short_oi_chg": 2,
+                "net_position": -20, "futures_settle": 4000.0,
+                "spot_close": 4010.0, "spot_change": 1.0, "basis": 10.0,
+            })
+        storage.upsert_trade_index_futures(db_path, pd.DataFrame(rows), "t")
+        base = f"/api/data/trade?code=index_futures&start={d}&end={d}"
+        all_rows = client.get(base).json()
+        assert all_rows["total"] == 2
+        assert {r["品种"] for r in all_rows["rows"]} == {"IF", "IH"}
+        blank = client.get(base + "&variety=").json()
+        assert blank["total"] == 2 and blank["rows"] == all_rows["rows"]
+
+        only_if = client.get(base + "&variety=IF").json()
+        assert only_if["total"] == 1
+        assert only_if["rows"][0]["品种"] == "IF"
+        assert only_if["rows"][0]["主力合约"] == "IF2612"
+        assert only_if["rows"][0]["净仓位(手)"] == -20
+        # 大小写不敏感
+        lower = client.get("/api/data/trade?code=index_futures&variety=ih").json()
+        assert lower["total"] == 1 and lower["rows"][0]["品种"] == "IH"
+        # 无匹配品种返回空集
+        none = client.get(base + "&variety=IM").json()
+        assert none["total"] == 0 and none["rows"] == []
+        # 其他交易表忽略 variety 参数
+        storage.upsert_trade_breadth(db_path, pd.DataFrame([
+            {"trade_date": d, "up_count": 1, "down_count": 2, "flat_count": 3}
+        ]), "t")
+        other = client.get(f"/api/data/trade?code=breadth&variety=IF&start={d}&end={d}").json()
+        assert other["total"] == 1 and other["rows"][0]["上涨家数"] == 1
+
     def test_invalid_table_rejected(self, client):
         r = client.get("/api/trade/raw?table=not_a_table")
         assert r.status_code == 400

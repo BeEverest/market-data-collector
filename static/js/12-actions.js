@@ -205,6 +205,17 @@ function bindEvents(){
       const n = previewCodeOptions(t.value).length;
       toast(`类别已切换为「${t.selectedOptions[0]?.text}」，可选「全部」或单个（共 ${n} 项）`,'info');
     }
+    if(t.matches('[data-filter-variety]')){
+      // 股指期货预览：品种下拉选择后立即按当前已应用的区间/排序筛选（默认全部）
+      const bar = t.closest('[data-preview-filter]');
+      const kind = bar?.dataset.kind||'trade';
+      const st = State.PREVIEW_STATE[kind]; if(!st) return;
+      st.variety = t.value||'';
+      st.page = 1;
+      loadPreview(kind,{page:st.page,page_size:st.size,code:st.code,start:st.start,end:st.end,order:st.order,variety:st.variety})
+        .then(()=>{ renderPreviewTable(kind); renderPreviewPager(kind); });
+      return;
+    }
     if(t.matches('[data-ov-days]')){
       loadOverviewSummary(t.value).then(()=>{ rerenderView('ovCollect'); renderOverview(); });
     }

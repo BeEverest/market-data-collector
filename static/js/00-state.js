@@ -52,7 +52,7 @@ const State = {
     files:[['文件名','大小(KB)','修改时间','操作'],[]]},
   ETF_CFG_STATE: {page:1, size:10, keyword:'', tag:''},
   PREVIEW_STATE: Object.fromEntries(['macro','etf','index','trade','files'].map(k=>
-    [k,{page:1,size:25,pages:1,total:0,code:'',start:'',end:'',order:'desc'}])),
+    [k,{page:1,size:25,pages:1,total:0,code:'',start:'',end:'',order:'desc',variety:''}])),
 
   /* ---------------- 派生指标 ---------------- */
   DERIVED_ROWS: [], DERIVED_MONTH: '',

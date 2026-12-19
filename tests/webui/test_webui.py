@@ -1113,6 +1113,30 @@ class TestWebPage:
         assert head_rows.nth(1).locator("th").count() == 8
         body = table.locator("tbody").inner_text()
         assert "沪深300股指期货" in body and "2026-10-23" in body
+        # 表头筛选条：股指期货专属「品种」下拉，默认全部（4 品种 × 2 日 = 8 行）
+        variety = bar.locator("[data-filter-variety]")
+        assert variety.count() == 1
+        assert variety.input_value() == ""
+        opt_texts = variety.locator("option").all_inner_texts()
+        assert opt_texts[0] == "品种 · 全部"
+        assert opt_texts[1:] == ["IF 沪深300股指期货", "IH 上证50股指期货",
+                                 "IC 中证500股指期货", "IM 中证1000股指期货"]
+        assert table.locator("tbody tr").count() == 8
+        # 选择 IF 立即按当前已应用区间筛选：只剩 IF 2 行
+        variety.select_option("IF")
+        page.wait_for_function(
+            "() => document.querySelectorAll('#v-prev-trade [data-preview-table=\"trade\"] tbody tr').length === 2",
+            timeout=15000)
+        body_if = page.locator('#v-prev-trade [data-preview-table="trade"] tbody').inner_text()
+        assert "沪深300股指期货" in body_if and "上证50股指期货" not in body_if
+        assert "2026-10-23" in body_if and "2026-10-26" in body_if
+        assert page.evaluate("State.PREVIEW_STATE.trade.variety") == "IF"
+        # 切换其他交易表：品种下拉消失，不再携带品种条件
+        page.locator('#v-prev-trade .em-tab[data-table="margin"]').click()
+        page.wait_for_function(
+            "() => !document.querySelector('#v-prev-trade [data-filter-variety]')",
+            timeout=15000)
+        assert page.evaluate("State.PREVIEW_STATE.trade.variety") == ""
         assert page._js_errors == []
 
     def test_monitor_default_range_includes_today(self, page):

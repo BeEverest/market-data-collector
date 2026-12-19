@@ -129,12 +129,13 @@ def api_data_index(code: str | None = None, start: str | None = None,
 @router.get("/api/data/trade")
 def api_data_trade(code: str | None = None, start: str | None = None,
                    end: str | None = None, page: int = 1, page_size: int = 25,
-                   order: str = "desc"):
+                   order: str = "desc", variety: str | None = None):
     """采集数据·日交易 Tab：分页预览 8 张交易原始表（code 选表）。
 
     默认金额换算为万亿、投资者数量换算为万名并保留两位小数；表头中文化，隐藏 run_id。
     两融账户表例外：按东财「融资融券账户统计」口径，金额原样以亿元展示
     （见 state.TRADE_MARGIN_COLUMNS_CN）。
+    股指期货表 `index_futures` 支持 `variety` 按品种（IF/IH/IC/IM）筛选，缺省/空=全部。
     """
     page = max(1, page)
     page_size = min(max(1, page_size), 100)
@@ -146,6 +147,11 @@ def api_data_trade(code: str | None = None, start: str | None = None,
     if not db_path:
         return {"total": 0, "pages": 1, "page": page, "page_size": page_size, "rows": []}
     df = storage.read_trade_raw(db_path, table)
+    if table == "index_futures" and str(variety or "").strip():
+        # 品种下拉筛选：只对股指期货表生效；缺省/空值=全部，大小写不敏感
+        wanted = str(variety).strip().upper()
+        if "variety" in df.columns:
+            df = df[df["variety"].astype(str).str.strip().str.upper() == wanted]
     if df.empty:
         return {"total": 0, "pages": 1, "page": page, "page_size": page_size, "rows": []}
     if start:

@@ -57,7 +57,7 @@ const State = {
     files:[['文件名','大小(KB)','修改时间','操作'],[]]},
   ETF_CFG_STATE: {page:1, size:10, keyword:'', tag:''},
   PREVIEW_STATE: Object.fromEntries(['macro','etf','index','trade','files'].map(k=>
-    [k,{page:1,size:25,pages:1,total:0,code:'',start:'',end:'',order:'desc'}])),
+    [k,{page:1,size:25,pages:1,total:0,code:'',start:'',end:'',order:'desc',variety:''}])),
 
   /* ---------------- 派生指标 ---------------- */
   DERIVED_ROWS: [], DERIVED_MONTH: '',
@@ -1485,17 +1485,20 @@ async function loadPreview(kind, opts={}){
     if(opts.page===undefined && opts.code===undefined){
       const prev = State.PREVIEW_STATE[kind] || {};
       opts = {...opts, page:prev.page||1, page_size:prev.size||25,
-              code:prev.code, start:prev.start, end:prev.end, order:prev.order};
+              code:prev.code, start:prev.start, end:prev.end, order:prev.order,
+              variety:prev.variety||''};
     }
     const params = new URLSearchParams({page:String(opts.page||1), page_size:String(opts.page_size||25)});
     if(opts.code) params.set('code', opts.code);
     if(opts.start) params.set('start', opts.start);
     if(opts.end) params.set('end', opts.end);
     if(opts.order) params.set('order', opts.order);
+    if(opts.variety) params.set('variety', opts.variety);
     const res = await api(`/api/data/${kind}?` + params.toString());
     if(State.PREVIEW_STATE[kind]) Object.assign(State.PREVIEW_STATE[kind],{
       page:res.page||1, pages:res.pages||1, total:res.total||0, page_size:res.page_size||State.PREVIEW_STATE[kind].size,
       code:opts.code||'', start:opts.start||'', end:opts.end||'', order:opts.order||State.PREVIEW_STATE[kind].order,
+      variety:opts.variety||'',
     });
     const colsMap = {
       macro:['日期','指标代码','指标名称','数值','单位','数据源','采集时间'],
@@ -1927,8 +1930,18 @@ const filterBar = (kind='macro') => {
   const st = State.PREVIEW_STATE[kind] || {code:'',start:'',end:'',size:25,total:0};
   const opts = previewCodeOptions(kind);
   const listId = `filterCodeOptions-${esc(kind)}`;
-  // 日交易的表名已由上方标签条承担，这里不再重复放代码输入框
-  const codeCtrl = kind==='trade' ? ''
+  // 日交易的表名已由上方标签条承担，这里不再重复放代码输入框；
+  // 股指期货表额外提供品种下拉筛选（默认全部），其余表不显示。
+  const futVarOpts = [['IF','IF 沪深300股指期货'],['IH','IH 上证50股指期货'],
+                      ['IC','IC 中证500股指期货'],['IM','IM 中证1000股指期货']];
+  const isFutures = kind==='trade' && (st.code||'exchange')==='index_futures';
+  const varietyCtrl = isFutures
+    ? `<select class="form-select" data-filter-variety title="按品种筛选" style="width:156px">`+
+        `<option value="">品种 · 全部</option>`+
+        futVarOpts.map(([v,l])=>`<option value="${v}" ${v===(st.variety||'')?'selected':''}>${esc(l)}</option>`).join('')+
+      `</select>`
+    : '';
+  const codeCtrl = kind==='trade' ? varietyCtrl
     : `<input class="prec-input" list="${listId}" data-filter-code placeholder="选择或输入代码" style="width:150px" value="${esc(st.code)}">`+
       `<datalist id="${listId}">${opts.map(o=>`<option value="${esc(o.v)}">${esc(o.l)}</option>`).join('')}</datalist>`;
   return `<div class="ctl-params" data-preview-filter data-kind="${esc(kind)}">`+
@@ -2113,7 +2126,7 @@ function previewGo(kind,page,size){
   const st=State.PREVIEW_STATE[kind]; if(!st) return;
   st.page=Math.max(1,Number(page)||1);
   if(size){ st.size=Math.min(Math.max(1,Number(size)||25),100); st.page=1; }
-  loadPreview(kind,{page:st.page,page_size:st.size,code:st.code,start:st.start,end:st.end,order:st.order})
+  loadPreview(kind,{page:st.page,page_size:st.size,code:st.code,start:st.start,end:st.end,order:st.order,variety:st.variety})
     .then(()=>{ renderPreviewTable(kind); renderPreviewPager(kind); });
 }
 /* ETF 标的配置：本地多条件查询 + 分页 */
@@ -4519,7 +4532,7 @@ function applyQuickRange(btn){
     const kind = bar.dataset.kind||State.curView.replace('prev-','');
     const st = State.PREVIEW_STATE[kind]; if(!st) return;
     st.start = lo; st.end = State.LAST; st.page = 1;
-    loadPreview(kind,{page:st.page,page_size:st.size,code:st.code,start:st.start,end:st.end,order:st.order})
+    loadPreview(kind,{page:st.page,page_size:st.size,code:st.code,start:st.start,end:st.end,order:st.order,variety:st.variety})
       .then(()=>{ renderPreviewTable(kind); renderPreviewPager(kind); });
     toast(`已切换范围：${btn.textContent.trim()}（${lo} ~ ${State.LAST}）`, 'info');
     return;
@@ -4859,10 +4872,13 @@ function handleAction(act, btn, e){
       // 日交易表名标签：切表只换 code 重取，不重建视图（保留滚动位置与筛选条件）
       const table = btn.dataset.table || 'exchange';
       const st = State.PREVIEW_STATE.trade; if(!st) break;
-      st.code = table; st.page = 1;
+      st.code = table; st.page = 1; st.variety = ''; // 切表重置品种筛选（默认全部）
       document.querySelectorAll('[data-trade-tabs] .em-tab')
         .forEach(b=>b.classList.toggle('active', b.dataset.table===table));
-      loadPreview('trade',{page:1,page_size:st.size,code:table,start:st.start,end:st.end,order:st.order})
+      // 表头筛选条随表变化：仅股指期货表显示「品种」下拉
+      const barHost = view?.querySelector('[data-preview-filter]');
+      if(barHost) barHost.outerHTML = filterBar('trade');
+      loadPreview('trade',{page:1,page_size:st.size,code:table,start:st.start,end:st.end,order:st.order,variety:''})
         .then(()=>{ renderPreviewTable('trade'); renderPreviewPager('trade'); });
       break;
     }
@@ -4873,11 +4889,12 @@ function handleAction(act, btn, e){
       // 日交易没有代码输入框（表名由标签条切换），沿用当前表，别让「筛选」把表切回默认
       const codeEl=bar.querySelector('[data-filter-code]');
       st.code = codeEl ? (codeEl.value||'').trim() : (st.code||'exchange');
+      st.variety = bar.querySelector('[data-filter-variety]')?.value||'';
       st.start=bar.querySelector('[data-filter-start]')?.value||'';
       st.end=bar.querySelector('[data-filter-end]')?.value||'';
       st.size=Number(bar.querySelector('[data-filter-size]')?.value)||st.size;
       st.page=1;
-      loadPreview(kind,{page:st.page,page_size:st.size,code:st.code,start:st.start,end:st.end,order:st.order}).then(()=>{
+      loadPreview(kind,{page:st.page,page_size:st.size,code:st.code,start:st.start,end:st.end,order:st.order,variety:st.variety}).then(()=>{
         rerenderView(State.curView); toast('筛选条件已应用','ok');
       });
       break;
@@ -4886,9 +4903,9 @@ function handleAction(act, btn, e){
       const bar=view?.querySelector('[data-preview-filter]'); if(!bar) break;
       const kind=bar.dataset.kind||State.curView.replace('prev-','');
       const st=State.PREVIEW_STATE[kind]; if(!st) break;
-      Object.assign(st,{page:1,code:kind==='trade'?'exchange':'',start:State.LAST,end:State.LAST});
+      Object.assign(st,{page:1,code:kind==='trade'?'exchange':'',variety:'',start:State.LAST,end:State.LAST});
       st.order='desc';
-      loadPreview(kind,{page:st.page,page_size:st.size,code:st.code,start:State.LAST,end:State.LAST,order:st.order}).then(()=>{
+      loadPreview(kind,{page:st.page,page_size:st.size,code:st.code,start:State.LAST,end:State.LAST,order:st.order,variety:''}).then(()=>{
         rerenderView(State.curView); toast('已恢复默认区间','info');
       });
       break;
@@ -4898,7 +4915,7 @@ function handleAction(act, btn, e){
       const st = State.PREVIEW_STATE[kind]; if(!st) break;
       st.order = st.order==='asc' ? 'desc' : 'asc';
       st.page = 1;
-      loadPreview(kind,{page:st.page,page_size:st.size,code:st.code,start:st.start,end:st.end,order:st.order})
+      loadPreview(kind,{page:st.page,page_size:st.size,code:st.code,start:st.start,end:st.end,order:st.order,variety:st.variety})
         .then(()=>{ renderPreviewTable(kind); renderPreviewPager(kind); toast(`日期已切换为${st.order==='asc'?'升序':'降序'}`,'info'); });
       break;
     }
@@ -5363,6 +5380,17 @@ function bindEvents(){
       if(sel) sel.innerHTML = precCodeOptionsHtml(t.value);
       const n = previewCodeOptions(t.value).length;
       toast(`类别已切换为「${t.selectedOptions[0]?.text}」，可选「全部」或单个（共 ${n} 项）`,'info');
+    }
+    if(t.matches('[data-filter-variety]')){
+      // 股指期货预览：品种下拉选择后立即按当前已应用的区间/排序筛选（默认全部）
+      const bar = t.closest('[data-preview-filter]');
+      const kind = bar?.dataset.kind||'trade';
+      const st = State.PREVIEW_STATE[kind]; if(!st) return;
+      st.variety = t.value||'';
+      st.page = 1;
+      loadPreview(kind,{page:st.page,page_size:st.size,code:st.code,start:st.start,end:st.end,order:st.order,variety:st.variety})
+        .then(()=>{ renderPreviewTable(kind); renderPreviewPager(kind); });
+      return;
     }
     if(t.matches('[data-ov-days]')){
       loadOverviewSummary(t.value).then(()=>{ rerenderView('ovCollect'); renderOverview(); });

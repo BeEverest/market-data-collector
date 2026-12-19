@@ -565,7 +565,7 @@ function applyQuickRange(btn){
     const kind = bar.dataset.kind||State.curView.replace('prev-','');
     const st = State.PREVIEW_STATE[kind]; if(!st) return;
     st.start = lo; st.end = State.LAST; st.page = 1;
-    loadPreview(kind,{page:st.page,page_size:st.size,code:st.code,start:st.start,end:st.end,order:st.order})
+    loadPreview(kind,{page:st.page,page_size:st.size,code:st.code,start:st.start,end:st.end,order:st.order,variety:st.variety})
       .then(()=>{ renderPreviewTable(kind); renderPreviewPager(kind); });
     toast(`已切换范围：${btn.textContent.trim()}（${lo} ~ ${State.LAST}）`, 'info');
     return;
@@ -905,10 +905,13 @@ function handleAction(act, btn, e){
       // 日交易表名标签：切表只换 code 重取，不重建视图（保留滚动位置与筛选条件）
       const table = btn.dataset.table || 'exchange';
       const st = State.PREVIEW_STATE.trade; if(!st) break;
-      st.code = table; st.page = 1;
+      st.code = table; st.page = 1; st.variety = ''; // 切表重置品种筛选（默认全部）
       document.querySelectorAll('[data-trade-tabs] .em-tab')
         .forEach(b=>b.classList.toggle('active', b.dataset.table===table));
-      loadPreview('trade',{page:1,page_size:st.size,code:table,start:st.start,end:st.end,order:st.order})
+      // 表头筛选条随表变化：仅股指期货表显示「品种」下拉
+      const barHost = view?.querySelector('[data-preview-filter]');
+      if(barHost) barHost.outerHTML = filterBar('trade');
+      loadPreview('trade',{page:1,page_size:st.size,code:table,start:st.start,end:st.end,order:st.order,variety:''})
         .then(()=>{ renderPreviewTable('trade'); renderPreviewPager('trade'); });
       break;
     }
@@ -919,11 +922,12 @@ function handleAction(act, btn, e){
       // 日交易没有代码输入框（表名由标签条切换），沿用当前表，别让「筛选」把表切回默认
       const codeEl=bar.querySelector('[data-filter-code]');
       st.code = codeEl ? (codeEl.value||'').trim() : (st.code||'exchange');
+      st.variety = bar.querySelector('[data-filter-variety]')?.value||'';
       st.start=bar.querySelector('[data-filter-start]')?.value||'';
       st.end=bar.querySelector('[data-filter-end]')?.value||'';
       st.size=Number(bar.querySelector('[data-filter-size]')?.value)||st.size;
       st.page=1;
-      loadPreview(kind,{page:st.page,page_size:st.size,code:st.code,start:st.start,end:st.end,order:st.order}).then(()=>{
+      loadPreview(kind,{page:st.page,page_size:st.size,code:st.code,start:st.start,end:st.end,order:st.order,variety:st.variety}).then(()=>{
         rerenderView(State.curView); toast('筛选条件已应用','ok');
       });
       break;
@@ -932,9 +936,9 @@ function handleAction(act, btn, e){
       const bar=view?.querySelector('[data-preview-filter]'); if(!bar) break;
       const kind=bar.dataset.kind||State.curView.replace('prev-','');
       const st=State.PREVIEW_STATE[kind]; if(!st) break;
-      Object.assign(st,{page:1,code:kind==='trade'?'exchange':'',start:State.LAST,end:State.LAST});
+      Object.assign(st,{page:1,code:kind==='trade'?'exchange':'',variety:'',start:State.LAST,end:State.LAST});
       st.order='desc';
-      loadPreview(kind,{page:st.page,page_size:st.size,code:st.code,start:State.LAST,end:State.LAST,order:st.order}).then(()=>{
+      loadPreview(kind,{page:st.page,page_size:st.size,code:st.code,start:State.LAST,end:State.LAST,order:st.order,variety:''}).then(()=>{
         rerenderView(State.curView); toast('已恢复默认区间','info');
       });
       break;
@@ -944,7 +948,7 @@ function handleAction(act, btn, e){
       const st = State.PREVIEW_STATE[kind]; if(!st) break;
       st.order = st.order==='asc' ? 'desc' : 'asc';
       st.page = 1;
-      loadPreview(kind,{page:st.page,page_size:st.size,code:st.code,start:st.start,end:st.end,order:st.order})
+      loadPreview(kind,{page:st.page,page_size:st.size,code:st.code,start:st.start,end:st.end,order:st.order,variety:st.variety})
         .then(()=>{ renderPreviewTable(kind); renderPreviewPager(kind); toast(`日期已切换为${st.order==='asc'?'升序':'降序'}`,'info'); });
       break;
     }

@@ -847,17 +847,20 @@ async function loadPreview(kind, opts={}){
     if(opts.page===undefined && opts.code===undefined){
       const prev = State.PREVIEW_STATE[kind] || {};
       opts = {...opts, page:prev.page||1, page_size:prev.size||25,
-              code:prev.code, start:prev.start, end:prev.end, order:prev.order};
+              code:prev.code, start:prev.start, end:prev.end, order:prev.order,
+              variety:prev.variety||''};
     }
     const params = new URLSearchParams({page:String(opts.page||1), page_size:String(opts.page_size||25)});
     if(opts.code) params.set('code', opts.code);
     if(opts.start) params.set('start', opts.start);
     if(opts.end) params.set('end', opts.end);
     if(opts.order) params.set('order', opts.order);
+    if(opts.variety) params.set('variety', opts.variety);
     const res = await api(`/api/data/${kind}?` + params.toString());
     if(State.PREVIEW_STATE[kind]) Object.assign(State.PREVIEW_STATE[kind],{
       page:res.page||1, pages:res.pages||1, total:res.total||0, page_size:res.page_size||State.PREVIEW_STATE[kind].size,
       code:opts.code||'', start:opts.start||'', end:opts.end||'', order:opts.order||State.PREVIEW_STATE[kind].order,
+      variety:opts.variety||'',
     });
     const colsMap = {
       macro:['日期','指标代码','指标名称','数值','单位','数据源','采集时间'],

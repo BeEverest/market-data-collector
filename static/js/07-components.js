@@ -176,8 +176,18 @@ const filterBar = (kind='macro') => {
   const st = State.PREVIEW_STATE[kind] || {code:'',start:'',end:'',size:25,total:0};
   const opts = previewCodeOptions(kind);
   const listId = `filterCodeOptions-${esc(kind)}`;
-  // 日交易的表名已由上方标签条承担，这里不再重复放代码输入框
-  const codeCtrl = kind==='trade' ? ''
+  // 日交易的表名已由上方标签条承担，这里不再重复放代码输入框；
+  // 股指期货表额外提供品种下拉筛选（默认全部），其余表不显示。
+  const futVarOpts = [['IF','IF 沪深300股指期货'],['IH','IH 上证50股指期货'],
+                      ['IC','IC 中证500股指期货'],['IM','IM 中证1000股指期货']];
+  const isFutures = kind==='trade' && (st.code||'exchange')==='index_futures';
+  const varietyCtrl = isFutures
+    ? `<select class="form-select" data-filter-variety title="按品种筛选" style="width:156px">`+
+        `<option value="">品种 · 全部</option>`+
+        futVarOpts.map(([v,l])=>`<option value="${v}" ${v===(st.variety||'')?'selected':''}>${esc(l)}</option>`).join('')+
+      `</select>`
+    : '';
+  const codeCtrl = kind==='trade' ? varietyCtrl
     : `<input class="prec-input" list="${listId}" data-filter-code placeholder="选择或输入代码" style="width:150px" value="${esc(st.code)}">`+
       `<datalist id="${listId}">${opts.map(o=>`<option value="${esc(o.v)}">${esc(o.l)}</option>`).join('')}</datalist>`;
   return `<div class="ctl-params" data-preview-filter data-kind="${esc(kind)}">`+
@@ -362,7 +372,7 @@ function previewGo(kind,page,size){
   const st=State.PREVIEW_STATE[kind]; if(!st) return;
   st.page=Math.max(1,Number(page)||1);
   if(size){ st.size=Math.min(Math.max(1,Number(size)||25),100); st.page=1; }
-  loadPreview(kind,{page:st.page,page_size:st.size,code:st.code,start:st.start,end:st.end,order:st.order})
+  loadPreview(kind,{page:st.page,page_size:st.size,code:st.code,start:st.start,end:st.end,order:st.order,variety:st.variety})
     .then(()=>{ renderPreviewTable(kind); renderPreviewPager(kind); });
 }
 /* ETF 标的配置：本地多条件查询 + 分页 */

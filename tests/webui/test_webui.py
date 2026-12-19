@@ -2016,7 +2016,7 @@ class TestDashboardNewViews:
         assert page._js_errors == []
 
     def test_trade_margin_aux_chart_axes_scale_and_tooltip(self, page):
-        """图4 独立双轴：融资保证金比例（左轴）/ 融资余额占流通市值比（右轴），两轴自适应不从 0 起。"""
+        """图4 独立双轴：融资保证金比例（左轴）/ 融资余额占流通市值比（右轴），两轴从 0 起（min=0、scale=false）。"""
         out = page.evaluate("""() => {
           const node = document.createElement('div');
           node.style.cssText = 'width:800px;height:480px;position:absolute;left:-9999px;top:0';
@@ -2038,6 +2038,7 @@ class TestDashboardNewViews:
           const opt = ins.getOption();
           const yAxes = (opt.yAxis || []).map(y => ({
             name:y.name, position:y.position, scale:y.scale === true,
+            min:(y.min && typeof y.min === 'object' && 'value' in y.min) ? y.min.value : y.min,
           }));
           const series = (opt.series || []).map(s => ({
             name:s.name, yAxisIndex:s.yAxisIndex, xAxisIndex:s.xAxisIndex,
@@ -2057,13 +2058,42 @@ class TestDashboardNewViews:
         assert [a["name"] for a in out["yAxes"]] == [
             "融资保证金比例 (%)", "融资余额占流通市值比 (%)"]
         assert [a["position"] for a in out["yAxes"]] == ["left", "right"]
-        assert all(a["scale"] is True for a in out["yAxes"]), out["yAxes"]
+        assert all(a["scale"] is False for a in out["yAxes"]), out["yAxes"]
+        assert [a["min"] for a in out["yAxes"]] == [0, 0], out["yAxes"]
         assert out["series"] == [
             {"name": "融资保证金比例", "yAxisIndex": 0, "xAxisIndex": 0},
             {"name": "融资余额占流通市值比", "yAxisIndex": 1, "xAxisIndex": 0},
         ]
         assert "100.00 %" in out["tip"] and "2.40 %" in out["tip"]
         assert out["zoom"] == ["inside", "slider"]
+        assert page._js_errors == []
+
+    def test_trade_margin_lower_axes_scale_not_zero(self, page):
+        """图2 下图两轴（维持担保比例 / 融资买入额占比）均 scale=true，按区间自适应、不从 0 起。"""
+        out = page.evaluate("""() => {
+          const node = document.createElement('div');
+          node.style.cssText = 'width:800px;height:600px;position:absolute;left:-9999px;top:0';
+          document.body.appendChild(node);
+          const dates = ['2026-11-10','2026-11-11'];
+          const mk = (name, yi, base) => ({
+            name, type:'line', y_axis_index:yi,
+            data:dates.map((d, i) => [d, base + i]),
+          });
+          const chart = {
+            id:'trade_margin', layout:'trade_margin_split',
+            series:[mk('两融余额',0,18000), mk('参与交易投资者数',2,540),
+                    mk('平均维持担保比例',1,280), mk('融资买入额占比',3,8.5)],
+          };
+          const ins = renderMarginSplitNode(node, chart, 0);
+          const opt = ins.getOption();
+          const axes = (opt.yAxis || []).map(y => ({
+            name:y.name, scale:y.scale === true,
+          }));
+          node.remove();
+          return axes;
+        }""")
+        assert out[2]["name"] == "维持担保比例 (%)" and out[2]["scale"] is True, out
+        assert out[3]["name"] == "融资买入额占比 (%)" and out[3]["scale"] is True, out
         assert page._js_errors == []
 
     def test_trade_margin_balance_axis_is_scale(self, page):

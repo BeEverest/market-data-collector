@@ -1303,7 +1303,7 @@ TRADE_CHART_SPECS: list[dict[str, Any]] = [
     },
     {
         "id": "trade_margin", "title": "图2：两融核心指标",
-        "note": "上下两图联动（共享交易日轴）：上图 两融余额(亿元)/参与交易投资者数(万名)；下图 平均维持担保比例(左轴, 含240%警戒线)/融资买入额占比(右轴)(%)",
+        "note": "上下两图联动（共享交易日轴）：上图 两融余额(亿元，左轴自适应)/参与交易投资者数(万名)；下图 平均维持担保比例(左轴, 含240%警戒线)/融资买入额占比(右轴)(%)，下图两轴按当前区间自适应、不从 0 起",
         "layout": "trade_margin_split",
         "y_axes": [
             {"name": "亿元 / 万名", "position": "left"},
@@ -1332,7 +1332,7 @@ TRADE_CHART_SPECS: list[dict[str, Any]] = [
     },
     {
         "id": "trade_margin_aux", "title": "图4：融资保证金比例与融资余额占流通市值比",
-        "note": "独立单图双轴（两轴均按当前可见区间自适应、不从 0 起）：左轴 融资保证金比例(%)（政策阶梯常量，当前 100%）；"
+        "note": "独立单图双轴（两轴均从 0 起）：左轴 融资保证金比例(%)（政策阶梯常量，当前 100%）；"
                 "右轴 融资余额占流通市值比(%)（融资余额 ÷ 沪深流通市值 ×100%）；横轴支持滚轮缩放与底部滑块滚动",
         "wide": True,
         "tall": True,
@@ -1601,7 +1601,7 @@ def build_trade_charts(trade_df: pd.DataFrame, days: int | None = None,
         ],
         "trade_margin_aux": [
             # 图4 独立双轴：左轴 融资保证金比例（政策阶梯常量，约 80~100%），
-            # 右轴 融资余额占流通市值比（个位数 %）；两轴前端均 scale=true、不从 0 起。
+            # 右轴 融资余额占流通市值比（个位数 %）；两轴前端均从 0 起（min=0、不启用 scale 自适应）。
             series("融资保证金比例", "margin_financing_ratio", 0),
             series("融资余额占流通市值比", "financing_to_float_mv", 1),
         ],

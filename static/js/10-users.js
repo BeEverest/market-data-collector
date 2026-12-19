@@ -446,7 +446,7 @@ function renderChartNode(node, chart, months, opts){
   // 这样 0 恒在两轴正中、像素高度一致；固定 interval/splitNumber 使正中恰有 0 刻度线。
   const isMarginFlow = chart.id==='trade_margin_flow';
   // 图4 两融杠杆指标（独立双轴）：融资保证金比例 / 融资余额占流通市值比，
-  // 两轴按数据自适应、不从 0 起（政策阶梯常量与个位数占比同图会贴边）。
+  // 两轴均从 0 起（显式 min=0、关闭 scale 自适应）。
   const isMarginAux = chart.id==='trade_margin_aux';
   // 向上取到「半档」整齐数：2736→3000、480→500，既留出余量又不把内容压成一小条。
   const niceCeil = v=>{
@@ -599,9 +599,10 @@ function renderChartNode(node, chart, months, opts){
         opt.min = -M; opt.max = M; opt.interval = M/2; opt.splitNumber = 5;
         opt.axisLabel.formatter = v => (v==null||v==='')?'':Number(v).toFixed(2);
       }
-      // 图4 两融杠杆指标：两轴均自适应、不从 0 起；刻度带 %（最多两位小数）
+      // 图4 两融杠杆指标：两轴均从 0 起（min=0、不带 scale 自适应）；刻度带 %（最多两位小数）
       if(isMarginAux){
-        opt.scale = true;
+        opt.scale = false;
+        opt.min = 0;
         opt.axisLabel.formatter = v => (v==null||v==='')
           ? '' : `${Number(Number(v).toFixed(2))}%`;
       }
@@ -642,8 +643,9 @@ function renderMarginSplitNode(node, chart, months){
       // 这里按当前可见区间的数据范围自适应取轴，0 点不必落在图上。
       {type:'value',name:'两融余额 (亿元)',position:'left',gridIndex:0,scale:true,nameTextStyle:{fontSize:9},axisLabel:{fontSize:9},splitLine:{show:true,lineStyle:{color:'#e6eaf0'}}},
       {type:'value',name:'参与交易投资者数 (万名)',position:'right',gridIndex:0,nameTextStyle:{fontSize:9},axisLabel:{fontSize:9},splitLine:{show:false}},
-      {type:'value',name:'维持担保比例 (%)',position:'left',gridIndex:1,nameTextStyle:{fontSize:9},axisLabel:{fontSize:9},splitLine:{show:true,lineStyle:{color:'#e6eaf0'}}},
-      {type:'value',name:'融资买入额占比 (%)',position:'right',gridIndex:1,nameTextStyle:{fontSize:9},axisLabel:{fontSize:9},splitLine:{show:false}},
+      // 下图两轴（维持担保比例 / 融资买入额占比）按当前可见区间自适应、不从 0 起，趋势变化更明显
+      {type:'value',name:'维持担保比例 (%)',position:'left',gridIndex:1,scale:true,nameTextStyle:{fontSize:9},axisLabel:{fontSize:9},splitLine:{show:true,lineStyle:{color:'#e6eaf0'}}},
+      {type:'value',name:'融资买入额占比 (%)',position:'right',gridIndex:1,scale:true,nameTextStyle:{fontSize:9},axisLabel:{fontSize:9},splitLine:{show:false}},
     ],
     dataZoom:[{type:'inside',xAxisIndex:[0,1]},{type:'slider',xAxisIndex:[0,1],height:20,bottom:8,brushSelect:false,showDetail:true,handleSize:'110%',dataBackground:{lineStyle:{opacity:.3},areaStyle:{opacity:.1}}}],
     series:[

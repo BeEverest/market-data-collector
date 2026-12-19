@@ -180,11 +180,20 @@ def _recompute_trade(config: dict, trigger: str = "手动", run_id: str | None =
 
 def _do_collect(macro_only: bool = False, etf_only: bool = False,
                 index_only: bool = False, start: str | None = None,
-                end: str | None = None, trigger: str = "Web") -> str:
+                end: str | None = None, trigger: str = "Web",
+                macro_rolling: bool | None = None) -> str:
+    """执行采集并入存储。
+
+    macro_rolling 控制宏观是否走「滚动窗口」（当前月往前回溯 macro_lookback_months 个月）：
+    - None：沿用旧口径，仅 trigger=="定时调度" 时开启（兼容直接调用）；
+    - True/False：显式指定。定时编排的采集范围由调用方传入 scheduled，
+      避免默认调度走 orchestration 时触发文案变成「定时编排」而漏开滚动窗口。
+    """
     config = runtime._cfg()
     db_path = runtime._db_path(config)
     monitor = Monitor(_pipeline.BASE_DIR, run_type="full", history_path=runtime._history_path(config),
                       db_path=db_path)
+    rolling = (trigger == "定时调度") if macro_rolling is None else macro_rolling
     tag = f"【{trigger}】"
     label = "仅宏观" if macro_only else ("仅 ETF" if etf_only else ("仅指数" if index_only else "全量"))
     if start or end:
@@ -194,8 +203,8 @@ def _do_collect(macro_only: bool = False, etf_only: bool = False,
     macro_df, etf_df, index_df = _pipeline._collect(
         config, monitor, macro_only=macro_only, etf_only=etf_only, index_only=index_only,
         start_date=start, end_date=end,
-        # 定时调度下宏观固定只更新当月一期；手动/接口采集保持原有区间语义
-        macro_current_month=(trigger == "定时调度"),
+        # 定时调度（含定时编排）宏观走滚动窗口，覆盖刚发布的上月数据；手动/接口采集保持原有区间语义
+        macro_current_month=rolling,
     )
     # SQLite 按业务键 upsert；空 DataFrame 不会覆盖库中已有数据
     logger.info("%s步骤 4/5 写入存储：宏观 %d 行 / ETF %d 行 / 指数 %d 行（按业务键幂等 upsert）",
@@ -346,6 +355,9 @@ def _flow_runners() -> dict:
             parts.append(_svc._do_collect(
                 macro_only=(run_type == "macro"), etf_only=(run_type == "etf"),
                 index_only=(run_type == "index"), trigger="定时编排",
+                # 定时编排（调度器 / 任务调度页「立即触发一次」）须开启宏观滚动窗口，
+                # 否则 trigger 不是「定时调度」，宏观会被锁死当月、漏掉刚发布的上月数据。
+                macro_rolling=scheduled,
             ))
         else:
             parts.append("采集范围=仅交易，跳过宏观/ETF/指数")

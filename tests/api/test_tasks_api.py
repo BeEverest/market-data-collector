@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import time
 
+import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
@@ -393,6 +394,42 @@ class TestOrchestrationTask:
         # 仅交易范围跳过宏观/ETF/指数采集；其余范围照常执行 collect 步骤
         should_collect_macro = run_type != "trade"
         assert bool(collect_calls) is should_collect_macro
+
+    def test_scheduled_orchestration_enables_macro_rolling_window(self, client, monkeypatch):
+        """定时编排的采集步骤必须开启宏观滚动窗口，避免漏采刚发布的上月数据。
+
+        回归：默认调度 pipeline=collect_process 走 _do_collect(trigger="定时编排")，
+        旧实现只在 trigger=="定时调度" 时才传 macro_current_month=True，导致
+        macro.start_date 为空时锁死当月、上月数据被裁剪丢弃。
+        """
+        captured = []
+        monkeypatch.setattr(
+            tasks._pipeline, "_collect",
+            lambda *a, **k: captured.append(k) or (pd.DataFrame(), pd.DataFrame(), pd.DataFrame()),
+        )
+        monkeypatch.setattr(tasks._pipeline, "_finish", lambda *a, **k: None)
+        monkeypatch.setattr(tasks, "_do_collect_trade", lambda **kw: "交易采集完成")
+
+        # 定时编排（调度器下发 run_type）→ 开启滚动窗口
+        r = client.post("/api/tasks", json={
+            "kind": "orchestration",
+            "params": {"trigger": "schedule", "run_type": "full",
+                       "steps": [{"stage": "collect"}]},
+        })
+        assert r.status_code == 200
+        assert wait_task(client, r.json()["task_id"])["status"] == "success"
+        assert len(captured) == 1
+        assert captured[0]["macro_current_month"] is True
+
+        # 手动编排（任务中心未传 run_type）→ 保持原有区间语义
+        r = client.post("/api/tasks", json={
+            "kind": "orchestration",
+            "params": {"steps": [{"stage": "collect"}]},
+        })
+        assert r.status_code == 200
+        assert wait_task(client, r.json()["task_id"])["status"] == "success"
+        assert len(captured) == 2
+        assert captured[1]["macro_current_month"] is False
 
 
 class TestRetryFailedBatch:

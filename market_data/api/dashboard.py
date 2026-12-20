@@ -22,6 +22,7 @@ from ..processors.dashboard import (
     build_overview_flow_windows, build_trade_charts, build_us_macro_charts,
     build_valuation_charts,
 )
+from ..processors.financing import build_financing_charts
 
 router = APIRouter()
 
@@ -109,6 +110,9 @@ class DashDataLoader:
     def etf_config(self):
         return self._get(("etf_cfg",), lambda: storage.get_etf_config(
             self.db, self.cfg.get("etf", {})))
+
+    def financing_records(self):
+        return self._get(("financing",), lambda: storage.read_financing_records(self.db))
 
     def name_map(self):
         return self._get(("name_map",), lambda: runtime._fund_name_map())
@@ -252,6 +256,10 @@ def _dash_group_valuation(loader, p, db, cfg):
     return build_valuation_charts(loader.risk_premium(), months=p["months"],
                                   start=p.get("start"), end=p.get("end"))
 
+def _dash_group_financing(loader, p, db, cfg):
+    """融资回报 5 图：年度序列，不参与日期窗口切片。"""
+    return {"charts": build_financing_charts(loader.financing_records())}
+
 def _dash_group_meta(loader, p, db, cfg):
     return {
         "index_options": _dashboard_index_options(),
@@ -275,6 +283,7 @@ DASH_GROUP_BUILDERS = {
     "futures": _dash_group_futures,
     "bond": _dash_group_bond,
     "valuation": _dash_group_valuation,
+    "financing": _dash_group_financing,
 }
 
 def _normalize_dash_group_params(group: str, params: dict) -> dict:
@@ -378,6 +387,7 @@ def _build_book(db, cfg):
     put("futures", _dash_group_futures(loader, {"months": 0}, db, cfg))
     put("bond", _dash_group_bond(loader, {"months": 0}, db, cfg))
     put("valuation", _dash_group_valuation(loader, {"months": 0}, db, cfg))
+    put("financing", _dash_group_financing(loader, {"months": 0}, db, cfg))
 
     for period in ("day", "week", "month"):
         for dim in ETF_BOOK_DIMS:
@@ -468,6 +478,8 @@ def _resolve_group(group: str, params: dict):
         return 0, "", "", "", "", ""
     if group == "etf_flow":
         return 6, "", "", dim, "", ""
+    if group == "financing":
+        return 0, "", "", "", "", ""
     if group == "etf_daily":
         win, s2, e2 = dash_snapshot.pick_window(months, start, end, last)
         # 区间合计与窗口强耦合：只有「恰好等于预生成窗口」时才可能命中
@@ -596,6 +608,11 @@ def api_dash_valuation(request: Request, response: Response,
                        months: int = 12, start: str | None = None, end: str | None = None):
     return _serve_group("valuation", {"months": months, "start": start, "end": end},
                                 request, response)
+
+@router.get("/api/dashboard/financing")
+def api_dash_financing(request: Request, response: Response):
+    """融资回报看板：5 图按年度展示（数据源 financing_return_observation），不按日期窗口切片。"""
+    return _serve_group("financing", {}, request, response)
 
 @router.get("/api/dashboard/etf-daily")
 def api_dashboard_etf_daily(request: Request, response: Response,

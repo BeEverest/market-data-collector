@@ -258,10 +258,6 @@ function financingPreviewView(){
         <span class="fin-legend scale"><i></i>蓝底列为规模指标：IPO募资 / 定增募资 / 分红总额 / 回购金额</span>
         <span class="sep">|</span>
         <span class="fin-legend calc"><i></i>青绿列为计算列：融资规模 = IPO募资 + 定增募资；回报规模 = 分红总额 + 注销式回购（只读自动更新）</span>
-        <span class="sep">|</span>
-        <span>「编辑 / 删除」按整年操作；同一指标跨表同步</span>
-        <span class="sep">|</span>
-        <span>导入入口：数据采集 → 采集控制台</span>
       </div>
     </div></div>`;
 }
@@ -551,7 +547,7 @@ function hydrateTables(){
   Object.keys(State.PREVIEW_STATE).forEach(k=>{ renderPreviewTable(k); renderPreviewPager(k); });
   renderEtfCfgTable();
 }
-const DASH_TITLE = {macro:'中国宏观',macro_us:'美国宏观',fund:'基金行业',etf:'ETF 维度',trade:'市场成交与两融',futures:'股指期货',bond:'债券',valuation:'估值'};
+const DASH_TITLE = {macro:'中国宏观',macro_us:'美国宏观',fund:'基金行业',etf:'ETF 维度',trade:'市场成交与两融',futures:'股指期货',bond:'债券',valuation:'估值',financing:'融资回报'};
 const DASH_SUB = {
   macro:'8 张图 · 统一日期联动',
   macro_us:'4 张图 · 东方财富美国经济数据口径 · 统一日期联动',
@@ -741,13 +737,16 @@ function dashShell(grp){
     ? `<div class="row row-cards" data-val-summary style="margin-bottom:12px"></div>` : '';
   // ETF 维度：四窗口资金流卡片（汇金/黄金/宽基各自取数，数据到达后由 renderDash 填充）
   const flowCards = grp==='etf' ? `<div class="etf-flow-cards" data-etf-flow-cards hidden></div>` : '';
-  const hintText = grp==='macro' ? '数据来源：宏观指标 / 宏观观测 / 上交所日线'
+  const hintText = grp==='financing' ? '数据来源：融资回报人工导入模板 00_数据导入模板 · 按年度展示 · 纵轴自适应且最小值下方留白'
+    : grp==='macro' ? '数据来源：宏观指标 / 宏观观测 / 上交所日线'
     : grp==='macro_us' ? '数据来源：东方财富 RPT_ECONOMICVALUE_USA（美国经济数据）'
     : grp==='fund' ? '数据来源：中国证券投资基金业协会（AMAC）月度统计，2018 年起，缺月留空不插值'
     : grp==='futures' ? '数据来源：中金所会员持仓排名（前20合计）+ 期指日行情 + 新浪基准指数（akshare）· IF 沪深300 / IH 上证50 / IC 中证500 / IM 中证1000 · 主力合约（东财主力连续规则）；当前主力单合约取全合约表该合约完整历史，滚动主力取主力表逐日拼接'
     : grp==='bond' ? '中国 / 美国各一张图 · 1/5/10/30 年（中债曲线 / 中美国债 + 新浪）· 单位 % · 10BP 一格自适应纵轴'
     : grp==='valuation' ? '百分位以全部历史为基准，不随日期窗口变化' : '';
-  const ctl = `${overlay}${grp==='bond'?bondTermPicker():''}${grp==='fund'?fundTypePicker():''}
+  const ctl = grp==='financing'
+    ? `<span class="hint">${hintText}</span>`
+    : `${overlay}${grp==='bond'?bondTermPicker():''}${grp==='fund'?fundTypePicker():''}
        <label class="prec-field">开始 <input class="prec-input" type="date" data-range-start value="" style="width:125px"></label>
        <label class="prec-field">结束 <input class="prec-input" type="date" data-range-end value="${State.LAST}" style="width:125px"></label>
        ${rangeQuick('dash-'+grp,12)}${hintText?`<span class="hint">${hintText}</span>`:''}`;

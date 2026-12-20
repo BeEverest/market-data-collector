@@ -1224,6 +1224,18 @@ class TestWebPage:
         assert view.locator("[data-financing-file]").count() == 0
         assert page.locator('#v-console [data-financing-file]').count() == 1
         assert view.locator("[data-preview-filter]").count() == 0  # 旧明细筛选条已移除
+        # 旧底部说明字样已清理（「编辑 / 删除」按整年操作、同一指标跨表同步、导入入口说明）
+        foot_text = view.locator(".fin-foot").inner_text()
+        assert "按整年操作" not in foot_text and "导入入口" not in foot_text
+        assert "同一指标跨表同步" not in foot_text
+        # 采集控制台附上导入模板下载链接，且模板文件可访问
+        tpl_link = page.locator("#v-console [data-financing-template]")
+        assert tpl_link.count() == 1
+        tpl_href = tpl_link.get_attribute("href")
+        assert tpl_href == "/static/templates/financing-return-template.xlsx"
+        assert tpl_link.get_attribute("download") == "融资回报导入模板.xlsx"
+        tpl_resp = page.request.get(page.url.split("#")[0].rstrip("/") + tpl_href)
+        assert tpl_resp.status == 200 and len(tpl_resp.body()) > 10000
 
         tabs = view.locator("[data-financing-tabs] .em-tab").all_inner_texts()
         assert [t.strip() for t in tabs] == ["市场总量", "定增明细", "分红明细", "回购明细", "回购用途拆分"]
@@ -1232,6 +1244,13 @@ class TestWebPage:
         assert "A股IPO" in view.locator("[data-financing-title]").inner_text()
 
         table = view.locator('[data-preview-table="financing"] table.fin-table')
+        # 融资回报预览表头与数据统一居中展示
+        aligns = table.locator("tbody tr").first.locator("td").evaluate_all(
+            "els => els.map(el => getComputedStyle(el).textAlign)")
+        assert aligns and set(aligns) == {"center"}
+        head_aligns = table.locator("thead th").evaluate_all(
+            "els => els.map(el => getComputedStyle(el).textAlign)")
+        assert set(head_aligns) == {"center"}
         heads = [h.strip() for h in table.locator("thead th").all_inner_texts()]
         assert heads[:2] == ["年份", "IPO家数"]
         assert heads[-3:] == ["融资规模(亿)计算", "回报规模(亿)计算", "操作"]
@@ -1371,6 +1390,35 @@ class TestWebPage:
             "() => document.querySelector('#v-prev-financing [data-financing-title]').textContent.includes('回购用途拆分')",
             timeout=15000)
         assert "2027" not in view.locator('[data-preview-table="financing"] tbody').inner_text()
+        assert page._js_errors == []
+
+    def test_financing_same_indicator_syncs_across_tables(self, page, tmp_path):
+        """融资回报：同一指标跨表同步（分红明细改 A股公司总数 → 回购明细同步显示）。"""
+        _open_financing_with_data(page, tmp_path)
+        view = page.locator("#v-prev-financing")
+
+        view.locator('[data-act="financing-tab"][data-table="dividend_detail"]').click()
+        page.wait_for_function(
+            "() => document.querySelector('#v-prev-financing [data-financing-title]').textContent.includes('现金分红')",
+            timeout=15000)
+        view.locator('[data-act="financing-edit"][data-year="2026*"]').click()
+        modal = page.locator("#modalRoot .fin-modal-box")
+        modal.wait_for()
+        assert modal.locator('[data-fin-col="a_share_total"]').input_value() == "800"
+        modal.locator('[data-fin-col="a_share_total"]').fill("888")
+        with page.expect_response(
+                lambda r: "/api/data/financing/rows" in r.url and r.request.method == "PUT",
+                timeout=15000) as updated:
+            modal.locator('[data-act="financing-row-save"]').click()
+        assert updated.value.status == 200
+        page.wait_for_function(
+            "() => { const tr = document.querySelector('#v-prev-financing [data-preview-table=\"financing\"] tbody tr'); return tr && tr.innerText.includes('888'); }",
+            timeout=15000)
+
+        view.locator('[data-act="financing-tab"][data-table="buyback_detail"]').click()
+        page.wait_for_function(
+            "() => { const title = document.querySelector('#v-prev-financing [data-financing-title]'); const tr = document.querySelector('#v-prev-financing [data-preview-table=\"financing\"] tbody tr'); return title && title.textContent.includes('股份回购') && tr && tr.innerText.includes('888'); }",
+            timeout=15000)
         assert page._js_errors == []
 
     def test_preview_trade_futures_grouped_header(self, page):
@@ -1896,6 +1944,63 @@ class TestWebPage:
 class TestDashboardNewViews:
     """估值导航页与 ETF 维度标签切换（空数据也应能渲染，无 JS 异常）。"""
 
+    def test_financing_dashboard_nav_and_adaptive_charts(self, page, tmp_path):
+        """数据看板·融资回报：5 图年度序列，纵轴自适应且最小值下方留白。"""
+        _open_financing_with_data(page, tmp_path)
+        _switch(page, "dashfinancing")
+        view = page.locator("#v-dashfinancing")
+        page.wait_for_function("""() => {
+          const cards = [...document.querySelectorAll('#v-dashfinancing [data-chart-card]')];
+          if (cards.length !== 5) return false;
+          return cards.every(card => {
+            const dom = card.querySelector('.chart-box');
+            const ins = dom && echarts.getInstanceByDom(dom);
+            return !!(ins && (ins.getOption().yAxis || []).length > 0);
+          });
+        }""", timeout=30000)
+        ids = view.locator("[data-chart-card]").evaluate_all(
+            "els => els.map(el => el.dataset.chartCard)")
+        assert ids == ["fin_scale_return", "fin_scale", "fin_counts",
+                       "fin_coverage", "fin_buyback_usage"]
+        titles = [t.strip() for t in view.locator("[data-chart-card] h3").all_inner_texts()]
+        assert any("图1：融资与回报" in t for t in titles)
+        assert any("IPO、定增、分红规模、回购规模" in t for t in titles)
+        assert any("IPO家数、定增家数、分红家数、回购家数" in t for t in titles)
+        assert any("分红覆盖率、回购覆盖率" in t for t in titles)
+        assert any("股权激励、注销占比" in t for t in titles)
+        assert view.locator("[data-range-start]").count() == 0  # 年度序列不显示日期区间
+
+        info = page.evaluate("""() => {
+          const view = document.querySelector('#v-dashfinancing');
+          return [...view.querySelectorAll('[data-chart-card]')].map(card => {
+            const dom = card.querySelector('.chart-box');
+            const ins = echarts.getInstanceByDom(dom);
+            const opt = ins.getOption();
+            const axes = opt.yAxis || [];
+            const series = opt.series || [];
+            return axes.map((a, ai) => {
+              const vals = [];
+              series.forEach(s => {
+                if ((s.yAxisIndex || 0) !== ai) return;
+                (s.data || []).forEach(v => {
+                  const raw = (v && typeof v === 'object' && 'value' in v) ? v.value : v;
+                  if (raw != null && raw !== '' && Number.isFinite(Number(raw))) vals.push(Number(raw));
+                });
+              });
+              const extent = ins.getModel().getComponent('yAxis', ai).axis.scale.getExtent();
+              return {scale: a.scale === true, minVal: Math.min(...vals), axisMin: extent[0],
+                      name: a.name || ''};
+            });
+          });
+        }""")
+        assert [len(axes) for axes in info] == [1, 2, 1, 1, 1]
+        for axes in info:
+            for ax in axes:
+                assert ax["scale"] is True, ax
+                assert ax["axisMin"] < ax["minVal"], ax  # 最小值与横轴之间留有空间
+        assert any(ax["name"] == "定增占股权融资 (%)" for ax in info[1])
+        assert page._js_errors == []
+
     def test_valuation_nav_and_cards(self, page):
         assert "dashval" in page.evaluate("Object.keys(VIEWS)")
         _switch(page, "dashval")
@@ -2388,7 +2493,7 @@ class TestDashboardNewViews:
     def test_bond_nav_item_exists(self, page):
         """看板左侧导航新增「债券」入口，位于日交易与估值之间。"""
         ids = page.evaluate("""() => NAV.dashboard.groups.flatMap(g=>g.items).map(x=>x.id)""")
-        assert ids == ["dashmacro", "dashetf", "dashtrade", "dashbond", "dashval"]
+        assert ids == ["dashmacro", "dashetf", "dashtrade", "dashbond", "dashval", "dashfinancing"]
         page.locator('.mod[data-mod="dashboard"]').click()
         page.wait_for_timeout(250)
         page.locator('.fn[data-view="dashbond"]').click()
@@ -3151,6 +3256,7 @@ class TestDashboardNewViews:
             {"id": "dashtrade", "name": "日交易"},
             {"id": "dashbond", "name": "债券"},
             {"id": "dashval", "name": "估值"},
+            {"id": "dashfinancing", "name": "融资回报"},
         ]
         page.locator('.mod[data-mod="dashboard"]').click()
         page.locator('.fn[data-view="dashmacro"]').click()
@@ -4020,7 +4126,8 @@ class TestDashboardGroupSplit:
 
         expected = {
             "dashmacro": 8, "dashmacro_us": 4, "dashfund": 2,
-            "dashtrade": 3, "dashfutures": 4, "dashbond": 1, "dashval": 2,
+            "dashtrade": 4, "dashfutures": 4, "dashbond": 2, "dashval": 2,
+            "dashfinancing": 5,
         }
         for view, count in expected.items():
             _switch(page, view)
@@ -4036,6 +4143,7 @@ class TestDashboardGroupSplit:
         assert any("/api/dashboard/futures?" in u for u in group)
         assert any("/api/dashboard/bond?" in u for u in group)
         assert any("/api/dashboard/valuation?" in u for u in group)
+        assert any("/api/dashboard/financing" in u for u in group)
         assert page._js_errors == []
 
     def test_etf_dim_switch_requests_dim_scoped_group(self, page):

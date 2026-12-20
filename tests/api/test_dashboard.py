@@ -1724,6 +1724,38 @@ class TestFuturesDashboard:
         assert sliced["charts"][4]["mode"] == "rolling"
 
 
+def test_financing_dashboard_group_returns_five_annual_charts(client, db_path):
+    """融资回报看板分组：5 图年度序列，走快照缓存，不随 months 参数裁剪。"""
+    from market_data import storage as st
+    from market_data.processors import financing as fin
+    st.add_financing_year(
+        db_path, "2025", 2025, 0,
+        fin.validate_row_values("market_total", {
+            "ipo_count": 116, "ipo_amount": 1317.7,
+            "placement_count": 155, "placement_amount": 8244.6, "placement_share": 86.2,
+            "dividend_count": 3544, "dividend_total": 25186.99, "dividend_coverage": 64.6,
+            "buyback_count": 1495, "buyback_amount": 1428.1, "buyback_coverage": 27.3,
+        }) + fin.validate_row_values("buyback_usage", {
+            "equity_incentive_amount": 856.9, "equity_incentive_pct": 60,
+            "cancelled_amount": 571.2, "cancelled_pct": 40, "buyback_amount": 1428.1,
+        }),
+    )
+    runtime._invalidate_dash_cache()
+    res = client.get("/api/dashboard/financing?months=12")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["group"] == "financing"
+    assert [c["id"] for c in data["charts"]] == [
+        "fin_scale_return", "fin_scale", "fin_counts", "fin_coverage", "fin_buyback_usage"]
+    assert all(c["adaptive_axis"] is True for c in data["charts"])
+    c1 = data["charts"][0]
+    assert [s["name"] for s in c1["series"]] == ["融资规模", "回报规模"]
+    assert c1["series"][0]["data"] == [["2025", 9562.3]]
+    again = client.get("/api/dashboard/financing")
+    assert again.headers.get("x-dash-cache") == "snapshot"
+    assert again.json()["charts"] == data["charts"]
+
+
 class TestDashboardGroups:
     """看板按展示内容拆分后的分组接口：元信息、聚合一致性、ETF 维度过滤、非法参数。"""
 
@@ -1737,10 +1769,11 @@ class TestDashboardGroups:
         "futures": "/api/dashboard/futures",
         "bond": "/api/dashboard/bond",
         "valuation": "/api/dashboard/valuation",
+        "financing": "/api/dashboard/financing",
     }
 
     def test_all_groups_share_metadata(self, client):
-        """九个分组接口都带统一元信息，且 group 标识与路径一致。"""
+        """各分组接口都带统一元信息，且 group 标识与路径一致。"""
         runtime._invalidate_dash_cache()
         for group, path in self.GROUP_PATHS.items():
             data = client.get(path).json()
@@ -1781,7 +1814,7 @@ class TestDashboardGroups:
         etf_cfg["tags"] = {"510050": ["汇金"], "159915": ["黄金", "宽基"]}
         storage.save_etf_config(db_path, etf_cfg)
 
-        for group in ("macro", "macro_us", "fund", "trade", "futures", "bond", "valuation"):
+        for group in ("macro", "macro_us", "fund", "trade", "futures", "bond", "valuation", "financing"):
             data = client.get(self.GROUP_PATHS[group]).json()
             assert data["charts"], group
             assert all(c.get("id") for c in data["charts"]), group

@@ -386,8 +386,8 @@ function renderDash(){
   const view = $('.view.active'); if(!view) return;
   const box = view.querySelector('[data-dash-charts]'); if(!box) return;
   const months = readQuickMonths(view, 12);
-  // 宏观 / ETF / 交易统一用日期框的绝对区间过滤（快捷范围会写入日期框）
-  const range = chartRange(view);
+  // 宏观 / ETF / 交易统一用日期框的绝对区间过滤（快捷范围会写入日期框）；融资回报按年度全量展示
+  const range = grp==='financing' ? {start:'', end:''} : chartRange(view);
   const hasRange = range && (range.start || range.end);
   let allCharts = State.DB[grp].charts||[];
   // ETF 维度：严格按顶部标签（汇金/黄金/宽基）过滤，图表不得跨维度泄漏
@@ -410,8 +410,8 @@ function renderDash(){
   if(grp==='fund') allCharts = allCharts.map(c=> c.id==='amac_fund_class' ? {...c,
     series:(c.series||[]).filter(s=>!s.fund_type || State.fundTypes.includes(s.fund_type))} : c);
   const list = allCharts.map(c=>hasRange ? rangeChart(c, range, months) : c);
-  // 有绝对区间时不再让渲染函数按 months 二次裁剪
-  const renderMonths = hasRange ? null : months;
+  // 有绝对区间时不再让渲染函数按 months 二次裁剪；融资回报年度序列始终全量展示
+  const renderMonths = (hasRange || grp==='financing') ? null : months;
   // 用户显式选定时间区间（快捷范围写入/手填日期框）时，债券图横轴默认铺满整个区间，
   // 不再被「近 250 交易日」窗口截断；区间为空时才回落到近一年窗口。
   const explicitRange = !!(range.start || (range.end && range.end !== State.LAST));
@@ -438,7 +438,9 @@ function renderDash(){
   const meta = view.querySelector('[data-dash-meta]');
   const dimLabel = ETF_DIMS.find(x=>x[0]===State.etfDim)?.[1]||'';
   const periodLabel = ETF_PERIODS.find(x=>x[0]===State.etfPeriod)?.[1]||'日';
-  if(meta) meta.textContent = grp==='valuation'
+  if(meta) meta.textContent = grp==='financing'
+    ? `融资回报年度序列 · 5 图 · 纵轴自适应 + 最小值底部留白`
+    : grp==='valuation'
     ? `风险溢价率 · 均值±1σ/±2σ · 全历史百分位 · 2 图`
     : grp==='etf' ? `当前维度：${dimLabel} · 时间维度：${periodLabel} · 已渲染 ${list.length} 图`
     : grp==='bond' ? `已选 ${State.bondTerms.length} 项期限（${bondTermLabel()}）· 中美各 1 图 · ${list.reduce((n,c)=>n+(c.series?.length||0),0)} 条曲线`

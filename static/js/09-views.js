@@ -36,7 +36,7 @@ const VIEWS = {
         <div class="ctl-params"><input class="prec-input" type="file" multiple accept=".xlsx,.xlsm" style="width:220px;font-size:10px" data-import-file><button class="btn btn-sm" data-act="import">导入数据</button></div>
         <div style="text-align:center"><span class="s-always">手动</span></div><div><span class="hint" style="font-size:10px">≤10 文件</span></div></div>
       <div class="ctl-row" style="grid-template-columns:150px 70px 1fr 70px 90px"><div class="ctl-name"><div class="ci" style="background:#0f766e"><i class="ti ti-file-import"></i></div><div><b>融资回报导入</b><small>人工模板 · 融资回报.xlsx（00_数据导入模板）</small></div></div><span class="scope-pill scope-ops">人工导入</span>
-        <div class="ctl-params"><input class="prec-input" type="file" accept=".xlsx,.xlsm" style="width:220px;font-size:10px" data-financing-file><button class="btn btn-primary btn-sm" data-act="financing-import"><i class="ti ti-file-import"></i> 导入融资回报</button></div>
+        <div class="ctl-params"><a class="btn btn-sm" href="/static/templates/financing-return-template.xlsx" download="融资回报导入模板.xlsx" data-financing-template><i class="ti ti-download"></i> 下载导入模板</a><input class="prec-input" type="file" accept=".xlsx,.xlsm" style="width:220px;font-size:10px" data-financing-file><button class="btn btn-primary btn-sm" data-act="financing-import"><i class="ti ti-file-import"></i> 导入融资回报</button></div>
         <div style="text-align:center"><span class="s-always">手动</span></div><div><span class="hint" style="font-size:10px">单文件 ≤10MB</span></div></div>
       </div>
       <div class="log-panel" style="margin-top:12px;display:block"><div class="log-head"><span>实时监控 · 实时日志</span><span class="log-scope">全部线程 · 最近10000行 · 落盘15M滚动</span><div class="log-tools"><label><input type="checkbox" id="logAutoScroll" checked> 自动滚动</label><button class="log-tool" data-act="log-bottom" title="回到底部">↓</button><button class="log-tool" data-act="log-toggle">展开</button><span class="log-dot"></span></div></div>
@@ -146,7 +146,7 @@ const VIEWS = {
   /* ---------------- 数据看板 ---------------- */
   dashmacro:()=>dashShell('macro'), dashmacro_us:()=>dashShell('macro_us'), dashfund:()=>dashShell('fund'),
   dashetf:()=>dashShell('etf'), dashtrade:()=>dashShell('trade'), dashfutures:()=>dashShell('futures'), dashbond:()=>dashShell('bond'),
-  dashval:()=>dashShell('valuation'),
+  dashval:()=>dashShell('valuation'), dashfinancing:()=>dashShell('financing'),
 
   /* ---------------- 运维监控 ---------------- */
   'mon-overview':()=>monitorView('overview'), 'mon-failures':()=>monitorView('failures'),

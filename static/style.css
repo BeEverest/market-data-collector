@@ -546,12 +546,12 @@ body,.app-shell,.layout,.main,#views{background:var(--bg)!important;color:var(--
 .fin-table-wrap{border:1px solid var(--line);border-radius:8px;overflow:auto;max-height:560px}
 .fin-table{width:100%;min-width:1040px;margin:0!important;border-collapse:separate!important;border-spacing:0;font-variant-numeric:tabular-nums}
 .fin-table thead th{position:sticky;top:0;z-index:2;background:var(--card-2)!important;color:var(--ink)!important;
-  font-weight:600;font-size:11.5px;text-align:right;padding:9px 11px!important;border-bottom:1px solid var(--line)!important;
+  font-weight:600;font-size:11.5px;text-align:center;padding:9px 11px!important;border-bottom:1px solid var(--line)!important;
   white-space:nowrap;text-transform:none!important;letter-spacing:0!important}
-.fin-table thead th:first-child{text-align:left;position:sticky;left:0;z-index:3;background:var(--card-2)!important}
-.fin-table tbody td{padding:7px 11px!important;border-bottom:1px solid var(--line)!important;text-align:right;
+.fin-table thead th:first-child{text-align:center;position:sticky;left:0;z-index:3;background:var(--card-2)!important}
+.fin-table tbody td{padding:7px 11px!important;border-bottom:1px solid var(--line)!important;text-align:center;
   white-space:nowrap;color:var(--ink)!important;font-size:12px;vertical-align:middle}
-.fin-table tbody td:first-child{text-align:left;font-weight:650;position:sticky;left:0;background:var(--card)!important;
+.fin-table tbody td:first-child{text-align:center;font-weight:650;position:sticky;left:0;background:var(--card)!important;
   z-index:1;border-right:1px solid var(--line)}
 .fin-table tbody tr:last-child td{border-bottom:none!important}
 .fin-table tbody tr:hover td{background:rgba(91,155,255,.08)!important}

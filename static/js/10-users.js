@@ -411,7 +411,8 @@ function renderChartNode(node, chart, months, opts){
   const isBond = chart.layout==='trade_bond_yield'
     || chart.id==='trade_bond' || chart.id==='trade_bond_cn' || chart.id==='trade_bond_us';
   const ins = initChart(node);
-  const categories = filteredData(chart, months);
+  // 融资回报为年度序列（含 2026* 这类非常规日期标签），不走日期窗口过滤
+  const categories = chart.adaptive_axis ? chartCategories(chart) : filteredData(chart, months);
   const dataOf = s=>{ const m=new Map(s.data||[]); return categories.map(c=>m.has(c)?m.get(c):null); };
   const series = (chart.series||[]).map((s,i)=>{
     const values = dataOf(s);
@@ -547,6 +548,33 @@ function renderChartNode(node, chart, months, opts){
   }
   // 宏观维度：所有系列统一两位小数，单位按系列所属 Y 轴名解析（% / 亿元 / 万亿元 / 千人 / 吨…）
   if(isMacroDim) tooltip.formatter = macroTooltipFormatter(chart);
+  // 融资回报 5 图：tooltip 按系列所属 Y 轴名解析单位（规模亿元 / 覆盖率% / 家数）
+  if(chart.adaptive_axis){
+    const unitOf = name=>{
+      const m = String(name||'').match(/[（(]([^）)]+)[）)]/);
+      const u = m ? m[1].trim() : '';
+      return u.includes('/') ? '' : u;
+    };
+    tooltip.formatter = params => {
+      const rows = Array.isArray(params) ? params : (params ? [params] : []);
+      if(!rows.length) return '';
+      const title = esc(rows[0]?.axisValueLabel ?? rows[0]?.name ?? '');
+      const body = rows.map(p=>{
+        const raw = (p.value && typeof p.value==='object' && 'value' in p.value) ? p.value.value : p.value;
+        const def = (chart.series||[])[p.seriesIndex]
+          || (chart.series||[]).find(s=>s.name===p.seriesName) || {};
+        const axis = (chart.y_axes||[])[def.y_axis_index||0] || {};
+        const unit = unitOf(axis.name);
+        const suffix = unit==='%' ? '%' : (unit ? ' '+unit : '');
+        const val = (raw==null||raw==='') ? '—'
+          : Number(raw).toLocaleString('zh-CN',{maximumFractionDigits:2}) + suffix;
+        return `<div style="display:flex;justify-content:space-between;gap:18px;align-items:center;margin-top:3px">`
+          + `<span style="display:inline-flex;align-items:center;gap:5px">${p.marker||''}${esc(p.seriesName??'')}</span>`
+          + `<b style="color:#fff;margin-left:auto">${val}</b></div>`;
+      }).join('');
+      return `<div style="min-width:200px"><div style="font-weight:600;margin-bottom:4px">${title}</div>${body}</div>`;
+    };
+  }
   const zoomStart = categories.length>250 ? Math.round((1-250/categories.length)*100) : 0;
   // fullRange=true：显式区间场景，横轴覆盖区间全量（isFund 一直以来就是全量展示）
   const bondStart = fullRange ? 0 : zoomStart;
@@ -610,6 +638,21 @@ function renderChartNode(node, chart, months, opts){
         }
         opt.axisLabel.formatter = v => (v==null||v==='')
           ? '' : `${Number(Number(v).toFixed(2))}%`;
+      }
+      // 融资回报 5 图：每轴 scale 自适应，并在最小值下方留 12% 区间高度，避免曲线/柱贴底；
+      // 百分比轴刻度补 %（如覆盖率 / 占比 / 定增占股权融资）。
+      if(chart.adaptive_axis){
+        opt.scale = true;
+        opt.min = v => {
+          const lo = Number(v.min ?? 0), hi = Number(v.max ?? 0);
+          const span = Math.max(hi - lo, Math.abs(hi) * 0.05, 1e-6);
+          let next = lo - span * 0.12;
+          if(lo >= 0) next = Math.max(0, next);
+          return Number(next.toFixed(2));
+        };
+        const pctAxis = /%/.test(String(a?.name||''));
+        opt.axisLabel = {...opt.axisLabel, formatter:v=>(v==null||v==='')
+          ? '' : Number(v).toLocaleString('zh-CN',{maximumFractionDigits:2}) + (pctAxis ? '%' : '')};
       }
       return opt;
     }), series, ...zoomOpt,

@@ -221,3 +221,64 @@ def test_storage_add_update_clear_and_delete(tmp_path):
         storage.delete_financing_year(db, "2026*")
     with pytest.raises(ValueError, match="不存在"):
         storage.update_financing_year(db, "2099", 2099, 0, _entries("market_total", {"ipo_count": 1}))
+
+
+def test_build_financing_charts_five_charts_annual_series(tmp_path):
+    """看板 5 图：年度升序、计算列/原始指标取数正确、全部启用自适应纵轴。"""
+    db = tmp_path / "fin.db"
+    _seed_2025(db)
+    storage.add_financing_year(
+        db, "2026*", 2026, 1,
+        _entries("market_total", {
+            "ipo_count": 142, "ipo_amount": 2116.43,
+            "placement_count": 206, "placement_amount": 5503.1, "placement_share": 72.2,
+            "dividend_count": 3472, "dividend_total": 24855.03, "dividend_coverage": 62,
+            "buyback_count": 1486, "buyback_amount": 1828.05, "buyback_coverage": 26.5,
+        }) + _entries("buyback_usage", {
+            "equity_incentive_amount": 1005.4, "equity_incentive_pct": 55,
+            "cancelled_amount": 822.6, "cancelled_pct": 45, "buyback_amount": 1828.05,
+        }),
+    )
+    charts = fin.build_financing_charts(storage.read_financing_records(db))
+    assert [c["id"] for c in charts] == [
+        "fin_scale_return", "fin_scale", "fin_counts", "fin_coverage", "fin_buyback_usage"]
+    assert [c["title"] for c in charts] == [
+        "图1：融资与回报",
+        "图2：IPO、定增、分红规模、回购规模与定增占股权融资%",
+        "图3：IPO家数、定增家数、分红家数、回购家数",
+        "图4：分红覆盖率、回购覆盖率",
+        "图5：股权激励、注销占比",
+    ]
+    assert all(c["adaptive_axis"] is True for c in charts)
+
+    by_id = {c["id"]: c for c in charts}
+    c1 = {s["name"]: s for s in by_id["fin_scale_return"]["series"]}
+    assert c1["融资规模"]["data"][0] == ["2025", 9562.3]
+    assert c1["融资规模"]["data"][-1] == ["2026*", 7619.53]
+    assert c1["回报规模"]["data"][-1] == ["2026*", 25677.63]
+
+    c2 = by_id["fin_scale"]
+    assert [s["name"] for s in c2["series"]] == [
+        "IPO募资", "定增募资", "分红总额", "回购金额", "定增占股权融资%"]
+    assert [s["y_axis_index"] for s in c2["series"]] == [0, 0, 0, 0, 1]
+    assert [s["type"] for s in c2["series"]] == ["bar", "bar", "bar", "bar", "line"]
+    assert c2["series"][0]["data"][-1] == ["2026*", 2116.43]
+    assert c2["series"][4]["data"][-1] == ["2026*", 72.2]
+
+    c3 = by_id["fin_counts"]
+    assert [s["name"] for s in c3["series"]] == [
+        "IPO家数", "定增家次", "分红公司数", "回购公司数"]
+    assert c3["series"][0]["data"] == [["2025", 116], ["2026*", 142]]
+
+    c4 = by_id["fin_coverage"]
+    assert [s["name"] for s in c4["series"]] == ["分红覆盖率%", "回购覆盖率%"]
+    assert c4["series"][0]["data"] == [["2025", 64.6], ["2026*", 62]]
+
+    c5 = by_id["fin_buyback_usage"]
+    assert [s["name"] for s in c5["series"]] == ["股权激励占比%", "注销占比%"]
+    assert c5["series"][0]["data"][-1] == ["2026*", 55]
+    assert c5["series"][1]["data"][-1] == ["2026*", 45]
+
+    empty = fin.build_financing_charts([])
+    assert len(empty) == 5
+    assert all(c["series"] == [] and c["adaptive_axis"] is True for c in empty)

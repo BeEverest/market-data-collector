@@ -146,6 +146,49 @@ TABLES: tuple[dict[str, Any], ...] = (
 
 TABLE_BY_ID: dict[str, dict[str, Any]] = {t["id"]: t for t in TABLES}
 
+# ---- 数据看板 · 融资回报 5 图 ----
+# 数据源同 financing_return_observation：按年度展示，纵轴自适应并给最小值下方留白。
+FINANCING_CHART_SPECS: list[dict[str, Any]] = [
+    {
+        "id": "fin_scale_return",
+        "title": "图1：融资与回报",
+        "note": "融资规模 = IPO募资 + 定增募资；回报规模 = 分红总额 + 注销式回购；单位亿元；纵轴自适应，最小值与横轴之间留白",
+        "y_axes": [{"name": "规模 (亿元)", "position": "left"}],
+        "adaptive_axis": True,
+    },
+    {
+        "id": "fin_scale",
+        "title": "图2：IPO、定增、分红规模、回购规模与定增占股权融资%",
+        "note": "柱：IPO募资 / 定增募资 / 分红总额 / 回购金额（亿元，左轴）；线：定增占股权融资%（%，右轴）；纵轴自适应，最小值与横轴之间留白",
+        "y_axes": [
+            {"name": "规模 (亿元)", "position": "left"},
+            {"name": "定增占股权融资 (%)", "position": "right"},
+        ],
+        "adaptive_axis": True,
+    },
+    {
+        "id": "fin_counts",
+        "title": "图3：IPO家数、定增家数、分红家数、回购家数",
+        "note": "IPO家数 / 定增家次 / 分红公司数 / 回购公司数；纵轴自适应，最小值与横轴之间留白",
+        "y_axes": [{"name": "家数", "position": "left"}],
+        "adaptive_axis": True,
+    },
+    {
+        "id": "fin_coverage",
+        "title": "图4：分红覆盖率、回购覆盖率",
+        "note": "分红覆盖率% / 回购覆盖率%；纵轴自适应，最小值与横轴之间留白",
+        "y_axes": [{"name": "覆盖率 (%)", "position": "left"}],
+        "adaptive_axis": True,
+    },
+    {
+        "id": "fin_buyback_usage",
+        "title": "图5：股权激励、注销占比",
+        "note": "回购用途拆分：股权激励占比% / 注销占比%；纵轴自适应，最小值与横轴之间留白",
+        "y_axes": [{"name": "占比 (%)", "position": "left"}],
+        "adaptive_axis": True,
+    },
+]
+
 
 def table_metas() -> list[dict[str, str]]:
     """页签元数据（顺序即页签顺序）。"""
@@ -270,6 +313,76 @@ def build_financing_tables(records: list[dict[str, Any]]) -> dict[str, Any]:
             "rows": rows,
         })
     return {"tables": tables_out, "years": years_asc}
+
+
+def _fin_num(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        return None
+    return n if math.isfinite(n) else None
+
+
+def _chart_series(name: str, key: str, rows: list[dict[str, Any]], axis: int = 0,
+                  chart_type: str = "line") -> dict[str, Any]:
+    return {
+        "name": name,
+        "type": chart_type,
+        "y_axis_index": axis,
+        "data": [[str(r["year"]), _fin_num((r.get("values") or {}).get(key))]
+                 for r in rows],
+    }
+
+
+def build_financing_charts(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """把融资回报明细装配为看板 5 图（年度升序；空数据仍返回 5 张空图）。"""
+    built = build_financing_tables(records)
+    by_id = {t["id"]: t for t in built["tables"]}
+    # 各表年份并集一致；按年份升序绘制，含初步值年份（如 2026*）原样作为横轴标签
+    mt_rows = sorted(by_id["market_total"]["rows"], key=lambda r: year_sort_key(str(r["year"])))
+    usage_rows = sorted(by_id["buyback_usage"]["rows"], key=lambda r: year_sort_key(str(r["year"])))
+
+    def make_chart(spec_id: str, series: list[dict[str, Any]]) -> dict[str, Any]:
+        spec = next(x for x in FINANCING_CHART_SPECS if x["id"] == spec_id)
+        chart = {
+            "id": spec["id"],
+            "title": spec["title"],
+            "note": spec["note"],
+            "y_axes": spec["y_axes"],
+            "series": [s for s in series if s["data"]],
+            "adaptive_axis": True,
+        }
+        return chart
+
+    return [
+        make_chart("fin_scale_return", [
+            _chart_series("融资规模", "financing_scale", mt_rows, 0, "bar"),
+            _chart_series("回报规模", "return_scale", mt_rows, 0, "bar"),
+        ]),
+        make_chart("fin_scale", [
+            _chart_series("IPO募资", "ipo_amount", mt_rows, 0, "bar"),
+            _chart_series("定增募资", "placement_amount", mt_rows, 0, "bar"),
+            _chart_series("分红总额", "dividend_total", mt_rows, 0, "bar"),
+            _chart_series("回购金额", "buyback_amount", mt_rows, 0, "bar"),
+            _chart_series("定增占股权融资%", "placement_share", mt_rows, 1, "line"),
+        ]),
+        make_chart("fin_counts", [
+            _chart_series("IPO家数", "ipo_count", mt_rows),
+            _chart_series("定增家次", "placement_count", mt_rows),
+            _chart_series("分红公司数", "dividend_count", mt_rows),
+            _chart_series("回购公司数", "buyback_count", mt_rows),
+        ]),
+        make_chart("fin_coverage", [
+            _chart_series("分红覆盖率%", "dividend_coverage", mt_rows),
+            _chart_series("回购覆盖率%", "buyback_coverage", mt_rows),
+        ]),
+        make_chart("fin_buyback_usage", [
+            _chart_series("股权激励占比%", "equity_incentive_pct", usage_rows),
+            _chart_series("注销占比%", "cancelled_pct", usage_rows),
+        ]),
+    ]
 
 
 def validate_row_values(table_id: str, values: Any, *,

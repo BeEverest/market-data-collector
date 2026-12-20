@@ -1577,6 +1577,7 @@ async function loadPreview(kind, opts={}){
 const DASH_GROUP_BY_VIEW = {
   dashmacro:'macro', dashmacro_us:'macro_us', dashfund:'fund', dashetf:'etf',
   dashtrade:'trade', dashfutures:'futures', dashbond:'bond', dashval:'valuation',
+  dashfinancing:'financing',
 };
 // 前端分组标识与 URL 片段的映射：macro_us 在 REST 路径里用连字符
 const DASH_GROUP_PATH = {macro_us:'macro-us'};
@@ -1598,6 +1599,7 @@ async function loadDashboardMeta(force){
   return State.DASH_META;
 }
 function dashGroupParams(group){
+  if(group==='financing') return '';  // 年度序列：不随日期区间/时间窗口筛选
   const view = activeView();
   const months = readQuickMonths(view, 12);
   const range = chartRange(view);
@@ -1632,7 +1634,7 @@ async function _loadDashboardGroupOnce(group, key, force){
   const seq = ++State.dashLoadSeq;
   try{
     const path = DASH_GROUP_PATH[group] || group;
-    const res = await api('/api/dashboard/' + path + '?' + key);
+    const res = await api('/api/dashboard/' + path + (key ? '?' + key : ''));
     if(seq !== State.dashLoadSeq) return;  // 过期请求：视图已切换，丢弃
     if(res.index_options) applyIndexOptions(res.index_options);
     const data = group==='bond'
@@ -1767,6 +1769,7 @@ const NAV = {
       {id:'dashtrade',name:'日交易',icon:'chart-line'},
       {id:'dashbond',name:'债券',icon:'chart-dots'},
       {id:'dashval',name:'估值',icon:'gauge'},
+      {id:'dashfinancing',name:'融资回报',icon:'chart-dots-3'},
     ]},
   ]},
   assets:{name:'数据资产',groups:[
@@ -2054,10 +2057,6 @@ function financingPreviewView(){
         <span class="fin-legend scale"><i></i>蓝底列为规模指标：IPO募资 / 定增募资 / 分红总额 / 回购金额</span>
         <span class="sep">|</span>
         <span class="fin-legend calc"><i></i>青绿列为计算列：融资规模 = IPO募资 + 定增募资；回报规模 = 分红总额 + 注销式回购（只读自动更新）</span>
-        <span class="sep">|</span>
-        <span>「编辑 / 删除」按整年操作；同一指标跨表同步</span>
-        <span class="sep">|</span>
-        <span>导入入口：数据采集 → 采集控制台</span>
       </div>
     </div></div>`;
 }
@@ -2347,7 +2346,7 @@ function hydrateTables(){
   Object.keys(State.PREVIEW_STATE).forEach(k=>{ renderPreviewTable(k); renderPreviewPager(k); });
   renderEtfCfgTable();
 }
-const DASH_TITLE = {macro:'中国宏观',macro_us:'美国宏观',fund:'基金行业',etf:'ETF 维度',trade:'市场成交与两融',futures:'股指期货',bond:'债券',valuation:'估值'};
+const DASH_TITLE = {macro:'中国宏观',macro_us:'美国宏观',fund:'基金行业',etf:'ETF 维度',trade:'市场成交与两融',futures:'股指期货',bond:'债券',valuation:'估值',financing:'融资回报'};
 const DASH_SUB = {
   macro:'8 张图 · 统一日期联动',
   macro_us:'4 张图 · 东方财富美国经济数据口径 · 统一日期联动',
@@ -2537,13 +2536,16 @@ function dashShell(grp){
     ? `<div class="row row-cards" data-val-summary style="margin-bottom:12px"></div>` : '';
   // ETF 维度：四窗口资金流卡片（汇金/黄金/宽基各自取数，数据到达后由 renderDash 填充）
   const flowCards = grp==='etf' ? `<div class="etf-flow-cards" data-etf-flow-cards hidden></div>` : '';
-  const hintText = grp==='macro' ? '数据来源：宏观指标 / 宏观观测 / 上交所日线'
+  const hintText = grp==='financing' ? '数据来源：融资回报人工导入模板 00_数据导入模板 · 按年度展示 · 纵轴自适应且最小值下方留白'
+    : grp==='macro' ? '数据来源：宏观指标 / 宏观观测 / 上交所日线'
     : grp==='macro_us' ? '数据来源：东方财富 RPT_ECONOMICVALUE_USA（美国经济数据）'
     : grp==='fund' ? '数据来源：中国证券投资基金业协会（AMAC）月度统计，2018 年起，缺月留空不插值'
     : grp==='futures' ? '数据来源：中金所会员持仓排名（前20合计）+ 期指日行情 + 新浪基准指数（akshare）· IF 沪深300 / IH 上证50 / IC 中证500 / IM 中证1000 · 主力合约（东财主力连续规则）；当前主力单合约取全合约表该合约完整历史，滚动主力取主力表逐日拼接'
     : grp==='bond' ? '中国 / 美国各一张图 · 1/5/10/30 年（中债曲线 / 中美国债 + 新浪）· 单位 % · 10BP 一格自适应纵轴'
     : grp==='valuation' ? '百分位以全部历史为基准，不随日期窗口变化' : '';
-  const ctl = `${overlay}${grp==='bond'?bondTermPicker():''}${grp==='fund'?fundTypePicker():''}
+  const ctl = grp==='financing'
+    ? `<span class="hint">${hintText}</span>`
+    : `${overlay}${grp==='bond'?bondTermPicker():''}${grp==='fund'?fundTypePicker():''}
        <label class="prec-field">开始 <input class="prec-input" type="date" data-range-start value="" style="width:125px"></label>
        <label class="prec-field">结束 <input class="prec-input" type="date" data-range-end value="${State.LAST}" style="width:125px"></label>
        ${rangeQuick('dash-'+grp,12)}${hintText?`<span class="hint">${hintText}</span>`:''}`;
@@ -2753,7 +2755,7 @@ const VIEWS = {
         <div class="ctl-params"><input class="prec-input" type="file" multiple accept=".xlsx,.xlsm" style="width:220px;font-size:10px" data-import-file><button class="btn btn-sm" data-act="import">导入数据</button></div>
         <div style="text-align:center"><span class="s-always">手动</span></div><div><span class="hint" style="font-size:10px">≤10 文件</span></div></div>
       <div class="ctl-row" style="grid-template-columns:150px 70px 1fr 70px 90px"><div class="ctl-name"><div class="ci" style="background:#0f766e"><i class="ti ti-file-import"></i></div><div><b>融资回报导入</b><small>人工模板 · 融资回报.xlsx（00_数据导入模板）</small></div></div><span class="scope-pill scope-ops">人工导入</span>
-        <div class="ctl-params"><input class="prec-input" type="file" accept=".xlsx,.xlsm" style="width:220px;font-size:10px" data-financing-file><button class="btn btn-primary btn-sm" data-act="financing-import"><i class="ti ti-file-import"></i> 导入融资回报</button></div>
+        <div class="ctl-params"><a class="btn btn-sm" href="/static/templates/financing-return-template.xlsx" download="融资回报导入模板.xlsx" data-financing-template><i class="ti ti-download"></i> 下载导入模板</a><input class="prec-input" type="file" accept=".xlsx,.xlsm" style="width:220px;font-size:10px" data-financing-file><button class="btn btn-primary btn-sm" data-act="financing-import"><i class="ti ti-file-import"></i> 导入融资回报</button></div>
         <div style="text-align:center"><span class="s-always">手动</span></div><div><span class="hint" style="font-size:10px">单文件 ≤10MB</span></div></div>
       </div>
       <div class="log-panel" style="margin-top:12px;display:block"><div class="log-head"><span>实时监控 · 实时日志</span><span class="log-scope">全部线程 · 最近10000行 · 落盘15M滚动</span><div class="log-tools"><label><input type="checkbox" id="logAutoScroll" checked> 自动滚动</label><button class="log-tool" data-act="log-bottom" title="回到底部">↓</button><button class="log-tool" data-act="log-toggle">展开</button><span class="log-dot"></span></div></div>
@@ -2863,7 +2865,7 @@ const VIEWS = {
   /* ---------------- 数据看板 ---------------- */
   dashmacro:()=>dashShell('macro'), dashmacro_us:()=>dashShell('macro_us'), dashfund:()=>dashShell('fund'),
   dashetf:()=>dashShell('etf'), dashtrade:()=>dashShell('trade'), dashfutures:()=>dashShell('futures'), dashbond:()=>dashShell('bond'),
-  dashval:()=>dashShell('valuation'),
+  dashval:()=>dashShell('valuation'), dashfinancing:()=>dashShell('financing'),
 
   /* ---------------- 运维监控 ---------------- */
   'mon-overview':()=>monitorView('overview'), 'mon-failures':()=>monitorView('failures'),
@@ -3443,7 +3445,8 @@ function renderChartNode(node, chart, months, opts){
   const isBond = chart.layout==='trade_bond_yield'
     || chart.id==='trade_bond' || chart.id==='trade_bond_cn' || chart.id==='trade_bond_us';
   const ins = initChart(node);
-  const categories = filteredData(chart, months);
+  // 融资回报为年度序列（含 2026* 这类非常规日期标签），不走日期窗口过滤
+  const categories = chart.adaptive_axis ? chartCategories(chart) : filteredData(chart, months);
   const dataOf = s=>{ const m=new Map(s.data||[]); return categories.map(c=>m.has(c)?m.get(c):null); };
   const series = (chart.series||[]).map((s,i)=>{
     const values = dataOf(s);
@@ -3579,6 +3582,33 @@ function renderChartNode(node, chart, months, opts){
   }
   // 宏观维度：所有系列统一两位小数，单位按系列所属 Y 轴名解析（% / 亿元 / 万亿元 / 千人 / 吨…）
   if(isMacroDim) tooltip.formatter = macroTooltipFormatter(chart);
+  // 融资回报 5 图：tooltip 按系列所属 Y 轴名解析单位（规模亿元 / 覆盖率% / 家数）
+  if(chart.adaptive_axis){
+    const unitOf = name=>{
+      const m = String(name||'').match(/[（(]([^）)]+)[）)]/);
+      const u = m ? m[1].trim() : '';
+      return u.includes('/') ? '' : u;
+    };
+    tooltip.formatter = params => {
+      const rows = Array.isArray(params) ? params : (params ? [params] : []);
+      if(!rows.length) return '';
+      const title = esc(rows[0]?.axisValueLabel ?? rows[0]?.name ?? '');
+      const body = rows.map(p=>{
+        const raw = (p.value && typeof p.value==='object' && 'value' in p.value) ? p.value.value : p.value;
+        const def = (chart.series||[])[p.seriesIndex]
+          || (chart.series||[]).find(s=>s.name===p.seriesName) || {};
+        const axis = (chart.y_axes||[])[def.y_axis_index||0] || {};
+        const unit = unitOf(axis.name);
+        const suffix = unit==='%' ? '%' : (unit ? ' '+unit : '');
+        const val = (raw==null||raw==='') ? '—'
+          : Number(raw).toLocaleString('zh-CN',{maximumFractionDigits:2}) + suffix;
+        return `<div style="display:flex;justify-content:space-between;gap:18px;align-items:center;margin-top:3px">`
+          + `<span style="display:inline-flex;align-items:center;gap:5px">${p.marker||''}${esc(p.seriesName??'')}</span>`
+          + `<b style="color:#fff;margin-left:auto">${val}</b></div>`;
+      }).join('');
+      return `<div style="min-width:200px"><div style="font-weight:600;margin-bottom:4px">${title}</div>${body}</div>`;
+    };
+  }
   const zoomStart = categories.length>250 ? Math.round((1-250/categories.length)*100) : 0;
   // fullRange=true：显式区间场景，横轴覆盖区间全量（isFund 一直以来就是全量展示）
   const bondStart = fullRange ? 0 : zoomStart;
@@ -3642,6 +3672,21 @@ function renderChartNode(node, chart, months, opts){
         }
         opt.axisLabel.formatter = v => (v==null||v==='')
           ? '' : `${Number(Number(v).toFixed(2))}%`;
+      }
+      // 融资回报 5 图：每轴 scale 自适应，并在最小值下方留 12% 区间高度，避免曲线/柱贴底；
+      // 百分比轴刻度补 %（如覆盖率 / 占比 / 定增占股权融资）。
+      if(chart.adaptive_axis){
+        opt.scale = true;
+        opt.min = v => {
+          const lo = Number(v.min ?? 0), hi = Number(v.max ?? 0);
+          const span = Math.max(hi - lo, Math.abs(hi) * 0.05, 1e-6);
+          let next = lo - span * 0.12;
+          if(lo >= 0) next = Math.max(0, next);
+          return Number(next.toFixed(2));
+        };
+        const pctAxis = /%/.test(String(a?.name||''));
+        opt.axisLabel = {...opt.axisLabel, formatter:v=>(v==null||v==='')
+          ? '' : Number(v).toLocaleString('zh-CN',{maximumFractionDigits:2}) + (pctAxis ? '%' : '')};
       }
       return opt;
     }), series, ...zoomOpt,
@@ -4635,8 +4680,8 @@ function renderDash(){
   const view = $('.view.active'); if(!view) return;
   const box = view.querySelector('[data-dash-charts]'); if(!box) return;
   const months = readQuickMonths(view, 12);
-  // 宏观 / ETF / 交易统一用日期框的绝对区间过滤（快捷范围会写入日期框）
-  const range = chartRange(view);
+  // 宏观 / ETF / 交易统一用日期框的绝对区间过滤（快捷范围会写入日期框）；融资回报按年度全量展示
+  const range = grp==='financing' ? {start:'', end:''} : chartRange(view);
   const hasRange = range && (range.start || range.end);
   let allCharts = State.DB[grp].charts||[];
   // ETF 维度：严格按顶部标签（汇金/黄金/宽基）过滤，图表不得跨维度泄漏
@@ -4659,8 +4704,8 @@ function renderDash(){
   if(grp==='fund') allCharts = allCharts.map(c=> c.id==='amac_fund_class' ? {...c,
     series:(c.series||[]).filter(s=>!s.fund_type || State.fundTypes.includes(s.fund_type))} : c);
   const list = allCharts.map(c=>hasRange ? rangeChart(c, range, months) : c);
-  // 有绝对区间时不再让渲染函数按 months 二次裁剪
-  const renderMonths = hasRange ? null : months;
+  // 有绝对区间时不再让渲染函数按 months 二次裁剪；融资回报年度序列始终全量展示
+  const renderMonths = (hasRange || grp==='financing') ? null : months;
   // 用户显式选定时间区间（快捷范围写入/手填日期框）时，债券图横轴默认铺满整个区间，
   // 不再被「近 250 交易日」窗口截断；区间为空时才回落到近一年窗口。
   const explicitRange = !!(range.start || (range.end && range.end !== State.LAST));
@@ -4687,7 +4732,9 @@ function renderDash(){
   const meta = view.querySelector('[data-dash-meta]');
   const dimLabel = ETF_DIMS.find(x=>x[0]===State.etfDim)?.[1]||'';
   const periodLabel = ETF_PERIODS.find(x=>x[0]===State.etfPeriod)?.[1]||'日';
-  if(meta) meta.textContent = grp==='valuation'
+  if(meta) meta.textContent = grp==='financing'
+    ? `融资回报年度序列 · 5 图 · 纵轴自适应 + 最小值底部留白`
+    : grp==='valuation'
     ? `风险溢价率 · 均值±1σ/±2σ · 全历史百分位 · 2 图`
     : grp==='etf' ? `当前维度：${dimLabel} · 时间维度：${periodLabel} · 已渲染 ${list.length} 图`
     : grp==='bond' ? `已选 ${State.bondTerms.length} 项期限（${bondTermLabel()}）· 中美各 1 图 · ${list.reduce((n,c)=>n+(c.series?.length||0),0)} 条曲线`

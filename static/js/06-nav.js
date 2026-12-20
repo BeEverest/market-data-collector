@@ -36,6 +36,7 @@ const NAV = {
       {id:'dashtrade',name:'日交易',icon:'chart-line'},
       {id:'dashbond',name:'债券',icon:'chart-dots'},
       {id:'dashval',name:'估值',icon:'gauge'},
+      {id:'dashfinancing',name:'融资回报',icon:'chart-dots-3'},
     ]},
   ]},
   assets:{name:'数据资产',groups:[

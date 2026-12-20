@@ -15,7 +15,7 @@ from typing import Any
 
 import pandas as pd
 
-from .core import connect, init_schema
+from .core import _bumps_version, connect, init_schema
 
 FINANCING_TABLE = "financing_return_observation"
 
@@ -31,6 +31,7 @@ def financing_biz_key(year_label: str, indicator_category: str, indicator_name: 
     return f"{year_label}|{indicator_category}|{indicator_name}"
 
 
+@_bumps_version
 def upsert_financing_return(path: str | Path, records: list[dict[str, Any]],
                             source_file: str = "", run_id: str = "") -> dict[str, int]:
     """增量 upsert 融资回报明细：同键覆盖，文件里没有的旧行保留。
@@ -165,6 +166,7 @@ def _manual_run_id() -> str:
     return datetime.now().strftime("manual_%Y%m%d_%H%M%S")
 
 
+@_bumps_version
 def add_financing_year(path: str | Path, year_label: str, year: int,
                        is_preliminary: int, entries: list[dict[str, Any]], *,
                        source_file: str = "页面手工维护",
@@ -221,6 +223,7 @@ def add_financing_year(path: str | Path, year_label: str, year: int,
     return {"inserted": len(rows)}
 
 
+@_bumps_version
 def update_financing_year(path: str | Path, year_label: str, year: int,
                           is_preliminary: int, entries: list[dict[str, Any]], *,
                           source_file: str = "页面手工维护",
@@ -283,6 +286,7 @@ def update_financing_year(path: str | Path, year_label: str, year: int,
     return {"updated": updated, "inserted": inserted}
 
 
+@_bumps_version
 def delete_financing_year(path: str | Path, year_label: str) -> int:
     """删除整年度的全部指标行，返回删除行数；年度不存在则抛 ``ValueError``。"""
     init_schema(path)

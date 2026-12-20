@@ -388,6 +388,8 @@ def _chart(spec: dict, series: list[dict]) -> dict:
         # tall / zoom：日频长窗口单图抬高图区并给横轴缩放条
         **({"tall": True} if spec.get("tall") else {}),
         **({"zoom": True} if spec.get("zoom") else {}),
+        # adaptive_axis：纵轴 scale 自适应且最小值下方留白（融资回报 5 图）
+        **({"adaptive_axis": True} if spec.get("adaptive_axis") else {}),
     }
 
 

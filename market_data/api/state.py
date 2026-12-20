@@ -209,7 +209,7 @@ _SEC_CFG_STAMP: dict[str, object] = {"stamp": None}
 # 看板分组接口：按展示内容拆分的只读接口集合。
 DASH_GROUP_NAMES = ("meta", "macro", "macro_us", "fund", "etf", "etf_flow",
                     "etf_daily", "etf_daily_day",
-                    "trade", "bond", "valuation")
+                    "trade", "bond", "valuation", "financing")
 
 # ETF 宽基六大子维度：与 processors.dashboard.ETF_BROAD_SUBDIMS 对齐，
 # dim=broad 只回主图+累计图，子维度按需单独取这 2 图。

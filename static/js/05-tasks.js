@@ -932,6 +932,7 @@ async function loadPreview(kind, opts={}){
 const DASH_GROUP_BY_VIEW = {
   dashmacro:'macro', dashmacro_us:'macro_us', dashfund:'fund', dashetf:'etf',
   dashtrade:'trade', dashfutures:'futures', dashbond:'bond', dashval:'valuation',
+  dashfinancing:'financing',
 };
 // 前端分组标识与 URL 片段的映射：macro_us 在 REST 路径里用连字符
 const DASH_GROUP_PATH = {macro_us:'macro-us'};
@@ -953,6 +954,7 @@ async function loadDashboardMeta(force){
   return State.DASH_META;
 }
 function dashGroupParams(group){
+  if(group==='financing') return '';  // 年度序列：不随日期区间/时间窗口筛选
   const view = activeView();
   const months = readQuickMonths(view, 12);
   const range = chartRange(view);
@@ -987,7 +989,7 @@ async function _loadDashboardGroupOnce(group, key, force){
   const seq = ++State.dashLoadSeq;
   try{
     const path = DASH_GROUP_PATH[group] || group;
-    const res = await api('/api/dashboard/' + path + '?' + key);
+    const res = await api('/api/dashboard/' + path + (key ? '?' + key : ''));
     if(seq !== State.dashLoadSeq) return;  // 过期请求：视图已切换，丢弃
     if(res.index_options) applyIndexOptions(res.index_options);
     const data = group==='bond'

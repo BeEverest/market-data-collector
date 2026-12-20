@@ -285,6 +285,7 @@ def api_financing_add_row(payload: dict):
             db_path, year_label, year, preliminary, entries)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    runtime._invalidate_dash_cache()  # 融资回报看板读取同一张明细表
     return {"ok": True, "table": table_id, "year": year_label, **result}
 
 
@@ -304,6 +305,7 @@ def api_financing_update_row(payload: dict):
             db_path, year_label, year, preliminary, entries)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    runtime._invalidate_dash_cache()  # 融资回报看板读取同一张明细表
     return {"ok": True, "table": table_id, "year": year_label, **result}
 
 
@@ -318,6 +320,7 @@ def api_financing_delete_row(payload: dict):
         deleted = storage.delete_financing_year(db_path, year_label)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    runtime._invalidate_dash_cache()  # 融资回报看板读取同一张明细表
     return {"ok": True, "year": year_label, "deleted": deleted}
 
 

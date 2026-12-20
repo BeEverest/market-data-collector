@@ -262,9 +262,11 @@ async def api_import_financing(file: UploadFile = File(...)):
     if len(raw) > 10 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="文件超过 10MB 限制")
     try:
-        return import_financing_return(raw, db_path, source_name=name)
+        result = import_financing_return(raw, db_path, source_name=name)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    runtime._invalidate_dash_cache()  # 融资回报看板立即感知导入的新数据
+    return result
 
 
 @router.post("/api/collect/interface")

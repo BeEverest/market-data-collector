@@ -903,6 +903,52 @@ class TestWebPage:
         assert detail["chartHeight"] >= 500
         assert page._js_errors == []
 
+    def test_trade_market_concentration_axis_non_zero_with_bottom_padding(self, page):
+        """图1 集中度右轴：非 0 起点自适应，且在最小值下方预留空间不贴横轴；成交额左轴不变。"""
+        out = page.evaluate("""() => {
+          const node = document.createElement('div');
+          node.style.cssText = 'width:800px;height:560px;position:absolute;left:-9999px;top:0';
+          document.body.appendChild(node);
+          const chart = {
+            id:'trade_market', layout:'trade_market_split',
+            y_axes:[{name:'成交额 (万亿元)',position:'left'},
+                    {name:'集中度 (%)',position:'right'},
+                    {name:'涨跌家数 (家)',position:'left'}],
+            series:[
+              {name:'全A成交额',type:'bar',y_axis_index:0,data:[['2026-11-20',1.8],['2026-11-21',1.9]]},
+              {name:'成交额20日均线',type:'line',y_axis_index:0,data:[['2026-11-20',1.7],['2026-11-21',1.75]]},
+              {name:'成交集中度(前5%)',type:'line',y_axis_index:1,data:[['2026-11-20',45.2],['2026-11-21',42.6]]},
+              {name:'上涨家数',type:'line',y_axis_index:2,data:[['2026-11-20',2000],['2026-11-21',1800]]},
+            ],
+          };
+          const ins = renderTradeMarketSplitNode(node, chart, 6);
+          const opt = ins.getOption();
+          const y = opt.yAxis || [];
+          const conc = y[1] || {};
+          const amount = y[0] || {};
+          const res = {
+            concScale: conc.scale === true,
+            concMin: typeof conc.min === 'function' ? conc.min({min:42.6, max:45.2}) : conc.min,
+            concMinFlat: typeof conc.min === 'function' ? conc.min({min:45, max:45}) : conc.min,
+            amountScale: amount.scale === true,
+            amountMin: typeof amount.min === 'function' ? amount.min({min:1.7, max:1.9}) : (amount.min ?? null),
+            span: 45.2 - 42.6,
+          };
+          node.remove();
+          return res;
+        }""")
+        assert out["concScale"] is True
+        # 非 0 起点：min 位于数据最小值下方，并预留约 12% 区间高度的留白
+        assert out["concMin"] < 42.6
+        gap = 42.6 - out["concMin"]
+        assert out["span"] * 0.12 - 0.01 <= gap <= out["span"] * 0.12 + 0.01, out
+        # 平直数据（min==max）仍有留白，不贴横轴
+        assert out["concMinFlat"] < 45, out
+        # 成交额左轴保持默认配置，不做自适应/留白改动
+        assert out["amountScale"] is False
+        assert out["amountMin"] is None
+        assert page._js_errors == []
+
     def test_trade_market_ma20_line_style(self, page):
         """图1成交额20日均线：上图左轴、金色加粗线压在柱状图之上。"""
         out = page.evaluate("""() => {

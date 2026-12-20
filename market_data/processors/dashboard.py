@@ -1293,7 +1293,7 @@ def build_overview_margin_windows(trade_df) -> dict:
 TRADE_CHART_SPECS: list[dict[str, Any]] = [
     {
         "id": "trade_market", "title": "图1：市场成交与集中度",
-        "note": "上下两图联动滚动：上图 全A成交额(万亿元, 两位小数)/成交集中度前5%(%)，金线为成交额20日均线(滚动基准)；下图 涨跌家数(家)",
+        "note": "上下两图联动滚动：上图 全A成交额(万亿元, 两位小数)/成交集中度前5%(%，右轴非 0 起点自适应且最小值下方留白)，金线为成交额20日均线(滚动基准)；下图 涨跌家数(家)",
         "layout": "trade_market_split",
         "y_axes": [
             {"name": "成交额 (万亿元)", "position": "left"},

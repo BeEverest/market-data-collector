@@ -705,7 +705,11 @@ function renderTradeMarketSplitNode(node, chart, months){
     ],
     yAxis:[
       {type:'value',name:'成交额 (万亿元)',position:'left',gridIndex:0,nameTextStyle:{fontSize:9},axisLabel:{fontSize:9,formatter:v=>Number(v).toFixed(2)},splitLine:{show:true,lineStyle:{color:'#e6eaf0'}}},
-      {type:'value',name:'集中度 (%)',position:'right',gridIndex:0,nameTextStyle:{fontSize:9},axisLabel:{fontSize:9},splitLine:{show:false}},
+      // 集中度右轴：非 0 起点自适应，且在当前区间最小值下方预留 12% 区间高度，避免曲线贴住横轴；
+      // 成交额左轴（yAxis[0]）保持不变。
+      {type:'value',name:'集中度 (%)',position:'right',gridIndex:0,scale:true,
+       min:v=>{ const span=Math.max(v.max-v.min,1); return +(v.min-span*0.12).toFixed(2); },
+       nameTextStyle:{fontSize:9},axisLabel:{fontSize:9},splitLine:{show:false}},
       {type:'value',name:'涨跌家数 (家)',position:'left',gridIndex:1,nameTextStyle:{fontSize:9},axisLabel:{fontSize:9},splitLine:{show:true,lineStyle:{color:'#e6eaf0'}}},
     ],
     dataZoom:[{type:'inside',xAxisIndex:[0,1]},{type:'slider',xAxisIndex:[0,1],height:20,bottom:8,brushSelect:false,showDetail:true,handleSize:'110%',dataBackground:{lineStyle:{opacity:.3},areaStyle:{opacity:.1}}}],

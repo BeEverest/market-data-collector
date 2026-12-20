@@ -2031,8 +2031,7 @@ function financingPreviewView(){
   const countText = (years.length && total !== years.length)
     ? `筛选 ${total} / 共 ${years.length} 个年度`
     : `共 ${total || years.length} 个年度`;
-  return `<div class="card"><div class="card-header"><h3><i class="ti ti-table" style="color:var(--blue)"></i> 融资回报</h3>
-      <span class="sub">人工导入模板 · 按 5 张表分栏展示 · 统一数据源：00_数据导入模板</span></div>
+  return `<div class="card"><div class="card-header"><h3><i class="ti ti-table" style="color:var(--blue)"></i> 融资回报</h3></div>
     <div class="card-body">
       <div class="em-tabs" data-financing-tabs>${tabs.map(t=>`<button type="button" class="em-tab ${t.id===active?'active':''}" data-act="financing-tab" data-table="${esc(t.id)}">${esc(t.label)}</button>`).join('')}</div>
       <div class="fin-head">

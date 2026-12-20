@@ -1242,6 +1242,9 @@ class TestWebPage:
         assert "active" in (view.locator('[data-act="financing-tab"][data-table="market_total"]')
                             .get_attribute("class") or "")
         assert "A股IPO" in view.locator("[data-financing-title]").inner_text()
+        # 预览页卡片副标题已清理
+        assert "按 5 张表分栏展示" not in view.locator(".card-header").first.inner_text()
+        assert "统一数据源" not in view.locator(".card-header").first.inner_text()
 
         table = view.locator('[data-preview-table="financing"] table.fin-table')
         # 融资回报预览表头与数据统一居中展示

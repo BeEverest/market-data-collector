@@ -1888,6 +1888,7 @@ const tbl = (cols, rows, opts={}) => {
     {label:'采集时间', keys:['采集时间']},
   ];
   const futKeys = FUT_GROUPS.flatMap(g=>g.children ? g.children.map(x=>x[0]) : g.keys);
+  const futDeltaCols = new Set(['多单增减(手)', '空单增减(手)', '净仓位(手)']);
   const useFutGroup = !!opts.groupedFutures && cols.length===futKeys.length
     && futKeys.every((k,i)=>cols[i]===k);
   let h;
@@ -1896,7 +1897,8 @@ const tbl = (cols, rows, opts={}) => {
     FUT_GROUPS.forEach((g,gi)=>{
       if(g.children){
         r1.push(`<th colspan="${g.children.length}" class="tbl-group-head">${esc(g.label)}</th>`);
-        g.children.forEach(([,sub])=>r2.push(`<th class="tbl-sub-head">${esc(sub)}</th>`));
+        g.children.forEach(([key,sub])=>r2.push(
+          `<th class="tbl-sub-head${futDeltaCols.has(key)?' fut-delta':''}">${esc(sub)}</th>`));
       }else{
         const sortable = opts.sortFirst && gi===0;
         const inner = sortable
@@ -1905,7 +1907,8 @@ const tbl = (cols, rows, opts={}) => {
               return `<button class="th-sort" data-act="sort-date" data-kind="${esc(opts.sortFirst)}" title="点击切换日期${next}">${esc(g.label)}<span class="sort-ico">${icon}</span></button>`;
             })()
           : esc(g.label);
-        r1.push(`<th rowspan="2">${inner}</th>`);
+        const deltaCls = futDeltaCols.has(g.keys[0]) ? ' fut-delta' : '';
+        r1.push(`<th rowspan="2" class="${deltaCls.trim()}">${inner}</th>`);
       }
     });
     h = `<thead><tr>${r1.join('')}</tr><tr>${r2.join('')}</tr></thead>`;
@@ -1923,7 +1926,10 @@ const tbl = (cols, rows, opts={}) => {
   }
   const b = rows.map((r,i)=>{
     const lead = opts.expand ? `<td><button class="btn btn-sm" data-act="row-expand" data-i="${i}">▸</button></td>` : '';
-    const cells = r.map(v=>`<td><div class="cell-clip">${v}</div></td>`).join('');
+    const cells = r.map((v,ci)=>{
+      const deltaCls = (useFutGroup && futDeltaCols.has(cols[ci])) ? ' fut-delta' : '';
+      return `<td class="${deltaCls.trim()}"><div class="cell-clip">${v}</div></td>`;
+    }).join('');
     const tail = opts.action ? `<td><button class="btn btn-sm" data-act="${esc(opts.action)}" data-i="${i}">${esc(opts.actionLabel||'操作')}</button></td>` : '';
     return `<tr${opts.fail&&String(r[opts.fail]).includes('失败')?' class="row-fail"':''}>${lead}${cells}${tail}</tr>`;
   }).join('');
@@ -2035,7 +2041,6 @@ function financingPreviewView(){
     <div class="card-body">
       <div class="em-tabs" data-financing-tabs>${tabs.map(t=>`<button type="button" class="em-tab ${t.id===active?'active':''}" data-act="financing-tab" data-table="${esc(t.id)}">${esc(t.label)}</button>`).join('')}</div>
       <div class="fin-head">
-        <h4 data-financing-title>${esc(st.title||'')}</h4>
         <div class="fin-meta">
           <span class="fin-pill" data-financing-count>${esc(countText)}</span>
           <span class="fin-pill star">2026* 为初步值</span>
@@ -2535,7 +2540,7 @@ function dashShell(grp){
     ? `<div class="row row-cards" data-val-summary style="margin-bottom:12px"></div>` : '';
   // ETF 维度：四窗口资金流卡片（汇金/黄金/宽基各自取数，数据到达后由 renderDash 填充）
   const flowCards = grp==='etf' ? `<div class="etf-flow-cards" data-etf-flow-cards hidden></div>` : '';
-  const hintText = grp==='financing' ? '数据来源：融资回报人工导入模板 00_数据导入模板 · 按年度展示 · 纵轴自适应且最小值下方留白'
+  const hintText = grp==='financing' ? ''
     : grp==='macro' ? '数据来源：宏观指标 / 宏观观测 / 上交所日线'
     : grp==='macro_us' ? '数据来源：东方财富 RPT_ECONOMICVALUE_USA（美国经济数据）'
     : grp==='fund' ? '数据来源：中国证券投资基金业协会（AMAC）月度统计，2018 年起，缺月留空不插值'
@@ -2543,7 +2548,7 @@ function dashShell(grp){
     : grp==='bond' ? '中国 / 美国各一张图 · 1/5/10/30 年（中债曲线 / 中美国债 + 新浪）· 单位 % · 10BP 一格自适应纵轴'
     : grp==='valuation' ? '百分位以全部历史为基准，不随日期窗口变化' : '';
   const ctl = grp==='financing'
-    ? `<span class="hint">${hintText}</span>`
+    ? ''
     : `${overlay}${grp==='bond'?bondTermPicker():''}${grp==='fund'?fundTypePicker():''}
        <label class="prec-field">开始 <input class="prec-input" type="date" data-range-start value="" style="width:125px"></label>
        <label class="prec-field">结束 <input class="prec-input" type="date" data-range-end value="${State.LAST}" style="width:125px"></label>
@@ -2551,7 +2556,7 @@ function dashShell(grp){
   const title=DASH_TITLE[grp]||'数据看板';
   return `<div class="card"><div class="card-header"><h3><i class="ti ti-chart-line" style="color:var(--blue)"></i> ${title}</h3>
       <div style="flex:1"></div><button class="btn btn-sm" data-act="dash-refresh"><i class="ti ti-refresh"></i> 刷新图表</button><span class="hint" data-dash-meta></span></div>
-    <div class="card-body">${valSummary}${dimTabs}${tradeTabs}${futuresModeTabs}${flowCards}<div class="ctl-params" style="margin-bottom:12px">${ctl}</div>
+    <div class="card-body">${valSummary}${dimTabs}${tradeTabs}${futuresModeTabs}${flowCards}${ctl?`<div class="ctl-params" style="margin-bottom:12px">${ctl}</div>`:''}
       <div class="grid-2 ${(grp==='trade'||grp==='futures')?'one-col':''}" data-dash-charts></div></div></div>`;
 }
 ;

@@ -1241,10 +1241,14 @@ class TestWebPage:
         assert [t.strip() for t in tabs] == ["市场总量", "定增明细", "分红明细", "回购明细", "回购用途拆分"]
         assert "active" in (view.locator('[data-act="financing-tab"][data-table="market_total"]')
                             .get_attribute("class") or "")
-        assert "A股IPO" in view.locator("[data-financing-title]").inner_text()
-        # 预览页卡片副标题已清理
-        assert "按 5 张表分栏展示" not in view.locator(".card-header").first.inner_text()
-        assert "统一数据源" not in view.locator(".card-header").first.inner_text()
+        # 五张表的旧标题字样与卡片副标题均已清理
+        assert view.locator("[data-financing-title]").count() == 0
+        view_text = view.inner_text()
+        for old in ("A股IPO·定增·分红·回购 近10年合并主表（含2026年截至目前）",
+                    "定增数量与规模明细", "现金分红数量与规模明细",
+                    "股份回购数量与规模明细", "回购用途拆分：股权激励 vs 注销式（金额：亿元）",
+                    "按 5 张表分栏展示", "统一数据源"):
+            assert old not in view_text, old
 
         table = view.locator('[data-preview-table="financing"] table.fin-table')
         # 融资回报预览表头与数据统一居中展示
@@ -1291,7 +1295,7 @@ class TestWebPage:
         # 切到「回购用途拆分」（置末页签）：列头与 2026* 数值正确
         view.locator('[data-act="financing-tab"][data-table="buyback_usage"]').click()
         page.wait_for_function(
-            "() => document.querySelector('#v-prev-financing [data-financing-title]').textContent.includes('回购用途拆分')",
+            """() => document.querySelector("#v-prev-financing [data-act='financing-tab'][data-table='buyback_usage']")?.classList.contains('active')""",
             timeout=15000)
         assert "active" in (view.locator('[data-act="financing-tab"][data-table="buyback_usage"]')
                             .get_attribute("class") or "")
@@ -1343,7 +1347,7 @@ class TestWebPage:
         # 切到「定增明细」，2027 行已有定增募资 500；编辑为定增家次 25 / 募资 650
         view.locator('[data-act="financing-tab"][data-table="placement_detail"]').click()
         page.wait_for_function(
-            "() => document.querySelector('#v-prev-financing [data-financing-title]').textContent.includes('定增数量')",
+            """() => document.querySelector("#v-prev-financing [data-act='financing-tab'][data-table='placement_detail']")?.classList.contains('active')""",
             timeout=15000)
         first_row = view.locator('[data-preview-table="financing"] tbody tr').first.inner_text()
         assert "2027" in first_row and "500" in first_row
@@ -1369,7 +1373,7 @@ class TestWebPage:
         # 切回市场总量：融资规模随共享指标同步为 1,650（IPO 1000 + 定增 650）
         view.locator('[data-act="financing-tab"][data-table="market_total"]').click()
         page.wait_for_function(
-            "() => { const tr = document.querySelector('#v-prev-financing [data-preview-table=\"financing\"] tbody tr'); const title = document.querySelector('#v-prev-financing [data-financing-title]'); return title && title.textContent.includes('A股IPO') && tr && tr.innerText.includes('1,650'); }",
+            "() => { const tr = document.querySelector('#v-prev-financing [data-preview-table=\"financing\"] tbody tr'); const tab = document.querySelector('#v-prev-financing [data-act=\"financing-tab\"][data-table=\"market_total\"]'); return tab && tab.classList.contains('active') && tr && tr.innerText.includes('1,650'); }",
             timeout=15000)
 
         # 删除 2027：确认弹窗提示跨表同步，删除后恢复 3 行
@@ -1390,7 +1394,7 @@ class TestWebPage:
         # 切换其它表确认 2027 也已同步移除
         view.locator('[data-act="financing-tab"][data-table="buyback_usage"]').click()
         page.wait_for_function(
-            "() => document.querySelector('#v-prev-financing [data-financing-title]').textContent.includes('回购用途拆分')",
+            "() => document.querySelector('#v-prev-financing [data-act=\"financing-tab\"][data-table=\"buyback_usage\"]')?.classList.contains('active')",
             timeout=15000)
         assert "2027" not in view.locator('[data-preview-table="financing"] tbody').inner_text()
         assert page._js_errors == []
@@ -1402,7 +1406,7 @@ class TestWebPage:
 
         view.locator('[data-act="financing-tab"][data-table="dividend_detail"]').click()
         page.wait_for_function(
-            "() => document.querySelector('#v-prev-financing [data-financing-title]').textContent.includes('现金分红')",
+            "() => document.querySelector('#v-prev-financing [data-act=\"financing-tab\"][data-table=\"dividend_detail\"]')?.classList.contains('active')",
             timeout=15000)
         view.locator('[data-act="financing-edit"][data-year="2026*"]').click()
         modal = page.locator("#modalRoot .fin-modal-box")
@@ -1420,7 +1424,7 @@ class TestWebPage:
 
         view.locator('[data-act="financing-tab"][data-table="buyback_detail"]').click()
         page.wait_for_function(
-            "() => { const title = document.querySelector('#v-prev-financing [data-financing-title]'); const tr = document.querySelector('#v-prev-financing [data-preview-table=\"financing\"] tbody tr'); return title && title.textContent.includes('股份回购') && tr && tr.innerText.includes('888'); }",
+            "() => { const tab = document.querySelector('#v-prev-financing [data-act=\"financing-tab\"][data-table=\"buyback_detail\"]'); const tr = document.querySelector('#v-prev-financing [data-preview-table=\"financing\"] tbody tr'); return tab && tab.classList.contains('active') && tr && tr.innerText.includes('888'); }",
             timeout=15000)
         assert page._js_errors == []
 
@@ -1447,6 +1451,14 @@ class TestWebPage:
         assert table.locator('thead th[colspan="2"]').count() == 2
         assert table.locator('thead th[colspan="4"]').count() == 1
         assert head_rows.nth(1).locator("th").count() == 8
+        # 多单增减 / 空单增减 / 净仓位 三列与原始持仓/价格列视觉区分
+        assert table.locator("thead th.fut-delta").count() == 3
+        assert table.locator("tbody td.fut-delta").count() == table.locator("tbody tr").count() * 3
+        delta_bg = table.locator("tbody td.fut-delta").first.evaluate(
+            "e => getComputedStyle(e).backgroundColor")
+        normal_bg = table.locator("tbody td:not(.fut-delta)").first.evaluate(
+            "e => getComputedStyle(e).backgroundColor")
+        assert delta_bg != normal_bg, (delta_bg, normal_bg)
         body = table.locator("tbody").inner_text()
         assert "沪深300股指期货" in body and "2026-10-23" in body
         # 表头筛选条：股指期货专属「品种」下拉，默认全部（4 品种 × 2 日 = 8 行）
@@ -1972,6 +1984,8 @@ class TestDashboardNewViews:
         assert any("分红覆盖率、回购覆盖率" in t for t in titles)
         assert any("股权激励、注销占比" in t for t in titles)
         assert view.locator("[data-range-start]").count() == 0  # 年度序列不显示日期区间
+        assert view.locator(".ctl-params").count() == 0  # 数据来源/纵轴说明字样已移除
+        assert "数据来源：融资回报人工导入模板" not in view.inner_text()
 
         info = page.evaluate("""() => {
           const view = document.querySelector('#v-dashfinancing');

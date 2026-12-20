@@ -49,10 +49,14 @@ const State = {
     etf:[['交易日期','基金代码','基金简称','份额(亿份)','单位净值(元)','净流入(亿元)','采集时间'],[]],
     index:[['交易日期','指数代码','指数名称','开盘价','最高价','最低价','收盘价','涨跌幅(%)','采集时间'],[]],
     trade:[[],[]],
+    financing:[['年份','指标分类','指标名称','数值','单位','口径备注'],[]],
     files:[['文件名','大小(KB)','修改时间','操作'],[]]},
   ETF_CFG_STATE: {page:1, size:10, keyword:'', tag:''},
-  PREVIEW_STATE: Object.fromEntries(['macro','etf','index','trade','files'].map(k=>
-    [k,{page:1,size:25,pages:1,total:0,code:'',start:'',end:'',order:'desc',variety:''}])),
+  PREVIEW_STATE: {
+    ...Object.fromEntries(['macro','etf','index','trade','files'].map(k=>
+      [k,{page:1,size:25,pages:1,total:0,code:'',start:'',end:'',order:'desc',variety:''}])),
+    financing:{page:1,size:25,pages:1,total:0,year:'',category:'',keyword:'',order:'asc',years:[],categories:[]},
+  },
 
   /* ---------------- 派生指标 ---------------- */
   DERIVED_ROWS: [], US_MACRO_ROWS: [], DERIVED_MONTH: '',

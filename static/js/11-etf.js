@@ -915,10 +915,42 @@ function handleAction(act, btn, e){
         .then(()=>{ renderPreviewTable('trade'); renderPreviewPager('trade'); });
       break;
     }
+    case 'financing-import': {
+      const f = view?.querySelector('[data-financing-file]');
+      if(!f?.files?.length){ toast('请先选择融资回报模板文件（.xlsx）','warn'); break; }
+      const form = new FormData();
+      form.append('file', f.files[0]);
+      const btnEl = btn;
+      if(btnEl) btnEl.disabled = true;
+      setBusy(true,'融资回报导入'); appendLog(`[导入] 融资回报模板 ${f.files[0].name}`,'INFO');
+      api('/api/import/financing',{method:'POST', body:form}).then(res=>{
+        setBusy(false); if(btnEl) btnEl.disabled = false;
+        appendLog(`[导入] 融资回报完成：新增 ${res.inserted} / 覆盖 ${res.updated} / 跳过合计 ${res.skipped_total}`,'OK');
+        toast(`融资回报导入完成：新增 ${res.inserted} 行，覆盖 ${res.updated} 行，跳过合计 ${res.skipped_total} 行`,'ok');
+        return loadPreview('financing',{page:1,year:'',category:'',keyword:'',order:State.PREVIEW_STATE.financing.order})
+          .then(()=>rerenderView(State.curView));
+      }).catch(err=>{
+        setBusy(false); if(btnEl) btnEl.disabled = false;
+        appendLog(`[导入] 融资回报失败：${err.message}`,'ERR');
+        toast('导入失败：'+err.message,'err');
+      });
+      break;
+    }
     case 'filter': {
       const bar=view?.querySelector('[data-preview-filter]'); if(!bar) break;
       const kind=bar.dataset.kind||State.curView.replace('prev-','');
       const st=State.PREVIEW_STATE[kind]; if(!st) break;
+      if(kind==='financing'){
+        st.year = bar.querySelector('[data-filter-year]')?.value||'';
+        st.category = bar.querySelector('[data-filter-category]')?.value||'';
+        st.keyword = (bar.querySelector('[data-filter-keyword]')?.value||'').trim();
+        st.size = Number(bar.querySelector('[data-filter-size]')?.value)||st.size;
+        st.page = 1;
+        loadPreview('financing',{page:1,page_size:st.size,year:st.year,category:st.category,keyword:st.keyword,order:st.order}).then(()=>{
+          rerenderView(State.curView); toast('筛选条件已应用','ok');
+        });
+        break;
+      }
       // 日交易没有代码输入框（表名由标签条切换），沿用当前表，别让「筛选」把表切回默认
       const codeEl=bar.querySelector('[data-filter-code]');
       st.code = codeEl ? (codeEl.value||'').trim() : (st.code||'exchange');
@@ -936,6 +968,13 @@ function handleAction(act, btn, e){
       const bar=view?.querySelector('[data-preview-filter]'); if(!bar) break;
       const kind=bar.dataset.kind||State.curView.replace('prev-','');
       const st=State.PREVIEW_STATE[kind]; if(!st) break;
+      if(kind==='financing'){
+        Object.assign(st,{page:1,year:'',category:'',keyword:'',order:'asc'});
+        loadPreview('financing',{page:1,page_size:st.size,year:'',category:'',keyword:'',order:'asc'}).then(()=>{
+          rerenderView(State.curView); toast('已重置融资回报筛选','info');
+        });
+        break;
+      }
       Object.assign(st,{page:1,code:kind==='trade'?'exchange':'',variety:'',start:State.LAST,end:State.LAST});
       st.order='desc';
       loadPreview(kind,{page:st.page,page_size:st.size,code:st.code,start:State.LAST,end:State.LAST,order:st.order,variety:''}).then(()=>{

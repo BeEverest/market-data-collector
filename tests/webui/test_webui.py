@@ -1151,6 +1151,42 @@ class TestWebPage:
         assert "出口额" not in text
         assert page._js_errors == []
 
+    def test_preview_financing_import_and_detail_table(self, page, tmp_path):
+        """数据采集-数据预览-融资回报：明细表六列展示，页面内上传模板增量导入。"""
+        _switch(page, "prev-financing")
+        bar = page.locator('#v-prev-financing [data-preview-filter][data-kind="financing"]')
+        assert bar.count() == 1
+        assert bar.locator("[data-filter-year]").count() == 1
+        assert bar.locator("[data-filter-category]").count() == 1
+        xlsx = tmp_path / "融资回报.xlsx"
+        pd.DataFrame([
+            [2016, "IPO", "IPO家数", 226, "家", None],
+            ["2026*", "回购用途", "注销占比", 45, "%", "新国九条"],
+            ["10年合计(16-25)", "IPO", "IPO家数", 2883, "家", "合计"],
+        ], columns=["年份", "指标分类", "指标名称", "数值", "单位", "口径备注"]).to_excel(
+            xlsx, index=False, sheet_name="00_数据导入模板")
+        page.locator('#v-prev-financing [data-financing-file]').set_input_files(str(xlsx))
+        page.locator('#v-prev-financing [data-act="financing-import"]').click()
+        page.wait_for_function(
+            "() => document.querySelectorAll('#v-prev-financing [data-preview-table=\"financing\"] tbody tr').length === 2",
+            timeout=15000)
+        table = page.locator('#v-prev-financing [data-preview-table="financing"]')
+        head = table.locator("thead").inner_text()
+        for col in ("年份", "指标分类", "指标名称", "数值", "单位", "口径备注"):
+            assert col in head
+        body = table.locator("tbody").inner_text()
+        assert "2016" in body and "IPO家数" in body and "2026*" in body and "注销占比" in body
+        assert "10年合计" not in body  # 合计行不入库
+        # 年份筛选下拉已由导入数据填充，按 2026* 过滤后只剩一行
+        bar = page.locator('#v-prev-financing [data-preview-filter][data-kind="financing"]')
+        bar.locator("[data-filter-year]").select_option("2026*")
+        bar.locator('[data-act="filter"]').click()
+        page.wait_for_function(
+            "() => document.querySelectorAll('#v-prev-financing [data-preview-table=\"financing\"] tbody tr').length === 1",
+            timeout=15000)
+        assert page.evaluate("State.PREVIEW_STATE.financing.total") == 1
+        assert page._js_errors == []
+
     def test_preview_trade_futures_grouped_header(self, page):
         """日交易预览·股指期货：两行分组表头（多头/空头持仓、净仓位、基准指数与股指期货）。"""
         _switch(page, "prev-trade")

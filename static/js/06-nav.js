@@ -17,6 +17,7 @@ const NAV = {
       {id:'prev-etf',name:'ETF 日频',icon:'table'},
       {id:'prev-index',name:'指数日线',icon:'table'},
       {id:'prev-trade',name:'日交易',icon:'table'},
+      {id:'prev-financing',name:'融资回报',icon:'table'},
       {id:'prev-files',name:'输出文件',icon:'file-export'},
     ]},
     {cap:'数据维护',items:[{id:'clean',name:'数据清理',icon:'eraser'}]},

@@ -7,6 +7,7 @@
 | ``core`` | 连接 / 建表 / 元数据与版本号 / 业务主键 / ADS 快照 |
 | ``observations`` | 宏观、衍生指标、ETF 日频、指数日线读写 |
 | ``trade`` | 交易原始表与交易汇总理层读写 |
+| ``financing`` | 融资回报人工导入明细细读写 |
 | ``timing`` | 接口监控、耗时、采集统计、状态汇总 |
 | ``config`` | ETF / 指数 / 调度器配置读写 |
 | ``scheduled`` | 定时任务存储与运行历史 |
@@ -17,18 +18,23 @@ from __future__ import annotations
 from .core import *  # noqa: F401,F403
 from .observations import *  # noqa: F401,F403
 from .trade import *  # noqa: F401,F403
+from .financing import *  # noqa: F401,F403
 from .timing import *  # noqa: F401,F403
 from .config import *  # noqa: F401,F403
 from .scheduled import *  # noqa: F401,F403
 from .maintenance import *  # noqa: F401,F403
 
-from . import core, observations, trade, timing, config, scheduled, maintenance  # noqa: F401
+from . import core, observations, trade, financing, timing, config, scheduled, maintenance  # noqa: F401
 
 from .core import (  # noqa: F401
     logger, SCHEMA_VERSION, DEFAULT_DB_PATH, MACRO_COLUMNS, ETF_COLUMNS, ETF_FALLBACK_MARK, ETF_FALLBACK_SOURCE, INDEX_COLUMNS, RUN_FIELDS, db_path, connect, _ensure_column, _schema_guard, _inode_of, init_schema, _init_schema_impl, _CODE_DATE_TABLES, code_date_stats, set_meta, get_meta, DATA_VERSION_KEY, ETF_VERSION_KEY, _bump_key, bump_data_version, touch_data_version, _bumps_etf_version, etf_data_version, data_version, _bumps_version,     macro_biz_key, derived_biz_key, _date_order_sql, etf_biz_key, index_biz_key, trade_raw_biz_key, trade_snapshot_biz_key, trade_biz_key, run_biz_key, collection_stat_biz_key, _clean, _schema_ready
 )
 from .observations import (  # noqa: F401
     upsert_macro, upsert_derived, replace_derived, read_derived, derived_months, upsert_etf, read_etf, upsert_index, read_index, list_index_options, _month_back, _dws_etf_ready, read_etf_with_changes, ETF_PERIOD_TYPES, ETF_PERIOD_LABELS, _aggregate_etf_period_pandas, read_etf_period, read_macro, read_macro_changes_by_run
+)
+from .financing import (  # noqa: F401
+    FINANCING_TABLE, FINANCING_DISPLAY_COLUMNS, financing_biz_key,
+    upsert_financing_return, read_financing_return, financing_return_filter_options,
 )
 from .trade import (  # noqa: F401
     upsert_trade_exchange, upsert_trade_margin, upsert_trade_snapshot, upsert_trade_breadth, upsert_trade_congestion, upsert_trade_risk_premium, upsert_trade_bond_yield, upsert_trade_index_futures, upsert_trade_index_futures_contracts, read_trade_index_futures_contracts, read_trade_raw, trade_raw_dates, upsert_trade, replace_trade, read_trade
@@ -107,6 +113,12 @@ __all__ = [
     "read_etf_period",
     "read_macro",
     "read_macro_changes_by_run",
+    "FINANCING_TABLE",
+    "FINANCING_DISPLAY_COLUMNS",
+    "financing_biz_key",
+    "upsert_financing_return",
+    "read_financing_return",
+    "financing_return_filter_options",
     "upsert_trade_exchange",
     "upsert_trade_margin",
     "upsert_trade_snapshot",

@@ -219,6 +219,30 @@ def _init_schema_impl(path: str | Path) -> None:
             CREATE INDEX IF NOT EXISTS idx_index_date_code
                 ON index_observation(trade_date, code);
 
+            -- 融资回报（人工导入模板 `00_数据导入模板` 长表明细）：一行 = 年份 × 指标分类 × 指标名称。
+            -- 合计行不入库；增量导入按 biz_key 覆盖同键行、保留文件里没有的旧行。
+            CREATE TABLE IF NOT EXISTS financing_return_observation (
+                biz_key TEXT PRIMARY KEY,
+                year_label TEXT NOT NULL,
+                year INTEGER NOT NULL,
+                is_preliminary INTEGER NOT NULL DEFAULT 0,
+                indicator_category TEXT NOT NULL,
+                indicator_name TEXT NOT NULL,
+                value REAL,
+                unit TEXT,
+                caliber_note TEXT,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                source_file TEXT,
+                run_id TEXT,
+                updated_at TEXT
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS uq_financing_natural
+                ON financing_return_observation(year_label, indicator_category, indicator_name);
+            CREATE INDEX IF NOT EXISTS idx_financing_year_cat
+                ON financing_return_observation(year, indicator_category);
+            CREATE INDEX IF NOT EXISTS idx_financing_name
+                ON financing_return_observation(indicator_name);
+
             CREATE TABLE IF NOT EXISTS interface_run (
                 biz_key TEXT PRIMARY KEY,
                 run_id TEXT NOT NULL,

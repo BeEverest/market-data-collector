@@ -201,6 +201,27 @@ def api_data_trade(code: str | None = None, start: str | None = None,
         "rows": rows,
     }
 
+@router.get("/api/data/financing")
+def api_data_financing(year: str | None = None, category: str | None = None,
+                       keyword: str | None = None, page: int = 1,
+                       page_size: int = 25, order: str = "asc"):
+    """采集数据·融资回报 Tab：人工导入明细（模板 00_数据导入模板 六列）分页预览。"""
+    page = max(1, page)
+    page_size = min(max(1, page_size), 100)
+    db_path = runtime._db_path(runtime._cfg())
+    if not db_path:
+        return {"total": 0, "pages": 1, "page": page, "page_size": page_size,
+                "rows": [], "years": [], "categories": []}
+    df = storage.read_financing_return(
+        db_path, year_label=year or None, category=category or None,
+        keyword=keyword or None, order=order)
+    result = dataio._paged(df, page, page_size)
+    years, categories = storage.financing_return_filter_options(db_path)
+    result["years"] = years
+    result["categories"] = categories
+    return result
+
+
 def _prev_month() -> str:
     """服务器当前月的上一个月（YYYY-MM）。"""
     now = datetime.now()

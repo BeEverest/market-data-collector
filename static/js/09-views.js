@@ -89,6 +89,7 @@ const VIEWS = {
   /* ---------------- 数据采集：预览 ---------------- */
   'prev-macro':()=>previewView('macro'), 'prev-etf':()=>previewView('etf'),
   'prev-index':()=>previewView('index'), 'prev-trade':()=>previewView('trade'),
+  'prev-financing':()=>previewView('financing'),
   'prev-files':()=>previewView('files'),
 
   /* ---------------- 数据采集：清理 ---------------- */

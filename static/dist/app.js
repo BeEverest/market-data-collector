@@ -54,10 +54,14 @@ const State = {
     etf:[['交易日期','基金代码','基金简称','份额(亿份)','单位净值(元)','净流入(亿元)','采集时间'],[]],
     index:[['交易日期','指数代码','指数名称','开盘价','最高价','最低价','收盘价','涨跌幅(%)','采集时间'],[]],
     trade:[[],[]],
+    financing:[['年份','指标分类','指标名称','数值','单位','口径备注'],[]],
     files:[['文件名','大小(KB)','修改时间','操作'],[]]},
   ETF_CFG_STATE: {page:1, size:10, keyword:'', tag:''},
-  PREVIEW_STATE: Object.fromEntries(['macro','etf','index','trade','files'].map(k=>
-    [k,{page:1,size:25,pages:1,total:0,code:'',start:'',end:'',order:'desc',variety:''}])),
+  PREVIEW_STATE: {
+    ...Object.fromEntries(['macro','etf','index','trade','files'].map(k=>
+      [k,{page:1,size:25,pages:1,total:0,code:'',start:'',end:'',order:'desc',variety:''}])),
+    financing:{page:1,size:25,pages:1,total:0,year:'',category:'',keyword:'',order:'asc',years:[],categories:[]},
+  },
 
   /* ---------------- 派生指标 ---------------- */
   DERIVED_ROWS: [], US_MACRO_ROWS: [], DERIVED_MONTH: '',
@@ -1475,7 +1479,36 @@ function downloadEtfCalcCsv(){
     })
     .catch(e=>toast('导出失败：'+e.message,'err'));
 }
+async function loadFinancingPreview(opts={}){
+  const st = State.PREVIEW_STATE.financing;
+  const page = opts.page===undefined ? (st.page||1) : opts.page;
+  const size = opts.page_size===undefined ? (st.size||25) : opts.page_size;
+  const year = opts.year===undefined ? (st.year||'') : opts.year;
+  const category = opts.category===undefined ? (st.category||'') : opts.category;
+  const keyword = opts.keyword===undefined ? (st.keyword||'') : opts.keyword;
+  const order = opts.order===undefined ? (st.order||'asc') : opts.order;
+  const params = new URLSearchParams({page:String(page||1), page_size:String(size||25), order});
+  if(year) params.set('year', year);
+  if(category) params.set('category', category);
+  if(keyword) params.set('keyword', keyword);
+  const res = await api('/api/data/financing?' + params.toString());
+  const cols = ['年份','指标分类','指标名称','数值','单位','口径备注'];
+  const cellFmt = v => (typeof v==='number'
+    ? (Number.isInteger(v) ? fmt(v) : v.toLocaleString('zh-CN',{maximumFractionDigits:2}))
+    : (v==null||v==='' ? '—' : v));
+  Object.assign(st, {
+    page:res.page||1, pages:res.pages||1, total:res.total||0, size:res.page_size||size,
+    year, category, keyword, order, years:res.years||[], categories:res.categories||[],
+  });
+  State.DATA_TABS.financing = [cols, (res.rows||[]).map(r=>cols.map(k=>cellFmt(r[k])))];
+  return res;
+}
 async function loadPreview(kind, opts={}){
+  if(kind==='financing'){
+    try { return await loadFinancingPreview(opts); }
+    catch(e){ console.warn('loadPreview financing', e); }
+    return;
+  }
   try {
     if(kind==='files'){
       const res = await api('/api/files');
@@ -1711,6 +1744,7 @@ const NAV = {
       {id:'prev-etf',name:'ETF 日频',icon:'table'},
       {id:'prev-index',name:'指数日线',icon:'table'},
       {id:'prev-trade',name:'日交易',icon:'table'},
+      {id:'prev-financing',name:'融资回报',icon:'table'},
       {id:'prev-files',name:'输出文件',icon:'file-export'},
     ]},
     {cap:'数据维护',items:[{id:'clean',name:'数据清理',icon:'eraser'}]},
@@ -1963,11 +1997,33 @@ const filterBar = (kind='macro') => {
 /* ==========================================================================
  * 视图定义（覆盖原系统全部功能）
  * ========================================================================== */
+function financingFilterBar(){
+  const st = State.PREVIEW_STATE.financing
+    || {year:'',category:'',keyword:'',size:25,total:0,years:[],categories:[]};
+  const years = st.years||[], cats = st.categories||[];
+  return `<div class="ctl-params" data-preview-filter data-kind="financing">
+    <label class="prec-field">年份</label>
+    <select class="form-select" data-filter-year style="width:125px"><option value="">全部年份</option>${years.map(y=>`<option value="${esc(y)}" ${y===st.year?'selected':''}>${esc(y)}</option>`).join('')}</select>
+    <label class="prec-field">指标分类</label>
+    <select class="form-select" data-filter-category style="width:130px"><option value="">全部指标分类</option>${cats.map(c=>`<option value="${esc(c)}" ${c===st.category?'selected':''}>${esc(c)}</option>`).join('')}</select>
+    <input class="prec-input" data-filter-keyword placeholder="指标名称 / 口径备注" style="width:180px" value="${esc(st.keyword||'')}">
+    <select class="form-select" data-filter-size style="width:88px">${[25,50,100].map(n=>`<option value="${n}" ${n===st.size?'selected':''}>${n} 行/页</option>`).join('')}</select>
+    <button class="btn btn-primary btn-sm" data-act="filter">筛选</button>
+    <button class="btn btn-sm" data-act="filter-reset">重置</button>
+    <span class="hint" data-filter-count>共 ${fmt(st.total)} 条</span>
+    <span style="margin-left:auto;display:inline-flex;align-items:center;gap:6px">
+      <input type="file" accept=".xlsx,.xlsm" data-financing-file style="width:180px;font-size:10px">
+      <button class="btn btn-primary btn-sm" data-act="financing-import"><i class="ti ti-file-import"></i> 导入融资回报</button>
+    </span>
+  </div>
+  <div class="hint" style="margin-bottom:8px">人工导入模板：上传 xlsx 的「00_数据导入模板」工作表（年份 / 指标分类 / 指标名称 / 数值 / 单位 / 口径备注）；合计行自动跳过，同键覆盖、文件里没有的旧行保留。</div>`;
+}
 function previewView(kind){
-  const names = {macro:'宏观数据',etf:'ETF 日频',index:'指数日线',trade:'日交易',files:'输出文件'};
+  const names = {macro:'宏观数据',etf:'ETF 日频',index:'指数日线',trade:'日交易',financing:'融资回报',files:'输出文件'};
   const tabs = kind==='trade' ? tradeTableTabs(State.PREVIEW_STATE.trade.code) : '';
+  const bar = kind==='financing' ? financingFilterBar() : filterBar(kind);
   return `<div class="card"><div class="card-header"><h3><i class="ti ti-table" style="color:var(--blue)"></i> ${names[kind]}</h3></div>
-    <div class="card-body">${tabs}<div style="margin-bottom:10px">${filterBar(kind)}</div>
+    <div class="card-body">${tabs}<div style="margin-bottom:10px">${bar}</div>
     <div class="${kind==='trade'?'em-table':''}" data-preview-table="${kind}"></div><div data-preview-pager="${kind}"></div></div></div>`;
 }
 /* 采集量统计：采集指标选项（按采集类型级联，来自真实 collection_stat 行） */
@@ -2109,7 +2165,7 @@ function monitorGo(kind,page,size){
 function renderPreviewTable(kind){
   const box=document.querySelector(`[data-preview-table="${kind}"]`); if(!box) return;
   const [cols,rows]=State.DATA_TABS[kind]||[[],[]];
-  const sortOpts = kind==='files' ? {} : {sortFirst:kind, sortOrder:State.PREVIEW_STATE[kind]?.order||'desc'};
+  const sortOpts = (kind==='files'||kind==='financing') ? {} : {sortFirst:kind, sortOrder:State.PREVIEW_STATE[kind]?.order||'desc'};
   // 两融表列名都带单位（融资余额(亿) 这类），按东财页面拆成「名称 / 单位」两行
   const tradeCode = kind==='trade' ? (State.PREVIEW_STATE.trade?.code||'exchange') : '';
   const breakUnit = tradeCode==='margin';
@@ -2640,6 +2696,7 @@ const VIEWS = {
   /* ---------------- 数据采集：预览 ---------------- */
   'prev-macro':()=>previewView('macro'), 'prev-etf':()=>previewView('etf'),
   'prev-index':()=>previewView('index'), 'prev-trade':()=>previewView('trade'),
+  'prev-financing':()=>previewView('financing'),
   'prev-files':()=>previewView('files'),
 
   /* ---------------- 数据采集：清理 ---------------- */
@@ -4994,10 +5051,42 @@ function handleAction(act, btn, e){
         .then(()=>{ renderPreviewTable('trade'); renderPreviewPager('trade'); });
       break;
     }
+    case 'financing-import': {
+      const f = view?.querySelector('[data-financing-file]');
+      if(!f?.files?.length){ toast('请先选择融资回报模板文件（.xlsx）','warn'); break; }
+      const form = new FormData();
+      form.append('file', f.files[0]);
+      const btnEl = btn;
+      if(btnEl) btnEl.disabled = true;
+      setBusy(true,'融资回报导入'); appendLog(`[导入] 融资回报模板 ${f.files[0].name}`,'INFO');
+      api('/api/import/financing',{method:'POST', body:form}).then(res=>{
+        setBusy(false); if(btnEl) btnEl.disabled = false;
+        appendLog(`[导入] 融资回报完成：新增 ${res.inserted} / 覆盖 ${res.updated} / 跳过合计 ${res.skipped_total}`,'OK');
+        toast(`融资回报导入完成：新增 ${res.inserted} 行，覆盖 ${res.updated} 行，跳过合计 ${res.skipped_total} 行`,'ok');
+        return loadPreview('financing',{page:1,year:'',category:'',keyword:'',order:State.PREVIEW_STATE.financing.order})
+          .then(()=>rerenderView(State.curView));
+      }).catch(err=>{
+        setBusy(false); if(btnEl) btnEl.disabled = false;
+        appendLog(`[导入] 融资回报失败：${err.message}`,'ERR');
+        toast('导入失败：'+err.message,'err');
+      });
+      break;
+    }
     case 'filter': {
       const bar=view?.querySelector('[data-preview-filter]'); if(!bar) break;
       const kind=bar.dataset.kind||State.curView.replace('prev-','');
       const st=State.PREVIEW_STATE[kind]; if(!st) break;
+      if(kind==='financing'){
+        st.year = bar.querySelector('[data-filter-year]')?.value||'';
+        st.category = bar.querySelector('[data-filter-category]')?.value||'';
+        st.keyword = (bar.querySelector('[data-filter-keyword]')?.value||'').trim();
+        st.size = Number(bar.querySelector('[data-filter-size]')?.value)||st.size;
+        st.page = 1;
+        loadPreview('financing',{page:1,page_size:st.size,year:st.year,category:st.category,keyword:st.keyword,order:st.order}).then(()=>{
+          rerenderView(State.curView); toast('筛选条件已应用','ok');
+        });
+        break;
+      }
       // 日交易没有代码输入框（表名由标签条切换），沿用当前表，别让「筛选」把表切回默认
       const codeEl=bar.querySelector('[data-filter-code]');
       st.code = codeEl ? (codeEl.value||'').trim() : (st.code||'exchange');
@@ -5015,6 +5104,13 @@ function handleAction(act, btn, e){
       const bar=view?.querySelector('[data-preview-filter]'); if(!bar) break;
       const kind=bar.dataset.kind||State.curView.replace('prev-','');
       const st=State.PREVIEW_STATE[kind]; if(!st) break;
+      if(kind==='financing'){
+        Object.assign(st,{page:1,year:'',category:'',keyword:'',order:'asc'});
+        loadPreview('financing',{page:1,page_size:st.size,year:'',category:'',keyword:'',order:'asc'}).then(()=>{
+          rerenderView(State.curView); toast('已重置融资回报筛选','info');
+        });
+        break;
+      }
       Object.assign(st,{page:1,code:kind==='trade'?'exchange':'',variety:'',start:State.LAST,end:State.LAST});
       st.order='desc';
       loadPreview(kind,{page:st.page,page_size:st.size,code:st.code,start:State.LAST,end:State.LAST,order:st.order,variety:''}).then(()=>{

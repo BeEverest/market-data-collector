@@ -245,6 +245,28 @@ async def api_import_etf(files: list[UploadFile] = File(...)):
         "total_rows": sum(r["rows"] for r in results),
     }
 
+@router.post("/api/import/financing")
+async def api_import_financing(file: UploadFile = File(...)):
+    """人工导入融资回报模板（只解析 ``00_数据导入模板``，合计行跳过、同键覆盖增量写入）。"""
+    from market_data.transfer.financing_importer import import_financing_return
+
+    db_path = runtime._db_path(runtime._cfg())
+    if not db_path:
+        raise HTTPException(status_code=400, detail="当前为文件模式，导入需要启用 SQLite 存储")
+    name = Path(file.filename or "").name
+    if not name.lower().endswith((".xlsx", ".xlsm")):
+        raise HTTPException(status_code=400, detail="仅支持 .xlsx/.xlsm 文件")
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="文件为空")
+    if len(raw) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="文件超过 10MB 限制")
+    try:
+        return import_financing_return(raw, db_path, source_name=name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.post("/api/collect/interface")
 def api_collect_interface(payload: dict):
     """按类别 + 指标/基金/指数代码 + 时间范围精确采集。"""

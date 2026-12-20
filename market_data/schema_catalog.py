@@ -39,6 +39,12 @@ GROUPS: list[dict] = [
         ],
     },
     {
+        "key": "manual",
+        "name": "人工维护层",
+        "desc": "通过 Excel 模板人工导入的业务数据，唯一来源是上传的模板文件；不参与自动采集与派生计算。",
+        "tables": ["financing_return_observation"],
+    },
+    {
         "key": "derived",
         "name": "宏观指标层",
         "desc": "由宏观原始值按公式算出的宏观指标，与采集值分表存放，互不覆盖。",
@@ -81,7 +87,7 @@ GROUPS: list[dict] = [
 
 # 分层语义：前端「数据资产」用不同底色区分业务数据与运行数据
 GROUP_KIND = {
-    "ods": "business", "trade": "business", "derived": "business",
+    "ods": "business", "trade": "business", "manual": "business", "derived": "business",
     "dws": "business", "ads": "business",
     "ops": "runtime", "config": "runtime", "auth": "runtime",
 }
@@ -126,6 +132,23 @@ TABLES: dict[str, dict] = {
             "close": "收盘点位",
             "volume": "成交量（源接口口径）",
             "pct_change": "涨跌幅 %",
+        },
+    },
+    "financing_return_observation": {
+        "purpose": "融资回报年度指标明细（人工导入模板 `00_数据导入模板` 长表），一行一个「年份 × 指标分类 × 指标名称」；数据源为人工上传的 Excel 模板。",
+        "note": "年份保留模板原文（如 `2026*` 为初步值），`year` / `is_preliminary` 为可排序派生列；合计行（如 `10年合计(16-25)`）不入库。增量导入按 `biz_key` 覆盖同键行、保留文件里没有的旧行；`01`–`05` 宽表由本表透视派生，不单独入库。",
+        "columns": {
+            "year_label": "模板「年份」原文：如 `2016`、`2026*`",
+            "year": "可排序年份（整数）",
+            "is_preliminary": "是否初步值：`1`=模板带 `*` 的年份（如 `2026*`），否则 `0`",
+            "indicator_category": "指标分类：`IPO` / `定增` / `分红` / `回购` / `回购用途`",
+            "indicator_name": "指标名称（模板 16 项指标之一）",
+            "value": "指标数值；百分比按模板原值存 0–100（如 `90.8` 表示 90.8%）",
+            "unit": "单位：`家` / `家次` / `亿元` / `%`",
+            "caliber_note": "口径备注（模板列，可为空）",
+            "sort_order": "模板年度内指标顺序（用于明细表默认排序）",
+            "source_file": "导入来源文件名",
+            "updated_at": "最近一次导入时间",
         },
     },
     "trade_exchange_raw": {
@@ -588,6 +611,9 @@ INDEXES = {
     "idx_tifc_contract_date": "按合约取完整历史时间序列（当前主力单合约视图）",
     "idx_tifc_date": "按交易日倒序 + 品种过滤（全合约表）",
     "idx_tobs_date": "按交易日倒序（看板与导出主查询）",
+    "uq_financing_natural": "年份原文 + 指标分类 + 指标名称 唯一约束（防止重复明细）",
+    "idx_financing_year_cat": "按年份 + 指标分类筛选与排序",
+    "idx_financing_name": "按指标名称/关键词筛选",
     "idx_newlog_date": "按日期 + 分类统计当日净新增",
     "idx_dws_etf_date": "按交易日取全市场横截面",
     "idx_dws_etf_date_code": "按交易日 + 代码定位单只",

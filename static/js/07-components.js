@@ -205,11 +205,33 @@ const filterBar = (kind='macro') => {
 /* ==========================================================================
  * 视图定义（覆盖原系统全部功能）
  * ========================================================================== */
+function financingFilterBar(){
+  const st = State.PREVIEW_STATE.financing
+    || {year:'',category:'',keyword:'',size:25,total:0,years:[],categories:[]};
+  const years = st.years||[], cats = st.categories||[];
+  return `<div class="ctl-params" data-preview-filter data-kind="financing">
+    <label class="prec-field">年份</label>
+    <select class="form-select" data-filter-year style="width:125px"><option value="">全部年份</option>${years.map(y=>`<option value="${esc(y)}" ${y===st.year?'selected':''}>${esc(y)}</option>`).join('')}</select>
+    <label class="prec-field">指标分类</label>
+    <select class="form-select" data-filter-category style="width:130px"><option value="">全部指标分类</option>${cats.map(c=>`<option value="${esc(c)}" ${c===st.category?'selected':''}>${esc(c)}</option>`).join('')}</select>
+    <input class="prec-input" data-filter-keyword placeholder="指标名称 / 口径备注" style="width:180px" value="${esc(st.keyword||'')}">
+    <select class="form-select" data-filter-size style="width:88px">${[25,50,100].map(n=>`<option value="${n}" ${n===st.size?'selected':''}>${n} 行/页</option>`).join('')}</select>
+    <button class="btn btn-primary btn-sm" data-act="filter">筛选</button>
+    <button class="btn btn-sm" data-act="filter-reset">重置</button>
+    <span class="hint" data-filter-count>共 ${fmt(st.total)} 条</span>
+    <span style="margin-left:auto;display:inline-flex;align-items:center;gap:6px">
+      <input type="file" accept=".xlsx,.xlsm" data-financing-file style="width:180px;font-size:10px">
+      <button class="btn btn-primary btn-sm" data-act="financing-import"><i class="ti ti-file-import"></i> 导入融资回报</button>
+    </span>
+  </div>
+  <div class="hint" style="margin-bottom:8px">人工导入模板：上传 xlsx 的「00_数据导入模板」工作表（年份 / 指标分类 / 指标名称 / 数值 / 单位 / 口径备注）；合计行自动跳过，同键覆盖、文件里没有的旧行保留。</div>`;
+}
 function previewView(kind){
-  const names = {macro:'宏观数据',etf:'ETF 日频',index:'指数日线',trade:'日交易',files:'输出文件'};
+  const names = {macro:'宏观数据',etf:'ETF 日频',index:'指数日线',trade:'日交易',financing:'融资回报',files:'输出文件'};
   const tabs = kind==='trade' ? tradeTableTabs(State.PREVIEW_STATE.trade.code) : '';
+  const bar = kind==='financing' ? financingFilterBar() : filterBar(kind);
   return `<div class="card"><div class="card-header"><h3><i class="ti ti-table" style="color:var(--blue)"></i> ${names[kind]}</h3></div>
-    <div class="card-body">${tabs}<div style="margin-bottom:10px">${filterBar(kind)}</div>
+    <div class="card-body">${tabs}<div style="margin-bottom:10px">${bar}</div>
     <div class="${kind==='trade'?'em-table':''}" data-preview-table="${kind}"></div><div data-preview-pager="${kind}"></div></div></div>`;
 }
 /* 采集量统计：采集指标选项（按采集类型级联，来自真实 collection_stat 行） */
@@ -351,7 +373,7 @@ function monitorGo(kind,page,size){
 function renderPreviewTable(kind){
   const box=document.querySelector(`[data-preview-table="${kind}"]`); if(!box) return;
   const [cols,rows]=State.DATA_TABS[kind]||[[],[]];
-  const sortOpts = kind==='files' ? {} : {sortFirst:kind, sortOrder:State.PREVIEW_STATE[kind]?.order||'desc'};
+  const sortOpts = (kind==='files'||kind==='financing') ? {} : {sortFirst:kind, sortOrder:State.PREVIEW_STATE[kind]?.order||'desc'};
   // 两融表列名都带单位（融资余额(亿) 这类），按东财页面拆成「名称 / 单位」两行
   const tradeCode = kind==='trade' ? (State.PREVIEW_STATE.trade?.code||'exchange') : '';
   const breakUnit = tradeCode==='margin';

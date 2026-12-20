@@ -1986,6 +1986,8 @@ class TestDashboardNewViews:
         assert view.locator("[data-range-start]").count() == 0  # 年度序列不显示日期区间
         assert view.locator(".ctl-params").count() == 0  # 数据来源/纵轴说明字样已移除
         assert "数据来源：融资回报人工导入模板" not in view.inner_text()
+        assert "纵轴自适应" not in view.inner_text()
+        assert (view.locator("[data-dash-meta]").inner_text() or "").strip() == ""
 
         info = page.evaluate("""() => {
           const view = document.querySelector('#v-dashfinancing');

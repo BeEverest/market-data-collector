@@ -439,7 +439,7 @@ function renderDash(){
   const dimLabel = ETF_DIMS.find(x=>x[0]===State.etfDim)?.[1]||'';
   const periodLabel = ETF_PERIODS.find(x=>x[0]===State.etfPeriod)?.[1]||'日';
   if(meta) meta.textContent = grp==='financing'
-    ? `融资回报年度序列 · 5 图 · 纵轴自适应 + 最小值底部留白`
+    ? ''
     : grp==='valuation'
     ? `风险溢价率 · 均值±1σ/±2σ · 全历史百分位 · 2 图`
     : grp==='etf' ? `当前维度：${dimLabel} · 时间维度：${periodLabel} · 已渲染 ${list.length} 图`

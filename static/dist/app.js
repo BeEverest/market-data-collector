@@ -2040,20 +2040,18 @@ function financingPreviewView(){
   return `<div class="card"><div class="card-header"><h3><i class="ti ti-table" style="color:var(--blue)"></i> 融资回报</h3></div>
     <div class="card-body">
       <div class="em-tabs" data-financing-tabs>${tabs.map(t=>`<button type="button" class="em-tab ${t.id===active?'active':''}" data-act="financing-tab" data-table="${esc(t.id)}">${esc(t.label)}</button>`).join('')}</div>
-      <div class="fin-head">
-        <div class="fin-meta">
-          <span class="fin-pill" data-financing-count>${esc(countText)}</span>
-          <span class="fin-pill star">2026* 为初步值</span>
-          <button class="btn btn-sm" data-act="financing-reset" title="恢复全部年份">重置筛选</button>
-          <button class="btn btn-primary btn-sm" data-act="financing-add"><i class="ti ti-plus"></i> 新增年度</button>
-        </div>
-      </div>
       <div class="fin-filter">
         <label class="prec-field">年份区间</label>
         <select class="form-select" data-financing-start aria-label="起始年份">${years.length ? finYearOptionsHtml(start) : '<option value="">—</option>'}</select>
         <span class="hint">至</span>
         <select class="form-select" data-financing-end aria-label="结束年份">${years.length ? finYearOptionsHtml(end) : '<option value="">—</option>'}</select>
         <span class="hint">最近年份在前 · 默认每页 25 行</span>
+        <div class="fin-meta">
+          <span class="fin-pill" data-financing-count>${esc(countText)}</span>
+          <span class="fin-pill star">2026* 为初步值</span>
+          <button class="btn btn-sm" data-act="financing-reset" title="恢复全部年份">重置筛选</button>
+          <button class="btn btn-primary btn-sm" data-act="financing-add"><i class="ti ti-plus"></i> 新增年度</button>
+        </div>
       </div>
       <div data-preview-table="financing"></div>
       <div data-preview-pager="financing"></div>
@@ -4737,7 +4735,7 @@ function renderDash(){
   const dimLabel = ETF_DIMS.find(x=>x[0]===State.etfDim)?.[1]||'';
   const periodLabel = ETF_PERIODS.find(x=>x[0]===State.etfPeriod)?.[1]||'日';
   if(meta) meta.textContent = grp==='financing'
-    ? `融资回报年度序列 · 5 图 · 纵轴自适应 + 最小值底部留白`
+    ? ''
     : grp==='valuation'
     ? `风险溢价率 · 均值±1σ/±2σ · 全历史百分位 · 2 图`
     : grp==='etf' ? `当前维度：${dimLabel} · 时间维度：${periodLabel} · 已渲染 ${list.length} 图`

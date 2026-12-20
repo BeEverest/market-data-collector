@@ -1243,7 +1243,7 @@ class TestWebPage:
         assert tpl_resp.status == 200 and len(tpl_resp.body()) > 10000
 
         tabs = view.locator("[data-financing-tabs] .em-tab").all_inner_texts()
-        assert [t.strip() for t in tabs] == ["市场总量", "定增明细", "分红明细", "回购明细", "减持明细", "回购用途拆分"]
+        assert [t.strip() for t in tabs] == ["市场总量", "定增明细", "分红明细", "回购及用途", "减持明细"]
         assert "active" in (view.locator('[data-act="financing-tab"][data-table="market_total"]')
                             .get_attribute("class") or "")
         # 五张表的旧标题字样与卡片副标题均已清理
@@ -1253,6 +1253,7 @@ class TestWebPage:
                     "定增数量与规模明细", "现金分红数量与规模明细",
                     "股份回购数量与规模明细", "回购用途拆分：股权激励 vs 注销式（金额：亿元）",
                     "大股东减持规模明细（重要股东减持金额，单位：亿元）",
+                    "股份回购及用途明细（数量、规模与用途拆分）",
                     "按 5 张表分栏展示", "统一数据源"):
             assert old not in view_text, old
 
@@ -1299,18 +1300,20 @@ class TestWebPage:
             "() => document.querySelectorAll('#v-prev-financing [data-preview-table=\"financing\"] tbody tr').length === 3",
             timeout=15000)
 
-        # 切到「回购用途拆分」（置末页签）：列头与 2026* 数值正确
-        view.locator('[data-act="financing-tab"][data-table="buyback_usage"]').click()
+        # 切到「回购及用途」（原回购明细与回购用途拆分合并）：列头与 2026* 数值正确
+        view.locator('[data-act="financing-tab"][data-table="buyback_detail"]').click()
         page.wait_for_function(
-            """() => document.querySelector("#v-prev-financing [data-act='financing-tab'][data-table='buyback_usage']")?.classList.contains('active')""",
+            """() => document.querySelector("#v-prev-financing [data-act='financing-tab'][data-table='buyback_detail']")?.classList.contains('active')""",
             timeout=15000)
-        assert "active" in (view.locator('[data-act="financing-tab"][data-table="buyback_usage"]')
+        assert "active" in (view.locator('[data-act="financing-tab"][data-table="buyback_detail"]')
                             .get_attribute("class") or "")
         heads2 = [h.strip() for h in view.locator('[data-preview-table="financing"] thead th').all_inner_texts()]
-        assert heads2 == ["年份", "股权激励等(亿)", "占比%", "注销式(亿)", "注销占比%", "回购合计(亿)", "操作"]
+        assert heads2 == ["年份", "回购公司数", "回购金额(亿)", "A股公司总数", "回购覆盖率%",
+                          "股权激励等(亿)", "股权激励占比%", "注销式(亿)", "注销占比%", "操作"]
         assert view.locator('[data-preview-table="financing"] thead th.fin-scale').count() == 1
         row0 = view.locator('[data-preview-table="financing"] tbody tr').first.inner_text()
-        assert "2026*" in row0 and "50" in row0 and "62.5%" in row0 and "30" in row0 and "37.5%" in row0 and "80" in row0
+        assert "2026*" in row0 and "800" in row0 and "15.0%" in row0 and "80" in row0
+        assert "50" in row0 and "62.5%" in row0 and "30" in row0 and "37.5%" in row0
 
         # 切到「减持明细」：同比% 计算列、减持占股权融资「—」/空值、口径备注只读列
         view.locator('[data-act="financing-tab"][data-table="reduction_detail"]').click()
@@ -1400,7 +1403,7 @@ class TestWebPage:
         view.locator('[data-act="financing-delete"][data-year="2027"]').click()
         confirm = page.locator("#modalRoot .modal-box")
         confirm.wait_for()
-        assert "6 张表同步" in confirm.inner_text()
+        assert "5 张表同步" in confirm.inner_text()
         with page.expect_response(
                 lambda r: "/api/data/financing/rows" in r.url and r.request.method == "DELETE",
                 timeout=15000) as deleted:
@@ -1412,15 +1415,15 @@ class TestWebPage:
         body = view.locator('[data-preview-table="financing"] tbody').inner_text()
         assert "2027" not in body and "2026*" in body
         # 切换其它表确认 2027 也已同步移除
-        view.locator('[data-act="financing-tab"][data-table="buyback_usage"]').click()
+        view.locator('[data-act="financing-tab"][data-table="buyback_detail"]').click()
         page.wait_for_function(
-            "() => document.querySelector('#v-prev-financing [data-act=\"financing-tab\"][data-table=\"buyback_usage\"]')?.classList.contains('active')",
+            "() => document.querySelector('#v-prev-financing [data-act=\"financing-tab\"][data-table=\"buyback_detail\"]')?.classList.contains('active')",
             timeout=15000)
         assert "2027" not in view.locator('[data-preview-table="financing"] tbody').inner_text()
         assert page._js_errors == []
 
     def test_financing_same_indicator_syncs_across_tables(self, page, tmp_path):
-        """融资回报：同一指标跨表同步（分红明细改 A股公司总数 → 回购明细同步显示）。"""
+        """融资回报：同一指标跨表同步（分红明细改 A股公司总数 → 回购及用途同步显示）。"""
         _open_financing_with_data(page, tmp_path)
         view = page.locator("#v-prev-financing")
 
@@ -1999,10 +2002,10 @@ class TestDashboardNewViews:
                        "fin_coverage", "fin_buyback_usage"]
         titles = [t.strip() for t in view.locator("[data-chart-card] h3").all_inner_texts()]
         assert any("图1：融资、回报与股东减持" in t for t in titles)
-        assert any("IPO、定增、分红规模、回购规模" in t for t in titles)
-        assert any("IPO家数、定增家数、分红家数、回购家数" in t for t in titles)
-        assert any("分红覆盖率、回购覆盖率" in t for t in titles)
-        assert any("股权激励、注销占比" in t for t in titles)
+        assert any("图2：融资规模" in t for t in titles)
+        assert any("图3：融资回报公司家数" in t for t in titles)
+        assert any("图4：回报规模" in t for t in titles)
+        assert any("图5：股权激励、注销占比" in t for t in titles)
         assert view.locator("[data-range-start]").count() == 0  # 年度序列不显示日期区间
         assert view.locator(".ctl-params").count() == 0  # 数据来源/纵轴说明字样已移除
         assert "数据来源：融资回报人工导入模板" not in view.inner_text()
@@ -2015,6 +2018,19 @@ class TestDashboardNewViews:
           return (ins.getOption().series || []).map(s => s.name);
         }""")
         assert c1_series == ["融资规模", "回报规模", "股东减持规模"]
+        c2_series = page.evaluate("""() => {
+          const dom = document.querySelector('#v-dashfinancing [data-chart-card="fin_scale"] .chart-box');
+          const ins = echarts.getInstanceByDom(dom);
+          return (ins.getOption().series || []).map(s => s.name);
+        }""")
+        assert c2_series == ["IPO募资", "定增募资", "股东减持规模",
+                             "定增占股权融资%", "减持占股权融资%"]
+        c4_series = page.evaluate("""() => {
+          const dom = document.querySelector('#v-dashfinancing [data-chart-card="fin_coverage"] .chart-box');
+          const ins = echarts.getInstanceByDom(dom);
+          return (ins.getOption().series || []).map(s => s.name);
+        }""")
+        assert c4_series == ["分红规模", "回购规模", "分红覆盖率%", "回购覆盖率%"]
 
         info = page.evaluate("""() => {
           const view = document.querySelector('#v-dashfinancing');
@@ -2039,12 +2055,13 @@ class TestDashboardNewViews:
             });
           });
         }""")
-        assert [len(axes) for axes in info] == [1, 2, 1, 1, 1]
+        assert [len(axes) for axes in info] == [1, 2, 1, 2, 1]
         for axes in info:
             for ax in axes:
                 assert ax["scale"] is True, ax
                 assert ax["axisMin"] < ax["minVal"], ax  # 最小值与横轴之间留有空间
-        assert any(ax["name"] == "定增占股权融资 (%)" for ax in info[1])
+        assert any(ax["name"] == "占比 (%)" for ax in info[1])
+        assert any(ax["name"] == "覆盖率 (%)" for ax in info[3])
         assert page._js_errors == []
 
     def test_valuation_nav_and_cards(self, page):

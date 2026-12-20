@@ -1,4 +1,4 @@
-"""融资回报 6 表透视、计算列与增删改存储的单元测试。"""
+"""融资回报 5 表透视（回购与用途合并）、计算列与增删改存储的单元测试。"""
 from __future__ import annotations
 
 from pathlib import Path
@@ -32,16 +32,16 @@ def _seed_2025(db: Path) -> None:
         _entries("market_total", FULL_2025) + _entries(
             "dividend_detail", {"a_share_total": 5484}),
     )
-    storage.update_financing_year(db, "2025", 2025, 0, _entries("buyback_usage", FULL_2025_USAGE))
+    storage.update_financing_year(db, "2025", 2025, 0, _entries("buyback_detail", FULL_2025_USAGE))
 
 
 def test_specs_order_labels_and_calc_definition():
     metas = fin.table_metas()
     assert [m["label"] for m in metas] == [
-        "市场总量", "定增明细", "分红明细", "回购明细", "减持明细", "回购用途拆分"]
+        "市场总量", "定增明细", "分红明细", "回购及用途", "减持明细"]
     assert [m["id"] for m in metas] == [
         "market_total", "placement_detail", "dividend_detail",
-        "buyback_detail", "reduction_detail", "buyback_usage"]
+        "buyback_detail", "reduction_detail"]
     for m in metas:
         assert not m["label"].isdigit()
         assert "市场总量_" not in m["label"]
@@ -67,13 +67,14 @@ def test_specs_order_labels_and_calc_definition():
         "dividend_detail": {"dividend_total"},
         "buyback_detail": {"buyback_amount"},
         "reduction_detail": {"reduction_amount"},
-        "buyback_usage": {"buyback_amount"},
     }
     for tid, expected in scale_keys.items():
         cols = fin.public_columns(tid)
         assert {c["key"] for c in cols if c.get("scale")} == expected
-    usage_labels = [c["label"] for c in fin.public_columns("buyback_usage")]
-    assert usage_labels == ["股权激励等(亿)", "占比%", "注销式(亿)", "注销占比%", "回购合计(亿)"]
+    bb_labels = [c["label"] for c in fin.public_columns("buyback_detail")]
+    assert bb_labels == [
+        "回购公司数", "回购金额(亿)", "A股公司总数", "回购覆盖率%",
+        "股权激励等(亿)", "股权激励占比%", "注销式(亿)", "注销占比%"]
     red = {c["key"]: c for c in fin.public_columns("reduction_detail")}
     assert [c["label"] for c in fin.public_columns("reduction_detail")] == [
         "大股东减持规模(亿)", "同比%", "减持占股权融资%", "口径备注"]
@@ -98,7 +99,7 @@ def test_build_tables_sorts_desc_calculates_and_union_years(tmp_path):
             "dividend_count": 3472, "dividend_total": 24855.03, "dividend_coverage": 62,
             "buyback_count": 1486, "buyback_amount": 1828.05, "buyback_coverage": 26.5,
         }) + _entries("dividend_detail", {"a_share_total": 5600})
-        + _entries("buyback_usage", {
+        + _entries("buyback_detail", {
             "equity_incentive_amount": 1005.4, "equity_incentive_pct": 55,
             "cancelled_amount": 822.6, "cancelled_pct": 45, "buyback_amount": 1828.05,
         }),
@@ -138,8 +139,8 @@ def test_build_tables_sorts_desc_calculates_and_union_years(tmp_path):
     assert row_2027["values"]["return_scale"] is None
     # 定增明细与市场总量共享同名列
     assert tables["placement_detail"]["rows"][0]["values"]["placement_count"] == 10
-    # 回购用途拆分表：2027 行存在但全空
-    usage_2027 = tables["buyback_usage"]["rows"][0]
+    # 回购及用途表：2027 行存在但全空
+    usage_2027 = tables["buyback_detail"]["rows"][0]
     assert usage_2027["year"] == "2027"
     assert all(v is None for v in usage_2027["values"].values())
 
@@ -204,7 +205,7 @@ def test_storage_add_update_clear_and_delete(tmp_path):
     assert row["values"]["ipo_count"] is None
     assert row["values"]["financing_scale"] == round(1400.0 + 8244.6, 2)
 
-    # 编辑时补建原本不存在的指标（回购用途拆分 2025 已有全部；用 2026* 补建 分红总额）
+    # 编辑时补建原本不存在的指标（回购及用途 2025 已有全部；用 2026* 补建 分红总额）
     storage.add_financing_year(
         db, "2026*", 2026, 1,
         _entries("placement_detail", {
@@ -246,7 +247,7 @@ def test_build_financing_charts_five_charts_annual_series(tmp_path):
             "dividend_count": 3472, "dividend_total": 24855.03, "dividend_coverage": 62,
             "buyback_count": 1486, "buyback_amount": 1828.05, "buyback_coverage": 26.5,
             "reduction_amount": 4894.47,
-        }) + _entries("buyback_usage", {
+        }) + _entries("buyback_detail", {
             "equity_incentive_amount": 1005.4, "equity_incentive_pct": 55,
             "cancelled_amount": 822.6, "cancelled_pct": 45, "buyback_amount": 1828.05,
         }),
@@ -256,9 +257,9 @@ def test_build_financing_charts_five_charts_annual_series(tmp_path):
         "fin_scale_return", "fin_scale", "fin_counts", "fin_coverage", "fin_buyback_usage"]
     assert [c["title"] for c in charts] == [
         "图1：融资、回报与股东减持",
-        "图2：IPO、定增、分红规模、回购规模与定增占股权融资%",
-        "图3：IPO家数、定增家数、分红家数、回购家数",
-        "图4：分红覆盖率、回购覆盖率",
+        "图2：融资规模",
+        "图3：融资回报公司家数",
+        "图4：回报规模",
         "图5：股权激励、注销占比",
     ]
     assert all(c["adaptive_axis"] is True for c in charts)
@@ -274,11 +275,14 @@ def test_build_financing_charts_five_charts_annual_series(tmp_path):
 
     c2 = by_id["fin_scale"]
     assert [s["name"] for s in c2["series"]] == [
-        "IPO募资", "定增募资", "分红总额", "回购金额", "定增占股权融资%"]
-    assert [s["y_axis_index"] for s in c2["series"]] == [0, 0, 0, 0, 1]
-    assert [s["type"] for s in c2["series"]] == ["bar", "bar", "bar", "bar", "line"]
+        "IPO募资", "定增募资", "股东减持规模", "定增占股权融资%", "减持占股权融资%"]
+    assert [s["y_axis_index"] for s in c2["series"]] == [0, 0, 0, 1, 1]
+    assert [s["type"] for s in c2["series"]] == ["bar", "bar", "bar", "line", "line"]
     assert c2["series"][0]["data"][-1] == ["2026*", 2116.43]
-    assert c2["series"][4]["data"][-1] == ["2026*", 72.2]
+    assert c2["series"][2]["data"][-1] == ["2026*", 4894.47]
+    assert c2["series"][3]["data"][-1] == ["2026*", 72.2]
+    assert c2["series"][4]["data"][-1] == ["2026*", None]
+    assert [a["name"] for a in c2["y_axes"]] == ["规模 (亿元)", "占比 (%)"]
 
     c3 = by_id["fin_counts"]
     assert [s["name"] for s in c3["series"]] == [
@@ -286,8 +290,13 @@ def test_build_financing_charts_five_charts_annual_series(tmp_path):
     assert c3["series"][0]["data"] == [["2025", 116], ["2026*", 142]]
 
     c4 = by_id["fin_coverage"]
-    assert [s["name"] for s in c4["series"]] == ["分红覆盖率%", "回购覆盖率%"]
-    assert c4["series"][0]["data"] == [["2025", 64.6], ["2026*", 62]]
+    assert [s["name"] for s in c4["series"]] == ["分红规模", "回购规模", "分红覆盖率%", "回购覆盖率%"]
+    assert [s["y_axis_index"] for s in c4["series"]] == [0, 0, 1, 1]
+    assert [s["type"] for s in c4["series"]] == ["bar", "bar", "line", "line"]
+    assert c4["series"][0]["data"][-1] == ["2026*", 24855.03]
+    assert c4["series"][1]["data"][-1] == ["2026*", 1828.05]
+    assert c4["series"][2]["data"] == [["2025", 64.6], ["2026*", 62]]
+    assert c4["series"][3]["data"][-1] == ["2026*", 26.5]
 
     c5 = by_id["fin_buyback_usage"]
     assert [s["name"] for s in c5["series"]] == ["股权激励占比%", "注销占比%"]

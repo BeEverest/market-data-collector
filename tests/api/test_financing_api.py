@@ -1,4 +1,4 @@
-"""融资回报：人工导入、6 表透视、年份筛选/分页与增删改接口测试。"""
+"""融资回报：人工导入、5 表透视（回购与用途合并）、年份筛选/分页与增删改接口测试。"""
 from __future__ import annotations
 
 import io
@@ -110,7 +110,7 @@ def test_import_and_market_total_preview(client):
     preview = client.get("/api/data/financing").json()
     assert preview["table"] == "market_total"
     assert [t["label"] for t in preview["tables"]] == [
-        "市场总量", "定增明细", "分红明细", "回购明细", "减持明细", "回购用途拆分"]
+        "市场总量", "定增明细", "分红明细", "回购及用途", "减持明细"]
     assert preview["title"] == "A股IPO·定增·分红·回购 近10年合并主表（含2026年截至目前）"
     labels = [c["label"] for c in preview["columns"]]
     assert labels[-2:] == ["融资规模(亿)", "回报规模(亿)"]
@@ -162,14 +162,12 @@ def test_other_four_tables_match_excel_columns_and_values(client):
             ["分红公司数", "分红总额(亿)", "A股公司总数", "分红覆盖率%"],
             "现金分红数量与规模明细", {1}),
         "buyback_detail": (
-            ["回购公司数", "回购金额(亿)", "A股公司总数", "回购覆盖率%"],
-            "股份回购数量与规模明细", {1}),
+            ["回购公司数", "回购金额(亿)", "A股公司总数", "回购覆盖率%",
+             "股权激励等(亿)", "股权激励占比%", "注销式(亿)", "注销占比%"],
+            "股份回购及用途明细（数量、规模与用途拆分）", {1}),
         "reduction_detail": (
             ["大股东减持规模(亿)", "同比%", "减持占股权融资%", "口径备注"],
             "大股东减持规模明细（重要股东减持金额，单位：亿元）", {0}),
-        "buyback_usage": (
-            ["股权激励等(亿)", "占比%", "注销式(亿)", "注销占比%", "回购合计(亿)"],
-            "回购用途拆分：股权激励 vs 注销式（金额：亿元）", {4}),
     }
     for table_id, (labels, title, scale_idx) in expected.items():
         data = client.get("/api/data/financing", params={"table": table_id}).json()
@@ -184,7 +182,11 @@ def test_other_four_tables_match_excel_columns_and_values(client):
         elif table_id == "dividend_detail":
             assert [row_2025[k] for k in ("dividend_count", "dividend_total", "a_share_total", "dividend_coverage")] == [3544, 25186.99, 5484, 64.6]
         elif table_id == "buyback_detail":
-            assert [row_2025[k] for k in ("buyback_count", "buyback_amount", "a_share_total", "buyback_coverage")] == [1495, 1428.1, 5484, 27.3]
+            assert [row_2025[k] for k in (
+                "buyback_count", "buyback_amount", "a_share_total", "buyback_coverage",
+                "equity_incentive_amount", "equity_incentive_pct",
+                "cancelled_amount", "cancelled_pct")] == [
+                1495, 1428.1, 5484, 27.3, 856.9, 60, 571.2, 40]
         elif table_id == "reduction_detail":
             assert [row_2025[k] for k in ("reduction_amount", "yoy_pct", "reduction_share", "caliber_note")] == [4000, None, 41.83, None]
             row_2026 = data["rows"][0]["values"]
@@ -298,7 +300,7 @@ def test_crud_add_edit_delete_and_cross_table_sync(client):
     assert v["financing_scale"] == 150.5       # 50 + 100.5
     assert v["ipo_count"] is None and v["return_scale"] is None
     # 其它表的 2027 行也存在但对应列为空
-    usage = client.get("/api/data/financing", params={"table": "buyback_usage"}).json()
+    usage = client.get("/api/data/financing", params={"table": "buyback_detail"}).json()
     assert usage["rows"][0]["year"] == "2027"
     assert all(x is None for x in usage["rows"][0]["values"].values())
 
@@ -315,9 +317,9 @@ def test_crud_add_edit_delete_and_cross_table_sync(client):
     assert v["financing_scale"] == 180.5       # 60 + 120.5
     assert v["placement_count"] == 11
 
-    # 3) 在「回购用途拆分」编辑 2027：补建 5 项新指标，市场总量回报规模同步
+    # 3) 在「回购及用途」编辑 2027：补建 5 项新指标，市场总量回报规模同步
     res = client.put("/api/data/financing/rows", json=_crud_payload(
-        "buyback_usage", "2027",
+        "buyback_detail", "2027",
         {"equity_incentive_amount": 30, "equity_incentive_pct": 70,
          "cancelled_amount": 10, "cancelled_pct": 30, "buyback_amount": 40},
     ))
@@ -351,7 +353,7 @@ def test_crud_add_edit_delete_and_cross_table_sync(client):
     after = client.get("/api/data/financing").json()
     assert [r["year"] for r in after["rows"]] == ["2025"]
     assert after["years"] == ["2025"]
-    assert client.get("/api/data/financing", params={"table": "buyback_usage"}).json()["rows"][0]["year"] == "2025"
+    assert client.get("/api/data/financing", params={"table": "buyback_detail"}).json()["rows"][0]["year"] == "2025"
     # 再次删除返回 400
     again = client.request(
         "DELETE", "/api/data/financing/rows", json={"year": "2027"})

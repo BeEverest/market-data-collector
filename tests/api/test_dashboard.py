@@ -1736,7 +1736,7 @@ def test_financing_dashboard_group_returns_five_annual_charts(client, db_path):
             "dividend_count": 3544, "dividend_total": 25186.99, "dividend_coverage": 64.6,
             "buyback_count": 1495, "buyback_amount": 1428.1, "buyback_coverage": 27.3,
             "reduction_amount": 4000,
-        }) + fin.validate_row_values("buyback_usage", {
+        }) + fin.validate_row_values("buyback_detail", {
             "equity_incentive_amount": 856.9, "equity_incentive_pct": 60,
             "cancelled_amount": 571.2, "cancelled_pct": 40, "buyback_amount": 1428.1,
         }),
@@ -1753,6 +1753,14 @@ def test_financing_dashboard_group_returns_five_annual_charts(client, db_path):
     assert [s["name"] for s in c1["series"]] == ["融资规模", "回报规模", "股东减持规模"]
     assert c1["series"][0]["data"] == [["2025", 9562.3]]
     assert c1["series"][2]["data"] == [["2025", 4000]]
+    c2 = data["charts"][1]
+    assert c2["title"] == "图2：融资规模"
+    assert [s["name"] for s in c2["series"]] == [
+        "IPO募资", "定增募资", "股东减持规模", "定增占股权融资%", "减持占股权融资%"]
+    c4 = data["charts"][3]
+    assert c4["title"] == "图4：回报规模"
+    assert [s["name"] for s in c4["series"]] == [
+        "分红规模", "回购规模", "分红覆盖率%", "回购覆盖率%"]
     again = client.get("/api/dashboard/financing")
     assert again.headers.get("x-dash-cache") == "snapshot"
     assert again.json()["charts"] == data["charts"]

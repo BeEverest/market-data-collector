@@ -211,14 +211,13 @@ const filterBar = (kind='macro') => {
 /* ==========================================================================
  * 视图定义（覆盖原系统全部功能）
  * ========================================================================== */
-/* 融资回报页签（页签名称去序号/「市场总量_」，回购用途拆分置末；后端下发同序元数据） */
+/* 融资回报页签（页签名称去序号/「市场总量_」，回购与回购用途合并为「回购及用途」；后端下发同序元数据） */
 const FINANCING_TAB_FALLBACK = [
   {id:'market_total',label:'市场总量'},
   {id:'placement_detail',label:'定增明细'},
   {id:'dividend_detail',label:'分红明细'},
-  {id:'buyback_detail',label:'回购明细'},
+  {id:'buyback_detail',label:'回购及用途'},
   {id:'reduction_detail',label:'减持明细'},
-  {id:'buyback_usage',label:'回购用途拆分'},
 ];
 function finYearKey(y){
   const m = String(y||'').match(/^(\d{4})(\*?)$/);

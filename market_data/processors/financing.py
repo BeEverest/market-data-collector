@@ -1,10 +1,10 @@
-"""融资回报：将 ``00_数据导入模板`` 长表透视成 6 张展示表 + 计算列。
+"""融资回报：将 ``00_数据导入模板`` 长表透视成 5 张展示表 + 计算列。
 
 唯一事实源是 ``financing_return_observation``（年份 × 指标分类 × 指标名称）。
 本模块只做纯计算与校验，不读写数据库：
 
-- ``TABLES``：六张表的列定义与 Excel 表头顺序。页签命名去掉序号与
-  ``市场总量_`` 前缀，并把「回购用途拆分」放到最后（减持明细在其前）；
+- ``TABLES``：五张表的列定义与 Excel 表头顺序（回购明细与回购用途合并为「回购及用途」表）。
+  页签命名去掉序号与 ``市场总量_`` 前缀；
 - 计算列（只读派生）：
     - 融资规模 = IPO募资 + 定增募资
     - 回报规模 = 分红总额 + 注销式回购
@@ -154,13 +154,18 @@ TABLES: tuple[dict[str, Any], ...] = (
     },
     {
         "id": "buyback_detail",
-        "label": "回购明细",
-        "title": "股份回购数量与规模明细",
+        "label": "回购及用途",
+        "title": "股份回购及用途明细（数量、规模与用途拆分）",
         "columns": (
             _base("buyback_count", "回购公司数", "回购", "回购公司数", "家"),
             _base("buyback_amount", "回购金额(亿)", "回购", "回购金额", "亿元", scale=True),
             _base("a_share_total", "A股公司总数", "分红", "A股公司总数", "家"),
             _base("buyback_coverage", "回购覆盖率%", "回购", "回购覆盖率", "%"),
+            _base("equity_incentive_amount", "股权激励等(亿)",
+                  "回购用途", "股权激励等", "亿元"),
+            _base("equity_incentive_pct", "股权激励占比%", "回购用途", "股权激励占比", "%"),
+            _base("cancelled_amount", "注销式(亿)", "回购用途", "注销式", "亿元"),
+            _base("cancelled_pct", "注销占比%", "回购用途", "注销占比", "%"),
         ),
     },
     {
@@ -175,19 +180,6 @@ TABLES: tuple[dict[str, Any], ...] = (
                       "（初步值/半年度与无上年数据不计算）"),
             _base("reduction_share", "减持占股权融资%", "减持", "减持占股权融资", "%"),
             _note("caliber_note", "口径备注", "减持", "减持规模"),
-        ),
-    },
-    {
-        "id": "buyback_usage",
-        "label": "回购用途拆分",
-        "title": "回购用途拆分：股权激励 vs 注销式（金额：亿元）",
-        "columns": (
-            _base("equity_incentive_amount", "股权激励等(亿)",
-                  "回购用途", "股权激励等", "亿元"),
-            _base("equity_incentive_pct", "占比%", "回购用途", "股权激励占比", "%"),
-            _base("cancelled_amount", "注销式(亿)", "回购用途", "注销式", "亿元"),
-            _base("cancelled_pct", "注销占比%", "回购用途", "注销占比", "%"),
-            _base("buyback_amount", "回购合计(亿)", "回购", "回购金额", "亿元", scale=True),
         ),
     },
 )
@@ -206,32 +198,35 @@ FINANCING_CHART_SPECS: list[dict[str, Any]] = [
     },
     {
         "id": "fin_scale",
-        "title": "图2：IPO、定增、分红规模、回购规模与定增占股权融资%",
-        "note": "柱：IPO募资 / 定增募资 / 分红总额 / 回购金额（亿元，左轴）；线：定增占股权融资%（%，右轴）；纵轴自适应，最小值与横轴之间留白",
+        "title": "图2：融资规模",
+        "note": "柱：IPO募资 / 定增募资 / 股东减持规模（亿元，左轴）；线：定增占股权融资% / 减持占股权融资%（%，右轴）；纵轴自适应，最小值与横轴之间留白",
         "y_axes": [
             {"name": "规模 (亿元)", "position": "left"},
-            {"name": "定增占股权融资 (%)", "position": "right"},
+            {"name": "占比 (%)", "position": "right"},
         ],
         "adaptive_axis": True,
     },
     {
         "id": "fin_counts",
-        "title": "图3：IPO家数、定增家数、分红家数、回购家数",
+        "title": "图3：融资回报公司家数",
         "note": "IPO家数 / 定增家次 / 分红公司数 / 回购公司数；纵轴自适应，最小值与横轴之间留白",
         "y_axes": [{"name": "家数", "position": "left"}],
         "adaptive_axis": True,
     },
     {
         "id": "fin_coverage",
-        "title": "图4：分红覆盖率、回购覆盖率",
-        "note": "分红覆盖率% / 回购覆盖率%；纵轴自适应，最小值与横轴之间留白",
-        "y_axes": [{"name": "覆盖率 (%)", "position": "left"}],
+        "title": "图4：回报规模",
+        "note": "柱：分红规模 / 回购规模（亿元，左轴）；线：分红覆盖率% / 回购覆盖率%（%，右轴）；纵轴自适应，最小值与横轴之间留白",
+        "y_axes": [
+            {"name": "规模 (亿元)", "position": "left"},
+            {"name": "覆盖率 (%)", "position": "right"},
+        ],
         "adaptive_axis": True,
     },
     {
         "id": "fin_buyback_usage",
         "title": "图5：股权激励、注销占比",
-        "note": "回购用途拆分：股权激励占比% / 注销占比%；纵轴自适应，最小值与横轴之间留白",
+        "note": "回购及用途拆分：股权激励占比% / 注销占比%；纵轴自适应，最小值与横轴之间留白",
         "y_axes": [{"name": "占比 (%)", "position": "left"}],
         "adaptive_axis": True,
     },
@@ -311,7 +306,7 @@ def _column_value(cells: dict[str, Any], col: dict[str, Any]) -> float | None:
 
 
 def build_financing_tables(records: list[dict[str, Any]]) -> dict[str, Any]:
-    """把明细记录透视为 6 张表（年份倒序，含计算列）。
+    """把明细记录透视为 5 张表（年份倒序，含计算列）。
 
     ``records`` 需含 ``year_label`` / ``indicator_category`` / ``indicator_name`` /
     ``value`` / ``is_preliminary`` / ``caliber_note`` 等字段（由 storage.read_financing_records 返回）。
@@ -428,7 +423,7 @@ def build_financing_charts(records: list[dict[str, Any]]) -> list[dict[str, Any]
     by_id = {t["id"]: t for t in built["tables"]}
     # 各表年份并集一致；按年份升序绘制，含初步值年份（如 2026*）原样作为横轴标签
     mt_rows = sorted(by_id["market_total"]["rows"], key=lambda r: year_sort_key(str(r["year"])))
-    usage_rows = sorted(by_id["buyback_usage"]["rows"], key=lambda r: year_sort_key(str(r["year"])))
+    usage_rows = sorted(by_id["buyback_detail"]["rows"], key=lambda r: year_sort_key(str(r["year"])))
 
     def make_chart(spec_id: str, series: list[dict[str, Any]]) -> dict[str, Any]:
         spec = next(x for x in FINANCING_CHART_SPECS if x["id"] == spec_id)
@@ -451,9 +446,9 @@ def build_financing_charts(records: list[dict[str, Any]]) -> list[dict[str, Any]
         make_chart("fin_scale", [
             _chart_series("IPO募资", "ipo_amount", mt_rows, 0, "bar"),
             _chart_series("定增募资", "placement_amount", mt_rows, 0, "bar"),
-            _chart_series("分红总额", "dividend_total", mt_rows, 0, "bar"),
-            _chart_series("回购金额", "buyback_amount", mt_rows, 0, "bar"),
+            _chart_series("股东减持规模", "reduction_amount", mt_rows, 0, "bar"),
             _chart_series("定增占股权融资%", "placement_share", mt_rows, 1, "line"),
+            _chart_series("减持占股权融资%", "reduction_share", mt_rows, 1, "line"),
         ]),
         make_chart("fin_counts", [
             _chart_series("IPO家数", "ipo_count", mt_rows),
@@ -462,8 +457,10 @@ def build_financing_charts(records: list[dict[str, Any]]) -> list[dict[str, Any]
             _chart_series("回购公司数", "buyback_count", mt_rows),
         ]),
         make_chart("fin_coverage", [
-            _chart_series("分红覆盖率%", "dividend_coverage", mt_rows),
-            _chart_series("回购覆盖率%", "buyback_coverage", mt_rows),
+            _chart_series("分红规模", "dividend_total", mt_rows, 0, "bar"),
+            _chart_series("回购规模", "buyback_amount", mt_rows, 0, "bar"),
+            _chart_series("分红覆盖率%", "dividend_coverage", mt_rows, 1, "line"),
+            _chart_series("回购覆盖率%", "buyback_coverage", mt_rows, 1, "line"),
         ]),
         make_chart("fin_buyback_usage", [
             _chart_series("股权激励占比%", "equity_incentive_pct", usage_rows),

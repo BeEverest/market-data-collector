@@ -208,7 +208,7 @@ def api_data_financing(table: str = "market_total", start_year: str | None = Non
                        page_size: int = 25):
     """采集数据·融资回报 Tab：00_数据导入模板 透视出的 5 张表分页预览。
 
-    页签固定顺序：市场总量 / 定增明细 / 分红明细 / 回购明细 / 回购用途拆分；
+    页签固定顺序：市场总量 / 定增明细 / 分红明细 / 回购及用途 / 减持明细；
     年份倒序（最新在前），默认每页 25 行；``start_year`` / ``end_year`` 按年份原文筛选。
     """
     page = max(1, page)

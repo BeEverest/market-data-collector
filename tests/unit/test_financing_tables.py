@@ -1,4 +1,4 @@
-"""融资回报 5 表透视、计算列与增删改存储的单元测试。"""
+"""融资回报 6 表透视、计算列与增删改存储的单元测试。"""
 from __future__ import annotations
 
 from pathlib import Path
@@ -13,6 +13,7 @@ FULL_2025 = {
     "placement_count": 155, "placement_amount": 8244.6, "placement_share": 86.2,
     "dividend_count": 3544, "dividend_total": 25186.99, "dividend_coverage": 64.6,
     "buyback_count": 1495, "buyback_amount": 1428.1, "buyback_coverage": 27.3,
+    "reduction_amount": 4000.0,
 }
 FULL_2025_USAGE = {
     "equity_incentive_amount": 856.9, "equity_incentive_pct": 60,
@@ -37,10 +38,10 @@ def _seed_2025(db: Path) -> None:
 def test_specs_order_labels_and_calc_definition():
     metas = fin.table_metas()
     assert [m["label"] for m in metas] == [
-        "市场总量", "定增明细", "分红明细", "回购明细", "回购用途拆分"]
+        "市场总量", "定增明细", "分红明细", "回购明细", "减持明细", "回购用途拆分"]
     assert [m["id"] for m in metas] == [
         "market_total", "placement_detail", "dividend_detail",
-        "buyback_detail", "buyback_usage"]
+        "buyback_detail", "reduction_detail", "buyback_usage"]
     for m in metas:
         assert not m["label"].isdigit()
         assert "市场总量_" not in m["label"]
@@ -52,6 +53,7 @@ def test_specs_order_labels_and_calc_definition():
         "IPO家数", "IPO募资(亿)", "定增家次", "定增募资(亿)", "定增占股权融资%",
         "分红公司数", "分红总额(亿)", "分红覆盖率%",
         "回购公司数", "回购金额(亿)", "回购覆盖率%"]
+    assert labels[11] == "大股东减持(亿)"
     calc_cols = {c["key"]: c for c in mt if c["kind"] == "calc"}
     assert set(calc_cols) == {"financing_scale", "return_scale"}
     assert all(c["editable"] is False for c in calc_cols.values())
@@ -59,10 +61,12 @@ def test_specs_order_labels_and_calc_definition():
     assert "分红总额 + 注销式回购" in calc_cols["return_scale"]["formula"]
 
     scale_keys = {
-        "market_total": {"ipo_amount", "placement_amount", "dividend_total", "buyback_amount"},
+        "market_total": {"ipo_amount", "placement_amount", "dividend_total",
+                         "buyback_amount", "reduction_amount"},
         "placement_detail": {"placement_amount", "ipo_amount"},
         "dividend_detail": {"dividend_total"},
         "buyback_detail": {"buyback_amount"},
+        "reduction_detail": {"reduction_amount"},
         "buyback_usage": {"buyback_amount"},
     }
     for tid, expected in scale_keys.items():
@@ -70,6 +74,12 @@ def test_specs_order_labels_and_calc_definition():
         assert {c["key"] for c in cols if c.get("scale")} == expected
     usage_labels = [c["label"] for c in fin.public_columns("buyback_usage")]
     assert usage_labels == ["股权激励等(亿)", "占比%", "注销式(亿)", "注销占比%", "回购合计(亿)"]
+    red = {c["key"]: c for c in fin.public_columns("reduction_detail")}
+    assert [c["label"] for c in fin.public_columns("reduction_detail")] == [
+        "大股东减持规模(亿)", "同比%", "减持占股权融资%", "口径备注"]
+    assert red["yoy_pct"]["kind"] == "calc" and red["yoy_pct"]["editable"] is False
+    assert red["yoy_pct"]["unit"] == "%" and "上年度减持规模" in red["yoy_pct"]["formula"]
+    assert red["caliber_note"]["kind"] == "note" and red["caliber_note"]["editable"] is False
 
 
 def test_year_sort_key_orders_preliminary_after_final():
@@ -177,8 +187,9 @@ def test_storage_add_update_clear_and_delete(tmp_path):
     with pytest.raises(ValueError, match="已存在"):
         storage.add_financing_year(db, "2025", 2025, 0, _entries("market_total", {"ipo_count": 1}))
     records = storage.read_financing_records(db)
-    # 市场总量 11 项 + A股公司总数 1 项 + 回购用途 5 项，其中回购金额/回购合计同键去重 => 16
-    assert len(records) == 16
+    # 市场总量 11 项 + 大股东减持 1 项 + A股公司总数 1 项 + 回购用途 5 项，
+    # 其中回购金额/回购合计同键去重 => 17
+    assert len(records) == 17
 
     # 同键指标更新（跨表引用的 IPO募资）
     res = storage.update_financing_year(
@@ -234,6 +245,7 @@ def test_build_financing_charts_five_charts_annual_series(tmp_path):
             "placement_count": 206, "placement_amount": 5503.1, "placement_share": 72.2,
             "dividend_count": 3472, "dividend_total": 24855.03, "dividend_coverage": 62,
             "buyback_count": 1486, "buyback_amount": 1828.05, "buyback_coverage": 26.5,
+            "reduction_amount": 4894.47,
         }) + _entries("buyback_usage", {
             "equity_incentive_amount": 1005.4, "equity_incentive_pct": 55,
             "cancelled_amount": 822.6, "cancelled_pct": 45, "buyback_amount": 1828.05,
@@ -243,7 +255,7 @@ def test_build_financing_charts_five_charts_annual_series(tmp_path):
     assert [c["id"] for c in charts] == [
         "fin_scale_return", "fin_scale", "fin_counts", "fin_coverage", "fin_buyback_usage"]
     assert [c["title"] for c in charts] == [
-        "图1：融资与回报",
+        "图1：融资、回报与股东减持",
         "图2：IPO、定增、分红规模、回购规模与定增占股权融资%",
         "图3：IPO家数、定增家数、分红家数、回购家数",
         "图4：分红覆盖率、回购覆盖率",
@@ -253,9 +265,12 @@ def test_build_financing_charts_five_charts_annual_series(tmp_path):
 
     by_id = {c["id"]: c for c in charts}
     c1 = {s["name"]: s for s in by_id["fin_scale_return"]["series"]}
+    assert list(c1) == ["融资规模", "回报规模", "股东减持规模"]
     assert c1["融资规模"]["data"][0] == ["2025", 9562.3]
     assert c1["融资规模"]["data"][-1] == ["2026*", 7619.53]
     assert c1["回报规模"]["data"][-1] == ["2026*", 25677.63]
+    assert c1["股东减持规模"]["data"] == [["2025", 4000.0], ["2026*", 4894.47]]
+    assert all(s["type"] == "bar" for s in by_id["fin_scale_return"]["series"])
 
     c2 = by_id["fin_scale"]
     assert [s["name"] for s in c2["series"]] == [
@@ -282,3 +297,42 @@ def test_build_financing_charts_five_charts_annual_series(tmp_path):
     empty = fin.build_financing_charts([])
     assert len(empty) == 5
     assert all(c["series"] == [] and c["adaptive_axis"] is True for c in empty)
+
+
+def test_reduction_detail_yoy_share_note_and_empty_year(tmp_path):
+    """减持明细：同比%按相邻年计算（初步/半年不计算）、减持占股权融资可编辑、口径备注只读。"""
+    records: list[dict[str, object]] = []
+    for year_label, year, prelim, amount, share, note in (
+        ("2023", 2023, 0, 3996.8, 46.22, None),
+        ("2024", 2024, 0, 1701.0, 70.76, "Choice口径，1668家"),
+        ("2025", 2025, 0, 4000.0, 41.83, "约4000亿（Choice/Wind）"),
+        ("2026*", 2026, 1, 4894.47, None, "2026H1全渠道（上证报），全年未结束"),
+    ):
+        records += [
+            {"year_label": year_label, "year": year, "is_preliminary": prelim,
+             "indicator_category": "减持", "indicator_name": "减持规模", "value": amount,
+             "unit": "亿元", "caliber_note": note, "sort_order": 17},
+            {"year_label": year_label, "year": year, "is_preliminary": prelim,
+             "indicator_category": "减持", "indicator_name": "减持占股权融资", "value": share,
+             "unit": "%", "caliber_note": None, "sort_order": 18},
+        ]
+    tables = fin.build_financing_tables(records)
+    red = {t["id"]: t for t in tables["tables"]}["reduction_detail"]
+    rows = {r["year"]: r["values"] for r in red["rows"]}
+    assert red["rows"][0]["year"] == "2026*"
+    assert rows["2026*"]["yoy_pct"] is None            # 初步值/半年度不计算
+    assert rows["2026*"]["reduction_share"] is None     # 模板「—」入库为空
+    assert rows["2026*"]["caliber_note"] == "2026H1全渠道（上证报），全年未结束"
+    assert rows["2025"]["yoy_pct"] == 135.2
+    assert rows["2024"]["yoy_pct"] == -57.4
+    assert rows["2024"]["caliber_note"] == "Choice口径，1668家"
+    assert rows["2023"]["yoy_pct"] is None             # 缺 2022 上年数据
+    assert rows["2023"]["caliber_note"] is None
+
+    # 减持指标可编辑；计算列/备注列不接受写入
+    entries = fin.validate_row_values("reduction_detail", {"reduction_amount": 4100, "reduction_share": 42.5})
+    assert {e["indicator_name"] for e in entries} == {"减持规模", "减持占股权融资"}
+    with pytest.raises(ValueError, match="不支持编辑的列"):
+        fin.validate_row_values("reduction_detail", {"yoy_pct": 10})
+    with pytest.raises(ValueError, match="不支持编辑的列"):
+        fin.validate_row_values("reduction_detail", {"caliber_note": "x"})

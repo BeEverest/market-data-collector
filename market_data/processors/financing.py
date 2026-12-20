@@ -1,10 +1,10 @@
-"""融资回报：将 ``00_数据导入模板`` 长表透视成 5 张展示表 + 计算列。
+"""融资回报：将 ``00_数据导入模板`` 长表透视成 6 张展示表 + 计算列。
 
 唯一事实源是 ``financing_return_observation``（年份 × 指标分类 × 指标名称）。
 本模块只做纯计算与校验，不读写数据库：
 
-- ``TABLES``：五张表的列定义与 Excel 表头顺序。页签命名去掉序号与
-  ``市场总量_`` 前缀，并把「回购用途拆分」放到最后；
+- ``TABLES``：六张表的列定义与 Excel 表头顺序。页签命名去掉序号与
+  ``市场总量_`` 前缀，并把「回购用途拆分」放到最后（减持明细在其前）；
 - 计算列（只读派生）：
     - 融资规模 = IPO募资 + 定增募资
     - 回报规模 = 分红总额 + 注销式回购
@@ -37,6 +37,8 @@ INDICATOR_SORT_ORDER = {
     "注销式": 14,
     "注销占比": 15,
     "A股公司总数": 16,
+    "减持规模": 17,
+    "减持占股权融资": 18,
 }
 
 
@@ -71,6 +73,37 @@ def _calc(key: str, label: str, parts: tuple[tuple[str, str], ...],
     }
 
 
+def _calc_yoy(key: str, label: str, category: str, indicator: str,
+              formula: str) -> dict[str, Any]:
+    """同比% 计算列：按相邻年度同指标自动计算（初步值/半年度不计算）。"""
+    return {
+        "key": key,
+        "label": label,
+        "kind": "calc",
+        "yoy": (category, indicator),
+        "formula": formula,
+        "tooltip": formula,
+        "unit": "%",
+        "scale": False,
+        "editable": False,
+        "sort_order": 0,
+    }
+
+
+def _note(key: str, label: str, category: str, indicator: str) -> dict[str, Any]:
+    """口径备注只读文本列：取该指标记录的 caliber_note。"""
+    return {
+        "key": key,
+        "label": label,
+        "kind": "note",
+        "note": (category, indicator),
+        "unit": "",
+        "scale": False,
+        "editable": False,
+        "sort_order": 0,
+    }
+
+
 TABLES: tuple[dict[str, Any], ...] = (
     {
         "id": "market_total",
@@ -88,6 +121,7 @@ TABLES: tuple[dict[str, Any], ...] = (
             _base("buyback_count", "回购公司数", "回购", "回购公司数", "家"),
             _base("buyback_amount", "回购金额(亿)", "回购", "回购金额", "亿元", scale=True),
             _base("buyback_coverage", "回购覆盖率%", "回购", "回购覆盖率", "%"),
+            _base("reduction_amount", "大股东减持(亿)", "减持", "减持规模", "亿元", scale=True),
             _calc("financing_scale", "融资规模(亿)",
                   (("IPO", "IPO募资"), ("定增", "定增募资")),
                   "融资规模 = IPO募资 + 定增募资（自动计算，不可直接编辑）"),
@@ -130,6 +164,20 @@ TABLES: tuple[dict[str, Any], ...] = (
         ),
     },
     {
+        "id": "reduction_detail",
+        "label": "减持明细",
+        "title": "大股东减持规模明细（重要股东减持金额，单位：亿元）",
+        "columns": (
+            _base("reduction_amount", "大股东减持规模(亿)", "减持", "减持规模", "亿元",
+                  scale=True),
+            _calc_yoy("yoy_pct", "同比%", "减持", "减持规模",
+                      "同比% = (本年度减持规模 - 上年度减持规模) / 上年度减持规模 × 100"
+                      "（初步值/半年度与无上年数据不计算）"),
+            _base("reduction_share", "减持占股权融资%", "减持", "减持占股权融资", "%"),
+            _note("caliber_note", "口径备注", "减持", "减持规模"),
+        ),
+    },
+    {
         "id": "buyback_usage",
         "label": "回购用途拆分",
         "title": "回购用途拆分：股权激励 vs 注销式（金额：亿元）",
@@ -151,8 +199,8 @@ TABLE_BY_ID: dict[str, dict[str, Any]] = {t["id"]: t for t in TABLES}
 FINANCING_CHART_SPECS: list[dict[str, Any]] = [
     {
         "id": "fin_scale_return",
-        "title": "图1：融资与回报",
-        "note": "融资规模 = IPO募资 + 定增募资；回报规模 = 分红总额 + 注销式回购；单位亿元；纵轴自适应，最小值与横轴之间留白",
+        "title": "图1：融资、回报与股东减持",
+        "note": "融资规模 = IPO募资 + 定增募资；回报规模 = 分红总额 + 注销式回购；股东减持规模 = 大股东减持金额（毛额）；单位亿元；纵轴自适应，最小值与横轴之间留白",
         "y_axes": [{"name": "规模 (亿元)", "position": "left"}],
         "adaptive_axis": True,
     },
@@ -221,7 +269,7 @@ def parse_year_label(year_label: str) -> tuple[int, int]:
 
 
 def _public_column(col: dict[str, Any]) -> dict[str, Any]:
-    out = {k: v for k, v in col.items() if k not in ("parts", "sort_order")}
+    out = {k: v for k, v in col.items() if k not in ("parts", "sort_order", "yoy", "note")}
     if col["kind"] == "calc":
         out["formula"] = col["formula"]
         out["tooltip"] = col["tooltip"]
@@ -263,14 +311,15 @@ def _column_value(cells: dict[str, Any], col: dict[str, Any]) -> float | None:
 
 
 def build_financing_tables(records: list[dict[str, Any]]) -> dict[str, Any]:
-    """把明细记录透视为 5 张表（年份倒序，含计算列）。
+    """把明细记录透视为 6 张表（年份倒序，含计算列）。
 
     ``records`` 需含 ``year_label`` / ``indicator_category`` / ``indicator_name`` /
-    ``value`` / ``is_preliminary`` 等字段（由 storage.read_financing_records 返回）。
+    ``value`` / ``is_preliminary`` / ``caliber_note`` 等字段（由 storage.read_financing_records 返回）。
     返回值：``{"tables": [{id,label,title,columns,rows}], "years": [...升序中文字符串...]}``。
     所有表共享同一批 ``years``（某年只在其他表有值时，本表该行显示空值 ``None``）。
     """
     cells_by_year: dict[str, dict[str, Any]] = {}
+    notes_by_year: dict[str, dict[str, str]] = {}
     year_nums: dict[str, int] = {}
     prelim: dict[str, bool] = {}
     for rec in records:
@@ -279,7 +328,11 @@ def build_financing_tables(records: list[dict[str, Any]]) -> dict[str, Any]:
             continue
         category = str(rec.get("indicator_category") or "").strip()
         indicator = str(rec.get("indicator_name") or "").strip()
-        cells_by_year.setdefault(year_label, {})[f"{category}|{indicator}"] = rec.get("value")
+        cell_key = f"{category}|{indicator}"
+        cells_by_year.setdefault(year_label, {})[cell_key] = rec.get("value")
+        note = str(rec.get("caliber_note") or "").strip()
+        if note:
+            notes_by_year.setdefault(year_label, {})[cell_key] = note
         if rec.get("year") is not None:
             try:
                 year_nums[year_label] = int(rec["year"])
@@ -291,6 +344,28 @@ def build_financing_tables(records: list[dict[str, Any]]) -> dict[str, Any]:
             prelim.setdefault(year_label, False)
     years_desc = sorted(cells_by_year, key=year_sort_key, reverse=True)
     years_asc = sorted(cells_by_year, key=year_sort_key)
+
+    def _yoy_value(year_label: str, category: str, indicator: str) -> float | None:
+        """同比%：与上一年度同指标比较；初步值/半年度或无上年数据返回 None。"""
+        if prelim.get(year_label) or "*" in year_label:
+            return None
+        cur_year = year_nums.get(year_label)
+        if cur_year is None:
+            m = _YEAR_RE.match(year_label)
+            if not m:
+                return None
+            cur_year = int(m.group(1))
+        prev_label = next((lab for lab, y in year_nums.items()
+                           if y == cur_year - 1 and not prelim.get(lab)
+                           and "*" not in lab), None)
+        if prev_label is None:
+            return None
+        cur = _fin_num(cells_by_year.get(year_label, {}).get(f"{category}|{indicator}"))
+        prev = _fin_num(cells_by_year.get(prev_label, {}).get(f"{category}|{indicator}"))
+        if cur is None or prev is None or prev == 0:
+            return None
+        return round((cur - prev) / abs(prev) * 100.0, 1)
+
     tables_out: list[dict[str, Any]] = []
     for spec in TABLES:
         spec_columns: tuple[dict[str, Any], ...] = spec["columns"]
@@ -298,7 +373,18 @@ def build_financing_tables(records: list[dict[str, Any]]) -> dict[str, Any]:
         rows = []
         for year_label in years_desc:
             cells = cells_by_year.get(year_label, {})
-            values = {str(col["key"]): _column_value(cells, col) for col in spec_columns}
+            values: dict[str, Any] = {}
+            for col in spec_columns:
+                key = str(col["key"])
+                if col.get("yoy"):
+                    category, indicator = col["yoy"]
+                    values[key] = _yoy_value(year_label, str(category), str(indicator))
+                elif col.get("note"):
+                    category, indicator = col["note"]
+                    values[key] = notes_by_year.get(year_label, {}).get(
+                        f"{category}|{indicator}") or None
+                else:
+                    values[key] = _column_value(cells, col)
             rows.append({
                 "year": year_label,
                 "year_num": year_nums.get(year_label),
@@ -360,6 +446,7 @@ def build_financing_charts(records: list[dict[str, Any]]) -> list[dict[str, Any]
         make_chart("fin_scale_return", [
             _chart_series("融资规模", "financing_scale", mt_rows, 0, "bar"),
             _chart_series("回报规模", "return_scale", mt_rows, 0, "bar"),
+            _chart_series("股东减持规模", "reduction_amount", mt_rows, 0, "bar"),
         ]),
         make_chart("fin_scale", [
             _chart_series("IPO募资", "ipo_amount", mt_rows, 0, "bar"),

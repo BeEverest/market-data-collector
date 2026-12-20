@@ -396,7 +396,7 @@ def _chart(page, chart_id: str):
 
 
 def _write_financing_xlsx(path: Path) -> None:
-    """生成融资回报人工导入模板（3 年 × 16 指标，合计行 1 条）。"""
+    """生成融资回报人工导入模板（3 年 × 18 指标，含减持；2026* 减持占比填「—」；合计行 1 条）。"""
     meta = {
         "IPO家数": ("IPO", "家"), "IPO募资": ("IPO", "亿元"),
         "定增家次": ("定增", "家次"), "定增募资": ("定增", "亿元"),
@@ -408,6 +408,7 @@ def _write_financing_xlsx(path: Path) -> None:
         "股权激励等": ("回购用途", "亿元"), "股权激励占比": ("回购用途", "%"),
         "注销式": ("回购用途", "亿元"), "注销占比": ("回购用途", "%"),
         "A股公司总数": ("分红", "家"),
+        "减持规模": ("减持", "亿元"), "减持占股权融资": ("减持", "%"),
     }
     years = {
         "2016": {
@@ -416,6 +417,7 @@ def _write_financing_xlsx(path: Path) -> None:
             "分红覆盖率": 50.0, "回购公司数": 20, "回购金额": 50,
             "回购覆盖率": 10.0, "股权激励等": 30, "股权激励占比": 60.0,
             "注销式": 20, "注销占比": 40.0, "A股公司总数": 600,
+            "减持规模": 800, "减持占股权融资": 26.7,
         },
         "2025": {
             "IPO家数": 110, "IPO募资": 1500, "定增家次": 20, "定增募资": 2500,
@@ -423,6 +425,7 @@ def _write_financing_xlsx(path: Path) -> None:
             "分红覆盖率": 55.0, "回购公司数": 30, "回购金额": 60,
             "回购覆盖率": 12.0, "股权激励等": 36, "股权激励占比": 60.0,
             "注销式": 24, "注销占比": 40.0, "A股公司总数": 700,
+            "减持规模": 1000, "减持占股权融资": 25.0,
         },
         "2026*": {
             "IPO家数": 120, "IPO募资": 2000, "定增家次": 30, "定增募资": 3000,
@@ -430,12 +433,14 @@ def _write_financing_xlsx(path: Path) -> None:
             "分红覆盖率": 60.0, "回购公司数": 40, "回购金额": 80,
             "回购覆盖率": 15.0, "股权激励等": 50, "股权激励占比": 62.5,
             "注销式": 30, "注销占比": 37.5, "A股公司总数": 800,
+            "减持规模": 1200, "减持占股权融资": "—",
         },
     }
     rows: list[list[object]] = []
     for year, vals in years.items():
         for name, (cat, unit) in meta.items():
-            rows.append([year, cat, name, vals[name], unit, None])
+            note = "2026H1全渠道测试口径" if (year == "2026*" and name == "减持规模") else None
+            rows.append([year, cat, name, vals[name], unit, note])
     rows.append(["10年合计(16-25)", "IPO", "IPO家数", 1000, "家", "仅含2016-2025"])
     pd.DataFrame(rows, columns=["年份", "指标分类", "指标名称", "数值", "单位", "口径备注"]).to_excel(
         path, index=False, sheet_name="00_数据导入模板")
@@ -1217,7 +1222,7 @@ class TestWebPage:
         assert page._js_errors == []
 
     def test_financing_console_import_five_tabs_and_filters(self, page, tmp_path):
-        """融资回报：采集控制台导入模板；预览页 5 张表分栏、年份倒序、年份区间筛选、默认 25 行/页。"""
+        """融资回报：采集控制台导入模板；预览页 6 表分栏（含减持明细）、年份倒序、年份区间筛选、默认 25 行/页。"""
         _open_financing_with_data(page, tmp_path)
         view = page.locator("#v-prev-financing")
         # 导入入口只在采集控制台，预览页不再放上传控件
@@ -1238,7 +1243,7 @@ class TestWebPage:
         assert tpl_resp.status == 200 and len(tpl_resp.body()) > 10000
 
         tabs = view.locator("[data-financing-tabs] .em-tab").all_inner_texts()
-        assert [t.strip() for t in tabs] == ["市场总量", "定增明细", "分红明细", "回购明细", "回购用途拆分"]
+        assert [t.strip() for t in tabs] == ["市场总量", "定增明细", "分红明细", "回购明细", "减持明细", "回购用途拆分"]
         assert "active" in (view.locator('[data-act="financing-tab"][data-table="market_total"]')
                             .get_attribute("class") or "")
         # 五张表的旧标题字样与卡片副标题均已清理
@@ -1247,6 +1252,7 @@ class TestWebPage:
         for old in ("A股IPO·定增·分红·回购 近10年合并主表（含2026年截至目前）",
                     "定增数量与规模明细", "现金分红数量与规模明细",
                     "股份回购数量与规模明细", "回购用途拆分：股权激励 vs 注销式（金额：亿元）",
+                    "大股东减持规模明细（重要股东减持金额，单位：亿元）",
                     "按 5 张表分栏展示", "统一数据源"):
             assert old not in view_text, old
 
@@ -1262,7 +1268,8 @@ class TestWebPage:
         assert heads[:2] == ["年份", "IPO家数"]
         assert heads[-3:] == ["融资规模(亿)计算", "回报规模(亿)计算", "操作"]
         assert "回购金额(亿)" in heads and "回购覆盖率%" in heads
-        assert table.locator("thead th.fin-scale").count() == 4
+        assert "大股东减持(亿)" in heads
+        assert table.locator("thead th.fin-scale").count() == 5
         assert table.locator("thead th.fin-calc").count() == 2
         assert table.locator("tbody td.fin-calc").count() == 6  # 3 年 × 2 计算列
 
@@ -1304,6 +1311,19 @@ class TestWebPage:
         assert view.locator('[data-preview-table="financing"] thead th.fin-scale').count() == 1
         row0 = view.locator('[data-preview-table="financing"] tbody tr').first.inner_text()
         assert "2026*" in row0 and "50" in row0 and "62.5%" in row0 and "30" in row0 and "37.5%" in row0 and "80" in row0
+
+        # 切到「减持明细」：同比% 计算列、减持占股权融资「—」/空值、口径备注只读列
+        view.locator('[data-act="financing-tab"][data-table="reduction_detail"]').click()
+        page.wait_for_function(
+            """() => document.querySelector("#v-prev-financing [data-act='financing-tab'][data-table='reduction_detail']")?.classList.contains('active')""",
+            timeout=15000)
+        heads3 = [h.strip() for h in view.locator('[data-preview-table="financing"] thead th').all_inner_texts()]
+        assert heads3 == ["年份", "大股东减持规模(亿)", "同比%计算", "减持占股权融资%", "口径备注", "操作"]
+        red_rows = view.locator('[data-preview-table="financing"] tbody tr')
+        red0 = red_rows.nth(0).inner_text()
+        assert "2026*" in red0 and "1,200" in red0 and "—" in red0 and "2026H1全渠道测试口径" in red0
+        red1 = red_rows.nth(1).inner_text()
+        assert "2025" in red1 and "1,000" in red1 and "25.0%" in red1
         assert page._js_errors == []
 
     def test_financing_row_add_edit_delete(self, page, tmp_path):
@@ -1315,7 +1335,7 @@ class TestWebPage:
         view.locator('[data-act="financing-add"]').click()
         modal = page.locator("#modalRoot .fin-modal-box")
         modal.wait_for()
-        assert modal.locator("[data-fin-col]").count() == 11  # 仅 base 列，无计算列
+        assert modal.locator("[data-fin-col]").count() == 12  # 仅 base 列（11 项 + 大股东减持），无计算列
         assert modal.locator('[data-fin-col="financing_scale"]').count() == 0
         modal.locator("#fin-row-year").fill("2027")
         modal.locator('[data-fin-col="ipo_amount"]').fill("1000")
@@ -1380,7 +1400,7 @@ class TestWebPage:
         view.locator('[data-act="financing-delete"][data-year="2027"]').click()
         confirm = page.locator("#modalRoot .modal-box")
         confirm.wait_for()
-        assert "5 张表同步" in confirm.inner_text()
+        assert "6 张表同步" in confirm.inner_text()
         with page.expect_response(
                 lambda r: "/api/data/financing/rows" in r.url and r.request.method == "DELETE",
                 timeout=15000) as deleted:
@@ -1978,7 +1998,7 @@ class TestDashboardNewViews:
         assert ids == ["fin_scale_return", "fin_scale", "fin_counts",
                        "fin_coverage", "fin_buyback_usage"]
         titles = [t.strip() for t in view.locator("[data-chart-card] h3").all_inner_texts()]
-        assert any("图1：融资与回报" in t for t in titles)
+        assert any("图1：融资、回报与股东减持" in t for t in titles)
         assert any("IPO、定增、分红规模、回购规模" in t for t in titles)
         assert any("IPO家数、定增家数、分红家数、回购家数" in t for t in titles)
         assert any("分红覆盖率、回购覆盖率" in t for t in titles)
@@ -1988,6 +2008,13 @@ class TestDashboardNewViews:
         assert "数据来源：融资回报人工导入模板" not in view.inner_text()
         assert "纵轴自适应" not in view.inner_text()
         assert (view.locator("[data-dash-meta]").inner_text() or "").strip() == ""
+
+        c1_series = page.evaluate("""() => {
+          const dom = document.querySelector('#v-dashfinancing [data-chart-card="fin_scale_return"] .chart-box');
+          const ins = echarts.getInstanceByDom(dom);
+          return (ins.getOption().series || []).map(s => s.name);
+        }""")
+        assert c1_series == ["融资规模", "回报规模", "股东减持规模"]
 
         info = page.evaluate("""() => {
           const view = document.querySelector('#v-dashfinancing');

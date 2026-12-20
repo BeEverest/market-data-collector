@@ -1,4 +1,4 @@
-"""融资回报：人工导入、5 张表透视、年份筛选/分页与增删改接口测试。"""
+"""融资回报：人工导入、6 表透视、年份筛选/分页与增删改接口测试。"""
 from __future__ import annotations
 
 import io
@@ -27,6 +27,7 @@ INDICATOR_META = {
     "股权激励等": ("回购用途", "亿元"), "股权激励占比": ("回购用途", "%"),
     "注销式": ("回购用途", "亿元"), "注销占比": ("回购用途", "%"),
     "A股公司总数": ("分红", "家"),
+    "减持规模": ("减持", "亿元"), "减持占股权融资": ("减持", "%"),
 }
 
 YEAR_VALUES = {
@@ -37,6 +38,7 @@ YEAR_VALUES = {
         "回购公司数": 11, "回购金额": 50.0, "回购覆盖率": 0.4,
         "股权激励等": 49.0, "股权激励占比": 98.0,
         "注销式": 1.0, "注销占比": 2.0, "A股公司总数": 3029,
+        "减持规模": 2748.35, "减持占股权融资": 16.87,
     },
     "2025": {
         "IPO家数": 116, "IPO募资": 1317.7,
@@ -45,6 +47,7 @@ YEAR_VALUES = {
         "回购公司数": 1495, "回购金额": 1428.1, "回购覆盖率": 27.3,
         "股权激励等": 856.9, "股权激励占比": 60.0,
         "注销式": 571.2, "注销占比": 40.0, "A股公司总数": 5484,
+        "减持规模": 4000.0, "减持占股权融资": 41.83,
     },
     "2026*": {
         "IPO家数": 142, "IPO募资": 2116.43,
@@ -53,6 +56,7 @@ YEAR_VALUES = {
         "回购公司数": 1486, "回购金额": 1828.05, "回购覆盖率": 26.5,
         "股权激励等": 1005.4, "股权激励占比": 55.0,
         "注销式": 822.6, "注销占比": 45.0, "A股公司总数": 5600,
+        "减持规模": 4894.47, "减持占股权融资": "—",
     },
 }
 
@@ -100,13 +104,13 @@ def test_import_and_market_total_preview(client):
     assert res.status_code == 200
     data = res.json()
     assert data["ok"] is True
-    assert data["inserted"] == 48 and data["updated"] == 0 and data["total_rows"] == 48
+    assert data["inserted"] == 54 and data["updated"] == 0 and data["total_rows"] == 54
     assert data["skipped_total"] == 1  # 合计行跳过
 
     preview = client.get("/api/data/financing").json()
     assert preview["table"] == "market_total"
     assert [t["label"] for t in preview["tables"]] == [
-        "市场总量", "定增明细", "分红明细", "回购明细", "回购用途拆分"]
+        "市场总量", "定增明细", "分红明细", "回购明细", "减持明细", "回购用途拆分"]
     assert preview["title"] == "A股IPO·定增·分红·回购 近10年合并主表（含2026年截至目前）"
     labels = [c["label"] for c in preview["columns"]]
     assert labels[-2:] == ["融资规模(亿)", "回报规模(亿)"]
@@ -114,7 +118,9 @@ def test_import_and_market_total_preview(client):
         "IPO家数", "IPO募资(亿)", "定增家次", "定增募资(亿)", "定增占股权融资%",
         "分红公司数", "分红总额(亿)", "分红覆盖率%",
         "回购公司数", "回购金额(亿)", "回购覆盖率%"]
+    assert labels[11] == "大股东减持(亿)"
     cols = {c["key"]: c for c in preview["columns"]}
+    assert cols["reduction_amount"]["scale"] is True and cols["reduction_amount"]["kind"] == "base"
     assert cols["ipo_amount"]["scale"] is True and cols["ipo_amount"]["kind"] == "base"
     assert cols["financing_scale"]["kind"] == "calc" and cols["financing_scale"]["editable"] is False
     assert cols["return_scale"]["kind"] == "calc" and cols["return_scale"]["editable"] is False
@@ -139,7 +145,9 @@ def test_import_and_market_total_preview(client):
     v2026 = rows["2026*"]["values"]
     assert v2026["financing_scale"] == 7619.53
     assert v2026["return_scale"] == 25677.63
+    assert v2026["reduction_amount"] == 4894.47
     v2016 = rows["2016"]["values"]
+    assert v2016["reduction_amount"] == 2748.35
     assert v2016["financing_scale"] == 5000.0
     assert v2016["return_scale"] == 6001.0
 
@@ -156,6 +164,9 @@ def test_other_four_tables_match_excel_columns_and_values(client):
         "buyback_detail": (
             ["回购公司数", "回购金额(亿)", "A股公司总数", "回购覆盖率%"],
             "股份回购数量与规模明细", {1}),
+        "reduction_detail": (
+            ["大股东减持规模(亿)", "同比%", "减持占股权融资%", "口径备注"],
+            "大股东减持规模明细（重要股东减持金额，单位：亿元）", {0}),
         "buyback_usage": (
             ["股权激励等(亿)", "占比%", "注销式(亿)", "注销占比%", "回购合计(亿)"],
             "回购用途拆分：股权激励 vs 注销式（金额：亿元）", {4}),
@@ -174,6 +185,12 @@ def test_other_four_tables_match_excel_columns_and_values(client):
             assert [row_2025[k] for k in ("dividend_count", "dividend_total", "a_share_total", "dividend_coverage")] == [3544, 25186.99, 5484, 64.6]
         elif table_id == "buyback_detail":
             assert [row_2025[k] for k in ("buyback_count", "buyback_amount", "a_share_total", "buyback_coverage")] == [1495, 1428.1, 5484, 27.3]
+        elif table_id == "reduction_detail":
+            assert [row_2025[k] for k in ("reduction_amount", "yoy_pct", "reduction_share", "caliber_note")] == [4000, None, 41.83, None]
+            row_2026 = data["rows"][0]["values"]
+            assert row_2026["reduction_amount"] == 4894.47
+            assert row_2026["yoy_pct"] is None            # 初步值不计算同比
+            assert row_2026["reduction_share"] is None    # 模板「—」入库为空
         else:
             assert [row_2025[k] for k in ("equity_incentive_amount", "equity_incentive_pct", "cancelled_amount", "cancelled_pct", "buyback_amount")] == [856.9, 60, 571.2, 40, 1428.1]
 

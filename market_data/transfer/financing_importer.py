@@ -23,9 +23,9 @@ from market_data import storage
 
 SHEET_NAME = "00_数据导入模板"
 TEMPLATE_COLUMNS = ["年份", "指标分类", "指标名称", "数值", "单位", "口径备注"]
-ALLOWED_CATEGORIES = ("IPO", "定增", "分红", "回购", "回购用途")
+ALLOWED_CATEGORIES = ("IPO", "定增", "分红", "回购", "回购用途", "减持")
 ALLOWED_UNITS = ("家", "家次", "亿元", "%")
-# 模板中 16 个指标的年度内固定顺序（决定 sort_order）
+# 模板中 18 个指标的年度内固定顺序（决定 sort_order）
 INDICATOR_ORDER = [
     "IPO家数", "IPO募资",
     "定增家次", "定增募资", "定增占股权融资",
@@ -33,7 +33,10 @@ INDICATOR_ORDER = [
     "回购公司数", "回购金额", "回购覆盖率",
     "股权激励等", "股权激励占比", "注销式", "注销占比",
     "A股公司总数",
+    "减持规模", "减持占股权融资",
 ]
+# 模板中约定俗成的「空值」记号（如 2026* 减持占股权融资填「—」，表示口径不可比）
+DASH_VALUES = ("—", "–", "-", "--", "−", "－")
 ALLOWED_INDICATORS = tuple(INDICATOR_ORDER)
 _YEAR_RE = re.compile(r"^(\d{4})(\*?)$")
 
@@ -107,11 +110,13 @@ def parse_financing_return(source: Any, *, source_name: str = "") -> tuple[list[
             row_errors.append(
                 f"指标分类「{category}」不在 {'/'.join(ALLOWED_CATEGORIES)} 中")
         if name not in ALLOWED_INDICATORS:
-            row_errors.append(f"指标名称「{name}」不在模板 16 项指标中")
+            row_errors.append(f"指标名称「{name}」不在模板 {len(INDICATOR_ORDER)} 项指标中")
         if unit not in ALLOWED_UNITS:
             row_errors.append(f"单位「{unit}」不在 {'/'.join(ALLOWED_UNITS)} 中")
         value: float | None = None
-        if not raw_value:
+        if raw_value in DASH_VALUES:
+            value = None  # 「—」按空值入库（如初步值年度口径不可比）
+        elif not raw_value:
             row_errors.append("数值不能为空")
         else:
             cleaned = raw_value.replace(",", "")
@@ -130,7 +135,7 @@ def parse_financing_return(source: Any, *, source_name: str = "") -> tuple[list[
         if row_errors:
             errors.extend(f"第{rowno}行：{msg}" for msg in row_errors)
             continue
-        assert year is not None and value is not None
+        assert year is not None
         biz_key = storage.financing_biz_key(year_raw, category, name)
         if biz_key in seen:
             errors.append(f"第{rowno}行：与第{seen[biz_key]}行重复（年份/指标分类/指标名称相同）")

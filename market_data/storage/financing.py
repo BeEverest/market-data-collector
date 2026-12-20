@@ -23,7 +23,7 @@ FINANCING_TABLE = "financing_return_observation"
 FINANCING_DISPLAY_COLUMNS = ["年份", "指标分类", "指标名称", "数值", "单位", "口径备注"]
 
 # 指标分类固定展示顺序（与模板 yearly block 一致）
-_CATEGORY_ORDER = ("IPO", "定增", "分红", "回购", "回购用途")
+_CATEGORY_ORDER = ("IPO", "定增", "分红", "回购", "回购用途", "减持")
 
 
 def financing_biz_key(year_label: str, indicator_category: str, indicator_name: str) -> str:

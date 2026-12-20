@@ -1735,6 +1735,7 @@ def test_financing_dashboard_group_returns_five_annual_charts(client, db_path):
             "placement_count": 155, "placement_amount": 8244.6, "placement_share": 86.2,
             "dividend_count": 3544, "dividend_total": 25186.99, "dividend_coverage": 64.6,
             "buyback_count": 1495, "buyback_amount": 1428.1, "buyback_coverage": 27.3,
+            "reduction_amount": 4000,
         }) + fin.validate_row_values("buyback_usage", {
             "equity_incentive_amount": 856.9, "equity_incentive_pct": 60,
             "cancelled_amount": 571.2, "cancelled_pct": 40, "buyback_amount": 1428.1,
@@ -1749,8 +1750,9 @@ def test_financing_dashboard_group_returns_five_annual_charts(client, db_path):
         "fin_scale_return", "fin_scale", "fin_counts", "fin_coverage", "fin_buyback_usage"]
     assert all(c["adaptive_axis"] is True for c in data["charts"])
     c1 = data["charts"][0]
-    assert [s["name"] for s in c1["series"]] == ["融资规模", "回报规模"]
+    assert [s["name"] for s in c1["series"]] == ["融资规模", "回报规模", "股东减持规模"]
     assert c1["series"][0]["data"] == [["2025", 9562.3]]
+    assert c1["series"][2]["data"] == [["2025", 4000]]
     again = client.get("/api/dashboard/financing")
     assert again.headers.get("x-dash-cache") == "snapshot"
     assert again.json()["charts"] == data["charts"]

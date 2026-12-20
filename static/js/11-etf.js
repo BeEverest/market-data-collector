@@ -1060,9 +1060,15 @@ function handleAction(act, btn, e){
       const year = btn.dataset.year || '';
       const table = st.table;
       if(!year) break;
-      modal('删除年度行', `确认删除 <b>${esc(year)}</b> 整年数据？<br>该年度在 00_数据导入模板 中的全部指标会一并移除，5 张表同步消失；此操作不可撤销。`, ()=>{
+      const tabLabel = (st.tables||[]).find(t=>t.id===table)?.label || table;
+      const wholeYear = table==='market_total';
+      const msg = wholeYear
+        ? `确认删除 <b>${esc(year)}</b> 整年数据？<br>市场总量汇总该年度全部指标，删除后 00_数据导入模板 中该年度全部指标一并移除，5 张表同步消失；此操作不可撤销。`
+        : `确认删除 <b>${esc(year)}</b> 在「${esc(tabLabel)}」的数据？<br>仅移除本表展示的指标，其它表（如 IPO、定增、分红等）的数据不受影响；此操作不可撤销。`;
+      modal('删除年度行', msg, ()=>{
         delJSON('/api/data/financing/rows', {table, year}).then(()=>{
-          toast(`已删除 ${year} 年度行（5 张表同步）`,'ok');
+          toast(wholeYear ? `已删除 ${year} 整年数据（5 张表同步）`
+            : `已删除 ${year}「${tabLabel}」数据（其它表不受影响）`,'ok');
           if(st.startYear===year || st.endYear===year){ st.startYear=''; st.endYear=''; }
           st.page = 1;
           return loadPreview('financing',{table, page:1, page_size:st.size,

@@ -8,7 +8,7 @@
 - 计算列（只读派生）：
     - 融资规模 = IPO募资 + 定增募资
     - 回报规模 = 分红总额 + 注销式回购
-    - 净流入 = 分红总额 + 注销式回购 - (IPO募资 + 定增募资 + 大股东减持规模)
+    - 净流入 = 分红总额 + 注销式回购 - (IPO募资 + 定增募资 + 大股东减持规模 + 股权激励等回购)
 - ``market_total`` 的列定义含上述三个计算列，其它表保持 Excel 列不变；
 - 校验增删改入参：只允许编辑 base 列，百分比限制 0–100。
 """
@@ -76,7 +76,7 @@ def _calc(key: str, label: str, parts: tuple[tuple[str, str], ...],
 
 
 def _calc_net(key: str, label: str, formula: str) -> dict[str, Any]:
-    """净流入计算列：分红总额 + 注销式回购 - (IPO募资 + 定增募资 + 大股东减持)。"""
+    """净流入计算列：分红总额 + 注销式回购 - (IPO募资 + 定增募资 + 大股东减持 + 股权激励等回购)。"""
     return {
         "key": key,
         "label": label,
@@ -87,6 +87,7 @@ def _calc_net(key: str, label: str, formula: str) -> dict[str, Any]:
             (-1, "IPO", "IPO募资"),
             (-1, "定增", "定增募资"),
             (-1, "减持", "减持规模"),
+            (-1, "回购及用途", "股权激励等"),
         ),
         "formula": formula,
         "tooltip": formula,
@@ -153,7 +154,7 @@ TABLES: tuple[dict[str, Any], ...] = (
                   (("分红", "分红总额"), ("回购及用途", "注销式")),
                   "回报规模 = 分红总额 + 注销式回购（自动计算，不可直接编辑）"),
             _calc_net("net_inflow", "净流入(亿)",
-                      "净流入 = 分红总额 + 注销式回购 - (IPO募资 + 定增募资 + 大股东减持规模)"
+                      "净流入 = 分红总额 + 注销式回购 - (IPO募资 + 定增募资 + 大股东减持规模 + 股权激励等回购)"
                       "（自动计算，不可直接编辑；正值红色、负值绿色）"),
         ),
     },
@@ -306,6 +307,29 @@ def public_columns(table_id: str) -> list[dict[str, Any]]:
     return [_public_column(c) for c in spec["columns"]]
 
 
+def table_delete_targets(table_id: str) -> tuple[tuple[str, str], ...] | None:
+    """删除某张表年度行时应移除的底层 ``(指标分类, 指标名称)`` 集合。
+
+    - 明细表（定增 / 分红 / 回购及用途 / 减持）：仅返回本表展示的 base 列对应指标，
+      删除只影响本 tab，不波及其它 tab 的数据；``None`` 不存在；
+    - ``market_total`` 市场总量为全部指标汇总主表（且含跨分类计算列）：返回 ``None``，
+      表示删除该年度全部指标（整年移除）。
+    """
+    spec = TABLE_BY_ID.get(table_id)
+    if not spec:
+        raise ValueError("未知的表格")
+    if table_id == "market_total":
+        return None
+    pairs: list[tuple[str, str]] = []
+    for col in spec["columns"]:
+        if col.get("kind") != "base":
+            continue
+        pair = (str(col["category"]), str(col["indicator"]))
+        if pair not in pairs:
+            pairs.append(pair)
+    return tuple(pairs)
+
+
 def _column_value(cells: dict[str, Any], col: dict[str, Any]) -> float | None:
     if col["kind"] == "calc":
         total = 0.0
@@ -343,7 +367,8 @@ def build_financing_tables(records: list[dict[str, Any]]) -> dict[str, Any]:
     ``records`` 需含 ``year_label`` / ``indicator_category`` / ``indicator_name`` /
     ``value`` / ``is_preliminary`` / ``caliber_note`` 等字段（由 storage.read_financing_records 返回）。
     返回值：``{"tables": [{id,label,title,columns,rows}], "years": [...升序中文字符串...]}``。
-    所有表共享同一批 ``years``（某年只在其他表有值时，本表该行显示空值 ``None``）。
+    各表仅返回本表有数据的年度行（某年只在其他表有值时，本表不显示全空行）；
+    ``years`` 为全部年度并集，供年份筛选下拉使用。
     """
     cells_by_year: dict[str, dict[str, Any]] = {}
     notes_by_year: dict[str, dict[str, str]] = {}
@@ -412,6 +437,9 @@ def build_financing_tables(records: list[dict[str, Any]]) -> dict[str, Any]:
                         f"{category}|{indicator}") or None
                 else:
                     values[key] = _column_value(cells, col)
+            # 本表该年度没有任何数据（如该表指标被删而其它表仍有数据）→ 不显示全空行
+            if all(v is None for v in values.values()):
+                continue
             rows.append({
                 "year": year_label,
                 "year_num": year_nums.get(year_label),

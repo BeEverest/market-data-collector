@@ -2058,7 +2058,7 @@ function financingPreviewView(){
       <div class="fin-foot">
         <span class="fin-legend scale"><i></i>蓝底列为规模指标：IPO募资 / 定增募资 / 分红总额 / 回购金额 / 大股东减持规模</span>
         <span class="sep">|</span>
-        <span class="fin-legend calc"><i></i>青绿列为计算列：融资规模 = IPO募资 + 定增募资；回报规模 = 分红总额 + 注销式回购；净流入 = 分红总额 + 注销式回购 - (IPO募资 + 定增募资 + 大股东减持规模)（只读自动更新）</span>
+        <span class="fin-legend calc"><i></i>青绿列为计算列：融资规模 = IPO募资 + 定增募资；回报规模 = 分红总额 + 注销式回购；净流入 = 分红总额 + 注销式回购 - (IPO募资 + 定增募资 + 大股东减持规模 + 股权激励等回购)（只读自动更新）</span>
         <span class="sep">|</span>
         <span class="fin-legend accent"><i></i>紫底列为注销占比%</span>
         <div class="fin-foot-note">股东减持口径：重要股东（持股 5%以上股东、控股股东及一致行动人、董监高及其亲属）减持股份参考市值合计（毛额，未扣除增持）；2016—2023 年 Wind、2024—2025 年 Choice/Wind、2026H1 上证报/Wind。</div>
@@ -5366,9 +5366,15 @@ function handleAction(act, btn, e){
       const year = btn.dataset.year || '';
       const table = st.table;
       if(!year) break;
-      modal('删除年度行', `确认删除 <b>${esc(year)}</b> 整年数据？<br>该年度在 00_数据导入模板 中的全部指标会一并移除，5 张表同步消失；此操作不可撤销。`, ()=>{
+      const tabLabel = (st.tables||[]).find(t=>t.id===table)?.label || table;
+      const wholeYear = table==='market_total';
+      const msg = wholeYear
+        ? `确认删除 <b>${esc(year)}</b> 整年数据？<br>市场总量汇总该年度全部指标，删除后 00_数据导入模板 中该年度全部指标一并移除，5 张表同步消失；此操作不可撤销。`
+        : `确认删除 <b>${esc(year)}</b> 在「${esc(tabLabel)}」的数据？<br>仅移除本表展示的指标，其它表（如 IPO、定增、分红等）的数据不受影响；此操作不可撤销。`;
+      modal('删除年度行', msg, ()=>{
         delJSON('/api/data/financing/rows', {table, year}).then(()=>{
-          toast(`已删除 ${year} 年度行（5 张表同步）`,'ok');
+          toast(wholeYear ? `已删除 ${year} 整年数据（5 张表同步）`
+            : `已删除 ${year}「${tabLabel}」数据（其它表不受影响）`,'ok');
           if(st.startYear===year || st.endYear===year){ st.startYear=''; st.endYear=''; }
           st.page = 1;
           return loadPreview('financing',{table, page:1, page_size:st.size,

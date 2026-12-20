@@ -61,6 +61,9 @@ def test_specs_order_labels_and_calc_definition():
     assert "分红总额 + 注销式回购" in calc_cols["return_scale"]["formula"]
     assert "分红总额 + 注销式回购 -" in calc_cols["net_inflow"]["formula"]
     assert "大股东减持规模" in calc_cols["net_inflow"]["formula"]
+    assert "股权激励等回购" in calc_cols["net_inflow"]["formula"]
+    net_spec = next(c for c in fin.TABLES[0]["columns"] if c["key"] == "net_inflow")
+    assert net_spec["parts"][-1] == (-1, "回购及用途", "股权激励等")
 
     scale_keys = {
         "market_total": {"ipo_amount", "placement_amount", "dividend_total",
@@ -128,12 +131,12 @@ def test_build_tables_sorts_desc_calculates_and_union_years(tmp_path):
     assert row_2026["preliminary"] is True
     assert row_2026["values"]["financing_scale"] == 7619.53
     assert row_2026["values"]["return_scale"] == 25677.63
-    assert row_2026["values"]["net_inflow"] == 13163.63  # 25677.63 - (7619.53 + 4894.47)
+    assert row_2026["values"]["net_inflow"] == 12158.23  # 25677.63 - (7619.53 + 4894.47 + 1005.4)
     row_2025 = mt["rows"][2]
     assert row_2025["preliminary"] is False
     assert row_2025["values"]["financing_scale"] == 9562.3
     assert row_2025["values"]["return_scale"] == pytest.approx(25758.19)
-    assert row_2025["values"]["net_inflow"] == pytest.approx(12195.89)  # 25758.19 - (9562.3 + 4000)
+    assert row_2025["values"]["net_inflow"] == pytest.approx(11338.99)  # 25758.19 - (9562.3 + 4000 + 856.9)
 
     row_2027 = mt["rows"][0]
     assert row_2027["preliminary"] is False
@@ -143,13 +146,13 @@ def test_build_tables_sorts_desc_calculates_and_union_years(tmp_path):
     assert row_2027["values"]["financing_scale"] == 150.5
     assert row_2027["values"]["ipo_count"] is None
     assert row_2027["values"]["return_scale"] is None
-    assert row_2027["values"]["net_inflow"] == -150.5  # 仅有 IPO 50 + 定增 100.5
+    assert row_2027["values"]["net_inflow"] == -150.5  # 仅有 IPO 50 + 定增 100.5，无股权激励回购
     # 定增明细与市场总量共享同名列
     assert tables["placement_detail"]["rows"][0]["values"]["placement_count"] == 10
-    # 回购及用途表：2027 行存在但全空
-    usage_2027 = tables["buyback_detail"]["rows"][0]
-    assert usage_2027["year"] == "2027"
-    assert all(v is None for v in usage_2027["values"].values())
+    # 回购及用途表 2027 无任何数据 → 不显示全空行（年份筛选仍包含 2027）
+    assert [r["year"] for r in tables["buyback_detail"]["rows"]] == ["2026*", "2025"]
+    assert [r["year"] for r in tables["dividend_detail"]["rows"]] == ["2026*", "2025"]
+    assert "2027" in built["years"]
 
 
 def test_validate_year_and_values_rejections():
@@ -396,3 +399,48 @@ def test_init_schema_normalizes_legacy_buyback_categories(tmp_path):
     with storage_core.connect(db) as conn:
         assert storage_core._migrate_financing_categories(conn) == 0
     assert len(storage.read_financing_records(db)) == 2
+
+
+def test_table_delete_targets_and_scoped_entry_deletion(tmp_path):
+    """删除范围：明细表仅删除本表展示的指标；市场总量整年移除全部指标。"""
+    assert fin.table_delete_targets("market_total") is None
+    div_targets = fin.table_delete_targets("dividend_detail")
+    assert div_targets == (
+        ("分红", "分红公司数"), ("分红", "分红总额"),
+        ("分红", "A股公司总数"), ("分红", "分红覆盖率"))
+    assert fin.table_delete_targets("buyback_detail") == (
+        ("回购及用途", "回购公司数"), ("回购及用途", "回购金额"),
+        ("分红", "A股公司总数"), ("回购及用途", "回购覆盖率"),
+        ("回购及用途", "股权激励等"), ("回购及用途", "股权激励占比"),
+        ("回购及用途", "注销式"), ("回购及用途", "注销占比"))
+    assert fin.table_delete_targets("reduction_detail") == (
+        ("减持", "减持规模"), ("减持", "减持占股权融资"))
+    with pytest.raises(ValueError, match="未知的表格"):
+        fin.table_delete_targets("nope")
+
+    db = tmp_path / "fin.db"
+    _seed_2025(db)
+    # 仅删分红明细对应指标：2025 的 IPO/定增/回购/减持仍在
+    res = storage.delete_financing_year_entries(db, "2025", list(div_targets))
+    assert res["deleted"] == 4  # 分红公司数/分红总额/A股公司总数/分红覆盖率
+    assert res["remaining"] == 13  # 17 - 4
+    records = storage.read_financing_records(db)
+    cats = {(r["indicator_category"], r["indicator_name"]) for r in records}
+    assert ("分红", "分红总额") not in cats and ("分红", "分红公司数") not in cats
+    assert ("IPO", "IPO募资") in cats and ("定增", "定增募资") in cats
+    assert ("减持", "减持规模") in cats and ("回购及用途", "回购金额") in cats
+    tables = {t["id"]: t for t in fin.build_financing_tables(records)["tables"]}
+    assert tables["dividend_detail"]["rows"] == []  # 分红指标全删 → 本表不显示 2025 空行
+    mt_row = tables["market_total"]["rows"][0]["values"]
+    assert mt_row["ipo_amount"] == 1317.7 and mt_row["placement_amount"] == 8244.6
+    assert mt_row["dividend_total"] is None and mt_row["buyback_amount"] == 1428.1
+
+    # 无匹配行 / 年度不存在 → ValueError 且不改库
+    with pytest.raises(ValueError, match="没有可删除的数据"):
+        storage.delete_financing_year_entries(db, "2025", list(div_targets))
+    with pytest.raises(ValueError, match="不存在"):
+        storage.delete_financing_year_entries(db, "2099", [("分红", "分红总额")])
+    before = len(storage.read_financing_records(db))
+    with pytest.raises(ValueError, match="没有可删除的指标"):
+        storage.delete_financing_year_entries(db, "2025", [])
+    assert len(storage.read_financing_records(db)) == before

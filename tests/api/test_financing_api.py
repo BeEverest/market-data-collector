@@ -129,6 +129,7 @@ def test_import_and_market_total_preview(client):
     assert "分红总额 + 注销式回购" in cols["return_scale"]["formula"]
     assert "分红总额 + 注销式回购 -" in cols["net_inflow"]["formula"]
     assert "大股东减持规模" in cols["net_inflow"]["formula"]
+    assert "股权激励等回购" in cols["net_inflow"]["formula"]
 
     # 默认每页 25 行、年份倒序（最近在前），筛选选项升序
     assert preview["total"] == 3 and preview["pages"] == 1
@@ -149,14 +150,14 @@ def test_import_and_market_total_preview(client):
     assert v2026["financing_scale"] == 7619.53
     assert v2026["return_scale"] == 25677.63
     assert v2026["reduction_amount"] == 4894.47
-    assert v2026["net_inflow"] == 13163.63
+    assert v2026["net_inflow"] == 12158.23  # 25677.63 - (7619.53 + 4894.47 + 1005.4)
     v2025 = rows["2025"]["values"]
-    assert v2025["net_inflow"] == pytest.approx(12195.89)
+    assert v2025["net_inflow"] == pytest.approx(11338.99)  # 25758.19 - (9562.3 + 4000 + 856.9)
     v2016 = rows["2016"]["values"]
     assert v2016["reduction_amount"] == 2748.35
     assert v2016["financing_scale"] == 5000.0
     assert v2016["return_scale"] == 6001.0
-    assert v2016["net_inflow"] == -1747.35
+    assert v2016["net_inflow"] == -1796.35  # 6001 - (5000 + 2748.35 + 49)
 
 
 def test_other_four_tables_match_excel_columns_and_values(client):
@@ -308,10 +309,10 @@ def test_crud_add_edit_delete_and_cross_table_sync(client):
     assert v["ipo_amount"] == 50 and v["placement_share"] == 80
     assert v["financing_scale"] == 150.5       # 50 + 100.5
     assert v["ipo_count"] is None and v["return_scale"] is None
-    # 其它表的 2027 行也存在但对应列为空
+    # 2027 尚未写入回购及用途指标 → 该表不显示 2027 空行（年份筛选仍包含 2027）
     usage = client.get("/api/data/financing", params={"table": "buyback_detail"}).json()
-    assert usage["rows"][0]["year"] == "2027"
-    assert all(x is None for x in usage["rows"][0]["values"].values())
+    assert [r["year"] for r in usage["rows"]] == ["2025"]
+    assert mt["years"] == ["2025", "2027"]
 
     # 2) 编辑 2027（定增明细）：4 项均为已有指标 → 全部为 updated
     res = client.put("/api/data/financing/rows", json=_crud_payload(
@@ -353,20 +354,79 @@ def test_crud_add_edit_delete_and_cross_table_sync(client):
     assert mt["rows"][0]["values"]["placement_count"] is None
     assert mt["rows"][0]["values"]["financing_scale"] == 180.5
 
-    # 5) 删除整年：5 张表同步消失
+    # 5) 在市场总量删除整年：5 张表同步消失
     deleted = client.request(
         "DELETE", "/api/data/financing/rows",
         json={"table": "market_total", "year": "2027"})
     assert deleted.status_code == 200
     assert deleted.json()["ok"] is True and deleted.json()["deleted"] == 9  # 定增 4 + 回购及用途 5
+    assert deleted.json()["table"] == "market_total" and deleted.json()["remaining"] == 0
     after = client.get("/api/data/financing").json()
     assert [r["year"] for r in after["rows"]] == ["2025"]
     assert after["years"] == ["2025"]
     assert client.get("/api/data/financing", params={"table": "buyback_detail"}).json()["rows"][0]["year"] == "2025"
     # 再次删除返回 400
     again = client.request(
-        "DELETE", "/api/data/financing/rows", json={"year": "2027"})
+        "DELETE", "/api/data/financing/rows", json={"table": "market_total", "year": "2027"})
     assert again.status_code == 400 and "不存在" in again.json()["detail"]
+    # 未指定表格 → 400 未知的表格
+    missing = client.request(
+        "DELETE", "/api/data/financing/rows", json={"year": "2025"})
+    assert missing.status_code == 400 and "未知的表格" in missing.json()["detail"]
+
+
+def test_crud_delete_scoped_to_current_table(client):
+    """在「分红明细」删除 2026*：只移除分红相关指标，IPO/定增/回购/减持数据保留。"""
+    assert _upload(client, _xlsx_for("2025", "2026*")).status_code == 200
+
+    res = client.request(
+        "DELETE", "/api/data/financing/rows",
+        json={"table": "dividend_detail", "year": "2026*"})
+    assert res.status_code == 200
+    data = res.json()
+    assert data["ok"] is True and data["table"] == "dividend_detail"
+    assert data["deleted"] == 4  # 分红公司数/分红总额/A股公司总数/分红覆盖率
+    assert data["remaining"] == 14  # 18 - 4
+
+    # 分红明细 2026* 行消失（本表无数据不再显示空行）；市场总量 2026* 行仍在，分红列为空、IPO/定增正常
+    div = client.get("/api/data/financing", params={"table": "dividend_detail"}).json()
+    assert [r["year"] for r in div["rows"]] == ["2025"]
+    mt = client.get("/api/data/financing").json()
+    assert [r["year"] for r in mt["rows"]] == ["2026*", "2025"]
+    row_2026 = next(r for r in mt["rows"] if r["year"] == "2026*")
+    v = row_2026["values"]
+    assert v["ipo_count"] == 142 and v["ipo_amount"] == 2116.43
+    assert v["placement_amount"] == 5503.1 and v["placement_share"] == 72.2
+    assert v["dividend_count"] is None and v["dividend_total"] is None
+    assert v["dividend_coverage"] is None
+    assert v["buyback_amount"] == 1828.05 and v["reduction_amount"] == 4894.47
+
+    # 回购及用途、减持明细的 2026* 仍在
+    bb = client.get("/api/data/financing", params={"table": "buyback_detail"}).json()
+    assert [r["year"] for r in bb["rows"]] == ["2026*", "2025"]
+    assert bb["rows"][0]["values"]["buyback_amount"] == 1828.05
+    red = client.get("/api/data/financing", params={"table": "reduction_detail"}).json()
+    assert red["rows"][0]["year"] == "2026*"
+
+    # 在「减持明细」删除 2026*：只删减持 2 项，其它表（含回购）数据不受影响
+    res2 = client.request(
+        "DELETE", "/api/data/financing/rows",
+        json={"table": "reduction_detail", "year": "2026*"})
+    assert res2.status_code == 200 and res2.json()["deleted"] == 2
+    red_after = client.get("/api/data/financing", params={"table": "reduction_detail"}).json()
+    assert [r["year"] for r in red_after["rows"]] == ["2025"]
+    mt_after = client.get("/api/data/financing").json()
+    row_2026 = next(r for r in mt_after["rows"] if r["year"] == "2026*")
+    assert row_2026["values"]["ipo_amount"] == 2116.43
+    assert row_2026["values"]["reduction_amount"] is None
+
+    # 重复删除本表已无数据的年度：400，不误删其它表
+    again = client.request(
+        "DELETE", "/api/data/financing/rows",
+        json={"table": "dividend_detail", "year": "2026*"})
+    assert again.status_code == 400 and "没有可删除的数据" in again.json()["detail"]
+    mt_still = client.get("/api/data/financing").json()
+    assert mt_still["rows"][0]["values"]["ipo_amount"] == 2116.43
 
 
 def test_crud_validation_errors_leave_data_unchanged(client):
@@ -384,7 +444,9 @@ def test_crud_validation_errors_leave_data_unchanged(client):
         ("PUT", _crud_payload("market_total", "2099", {"ipo_count": 1}), "不存在"),
         ("PUT", _crud_payload("nope", "2025", {"ipo_count": 1}), "未知的表格"),
         ("DELETE", {"table": "market_total", "year": "2099"}, "不存在"),
-        ("DELETE", {"year": "bad"}, "4 位年份"),
+        ("DELETE", {"table": "nope", "year": "2025"}, "未知的表格"),
+        ("DELETE", {"table": "market_total", "year": "bad"}, "4 位年份"),
+        ("DELETE", {"year": "bad"}, "未知的表格"),
     ]
     for method, payload, msg in cases:
         if method == "POST":

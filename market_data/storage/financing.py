@@ -287,6 +287,51 @@ def update_financing_year(path: str | Path, year_label: str, year: int,
 
 
 @_bumps_version
+def delete_financing_year_entries(path: str | Path, year_label: str,
+                                  targets: list[tuple[str, str]]) -> dict[str, int]:
+    """仅删除某年度指定 ``(指标分类, 指标名称)`` 的明细行（该表范围），返回 ``{deleted, remaining}``。
+
+    ``remaining`` 为该年度删除后仍保留的明细行数（其它表的指标不受影响）；
+    年度不存在或无匹配行时抛出 ``ValueError``（不改库）。
+    """
+    init_schema(path)
+    uniq = list(dict.fromkeys((str(c), str(i)) for c, i in targets))
+    if not uniq:
+        raise ValueError("该表没有可删除的指标")
+    with connect(path) as conn:
+        exists = conn.execute(
+            f"SELECT 1 FROM {FINANCING_TABLE} WHERE year_label = ? LIMIT 1",
+            (year_label,),
+        ).fetchone()
+        if not exists:
+            raise ValueError(f"年度 {year_label} 不存在")
+        matched = 0
+        for cat, name in uniq:
+            row = conn.execute(
+                f"SELECT COUNT(*) FROM {FINANCING_TABLE} WHERE year_label = ? "
+                "AND indicator_category = ? AND indicator_name = ?",
+                (year_label, cat, name),
+            ).fetchone()
+            matched += int(row[0]) if row else 0
+        if not matched:
+            raise ValueError(f"年度 {year_label} 在该表中没有可删除的数据")
+        deleted = 0
+        for cat, name in uniq:
+            cur = conn.execute(
+                f"DELETE FROM {FINANCING_TABLE} WHERE year_label = ? "
+                "AND indicator_category = ? AND indicator_name = ?",
+                (year_label, cat, name),
+            )
+            deleted += int(cur.rowcount or 0)
+        remaining_row = conn.execute(
+            f"SELECT COUNT(*) FROM {FINANCING_TABLE} WHERE year_label = ?",
+            (year_label,),
+        ).fetchone()
+        remaining = int(remaining_row[0]) if remaining_row else 0
+    return {"deleted": deleted, "remaining": remaining}
+
+
+@_bumps_version
 def delete_financing_year(path: str | Path, year_label: str) -> int:
     """删除整年度的全部指标行，返回删除行数；年度不存在则抛 ``ValueError``。"""
     init_schema(path)

@@ -259,7 +259,7 @@ function financingPreviewView(){
       <div class="fin-foot">
         <span class="fin-legend scale"><i></i>蓝底列为规模指标：IPO募资 / 定增募资 / 分红总额 / 回购金额 / 大股东减持规模</span>
         <span class="sep">|</span>
-        <span class="fin-legend calc"><i></i>青绿列为计算列：融资规模 = IPO募资 + 定增募资；回报规模 = 分红总额 + 注销式回购；净流入 = 分红总额 + 注销式回购 - (IPO募资 + 定增募资 + 大股东减持规模)（只读自动更新）</span>
+        <span class="fin-legend calc"><i></i>青绿列为计算列：融资规模 = IPO募资 + 定增募资；回报规模 = 分红总额 + 注销式回购；净流入 = 分红总额 + 注销式回购 - (IPO募资 + 定增募资 + 大股东减持规模 + 股权激励等回购)（只读自动更新）</span>
         <span class="sep">|</span>
         <span class="fin-legend accent"><i></i>紫底列为注销占比%</span>
         <div class="fin-foot-note">股东减持口径：重要股东（持股 5%以上股东、控股股东及一致行动人、董监高及其亲属）减持股份参考市值合计（毛额，未扣除增持）；2016—2023 年 Wind、2024—2025 年 Choice/Wind、2026H1 上证报/Wind。</div>

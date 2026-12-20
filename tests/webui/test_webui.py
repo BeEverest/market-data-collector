@@ -1235,6 +1235,7 @@ class TestWebPage:
         assert "同一指标跨表同步" not in foot_text
         assert "股东减持口径" in foot_text and "重要股东" in foot_text
         assert "紫底列为注销占比%" in foot_text and "净流入 = 分红总额 + 注销式回购" in foot_text
+        assert "股权激励等回购" in foot_text
         # 采集控制台附上导入模板下载链接，且模板文件可访问
         tpl_link = page.locator("#v-console [data-financing-template]")
         assert tpl_link.count() == 1
@@ -1281,12 +1282,12 @@ class TestWebPage:
         first = rows.nth(0).inner_text()
         assert "2026*" in first and "初步" in first
         assert "5,000" in first and "630" in first      # 2000+3000, 600+30
-        assert "-5,570" in first                         # 630 - (2000+3000+1200)，负值绿
+        assert "-5,620" in first                         # 630 - (2000+3000+1200+50)，负值绿
         second = rows.nth(1).inner_text()
         assert "2025" in second and "4,000" in second and "524" in second  # 1500+2500, 500+24
-        assert "-4,476" in second                        # 524 - (1500+2500+1000)
+        assert "-4,512" in second                        # 524 - (1500+2500+1000+36)
         third = rows.nth(2).inner_text()
-        assert "2016" in third and "1,220" in third      # 5020 - (1000+2000+800)，正值红
+        assert "2016" in third and "1,190" in third      # 5020 - (1000+2000+800+30)，正值红
         # 净流入：正值红色（涨）、负值绿色（跌），与 A 股红涨绿跌约定一致
         neg_cell = rows.nth(0).locator(".fin-inflow-neg")
         pos_cell = rows.nth(2).locator(".fin-inflow-pos")
@@ -1421,11 +1422,12 @@ class TestWebPage:
             "() => { const tr = document.querySelector('#v-prev-financing [data-preview-table=\"financing\"] tbody tr'); const tab = document.querySelector('#v-prev-financing [data-act=\"financing-tab\"][data-table=\"market_total\"]'); return tab && tab.classList.contains('active') && tr && tr.innerText.includes('1,650'); }",
             timeout=15000)
 
-        # 删除 2027：确认弹窗提示跨表同步，删除后恢复 3 行
+        # 删除 2027（市场总量 tab = 主表整年删除）：提示 5 表同步，删除后恢复 3 行
         view.locator('[data-act="financing-delete"][data-year="2027"]').click()
         confirm = page.locator("#modalRoot .modal-box")
         confirm.wait_for()
-        assert "5 张表同步" in confirm.inner_text()
+        confirm_text = confirm.inner_text()
+        assert "整年数据" in confirm_text and "5 张表同步" in confirm_text
         with page.expect_response(
                 lambda r: "/api/data/financing/rows" in r.url and r.request.method == "DELETE",
                 timeout=15000) as deleted:
@@ -1442,6 +1444,53 @@ class TestWebPage:
             "() => document.querySelector('#v-prev-financing [data-act=\"financing-tab\"][data-table=\"buyback_detail\"]')?.classList.contains('active')",
             timeout=15000)
         assert "2027" not in view.locator('[data-preview-table="financing"] tbody').inner_text()
+        assert page._js_errors == []
+
+    def test_financing_delete_scoped_to_current_tab(self, page, tmp_path):
+        """融资回报：在「分红明细」删除 2026*，只删分红指标，市场总量中的 IPO/定增/回购保留。"""
+        _open_financing_with_data(page, tmp_path)
+        view = page.locator("#v-prev-financing")
+
+        view.locator('[data-act="financing-tab"][data-table="dividend_detail"]').click()
+        page.wait_for_function(
+            """() => document.querySelector("#v-prev-financing [data-act='financing-tab'][data-table='dividend_detail']")?.classList.contains('active')""",
+            timeout=15000)
+        assert view.locator('[data-preview-table="financing"] tbody tr').count() == 3
+        view.locator('[data-act="financing-delete"][data-year="2026*"]').click()
+        confirm = page.locator("#modalRoot .modal-box")
+        confirm.wait_for()
+        text = confirm.inner_text()
+        assert "仅移除本表展示的指标" in text and "其它表" in text
+        assert "5 张表同步" not in text
+        with page.expect_response(
+                lambda r: "/api/data/financing/rows" in r.url and r.request.method == "DELETE",
+                timeout=15000) as deleted:
+            confirm.locator('[data-act="modal-ok"]').click()
+        assert deleted.value.status == 200
+        resp_json = deleted.value.json()
+        assert resp_json["table"] == "dividend_detail" and resp_json["deleted"] == 4
+        page.wait_for_function(
+            "() => document.querySelectorAll('#v-prev-financing [data-preview-table=\"financing\"] tbody tr').length === 2",
+            timeout=15000)
+        div_body = view.locator('[data-preview-table="financing"] tbody').inner_text()
+        assert "2026*" not in div_body and "2025" in div_body
+
+        # 切到市场总量：2026* 行仍在，IPO/定增/回购数值保留，分红列为空（—）
+        view.locator('[data-act="financing-tab"][data-table="market_total"]').click()
+        page.wait_for_function(
+            """() => document.querySelector("#v-prev-financing [data-act='financing-tab'][data-table='market_total']")?.classList.contains('active')""",
+            timeout=15000)
+        assert view.locator('[data-preview-table="financing"] tbody tr').count() == 3
+        row_2026 = view.locator('[data-preview-table="financing"] tbody tr').first.inner_text()
+        assert "2026*" in row_2026 and "2,000" in row_2026 and "3,000" in row_2026
+        assert "1,200" in row_2026  # 大股东减持保留
+        assert row_2026.count("—") == 3  # 分红 3 列（公司数/总额/覆盖率）为空
+        # 回购及用途 2026* 仍在
+        view.locator('[data-act="financing-tab"][data-table="buyback_detail"]').click()
+        page.wait_for_function(
+            """() => document.querySelector("#v-prev-financing [data-act='financing-tab'][data-table='buyback_detail']")?.classList.contains('active')""",
+            timeout=15000)
+        assert "2026*" in view.locator('[data-preview-table="financing"] tbody tr').first.inner_text()
         assert page._js_errors == []
 
     def test_financing_same_indicator_syncs_across_tables(self, page, tmp_path):

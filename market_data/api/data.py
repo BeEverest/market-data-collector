@@ -311,17 +311,27 @@ def api_financing_update_row(payload: dict):
 
 @router.delete("/api/data/financing/rows")
 def api_financing_delete_row(payload: dict):
-    """融资回报：删除整年度行（该年度全部指标，5 张表同步消失）。"""
+    """融资回报：删除某年度在当前表的数据。
+
+    明细表（定增 / 分红 / 回购及用途 / 减持）只删本表展示的指标，其它表数据不受影响；
+    市场总量为全部指标汇总主表，删除即移除该年度全部指标（整年，5 张表同步消失）。
+    """
     db_path = runtime._db_path(runtime._cfg())
     if not db_path:
         raise HTTPException(status_code=400, detail="当前为文件模式，融资回报维护需要启用 SQLite 存储")
     try:
+        table_id = _financing_table(payload.get("table"))
         year_label = financing_calc.validate_year_label(payload.get("year"))
-        deleted = storage.delete_financing_year(db_path, year_label)
+        targets = financing_calc.table_delete_targets(table_id)
+        if targets is None:
+            result = {"deleted": storage.delete_financing_year(db_path, year_label),
+                      "remaining": 0}
+        else:
+            result = storage.delete_financing_year_entries(db_path, year_label, list(targets))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     runtime._invalidate_dash_cache()  # 融资回报看板读取同一张明细表
-    return {"ok": True, "year": year_label, "deleted": deleted}
+    return {"ok": True, "table": table_id, "year": year_label, **result}
 
 
 def _prev_month() -> str:

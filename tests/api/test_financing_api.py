@@ -22,10 +22,10 @@ INDICATOR_META = {
     "定增占股权融资": ("定增", "%"),
     "分红公司数": ("分红", "家"), "分红总额": ("分红", "亿元"),
     "分红覆盖率": ("分红", "%"),
-    "回购公司数": ("回购", "家"), "回购金额": ("回购", "亿元"),
-    "回购覆盖率": ("回购", "%"),
-    "股权激励等": ("回购用途", "亿元"), "股权激励占比": ("回购用途", "%"),
-    "注销式": ("回购用途", "亿元"), "注销占比": ("回购用途", "%"),
+    "回购公司数": ("回购及用途", "家"), "回购金额": ("回购及用途", "亿元"),
+    "回购覆盖率": ("回购及用途", "%"),
+    "股权激励等": ("回购及用途", "亿元"), "股权激励占比": ("回购及用途", "%"),
+    "注销式": ("回购及用途", "亿元"), "注销占比": ("回购及用途", "%"),
     "A股公司总数": ("分红", "家"),
     "减持规模": ("减持", "亿元"), "减持占股权融资": ("减持", "%"),
 }
@@ -113,7 +113,7 @@ def test_import_and_market_total_preview(client):
         "市场总量", "定增明细", "分红明细", "回购及用途", "减持明细"]
     assert preview["title"] == "A股IPO·定增·分红·回购 近10年合并主表（含2026年截至目前）"
     labels = [c["label"] for c in preview["columns"]]
-    assert labels[-2:] == ["融资规模(亿)", "回报规模(亿)"]
+    assert labels[-3:] == ["融资规模(亿)", "回报规模(亿)", "净流入(亿)"]
     assert labels[:11] == [
         "IPO家数", "IPO募资(亿)", "定增家次", "定增募资(亿)", "定增占股权融资%",
         "分红公司数", "分红总额(亿)", "分红覆盖率%",
@@ -124,8 +124,11 @@ def test_import_and_market_total_preview(client):
     assert cols["ipo_amount"]["scale"] is True and cols["ipo_amount"]["kind"] == "base"
     assert cols["financing_scale"]["kind"] == "calc" and cols["financing_scale"]["editable"] is False
     assert cols["return_scale"]["kind"] == "calc" and cols["return_scale"]["editable"] is False
+    assert cols["net_inflow"]["kind"] == "calc" and cols["net_inflow"]["editable"] is False
     assert "IPO募资 + 定增募资" in cols["financing_scale"]["formula"]
     assert "分红总额 + 注销式回购" in cols["return_scale"]["formula"]
+    assert "分红总额 + 注销式回购 -" in cols["net_inflow"]["formula"]
+    assert "大股东减持规模" in cols["net_inflow"]["formula"]
 
     # 默认每页 25 行、年份倒序（最近在前），筛选选项升序
     assert preview["total"] == 3 and preview["pages"] == 1
@@ -146,10 +149,14 @@ def test_import_and_market_total_preview(client):
     assert v2026["financing_scale"] == 7619.53
     assert v2026["return_scale"] == 25677.63
     assert v2026["reduction_amount"] == 4894.47
+    assert v2026["net_inflow"] == 13163.63
+    v2025 = rows["2025"]["values"]
+    assert v2025["net_inflow"] == pytest.approx(12195.89)
     v2016 = rows["2016"]["values"]
     assert v2016["reduction_amount"] == 2748.35
     assert v2016["financing_scale"] == 5000.0
     assert v2016["return_scale"] == 6001.0
+    assert v2016["net_inflow"] == -1747.35
 
 
 def test_other_four_tables_match_excel_columns_and_values(client):
@@ -175,6 +182,8 @@ def test_other_four_tables_match_excel_columns_and_values(client):
         assert data["title"] == title
         assert [c["label"] for c in data["columns"]] == labels
         assert {i for i, c in enumerate(data["columns"]) if c["scale"]} == scale_idx
+        if table_id == "buyback_detail":
+            assert [c["key"] for c in data["columns"] if c.get("accent")] == ["cancelled_pct"]
         assert [r["year"] for r in data["rows"]] == ["2026*", "2025", "2016"]
         row_2025 = data["rows"][1]["values"]
         if table_id == "placement_detail":
@@ -349,7 +358,7 @@ def test_crud_add_edit_delete_and_cross_table_sync(client):
         "DELETE", "/api/data/financing/rows",
         json={"table": "market_total", "year": "2027"})
     assert deleted.status_code == 200
-    assert deleted.json()["ok"] is True and deleted.json()["deleted"] == 9  # 定增 4 + 回购用途 5
+    assert deleted.json()["ok"] is True and deleted.json()["deleted"] == 9  # 定增 4 + 回购及用途 5
     after = client.get("/api/data/financing").json()
     assert [r["year"] for r in after["rows"]] == ["2025"]
     assert after["years"] == ["2025"]

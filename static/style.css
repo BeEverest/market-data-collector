@@ -575,10 +575,19 @@ body,.app-shell,.layout,.main,#views{background:var(--bg)!important;color:var(--
 .fin-table tbody tr:hover td.fin-calc{background:rgba(53,201,139,.17)!important}
 .fin-calc-tag{display:inline-block;margin-left:4px;font-size:9.5px;font-weight:600;color:var(--ok);
   background:rgba(53,201,139,.18);border-radius:3px;padding:0 3px;vertical-align:1px;font-style:normal}
+/* 市场总量·净流入：正值红色（涨）、负值绿色（跌） */
+.fin-inflow-pos{color:var(--up)!important;font-weight:700}
+.fin-inflow-neg{color:var(--down)!important;font-weight:700}
 .fin-table tr.fin-prelim td{background:rgba(245,184,92,.055)!important}
 .fin-table tr.fin-prelim td:first-child{color:var(--warn)!important}
 .fin-table tr.fin-prelim td.fin-scale{background:rgba(91,155,255,.13)!important}
 .fin-table tr.fin-prelim td.fin-calc{background:rgba(53,201,139,.12)!important}
+/* 回购及用途：注销占比% 单独重点标识（区别于规模/计算/其他列） */
+.fin-table thead th.fin-accent{background:rgba(174,62,201,.22)!important;color:var(--ink)!important}
+.fin-table tbody td.fin-accent{background:rgba(174,62,201,.09)!important;color:var(--ink)!important;font-weight:700;
+  border-left:1px solid rgba(174,62,201,.24)!important;border-right:1px solid rgba(174,62,201,.24)!important}
+.fin-table tbody tr:hover td.fin-accent{background:rgba(174,62,201,.16)!important}
+.fin-table tr.fin-prelim td.fin-accent{background:rgba(174,62,201,.11)!important}
 .fin-table tr.fin-prelim:hover td{background:rgba(245,184,92,.10)!important}
 .fin-star{display:inline-block;margin-left:5px;font-size:9.5px;font-weight:600;color:var(--warn);
   background:rgba(245,184,92,.12);border:1px solid rgba(245,184,92,.4);border-radius:4px;padding:0 4px;vertical-align:1px}
@@ -602,6 +611,8 @@ body,.app-shell,.layout,.main,#views{background:var(--bg)!important;color:var(--
 .fin-legend i{width:10px;height:10px;border-radius:2px;display:inline-block}
 .fin-legend.scale i{background:rgba(91,155,255,.24);border:1px solid rgba(91,155,255,.45)}
 .fin-legend.calc i{background:rgba(53,201,139,.22);border:1px solid rgba(53,201,139,.45)}
+.fin-legend.accent i{background:rgba(174,62,201,.22);border:1px solid rgba(174,62,201,.45)}
+.fin-foot-note{flex-basis:100%;font-size:11px;color:var(--muted);line-height:1.6;margin-top:2px}
 /* 新增 / 编辑年度行弹窗 */
 .fin-modal-box{width:min(620px,100%);background:var(--card)!important;border:1px solid var(--line)}
 .fin-modal-tag{font-size:11px;color:var(--muted);background:var(--card-3);border:1px solid var(--line);

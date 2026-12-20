@@ -403,17 +403,17 @@ def _write_financing_xlsx(path: Path) -> None:
         "定增占股权融资": ("定增", "%"),
         "分红公司数": ("分红", "家"), "分红总额": ("分红", "亿元"),
         "分红覆盖率": ("分红", "%"),
-        "回购公司数": ("回购", "家"), "回购金额": ("回购", "亿元"),
-        "回购覆盖率": ("回购", "%"),
-        "股权激励等": ("回购用途", "亿元"), "股权激励占比": ("回购用途", "%"),
-        "注销式": ("回购用途", "亿元"), "注销占比": ("回购用途", "%"),
+        "回购公司数": ("回购及用途", "家"), "回购金额": ("回购及用途", "亿元"),
+        "回购覆盖率": ("回购及用途", "%"),
+        "股权激励等": ("回购及用途", "亿元"), "股权激励占比": ("回购及用途", "%"),
+        "注销式": ("回购及用途", "亿元"), "注销占比": ("回购及用途", "%"),
         "A股公司总数": ("分红", "家"),
         "减持规模": ("减持", "亿元"), "减持占股权融资": ("减持", "%"),
     }
     years = {
         "2016": {
             "IPO家数": 100, "IPO募资": 1000, "定增家次": 10, "定增募资": 2000,
-            "定增占股权融资": 66.7, "分红公司数": 300, "分红总额": 400,
+            "定增占股权融资": 66.7, "分红公司数": 300, "分红总额": 5000,
             "分红覆盖率": 50.0, "回购公司数": 20, "回购金额": 50,
             "回购覆盖率": 10.0, "股权激励等": 30, "股权激励占比": 60.0,
             "注销式": 20, "注销占比": 40.0, "A股公司总数": 600,
@@ -1233,6 +1233,8 @@ class TestWebPage:
         foot_text = view.locator(".fin-foot").inner_text()
         assert "按整年操作" not in foot_text and "导入入口" not in foot_text
         assert "同一指标跨表同步" not in foot_text
+        assert "股东减持口径" in foot_text and "重要股东" in foot_text
+        assert "紫底列为注销占比%" in foot_text and "净流入 = 分红总额 + 注销式回购" in foot_text
         # 采集控制台附上导入模板下载链接，且模板文件可访问
         tpl_link = page.locator("#v-console [data-financing-template]")
         assert tpl_link.count() == 1
@@ -1267,21 +1269,32 @@ class TestWebPage:
         assert set(head_aligns) == {"center"}
         heads = [h.strip() for h in table.locator("thead th").all_inner_texts()]
         assert heads[:2] == ["年份", "IPO家数"]
-        assert heads[-3:] == ["融资规模(亿)计算", "回报规模(亿)计算", "操作"]
+        assert heads[-4:] == ["融资规模(亿)计算", "回报规模(亿)计算", "净流入(亿)计算", "操作"]
         assert "回购金额(亿)" in heads and "回购覆盖率%" in heads
         assert "大股东减持(亿)" in heads
         assert table.locator("thead th.fin-scale").count() == 5
-        assert table.locator("thead th.fin-calc").count() == 2
-        assert table.locator("tbody td.fin-calc").count() == 6  # 3 年 × 2 计算列
+        assert table.locator("thead th.fin-calc").count() == 3
+        assert table.locator("tbody td.fin-calc").count() == 9  # 3 年 × 3 计算列
 
         rows = table.locator("tbody tr")
         assert rows.count() == 3
         first = rows.nth(0).inner_text()
         assert "2026*" in first and "初步" in first
         assert "5,000" in first and "630" in first      # 2000+3000, 600+30
+        assert "-5,570" in first                         # 630 - (2000+3000+1200)，负值绿
         second = rows.nth(1).inner_text()
         assert "2025" in second and "4,000" in second and "524" in second  # 1500+2500, 500+24
-        assert "2016" in rows.nth(2).inner_text()
+        assert "-4,476" in second                        # 524 - (1500+2500+1000)
+        third = rows.nth(2).inner_text()
+        assert "2016" in third and "1,220" in third      # 5020 - (1000+2000+800)，正值红
+        # 净流入：正值红色（涨）、负值绿色（跌），与 A 股红涨绿跌约定一致
+        neg_cell = rows.nth(0).locator(".fin-inflow-neg")
+        pos_cell = rows.nth(2).locator(".fin-inflow-pos")
+        assert neg_cell.count() == 1 and pos_cell.count() == 1
+        neg_color = neg_cell.evaluate("e => getComputedStyle(e).color")
+        pos_color = pos_cell.evaluate("e => getComputedStyle(e).color")
+        assert neg_color != pos_color, (neg_color, pos_color)
+        assert pos_color == "rgb(255, 59, 48)" and neg_color == "rgb(0, 212, 126)", (pos_color, neg_color)
         assert view.locator("[data-preview-pager] [data-page-size]").input_value() == "25"
         pager_text = view.locator("[data-preview-pager] [data-pager]").evaluate(
             "el => el.textContent.replace(/\\s+/g, ' ').trim()")
@@ -1311,6 +1324,15 @@ class TestWebPage:
         assert heads2 == ["年份", "回购公司数", "回购金额(亿)", "A股公司总数", "回购覆盖率%",
                           "股权激励等(亿)", "股权激励占比%", "注销式(亿)", "注销占比%", "操作"]
         assert view.locator('[data-preview-table="financing"] thead th.fin-scale').count() == 1
+        # 注销占比% 列单独强调（紫底），与其他列区分
+        accent_head = view.locator('[data-preview-table="financing"] thead th.fin-accent')
+        assert accent_head.count() == 1 and accent_head.inner_text().strip() == "注销占比%"
+        accent_tds = view.locator('[data-preview-table="financing"] tbody td.fin-accent')
+        assert accent_tds.count() == 3
+        accent_bg = accent_tds.first.evaluate("e => getComputedStyle(e).backgroundColor")
+        normal_bg = view.locator('[data-preview-table="financing"] tbody td:not(.fin-accent)').first.evaluate(
+            "e => getComputedStyle(e).backgroundColor")
+        assert accent_bg != normal_bg, (accent_bg, normal_bg)
         row0 = view.locator('[data-preview-table="financing"] tbody tr').first.inner_text()
         assert "2026*" in row0 and "800" in row0 and "15.0%" in row0 and "80" in row0
         assert "50" in row0 and "62.5%" in row0 and "30" in row0 and "37.5%" in row0
@@ -2005,7 +2027,7 @@ class TestDashboardNewViews:
         assert any("图2：融资规模" in t for t in titles)
         assert any("图3：融资回报公司家数" in t for t in titles)
         assert any("图4：回报规模" in t for t in titles)
-        assert any("图5：股权激励、注销占比" in t for t in titles)
+        assert any("图5：回购用途" in t for t in titles)
         assert view.locator("[data-range-start]").count() == 0  # 年度序列不显示日期区间
         assert view.locator(".ctl-params").count() == 0  # 数据来源/纵轴说明字样已移除
         assert "数据来源：融资回报人工导入模板" not in view.inner_text()
@@ -2031,6 +2053,17 @@ class TestDashboardNewViews:
           return (ins.getOption().series || []).map(s => s.name);
         }""")
         assert c4_series == ["分红规模", "回购规模", "分红覆盖率%", "回购覆盖率%"]
+        red_share = page.evaluate("""() => {
+          const dom = document.querySelector('#v-dashfinancing [data-chart-card="fin_scale"] .chart-box');
+          const ins = echarts.getInstanceByDom(dom);
+          const opt = ins.getOption();
+          const series = (opt.series || [])[4] || {};
+          const cats = ((opt.xAxis || [])[0] || {}).data || [];
+          const idx = cats.indexOf('2025');
+          const v = idx >= 0 ? (series.data || [])[idx] : null;
+          return v && typeof v === 'object' ? v.value : v;
+        }""")
+        assert red_share == 25.0  # 图2 减持占股权融资% 有数据（取减持明细）
 
         info = page.evaluate("""() => {
           const view = document.querySelector('#v-dashfinancing');

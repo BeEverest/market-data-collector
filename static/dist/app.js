@@ -2058,7 +2058,10 @@ function financingPreviewView(){
       <div class="fin-foot">
         <span class="fin-legend scale"><i></i>蓝底列为规模指标：IPO募资 / 定增募资 / 分红总额 / 回购金额 / 大股东减持规模</span>
         <span class="sep">|</span>
-        <span class="fin-legend calc"><i></i>青绿列为计算列：融资规模 = IPO募资 + 定增募资；回报规模 = 分红总额 + 注销式回购（只读自动更新）</span>
+        <span class="fin-legend calc"><i></i>青绿列为计算列：融资规模 = IPO募资 + 定增募资；回报规模 = 分红总额 + 注销式回购；净流入 = 分红总额 + 注销式回购 - (IPO募资 + 定增募资 + 大股东减持规模)（只读自动更新）</span>
+        <span class="sep">|</span>
+        <span class="fin-legend accent"><i></i>紫底列为注销占比%</span>
+        <div class="fin-foot-note">股东减持口径：重要股东（持股 5%以上股东、控股股东及一致行动人、董监高及其亲属）减持股份参考市值合计（毛额，未扣除增持）；2016—2023 年 Wind、2024—2025 年 Choice/Wind、2026H1 上证报/Wind。</div>
       </div>
     </div></div>`;
 }
@@ -2210,6 +2213,11 @@ function finFormatValue(v, col){
   if(v===null || v===undefined || v==='') return '<span class="fin-dash">—</span>';
   const n = Number(v);
   if(!isFinite(n)) return esc(String(v));
+  if(col && col.key==='net_inflow'){
+    const txt = n.toLocaleString('en-US',{maximumFractionDigits:2});
+    const cls = n>0 ? 'fin-inflow-pos' : (n<0 ? 'fin-inflow-neg' : '');
+    return cls ? `<span class="${cls}">${txt}</span>` : txt;
+  }
   if(col && col.unit==='%') return `<span class="fin-pct">${n.toFixed(1)}%</span>`;
   return n.toLocaleString('en-US',{maximumFractionDigits:2});
 }
@@ -2217,8 +2225,10 @@ function financingTableHtml(){
   const st = State.PREVIEW_STATE.financing || {};
   const cols = st.columns || [], rows = st.rows || [];
   if(!cols.length) return '<p class="hint">加载中…</p>';
+  const colCls = col => [col.kind==='calc'?'fin-calc':'', col.scale?'fin-scale':'', col.accent?'fin-accent':'']
+    .filter(Boolean).join(' ');
   const head = '<tr><th>年份</th>' + cols.map(col=>{
-    const cls = col.kind==='calc' ? 'fin-calc' : (col.scale ? 'fin-scale' : '');
+    const cls = colCls(col);
     if(col.kind==='calc'){
       return `<th class="${cls}" title="${esc(col.tooltip||col.formula||'')}">${esc(col.label)}<em class="fin-calc-tag">计算</em></th>`;
     }
@@ -2234,7 +2244,7 @@ function financingTableHtml(){
     body = rows.map(r=>{
       const vals = r.values || {};
       const tds = cols.map(col=>{
-        const cls = col.kind==='calc' ? 'fin-calc' : (col.scale ? 'fin-scale' : '');
+        const cls = colCls(col);
         const tip = col.kind==='calc' ? ` title="${esc(col.tooltip||col.formula||'')}"` : '';
         return `<td class="${cls}"${tip}>${finFormatValue(vals[col.key], col)}</td>`;
       }).join('');

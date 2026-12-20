@@ -23,7 +23,7 @@ from market_data import storage
 
 SHEET_NAME = "00_数据导入模板"
 TEMPLATE_COLUMNS = ["年份", "指标分类", "指标名称", "数值", "单位", "口径备注"]
-ALLOWED_CATEGORIES = ("IPO", "定增", "分红", "回购", "回购用途", "减持")
+ALLOWED_CATEGORIES = ("IPO", "定增", "分红", "回购及用途", "减持")
 ALLOWED_UNITS = ("家", "家次", "亿元", "%")
 # 模板中 18 个指标的年度内固定顺序（决定 sort_order）
 INDICATOR_ORDER = [

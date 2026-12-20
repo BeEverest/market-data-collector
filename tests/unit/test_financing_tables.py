@@ -48,17 +48,19 @@ def test_specs_order_labels_and_calc_definition():
 
     mt = fin.public_columns("market_total")
     labels = [c["label"] for c in mt]
-    assert labels[-2:] == ["融资规模(亿)", "回报规模(亿)"]
+    assert labels[-3:] == ["融资规模(亿)", "回报规模(亿)", "净流入(亿)"]
     assert labels[:11] == [
         "IPO家数", "IPO募资(亿)", "定增家次", "定增募资(亿)", "定增占股权融资%",
         "分红公司数", "分红总额(亿)", "分红覆盖率%",
         "回购公司数", "回购金额(亿)", "回购覆盖率%"]
     assert labels[11] == "大股东减持(亿)"
     calc_cols = {c["key"]: c for c in mt if c["kind"] == "calc"}
-    assert set(calc_cols) == {"financing_scale", "return_scale"}
+    assert set(calc_cols) == {"financing_scale", "return_scale", "net_inflow"}
     assert all(c["editable"] is False for c in calc_cols.values())
     assert "IPO募资 + 定增募资" in calc_cols["financing_scale"]["formula"]
     assert "分红总额 + 注销式回购" in calc_cols["return_scale"]["formula"]
+    assert "分红总额 + 注销式回购 -" in calc_cols["net_inflow"]["formula"]
+    assert "大股东减持规模" in calc_cols["net_inflow"]["formula"]
 
     scale_keys = {
         "market_total": {"ipo_amount", "placement_amount", "dividend_total",
@@ -71,10 +73,11 @@ def test_specs_order_labels_and_calc_definition():
     for tid, expected in scale_keys.items():
         cols = fin.public_columns(tid)
         assert {c["key"] for c in cols if c.get("scale")} == expected
-    bb_labels = [c["label"] for c in fin.public_columns("buyback_detail")]
-    assert bb_labels == [
+    bb_cols = fin.public_columns("buyback_detail")
+    assert [c["label"] for c in bb_cols] == [
         "回购公司数", "回购金额(亿)", "A股公司总数", "回购覆盖率%",
         "股权激励等(亿)", "股权激励占比%", "注销式(亿)", "注销占比%"]
+    assert [c["key"] for c in bb_cols if c.get("accent")] == ["cancelled_pct"]
     red = {c["key"]: c for c in fin.public_columns("reduction_detail")}
     assert [c["label"] for c in fin.public_columns("reduction_detail")] == [
         "大股东减持规模(亿)", "同比%", "减持占股权融资%", "口径备注"]
@@ -98,6 +101,7 @@ def test_build_tables_sorts_desc_calculates_and_union_years(tmp_path):
             "placement_count": 206, "placement_amount": 5503.1, "placement_share": 72.2,
             "dividend_count": 3472, "dividend_total": 24855.03, "dividend_coverage": 62,
             "buyback_count": 1486, "buyback_amount": 1828.05, "buyback_coverage": 26.5,
+            "reduction_amount": 4894.47,
         }) + _entries("dividend_detail", {"a_share_total": 5600})
         + _entries("buyback_detail", {
             "equity_incentive_amount": 1005.4, "equity_incentive_pct": 55,
@@ -124,10 +128,12 @@ def test_build_tables_sorts_desc_calculates_and_union_years(tmp_path):
     assert row_2026["preliminary"] is True
     assert row_2026["values"]["financing_scale"] == 7619.53
     assert row_2026["values"]["return_scale"] == 25677.63
+    assert row_2026["values"]["net_inflow"] == 13163.63  # 25677.63 - (7619.53 + 4894.47)
     row_2025 = mt["rows"][2]
     assert row_2025["preliminary"] is False
     assert row_2025["values"]["financing_scale"] == 9562.3
     assert row_2025["values"]["return_scale"] == pytest.approx(25758.19)
+    assert row_2025["values"]["net_inflow"] == pytest.approx(12195.89)  # 25758.19 - (9562.3 + 4000)
 
     row_2027 = mt["rows"][0]
     assert row_2027["preliminary"] is False
@@ -137,6 +143,7 @@ def test_build_tables_sorts_desc_calculates_and_union_years(tmp_path):
     assert row_2027["values"]["financing_scale"] == 150.5
     assert row_2027["values"]["ipo_count"] is None
     assert row_2027["values"]["return_scale"] is None
+    assert row_2027["values"]["net_inflow"] == -150.5  # 仅有 IPO 50 + 定增 100.5
     # 定增明细与市场总量共享同名列
     assert tables["placement_detail"]["rows"][0]["values"]["placement_count"] == 10
     # 回购及用途表：2027 行存在但全空
@@ -188,7 +195,7 @@ def test_storage_add_update_clear_and_delete(tmp_path):
     with pytest.raises(ValueError, match="已存在"):
         storage.add_financing_year(db, "2025", 2025, 0, _entries("market_total", {"ipo_count": 1}))
     records = storage.read_financing_records(db)
-    # 市场总量 11 项 + 大股东减持 1 项 + A股公司总数 1 项 + 回购用途 5 项，
+    # 市场总量 11 项 + 大股东减持 1 项 + A股公司总数 1 项 + 回购及用途 5 项，
     # 其中回购金额/回购合计同键去重 => 17
     assert len(records) == 17
 
@@ -250,6 +257,8 @@ def test_build_financing_charts_five_charts_annual_series(tmp_path):
         }) + _entries("buyback_detail", {
             "equity_incentive_amount": 1005.4, "equity_incentive_pct": 55,
             "cancelled_amount": 822.6, "cancelled_pct": 45, "buyback_amount": 1828.05,
+        }) + _entries("reduction_detail", {
+            "reduction_amount": 4894.47, "reduction_share": 72.2,
         }),
     )
     charts = fin.build_financing_charts(storage.read_financing_records(db))
@@ -260,7 +269,7 @@ def test_build_financing_charts_five_charts_annual_series(tmp_path):
         "图2：融资规模",
         "图3：融资回报公司家数",
         "图4：回报规模",
-        "图5：股权激励、注销占比",
+        "图5：回购用途",
     ]
     assert all(c["adaptive_axis"] is True for c in charts)
 
@@ -281,7 +290,7 @@ def test_build_financing_charts_five_charts_annual_series(tmp_path):
     assert c2["series"][0]["data"][-1] == ["2026*", 2116.43]
     assert c2["series"][2]["data"][-1] == ["2026*", 4894.47]
     assert c2["series"][3]["data"][-1] == ["2026*", 72.2]
-    assert c2["series"][4]["data"][-1] == ["2026*", None]
+    assert c2["series"][4]["data"][-1] == ["2026*", 72.2]  # 取自减持明细，非市场总量
     assert [a["name"] for a in c2["y_axes"]] == ["规模 (亿元)", "占比 (%)"]
 
     c3 = by_id["fin_counts"]
@@ -345,3 +354,45 @@ def test_reduction_detail_yoy_share_note_and_empty_year(tmp_path):
         fin.validate_row_values("reduction_detail", {"yoy_pct": 10})
     with pytest.raises(ValueError, match="不支持编辑的列"):
         fin.validate_row_values("reduction_detail", {"caliber_note": "x"})
+
+
+def test_init_schema_normalizes_legacy_buyback_categories(tmp_path):
+    """旧库 `回购`/`回购用途` 分类在启动初始化时归一为 `回购及用途`（含 biz_key 重写，幂等）。"""
+    import market_data.storage.core as storage_core
+
+    db = tmp_path / "legacy.db"
+    storage.init_schema(db)
+    with storage_core.connect(db) as conn:
+        conn.execute(
+            "INSERT INTO financing_return_observation "
+            "(biz_key, year_label, year, is_preliminary, indicator_category, "
+            "indicator_name, value, unit, sort_order) VALUES (?,?,?,?,?,?,?,?,?)",
+            ("2025|回购|回购金额", "2025", 2025, 0, "回购", "回购金额", 100.0, "亿元", 10),
+        )
+        conn.execute(
+            "INSERT INTO financing_return_observation "
+            "(biz_key, year_label, year, is_preliminary, indicator_category, "
+            "indicator_name, value, unit, sort_order) VALUES (?,?,?,?,?,?,?,?,?)",
+            ("2025|回购用途|注销式", "2025", 2025, 0, "回购用途", "注销式", 30.0, "亿元", 14),
+        )
+    # 文件 inode 与缓存命中时仍可强制走初始化实现（模拟进程重启后的首次 init_schema）
+    storage_core._init_schema_impl(db)
+    records = storage.read_financing_records(db)
+    assert len(records) == 2
+    assert {r["indicator_category"] for r in records} == {"回购及用途"}
+    with storage_core.connect(db) as conn:
+        keys = {str(r[0]) for r in conn.execute(
+            "SELECT biz_key FROM financing_return_observation")}
+    assert keys == {"2025|回购及用途|回购金额", "2025|回购及用途|注销式"}
+    years, cats = storage.financing_return_filter_options(db)
+    assert years == ["2025"] and cats == ["回购及用途"]
+
+    tables = {t["id"]: t for t in fin.build_financing_tables(records)["tables"]}
+    row = tables["buyback_detail"]["rows"][0]["values"]
+    assert row["buyback_amount"] == 100.0 and row["cancelled_amount"] == 30.0
+    assert tables["market_total"]["rows"][0]["values"]["return_scale"] == 30.0
+
+    # 幂等：再次执行迁移计数为 0
+    with storage_core.connect(db) as conn:
+        assert storage_core._migrate_financing_categories(conn) == 0
+    assert len(storage.read_financing_records(db)) == 2

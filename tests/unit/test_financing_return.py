@@ -55,6 +55,7 @@ def test_parse_rejects_bad_headers_and_bad_rows():
         [2016, "IPO", "IPO募资", "abc", "亿元", ""],
         [2016, "IPO", "定增占股权融资", 120, "%", ""],
         ["16年", "IPO", "IPO家数", 1, "家", ""],
+        [2016, "回购用途", "注销式", 1, "亿元", ""],
     ])
     with pytest.raises(ValueError) as exc:
         parse_financing_return(io.BytesIO(bad))
@@ -123,18 +124,26 @@ def test_read_filters_order_and_options(tmp_path):
     storage.init_schema(db)
     data = _xlsx([
         [2025, "IPO", "IPO家数", 100, "家", ""],
-        ["2026*", "回购用途", "注销式", 800, "亿元", "2024新国九条后"],
+        ["2026*", "回购及用途", "注销式", 800, "亿元", "2024新国九条后"],
         [2025, "定增", "定增家次", 200, "家次", "定增备注"],
     ])
     import_financing_return(data, db, source_name="t.xlsx")
     years, cats = storage.financing_return_filter_options(db)
     assert years == ["2025", "2026*"]
-    assert cats == ["IPO", "定增", "回购用途"]
+    assert cats == ["IPO", "定增", "回购及用途"]
 
     desc = storage.read_financing_return(db, order="desc")
     assert desc.iloc[0]["年份"] == "2026*"
     assert len(storage.read_financing_return(db, year_label="2025")) == 2
-    assert len(storage.read_financing_return(db, category="回购用途")) == 1
+    assert len(storage.read_financing_return(db, category="回购及用途")) == 1
     hit = storage.read_financing_return(db, keyword="国九条")
     assert len(hit) == 1 and hit.iloc[0]["指标名称"] == "注销式"
     assert list(storage.read_financing_return(db).columns) == TEMPLATE_COLUMNS
+
+
+def test_parse_rejects_legacy_split_buyback_categories():
+    """旧模板分类 回购/回购用途 已统一为 回购及用途，旧分类不再接受。"""
+    for cat in ("回购", "回购用途"):
+        legacy = _xlsx([[2016, cat, "回购金额", 50, "亿元", ""]])
+        with pytest.raises(ValueError, match="指标分类"):
+            parse_financing_return(io.BytesIO(legacy))

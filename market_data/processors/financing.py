@@ -8,7 +8,8 @@
 - 计算列（只读派生）：
     - 融资规模 = IPO募资 + 定增募资
     - 回报规模 = 分红总额 + 注销式回购
-- ``market_total`` 的列定义含上述两个计算列，其它表保持 Excel 列不变；
+    - 净流入 = 分红总额 + 注销式回购 - (IPO募资 + 定增募资 + 大股东减持规模)
+- ``market_total`` 的列定义含上述三个计算列，其它表保持 Excel 列不变；
 - 校验增删改入参：只允许编辑 base 列，百分比限制 0–100。
 """
 from __future__ import annotations
@@ -43,7 +44,7 @@ INDICATOR_SORT_ORDER = {
 
 
 def _base(key: str, label: str, category: str, indicator: str, unit: str,
-          *, scale: bool = False) -> dict[str, Any]:
+          *, scale: bool = False, accent: bool = False) -> dict[str, Any]:
     return {
         "key": key,
         "label": label,
@@ -52,6 +53,7 @@ def _base(key: str, label: str, category: str, indicator: str, unit: str,
         "indicator": indicator,
         "unit": unit,
         "scale": scale,
+        "accent": accent,
         "editable": True,
         "sort_order": INDICATOR_SORT_ORDER[indicator],
     }
@@ -64,6 +66,28 @@ def _calc(key: str, label: str, parts: tuple[tuple[str, str], ...],
         "label": label,
         "kind": "calc",
         "parts": parts,
+        "formula": formula,
+        "tooltip": formula,
+        "unit": "亿元",
+        "scale": False,
+        "editable": False,
+        "sort_order": 0,
+    }
+
+
+def _calc_net(key: str, label: str, formula: str) -> dict[str, Any]:
+    """净流入计算列：分红总额 + 注销式回购 - (IPO募资 + 定增募资 + 大股东减持)。"""
+    return {
+        "key": key,
+        "label": label,
+        "kind": "calc",
+        "parts": (
+            (1, "分红", "分红总额"),
+            (1, "回购及用途", "注销式"),
+            (-1, "IPO", "IPO募资"),
+            (-1, "定增", "定增募资"),
+            (-1, "减持", "减持规模"),
+        ),
         "formula": formula,
         "tooltip": formula,
         "unit": "亿元",
@@ -118,16 +142,19 @@ TABLES: tuple[dict[str, Any], ...] = (
             _base("dividend_count", "分红公司数", "分红", "分红公司数", "家"),
             _base("dividend_total", "分红总额(亿)", "分红", "分红总额", "亿元", scale=True),
             _base("dividend_coverage", "分红覆盖率%", "分红", "分红覆盖率", "%"),
-            _base("buyback_count", "回购公司数", "回购", "回购公司数", "家"),
-            _base("buyback_amount", "回购金额(亿)", "回购", "回购金额", "亿元", scale=True),
-            _base("buyback_coverage", "回购覆盖率%", "回购", "回购覆盖率", "%"),
+            _base("buyback_count", "回购公司数", "回购及用途", "回购公司数", "家"),
+            _base("buyback_amount", "回购金额(亿)", "回购及用途", "回购金额", "亿元", scale=True),
+            _base("buyback_coverage", "回购覆盖率%", "回购及用途", "回购覆盖率", "%"),
             _base("reduction_amount", "大股东减持(亿)", "减持", "减持规模", "亿元", scale=True),
             _calc("financing_scale", "融资规模(亿)",
                   (("IPO", "IPO募资"), ("定增", "定增募资")),
                   "融资规模 = IPO募资 + 定增募资（自动计算，不可直接编辑）"),
             _calc("return_scale", "回报规模(亿)",
-                  (("分红", "分红总额"), ("回购用途", "注销式")),
+                  (("分红", "分红总额"), ("回购及用途", "注销式")),
                   "回报规模 = 分红总额 + 注销式回购（自动计算，不可直接编辑）"),
+            _calc_net("net_inflow", "净流入(亿)",
+                      "净流入 = 分红总额 + 注销式回购 - (IPO募资 + 定增募资 + 大股东减持规模)"
+                      "（自动计算，不可直接编辑；正值红色、负值绿色）"),
         ),
     },
     {
@@ -157,15 +184,16 @@ TABLES: tuple[dict[str, Any], ...] = (
         "label": "回购及用途",
         "title": "股份回购及用途明细（数量、规模与用途拆分）",
         "columns": (
-            _base("buyback_count", "回购公司数", "回购", "回购公司数", "家"),
-            _base("buyback_amount", "回购金额(亿)", "回购", "回购金额", "亿元", scale=True),
+            _base("buyback_count", "回购公司数", "回购及用途", "回购公司数", "家"),
+            _base("buyback_amount", "回购金额(亿)", "回购及用途", "回购金额", "亿元", scale=True),
             _base("a_share_total", "A股公司总数", "分红", "A股公司总数", "家"),
-            _base("buyback_coverage", "回购覆盖率%", "回购", "回购覆盖率", "%"),
+            _base("buyback_coverage", "回购覆盖率%", "回购及用途", "回购覆盖率", "%"),
             _base("equity_incentive_amount", "股权激励等(亿)",
-                  "回购用途", "股权激励等", "亿元"),
-            _base("equity_incentive_pct", "股权激励占比%", "回购用途", "股权激励占比", "%"),
-            _base("cancelled_amount", "注销式(亿)", "回购用途", "注销式", "亿元"),
-            _base("cancelled_pct", "注销占比%", "回购用途", "注销占比", "%"),
+                  "回购及用途", "股权激励等", "亿元"),
+            _base("equity_incentive_pct", "股权激励占比%", "回购及用途", "股权激励占比", "%"),
+            _base("cancelled_amount", "注销式(亿)", "回购及用途", "注销式", "亿元"),
+            _base("cancelled_pct", "注销占比%", "回购及用途", "注销占比", "%",
+                  accent=True),
         ),
     },
     {
@@ -192,14 +220,14 @@ FINANCING_CHART_SPECS: list[dict[str, Any]] = [
     {
         "id": "fin_scale_return",
         "title": "图1：融资、回报与股东减持",
-        "note": "融资规模 = IPO募资 + 定增募资；回报规模 = 分红总额 + 注销式回购；股东减持规模 = 大股东减持金额（毛额）；单位亿元；纵轴自适应，最小值与横轴之间留白",
+        "note": "融资规模 = IPO募资 + 定增募资；回报规模 = 分红总额 + 注销式回购；股东减持规模 = 大股东减持金额（毛额）；股东减持口径：重要股东（持股5%以上股东、控股股东及一致行动人、董监高及其亲属）减持股份参考市值合计（毛额，未扣除增持），2016—2023 Wind、2024—2025 Choice/Wind、2026H1 上证报/Wind；单位亿元；纵轴自适应，最小值与横轴之间留白",
         "y_axes": [{"name": "规模 (亿元)", "position": "left"}],
         "adaptive_axis": True,
     },
     {
         "id": "fin_scale",
         "title": "图2：融资规模",
-        "note": "柱：IPO募资 / 定增募资 / 股东减持规模（亿元，左轴）；线：定增占股权融资% / 减持占股权融资%（%，右轴）；纵轴自适应，最小值与横轴之间留白",
+        "note": "柱：IPO募资 / 定增募资 / 股东减持规模（亿元，左轴）；线：定增占股权融资% / 减持占股权融资%（%，右轴）；股东减持口径：重要股东（持股5%以上股东、控股股东及一致行动人、董监高及其亲属）减持股份参考市值合计（毛额，未扣除增持）；纵轴自适应，最小值与横轴之间留白",
         "y_axes": [
             {"name": "规模 (亿元)", "position": "left"},
             {"name": "占比 (%)", "position": "right"},
@@ -225,7 +253,7 @@ FINANCING_CHART_SPECS: list[dict[str, Any]] = [
     },
     {
         "id": "fin_buyback_usage",
-        "title": "图5：股权激励、注销占比",
+        "title": "图5：回购用途",
         "note": "回购及用途拆分：股权激励占比% / 注销占比%；纵轴自适应，最小值与横轴之间留白",
         "y_axes": [{"name": "占比 (%)", "position": "left"}],
         "adaptive_axis": True,
@@ -282,7 +310,11 @@ def _column_value(cells: dict[str, Any], col: dict[str, Any]) -> float | None:
     if col["kind"] == "calc":
         total = 0.0
         has = False
-        for category, indicator in col["parts"]:
+        for part in col["parts"]:
+            if len(part) == 3:
+                sign, category, indicator = part
+            else:
+                sign, (category, indicator) = 1, part
             raw = cells.get(f"{category}|{indicator}")
             if raw is None or raw == "":
                 continue
@@ -292,7 +324,7 @@ def _column_value(cells: dict[str, Any], col: dict[str, Any]) -> float | None:
                 continue
             if not math.isfinite(n):
                 continue
-            total += n
+            total += sign * n
             has = True
         return round(total, 2) if has else None
     raw = cells.get(f"{col['category']}|{col['indicator']}")
@@ -423,6 +455,7 @@ def build_financing_charts(records: list[dict[str, Any]]) -> list[dict[str, Any]
     by_id = {t["id"]: t for t in built["tables"]}
     # 各表年份并集一致；按年份升序绘制，含初步值年份（如 2026*）原样作为横轴标签
     mt_rows = sorted(by_id["market_total"]["rows"], key=lambda r: year_sort_key(str(r["year"])))
+    red_rows = sorted(by_id["reduction_detail"]["rows"], key=lambda r: year_sort_key(str(r["year"])))
     usage_rows = sorted(by_id["buyback_detail"]["rows"], key=lambda r: year_sort_key(str(r["year"])))
 
     def make_chart(spec_id: str, series: list[dict[str, Any]]) -> dict[str, Any]:
@@ -446,9 +479,9 @@ def build_financing_charts(records: list[dict[str, Any]]) -> list[dict[str, Any]
         make_chart("fin_scale", [
             _chart_series("IPO募资", "ipo_amount", mt_rows, 0, "bar"),
             _chart_series("定增募资", "placement_amount", mt_rows, 0, "bar"),
-            _chart_series("股东减持规模", "reduction_amount", mt_rows, 0, "bar"),
+            _chart_series("股东减持规模", "reduction_amount", red_rows, 0, "bar"),
             _chart_series("定增占股权融资%", "placement_share", mt_rows, 1, "line"),
-            _chart_series("减持占股权融资%", "reduction_share", mt_rows, 1, "line"),
+            _chart_series("减持占股权融资%", "reduction_share", red_rows, 1, "line"),
         ]),
         make_chart("fin_counts", [
             _chart_series("IPO家数", "ipo_count", mt_rows),

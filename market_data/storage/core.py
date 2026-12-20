@@ -150,6 +150,25 @@ def init_schema(path: str | Path) -> None:
         _init_schema_impl(path)
         _schema_ready[key] = _inode_of(target) or inode
 
+def _migrate_financing_categories(conn: sqlite3.Connection) -> int:
+    """融资回报旧分类归一：`回购`、`回购用途` → `回购及用途`（同步重写 biz_key，幂等）。"""
+    rows = conn.execute(
+        "SELECT COUNT(*) FROM financing_return_observation "
+        "WHERE indicator_category IN ('回购', '回购用途')"
+    ).fetchone()
+    count = int(rows[0]) if rows else 0
+    if not count:
+        return 0
+    conn.execute(
+        "UPDATE financing_return_observation "
+        "SET biz_key = year_label || '|回购及用途|' || indicator_name, "
+        "indicator_category = '回购及用途' "
+        "WHERE indicator_category IN ('回购', '回购用途')"
+    )
+    logger.info("融资回报指标分类归一：%d 行 回购/回购用途 → 回购及用途", count)
+    return count
+
+
 def _init_schema_impl(path: str | Path) -> None:
     with connect(path) as conn:
         # 2026-12-19：股指期货表只保留新口径标准 18 列；若历史旧 TinySoft 表存在，
@@ -728,6 +747,8 @@ def _init_schema_impl(path: str | Path) -> None:
             CREATE INDEX IF NOT EXISTS idx_app_session_user ON app_session(user_id);
             """
         )
+        # 2026-12-20：模板指标分类统一，旧库 `回购`/`回购用途` 行归一为 `回购及用途`（含 biz_key）
+        _migrate_financing_categories(conn)
         # 旧库在线升级：只补列，不重建/不清理任何采集原数据。
         _ensure_column(conn, "trade_observation", "risk_premium", "REAL")
         _ensure_column(conn, "trade_observation", "active_investors", "REAL")

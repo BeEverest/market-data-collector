@@ -1739,6 +1739,8 @@ def test_financing_dashboard_group_returns_five_annual_charts(client, db_path):
         }) + fin.validate_row_values("buyback_detail", {
             "equity_incentive_amount": 856.9, "equity_incentive_pct": 60,
             "cancelled_amount": 571.2, "cancelled_pct": 40, "buyback_amount": 1428.1,
+        }) + fin.validate_row_values("reduction_detail", {
+            "reduction_amount": 4000, "reduction_share": 41.83,
         }),
     )
     runtime._invalidate_dash_cache()
@@ -1757,10 +1759,12 @@ def test_financing_dashboard_group_returns_five_annual_charts(client, db_path):
     assert c2["title"] == "图2：融资规模"
     assert [s["name"] for s in c2["series"]] == [
         "IPO募资", "定增募资", "股东减持规模", "定增占股权融资%", "减持占股权融资%"]
+    assert c2["series"][4]["data"] == [["2025", 41.83]]  # 取自减持明细
     c4 = data["charts"][3]
     assert c4["title"] == "图4：回报规模"
     assert [s["name"] for s in c4["series"]] == [
         "分红规模", "回购规模", "分红覆盖率%", "回购覆盖率%"]
+    assert data["charts"][4]["title"] == "图5：回购用途"
     again = client.get("/api/dashboard/financing")
     assert again.headers.get("x-dash-cache") == "snapshot"
     assert again.json()["charts"] == data["charts"]

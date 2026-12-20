@@ -13,6 +13,7 @@ from fastapi.responses import Response
 
 # 业务层依赖（单向，不反向引用上层）
 import market_data.storage as storage
+from ..processors import financing as financing_calc
 from ..processors import trade as trade_calc
 from ..processors.etf_change import compute_etf_changes
 
@@ -202,24 +203,122 @@ def api_data_trade(code: str | None = None, start: str | None = None,
     }
 
 @router.get("/api/data/financing")
-def api_data_financing(year: str | None = None, category: str | None = None,
-                       keyword: str | None = None, page: int = 1,
-                       page_size: int = 25, order: str = "asc"):
-    """采集数据·融资回报 Tab：人工导入明细（模板 00_数据导入模板 六列）分页预览。"""
+def api_data_financing(table: str = "market_total", start_year: str | None = None,
+                       end_year: str | None = None, page: int = 1,
+                       page_size: int = 25):
+    """采集数据·融资回报 Tab：00_数据导入模板 透视出的 5 张表分页预览。
+
+    页签固定顺序：市场总量 / 定增明细 / 分红明细 / 回购明细 / 回购用途拆分；
+    年份倒序（最新在前），默认每页 25 行；``start_year`` / ``end_year`` 按年份原文筛选。
+    """
     page = max(1, page)
     page_size = min(max(1, page_size), 100)
+    table_id = table if table in financing_calc.TABLE_BY_ID else "market_total"
     db_path = runtime._db_path(runtime._cfg())
     if not db_path:
-        return {"total": 0, "pages": 1, "page": page, "page_size": page_size,
-                "rows": [], "years": [], "categories": []}
-    df = storage.read_financing_return(
-        db_path, year_label=year or None, category=category or None,
-        keyword=keyword or None, order=order)
-    result = dataio._paged(df, page, page_size)
-    years, categories = storage.financing_return_filter_options(db_path)
-    result["years"] = years
-    result["categories"] = categories
-    return result
+        spec = financing_calc.TABLE_BY_ID[table_id]
+        return {
+            "table": table_id, "tables": financing_calc.table_metas(),
+            "title": spec["title"], "columns": financing_calc.public_columns(table_id),
+            "rows": [], "total": 0, "pages": 1, "page": page, "page_size": page_size,
+            "years": [], "start_year": "", "end_year": "",
+        }
+    records = storage.read_financing_records(db_path)
+    built = financing_calc.build_financing_tables(records)
+    years_asc: list[str] = built["years"]
+    active = next(t for t in built["tables"] if t["id"] == table_id)
+    start = ""
+    end = ""
+    try:
+        if start_year and str(start_year).strip():
+            start = financing_calc.validate_year_label(start_year)
+        if end_year and str(end_year).strip():
+            end = financing_calc.validate_year_label(end_year)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not start and years_asc:
+        start = years_asc[0]
+    if not end and years_asc:
+        end = years_asc[-1]
+    if start and end and financing_calc.year_sort_key(start) > financing_calc.year_sort_key(end):
+        raise HTTPException(status_code=400, detail="起始年份不能晚于结束年份")
+    rows = active["rows"]
+    if start:
+        lo = financing_calc.year_sort_key(start)
+        rows = [r for r in rows if financing_calc.year_sort_key(str(r["year"])) >= lo]
+    if end:
+        hi = financing_calc.year_sort_key(end)
+        rows = [r for r in rows if financing_calc.year_sort_key(str(r["year"])) <= hi]
+    total = len(rows)
+    pages = max(1, (total + page_size - 1) // page_size)
+    if page > pages:
+        page = pages
+    chunk = rows[(page - 1) * page_size: page * page_size]
+    return {
+        "table": table_id, "tables": financing_calc.table_metas(),
+        "title": active["title"], "columns": active["columns"], "rows": chunk,
+        "total": total, "pages": pages, "page": page, "page_size": page_size,
+        "years": years_asc, "start_year": start, "end_year": end,
+    }
+
+
+def _financing_table(value: object) -> str:
+    table_id = str(value or "").strip()
+    if table_id not in financing_calc.TABLE_BY_ID:
+        raise ValueError("未知的表格")
+    return table_id
+
+
+@router.post("/api/data/financing/rows")
+def api_financing_add_row(payload: dict):
+    """融资回报：新增一个年度行（写入该表填写的指标，跨表共享同一份明细）。"""
+    db_path = runtime._db_path(runtime._cfg())
+    if not db_path:
+        raise HTTPException(status_code=400, detail="当前为文件模式，融资回报维护需要启用 SQLite 存储")
+    try:
+        table_id = _financing_table(payload.get("table"))
+        year_label = financing_calc.validate_year_label(payload.get("year"))
+        entries = financing_calc.validate_row_values(
+            table_id, payload.get("values"), require_any=True)
+        year, preliminary = financing_calc.parse_year_label(year_label)
+        result = storage.add_financing_year(
+            db_path, year_label, year, preliminary, entries)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "table": table_id, "year": year_label, **result}
+
+
+@router.put("/api/data/financing/rows")
+def api_financing_update_row(payload: dict):
+    """融资回报：编辑某年度行的指标（同指标跨表同步；空值置空）。"""
+    db_path = runtime._db_path(runtime._cfg())
+    if not db_path:
+        raise HTTPException(status_code=400, detail="当前为文件模式，融资回报维护需要启用 SQLite 存储")
+    try:
+        table_id = _financing_table(payload.get("table"))
+        year_label = financing_calc.validate_year_label(payload.get("year"))
+        entries = financing_calc.validate_row_values(
+            table_id, payload.get("values"), require_any=False)
+        year, preliminary = financing_calc.parse_year_label(year_label)
+        result = storage.update_financing_year(
+            db_path, year_label, year, preliminary, entries)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "table": table_id, "year": year_label, **result}
+
+
+@router.delete("/api/data/financing/rows")
+def api_financing_delete_row(payload: dict):
+    """融资回报：删除整年度行（该年度全部指标，5 张表同步消失）。"""
+    db_path = runtime._db_path(runtime._cfg())
+    if not db_path:
+        raise HTTPException(status_code=400, detail="当前为文件模式，融资回报维护需要启用 SQLite 存储")
+    try:
+        year_label = financing_calc.validate_year_label(payload.get("year"))
+        deleted = storage.delete_financing_year(db_path, year_label)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "year": year_label, "deleted": deleted}
 
 
 def _prev_month() -> str:

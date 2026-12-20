@@ -216,6 +216,21 @@ function bindEvents(){
         .then(()=>{ renderPreviewTable(kind); renderPreviewPager(kind); });
       return;
     }
+    if(t.matches('[data-financing-start],[data-financing-end]')){
+      // 融资回报·年份区间：起止交叉自动对齐；变更即重载并重绘当前视图
+      const st = State.PREVIEW_STATE.financing; if(!st) return;
+      const view = activeView() || document;
+      let start = view.querySelector('[data-financing-start]')?.value || '';
+      let end = view.querySelector('[data-financing-end]')?.value || '';
+      if(start && end && finYearKey(start) > finYearKey(end)){
+        if(t.matches('[data-financing-start]')) end = start; else start = end;
+      }
+      st.startYear = start; st.endYear = end; st.page = 1;
+      loadPreview('financing',{table:st.table, page:1, page_size:st.size,
+        start_year:start, end_year:end})
+        .then(()=>rerenderView(State.curView));
+      return;
+    }
     if(t.matches('[data-ov-days]')){
       loadOverviewSummary(t.value).then(()=>{ rerenderView('ovCollect'); renderOverview(); });
     }

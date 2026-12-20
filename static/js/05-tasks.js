@@ -837,32 +837,35 @@ function downloadEtfCalcCsv(){
 }
 async function loadFinancingPreview(opts={}){
   const st = State.PREVIEW_STATE.financing;
-  const page = opts.page===undefined ? (st.page||1) : opts.page;
-  const size = opts.page_size===undefined ? (st.size||25) : opts.page_size;
-  const year = opts.year===undefined ? (st.year||'') : opts.year;
-  const category = opts.category===undefined ? (st.category||'') : opts.category;
-  const keyword = opts.keyword===undefined ? (st.keyword||'') : opts.keyword;
-  const order = opts.order===undefined ? (st.order||'asc') : opts.order;
-  const params = new URLSearchParams({page:String(page||1), page_size:String(size||25), order});
-  if(year) params.set('year', year);
-  if(category) params.set('category', category);
-  if(keyword) params.set('keyword', keyword);
+  const table = opts.table!==undefined ? (opts.table||'market_total') : (st.table||'market_total');
+  const page = opts.page!==undefined ? opts.page : (st.page||1);
+  const size = opts.page_size!==undefined ? opts.page_size : (st.size||25);
+  const startYear = opts.start_year!==undefined ? opts.start_year : (st.startYear||'');
+  const endYear = opts.end_year!==undefined ? opts.end_year : (st.endYear||'');
+  const params = new URLSearchParams({table:String(table), page:String(page||1), page_size:String(size||25)});
+  if(startYear) params.set('start_year', startYear);
+  if(endYear) params.set('end_year', endYear);
   const res = await api('/api/data/financing?' + params.toString());
-  const cols = ['年份','指标分类','指标名称','数值','单位','口径备注'];
-  const cellFmt = v => (typeof v==='number'
-    ? (Number.isInteger(v) ? fmt(v) : v.toLocaleString('zh-CN',{maximumFractionDigits:2}))
-    : (v==null||v==='' ? '—' : v));
   Object.assign(st, {
-    page:res.page||1, pages:res.pages||1, total:res.total||0, size:res.page_size||size,
-    year, category, keyword, order, years:res.years||[], categories:res.categories||[],
+    table: res.table||table,
+    tables: res.tables||[],
+    title: res.title||'',
+    columns: res.columns||[],
+    rows: res.rows||[],
+    total: res.total??0,
+    pages: res.pages||1,
+    page: res.page||1,
+    size: res.page_size||size||25,
+    years: res.years||[],
+    startYear: res.start_year||'',
+    endYear: res.end_year||'',
   });
-  State.DATA_TABS.financing = [cols, (res.rows||[]).map(r=>cols.map(k=>cellFmt(r[k])))];
   return res;
 }
 async function loadPreview(kind, opts={}){
   if(kind==='financing'){
     try { return await loadFinancingPreview(opts); }
-    catch(e){ console.warn('loadPreview financing', e); }
+    catch(e){ console.warn('loadPreview financing', e); toast('融资回报加载失败：'+e.message,'err'); }
     return;
   }
   try {

@@ -71,6 +71,7 @@ PATH_ROLES = {
     "/api/collect": ("admin", "normal"),
     "/api/clean": ("admin", "normal"),
     "/api/import/": ("admin", "normal"),
+    "/api/data/financing/rows": ("admin", "normal"),
     "/api/derived": ("admin", "normal"),
     "/api/trade/recompute": ("admin", "normal"),
     "/api/dw/rebuild": ("admin", "normal"),

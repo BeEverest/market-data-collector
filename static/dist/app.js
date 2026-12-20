@@ -60,7 +60,8 @@ const State = {
   PREVIEW_STATE: {
     ...Object.fromEntries(['macro','etf','index','trade','files'].map(k=>
       [k,{page:1,size:25,pages:1,total:0,code:'',start:'',end:'',order:'desc',variety:''}])),
-    financing:{page:1,size:25,pages:1,total:0,year:'',category:'',keyword:'',order:'asc',years:[],categories:[]},
+    financing:{page:1,size:25,pages:1,total:0,table:'market_total',
+      startYear:'',endYear:'',years:[],tables:[],title:'',columns:[],rows:[]},
   },
 
   /* ---------------- 派生指标 ---------------- */
@@ -1481,32 +1482,35 @@ function downloadEtfCalcCsv(){
 }
 async function loadFinancingPreview(opts={}){
   const st = State.PREVIEW_STATE.financing;
-  const page = opts.page===undefined ? (st.page||1) : opts.page;
-  const size = opts.page_size===undefined ? (st.size||25) : opts.page_size;
-  const year = opts.year===undefined ? (st.year||'') : opts.year;
-  const category = opts.category===undefined ? (st.category||'') : opts.category;
-  const keyword = opts.keyword===undefined ? (st.keyword||'') : opts.keyword;
-  const order = opts.order===undefined ? (st.order||'asc') : opts.order;
-  const params = new URLSearchParams({page:String(page||1), page_size:String(size||25), order});
-  if(year) params.set('year', year);
-  if(category) params.set('category', category);
-  if(keyword) params.set('keyword', keyword);
+  const table = opts.table!==undefined ? (opts.table||'market_total') : (st.table||'market_total');
+  const page = opts.page!==undefined ? opts.page : (st.page||1);
+  const size = opts.page_size!==undefined ? opts.page_size : (st.size||25);
+  const startYear = opts.start_year!==undefined ? opts.start_year : (st.startYear||'');
+  const endYear = opts.end_year!==undefined ? opts.end_year : (st.endYear||'');
+  const params = new URLSearchParams({table:String(table), page:String(page||1), page_size:String(size||25)});
+  if(startYear) params.set('start_year', startYear);
+  if(endYear) params.set('end_year', endYear);
   const res = await api('/api/data/financing?' + params.toString());
-  const cols = ['年份','指标分类','指标名称','数值','单位','口径备注'];
-  const cellFmt = v => (typeof v==='number'
-    ? (Number.isInteger(v) ? fmt(v) : v.toLocaleString('zh-CN',{maximumFractionDigits:2}))
-    : (v==null||v==='' ? '—' : v));
   Object.assign(st, {
-    page:res.page||1, pages:res.pages||1, total:res.total||0, size:res.page_size||size,
-    year, category, keyword, order, years:res.years||[], categories:res.categories||[],
+    table: res.table||table,
+    tables: res.tables||[],
+    title: res.title||'',
+    columns: res.columns||[],
+    rows: res.rows||[],
+    total: res.total??0,
+    pages: res.pages||1,
+    page: res.page||1,
+    size: res.page_size||size||25,
+    years: res.years||[],
+    startYear: res.start_year||'',
+    endYear: res.end_year||'',
   });
-  State.DATA_TABS.financing = [cols, (res.rows||[]).map(r=>cols.map(k=>cellFmt(r[k])))];
   return res;
 }
 async function loadPreview(kind, opts={}){
   if(kind==='financing'){
     try { return await loadFinancingPreview(opts); }
-    catch(e){ console.warn('loadPreview financing', e); }
+    catch(e){ console.warn('loadPreview financing', e); toast('融资回报加载失败：'+e.message,'err'); }
     return;
   }
   try {
@@ -1997,33 +2001,72 @@ const filterBar = (kind='macro') => {
 /* ==========================================================================
  * 视图定义（覆盖原系统全部功能）
  * ========================================================================== */
-function financingFilterBar(){
-  const st = State.PREVIEW_STATE.financing
-    || {year:'',category:'',keyword:'',size:25,total:0,years:[],categories:[]};
-  const years = st.years||[], cats = st.categories||[];
-  return `<div class="ctl-params" data-preview-filter data-kind="financing">
-    <label class="prec-field">年份</label>
-    <select class="form-select" data-filter-year style="width:125px"><option value="">全部年份</option>${years.map(y=>`<option value="${esc(y)}" ${y===st.year?'selected':''}>${esc(y)}</option>`).join('')}</select>
-    <label class="prec-field">指标分类</label>
-    <select class="form-select" data-filter-category style="width:130px"><option value="">全部指标分类</option>${cats.map(c=>`<option value="${esc(c)}" ${c===st.category?'selected':''}>${esc(c)}</option>`).join('')}</select>
-    <input class="prec-input" data-filter-keyword placeholder="指标名称 / 口径备注" style="width:180px" value="${esc(st.keyword||'')}">
-    <select class="form-select" data-filter-size style="width:88px">${[25,50,100].map(n=>`<option value="${n}" ${n===st.size?'selected':''}>${n} 行/页</option>`).join('')}</select>
-    <button class="btn btn-primary btn-sm" data-act="filter">筛选</button>
-    <button class="btn btn-sm" data-act="filter-reset">重置</button>
-    <span class="hint" data-filter-count>共 ${fmt(st.total)} 条</span>
-    <span style="margin-left:auto;display:inline-flex;align-items:center;gap:6px">
-      <input type="file" accept=".xlsx,.xlsm" data-financing-file style="width:180px;font-size:10px">
-      <button class="btn btn-primary btn-sm" data-act="financing-import"><i class="ti ti-file-import"></i> 导入融资回报</button>
-    </span>
-  </div>
-  <div class="hint" style="margin-bottom:8px">人工导入模板：上传 xlsx 的「00_数据导入模板」工作表（年份 / 指标分类 / 指标名称 / 数值 / 单位 / 口径备注）；合计行自动跳过，同键覆盖、文件里没有的旧行保留。</div>`;
+/* 融资回报页签（页签名称去序号/「市场总量_」，回购用途拆分置末；后端下发同序元数据） */
+const FINANCING_TAB_FALLBACK = [
+  {id:'market_total',label:'市场总量'},
+  {id:'placement_detail',label:'定增明细'},
+  {id:'dividend_detail',label:'分红明细'},
+  {id:'buyback_detail',label:'回购明细'},
+  {id:'buyback_usage',label:'回购用途拆分'},
+];
+function finYearKey(y){
+  const m = String(y||'').match(/^(\d{4})(\*?)$/);
+  return m ? Number(m[1]) + (m[2] ? 0.5 : 0) : 99999;
+}
+function finYearOptionsHtml(selected){
+  const years = State.PREVIEW_STATE.financing?.years || [];
+  return years.map(y=>`<option value="${esc(y)}" ${y===selected?'selected':''}>${esc(y)}</option>`).join('');
+}
+function financingPreviewView(){
+  const st = State.PREVIEW_STATE.financing || {};
+  const tabs = (st.tables && st.tables.length) ? st.tables : FINANCING_TAB_FALLBACK;
+  const active = st.table || 'market_total';
+  const years = st.years || [];
+  const start = st.startYear || (years[0] || '');
+  const end = st.endYear || (years[years.length-1] || '');
+  const total = Number(st.total) || 0;
+  const countText = (years.length && total !== years.length)
+    ? `筛选 ${total} / 共 ${years.length} 个年度`
+    : `共 ${total || years.length} 个年度`;
+  return `<div class="card"><div class="card-header"><h3><i class="ti ti-table" style="color:var(--blue)"></i> 融资回报</h3>
+      <span class="sub">人工导入模板 · 按 5 张表分栏展示 · 统一数据源：00_数据导入模板</span></div>
+    <div class="card-body">
+      <div class="em-tabs" data-financing-tabs>${tabs.map(t=>`<button type="button" class="em-tab ${t.id===active?'active':''}" data-act="financing-tab" data-table="${esc(t.id)}">${esc(t.label)}</button>`).join('')}</div>
+      <div class="fin-head">
+        <h4 data-financing-title>${esc(st.title||'')}</h4>
+        <div class="fin-meta">
+          <span class="fin-pill" data-financing-count>${esc(countText)}</span>
+          <span class="fin-pill star">2026* 为初步值</span>
+          <button class="btn btn-sm" data-act="financing-reset" title="恢复全部年份">重置筛选</button>
+          <button class="btn btn-primary btn-sm" data-act="financing-add"><i class="ti ti-plus"></i> 新增年度</button>
+        </div>
+      </div>
+      <div class="fin-filter">
+        <label class="prec-field">年份区间</label>
+        <select class="form-select" data-financing-start aria-label="起始年份">${years.length ? finYearOptionsHtml(start) : '<option value="">—</option>'}</select>
+        <span class="hint">至</span>
+        <select class="form-select" data-financing-end aria-label="结束年份">${years.length ? finYearOptionsHtml(end) : '<option value="">—</option>'}</select>
+        <span class="hint">最近年份在前 · 默认每页 25 行</span>
+      </div>
+      <div data-preview-table="financing"></div>
+      <div data-preview-pager="financing"></div>
+      <div class="fin-foot">
+        <span class="fin-legend scale"><i></i>蓝底列为规模指标：IPO募资 / 定增募资 / 分红总额 / 回购金额</span>
+        <span class="sep">|</span>
+        <span class="fin-legend calc"><i></i>青绿列为计算列：融资规模 = IPO募资 + 定增募资；回报规模 = 分红总额 + 注销式回购（只读自动更新）</span>
+        <span class="sep">|</span>
+        <span>「编辑 / 删除」按整年操作；同一指标跨表同步</span>
+        <span class="sep">|</span>
+        <span>导入入口：数据采集 → 采集控制台</span>
+      </div>
+    </div></div>`;
 }
 function previewView(kind){
-  const names = {macro:'宏观数据',etf:'ETF 日频',index:'指数日线',trade:'日交易',financing:'融资回报',files:'输出文件'};
+  if(kind==='financing') return financingPreviewView();
+  const names = {macro:'宏观数据',etf:'ETF 日频',index:'指数日线',trade:'日交易',files:'输出文件'};
   const tabs = kind==='trade' ? tradeTableTabs(State.PREVIEW_STATE.trade.code) : '';
-  const bar = kind==='financing' ? financingFilterBar() : filterBar(kind);
   return `<div class="card"><div class="card-header"><h3><i class="ti ti-table" style="color:var(--blue)"></i> ${names[kind]}</h3></div>
-    <div class="card-body">${tabs}<div style="margin-bottom:10px">${bar}</div>
+    <div class="card-body">${tabs}<div style="margin-bottom:10px">${filterBar(kind)}</div>
     <div class="${kind==='trade'?'em-table':''}" data-preview-table="${kind}"></div><div data-preview-pager="${kind}"></div></div></div>`;
 }
 /* 采集量统计：采集指标选项（按采集类型级联，来自真实 collection_stat 行） */
@@ -2162,10 +2205,64 @@ function monitorGo(kind,page,size){
   if(size) st.size=Math.min(Math.max(1,Number(size)||25),100);
   renderMonitorTable(kind); renderMonitorPager(kind);
 }
+function finFormatValue(v, col){
+  if(v===null || v===undefined || v==='') return '<span class="fin-dash">—</span>';
+  const n = Number(v);
+  if(!isFinite(n)) return esc(String(v));
+  if(col && col.unit==='%') return `<span class="fin-pct">${n.toFixed(1)}%</span>`;
+  return n.toLocaleString('en-US',{maximumFractionDigits:2});
+}
+function financingTableHtml(){
+  const st = State.PREVIEW_STATE.financing || {};
+  const cols = st.columns || [], rows = st.rows || [];
+  if(!cols.length) return '<p class="hint">加载中…</p>';
+  const head = '<tr><th>年份</th>' + cols.map(col=>{
+    const cls = col.kind==='calc' ? 'fin-calc' : (col.scale ? 'fin-scale' : '');
+    if(col.kind==='calc'){
+      return `<th class="${cls}" title="${esc(col.tooltip||col.formula||'')}">${esc(col.label)}<em class="fin-calc-tag">计算</em></th>`;
+    }
+    return `<th class="${cls}">${esc(col.label)}</th>`;
+  }).join('') + '<th class="fin-act-head">操作</th></tr>';
+  let body;
+  if(!rows.length){
+    const msg = (st.years||[]).length
+      ? '当前年份区间内没有数据，请调整年份区间或点击「重置筛选」'
+      : '暂无融资回报数据，请前往「数据采集 → 采集控制台」导入模板';
+    body = `<tr><td class="fin-empty" colspan="${cols.length+2}">${msg}</td></tr>`;
+  } else {
+    body = rows.map(r=>{
+      const vals = r.values || {};
+      const tds = cols.map(col=>{
+        const cls = col.kind==='calc' ? 'fin-calc' : (col.scale ? 'fin-scale' : '');
+        const tip = col.kind==='calc' ? ` title="${esc(col.tooltip||col.formula||'')}"` : '';
+        return `<td class="${cls}"${tip}>${finFormatValue(vals[col.key], col)}</td>`;
+      }).join('');
+      const year = esc(r.year||'');
+      return `<tr class="${r.preliminary?'fin-prelim':''}">
+        <td>${year}${r.preliminary?'<span class="fin-star">初步</span>':''}</td>${tds}
+        <td class="fin-act"><button type="button" class="fin-link" data-act="financing-edit" data-year="${year}">编辑</button><button type="button" class="fin-link del" data-act="financing-delete" data-year="${year}">删除</button></td></tr>`;
+    }).join('');
+  }
+  return `<div class="table-responsive fin-table-wrap"><table class="table fin-table"><thead>${head}</thead><tbody>${body}</tbody></table></div>`;
+}
 function renderPreviewTable(kind){
+  if(kind==='financing'){
+    const view = byId('v-prev-financing'); if(!view) return;
+    const box = view.querySelector('[data-preview-table="financing"]'); if(!box) return;
+    box.innerHTML = financingTableHtml();
+    const st = State.PREVIEW_STATE.financing || {};
+    const titleEl = view.querySelector('[data-financing-title]');
+    if(titleEl) titleEl.textContent = st.title || '';
+    const countEl = view.querySelector('[data-financing-count]');
+    if(countEl){
+      const total = Number(st.total)||0, all = (st.years||[]).length;
+      countEl.textContent = all ? (total===all ? `共 ${all} 个年度` : `筛选 ${total} / 共 ${all} 个年度`) : `共 ${total} 个年度`;
+    }
+    return;
+  }
   const box=document.querySelector(`[data-preview-table="${kind}"]`); if(!box) return;
   const [cols,rows]=State.DATA_TABS[kind]||[[],[]];
-  const sortOpts = (kind==='files'||kind==='financing') ? {} : {sortFirst:kind, sortOrder:State.PREVIEW_STATE[kind]?.order||'desc'};
+  const sortOpts = kind==='files' ? {} : {sortFirst:kind, sortOrder:State.PREVIEW_STATE[kind]?.order||'desc'};
   // 两融表列名都带单位（融资余额(亿) 这类），按东财页面拆成「名称 / 单位」两行
   const tradeCode = kind==='trade' ? (State.PREVIEW_STATE.trade?.code||'exchange') : '';
   const breakUnit = tradeCode==='margin';
@@ -2174,6 +2271,13 @@ function renderPreviewTable(kind){
     : '<p class="hint">暂无数据，请调整筛选条件</p>';
 }
 function renderPreviewPager(kind){
+  if(kind==='financing'){
+    const view = byId('v-prev-financing'); if(!view) return;
+    const box = view.querySelector('[data-preview-pager="financing"]'); if(!box) return;
+    const st = State.PREVIEW_STATE.financing; if(!st) return;
+    box.innerHTML = pagerBar(st.total, st.page, st.pages, 'prev:financing', st.size);
+    return;
+  }
   const box=document.querySelector(`[data-preview-pager="${kind}"]`); if(!box) return;
   const st=State.PREVIEW_STATE[kind]; if(!st) return;
   box.innerHTML=pagerBar(st.total,st.page,st.pages,'prev:'+kind,st.size);
@@ -2186,6 +2290,12 @@ function previewGo(kind,page,size){
   const st=State.PREVIEW_STATE[kind]; if(!st) return;
   st.page=Math.max(1,Number(page)||1);
   if(size){ st.size=Math.min(Math.max(1,Number(size)||25),100); st.page=1; }
+  if(kind==='financing'){
+    loadPreview('financing',{table:st.table, page:st.page, page_size:st.size,
+      start_year:st.startYear, end_year:st.endYear})
+      .then(()=>rerenderView(State.curView));
+    return;
+  }
   loadPreview(kind,{page:st.page,page_size:st.size,code:st.code,start:st.start,end:st.end,order:st.order,variety:st.variety})
     .then(()=>{ renderPreviewTable(kind); renderPreviewPager(kind); });
 }
@@ -2642,6 +2752,9 @@ const VIEWS = {
       <div class="ctl-row" style="grid-template-columns:150px 70px 1fr 70px 90px"><div class="ctl-name"><div class="ci" style="background:#c2410c"><i class="ti ti-file-import"></i></div><div><b>文件导入</b><small>份额与规模_代码.xlsx</small></div></div><span class="scope-pill scope-ops">ETF数据</span>
         <div class="ctl-params"><input class="prec-input" type="file" multiple accept=".xlsx,.xlsm" style="width:220px;font-size:10px" data-import-file><button class="btn btn-sm" data-act="import">导入数据</button></div>
         <div style="text-align:center"><span class="s-always">手动</span></div><div><span class="hint" style="font-size:10px">≤10 文件</span></div></div>
+      <div class="ctl-row" style="grid-template-columns:150px 70px 1fr 70px 90px"><div class="ctl-name"><div class="ci" style="background:#0f766e"><i class="ti ti-file-import"></i></div><div><b>融资回报导入</b><small>人工模板 · 融资回报.xlsx（00_数据导入模板）</small></div></div><span class="scope-pill scope-ops">人工导入</span>
+        <div class="ctl-params"><input class="prec-input" type="file" accept=".xlsx,.xlsm" style="width:220px;font-size:10px" data-financing-file><button class="btn btn-primary btn-sm" data-act="financing-import"><i class="ti ti-file-import"></i> 导入融资回报</button></div>
+        <div style="text-align:center"><span class="s-always">手动</span></div><div><span class="hint" style="font-size:10px">单文件 ≤10MB</span></div></div>
       </div>
       <div class="log-panel" style="margin-top:12px;display:block"><div class="log-head"><span>实时监控 · 实时日志</span><span class="log-scope">全部线程 · 最近10000行 · 落盘15M滚动</span><div class="log-tools"><label><input type="checkbox" id="logAutoScroll" checked> 自动滚动</label><button class="log-tool" data-act="log-bottom" title="回到底部">↓</button><button class="log-tool" data-act="log-toggle">展开</button><span class="log-dot"></span></div></div>
         <div class="log-strip" data-act="log-toggle"><span class="log-strip-label">最新</span><span id="logMarquee" class="INFO">正在加载实时日志…</span></div>
@@ -4785,6 +4898,97 @@ function handleTableAction(act, btn){
 /* ==========================================================================
  * 动作分派
  * ========================================================================== */
+/* ---------------- 融资回报：新增 / 编辑年度行弹窗（写入 00_数据导入模板 长表） ---------------- */
+function openFinancingRowModal(mode, year){
+  const st = State.PREVIEW_STATE.financing; if(!st) return;
+  const cols = (st.columns||[]).filter(c=>c.kind==='base');
+  if(!cols.length){ toast('数据尚未加载完成，请稍候重试','warn'); return; }
+  const row = mode==='edit' ? (st.rows||[]).find(r=>r.year===year) : null;
+  if(mode==='edit' && !row){ toast('未找到该年度数据，请刷新后重试','warn'); return; }
+  const tableLabel = (st.tables||[]).find(t=>t.id===st.table)?.label || '';
+  const modalTitle = mode==='add' ? '新增年度行' : `编辑 ${year} 年度行`;
+  const fields = cols.map(col=>{
+    const raw = row?.values ? row.values[col.key] : null;
+    const val = (raw===null || raw===undefined) ? '' : String(raw);
+    const hint = col.unit==='%' ? '数值（0–100，不带 %）' : (col.unit ? `单位：${col.unit}` : '');
+    return `<div class="fin-field"><label>${esc(col.label)}</label>
+      <input class="prec-input" data-fin-col="${esc(col.key)}" data-fin-unit="${esc(col.unit||'')}" value="${esc(val)}" placeholder="${col.unit==='%'?'如 90.8':'请输入数值'}" autocomplete="off">
+      <span class="fin-field-hint">${esc(hint)}</span></div>`;
+  }).join('');
+  const calcNote = (st.columns||[]).some(c=>c.kind==='calc')
+    ? '<div class="fin-form-note">融资规模 / 回报规模为自动计算列，由源指标自动求和，无需填写。</div>' : '';
+  byId('modalRoot').innerHTML = `<div class="modal-mask"><div class="modal-box fin-modal-box" data-fin-mode="${esc(mode)}" data-fin-year="${esc(year||'')}" data-fin-table="${esc(st.table||'')}">
+    <div class="modal-head"><i class="ti ti-table" style="color:var(--blue)"></i>${esc(modalTitle)} <span class="fin-modal-tag">${esc(tableLabel)}</span></div>
+    <div class="modal-body">
+      <div class="fin-form-grid">
+        <div class="fin-field"><label>年份</label><input class="prec-input" id="fin-row-year" value="${esc(year||'')}" placeholder="如 2027 或 2027*" ${mode==='edit'?'disabled':''} autocomplete="off"><span class="fin-field-hint">${mode==='edit'?'年份不可修改':'4 位年份，初步值可带 *'}</span></div>
+        ${fields}
+      </div>
+      ${calcNote}
+      <div class="fin-form-err" data-fin-form-err></div>
+    </div>
+    <div class="modal-foot">
+      <span class="fin-modal-tip">${mode==='add'?'保存后该年度同步出现在所有表格中，未填指标显示 —':'修改会同步到其他表同一指标'}</span>
+      <button class="btn btn-sm" data-act="financing-row-cancel">取消</button>
+      <button class="btn btn-primary btn-sm" data-act="financing-row-save">保存</button>
+    </div>
+  </div></div>`;
+  if(mode==='add') setTimeout(()=>{ const el=byId('fin-row-year'); if(el) el.focus(); }, 30);
+}
+function saveFinancingRowModal(){
+  const box = byId('modalRoot')?.querySelector('.fin-modal-box'); if(!box) return;
+  const mode = box.dataset.finMode || 'add';
+  const table = box.dataset.finTable || '';
+  const st = State.PREVIEW_STATE.financing; if(!st) return;
+  const errEl = box.querySelector('[data-fin-form-err]');
+  const inputs = [...box.querySelectorAll('.prec-input')];
+  inputs.forEach(el=>el.classList.remove('invalid'));
+  if(errEl) errEl.textContent = '';
+  const fail = (msg, el) => { if(el) el.classList.add('invalid'); if(errEl) errEl.textContent = msg; return false; };
+  let year = '';
+  const yearEl = box.querySelector('#fin-row-year');
+  if(mode==='add'){
+    year = (yearEl?.value||'').trim();
+    if(!/^\d{4}\*?$/.test(year)) return fail('年份格式应为 4 位年份（可带 *，如 2027 或 2027*）', yearEl);
+    if((st.years||[]).includes(year)) return fail(`年度 ${year} 已存在，请直接编辑该行`, yearEl);
+  } else {
+    year = box.dataset.finYear || '';
+  }
+  const values = {};
+  let hasValue = false;
+  for(const el of box.querySelectorAll('[data-fin-col]')){
+    const key = el.dataset.finCol || '';
+    const unit = el.dataset.finUnit || '';
+    const label = el.closest('.fin-field')?.querySelector('label')?.textContent || key;
+    const raw = (el.value||'').trim();
+    if(raw === ''){ values[key] = null; continue; }
+    const num = Number(raw);
+    if(!isFinite(num)) return fail(`「${label}」请输入数字`, el);
+    if(unit === '%' && (num < 0 || num > 100)) return fail(`「${label}」百分比应在 0–100 之间`, el);
+    values[key] = num; hasValue = true;
+  }
+  if(mode==='add' && !hasValue) return fail('至少填写一个指标数值', null);
+  const saveBtn = box.querySelector('[data-act="financing-row-save"]');
+  if(saveBtn) saveBtn.disabled = true;
+  const payload = {table, year, values};
+  const req = mode==='add'
+    ? postJSON('/api/data/financing/rows', payload)
+    : api('/api/data/financing/rows', {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
+  req.then(()=>{
+    closeModal();
+    if(mode==='add'){ st.startYear=''; st.endYear=''; st.page=1; }
+    toast(mode==='add' ? `已新增 ${year} 年度行（5 张表同步）` : `已保存 ${year} 年度行修改（关联指标已同步）`, 'ok');
+    return loadPreview('financing',{table:st.table, page:st.page, page_size:st.size,
+      start_year:st.startYear, end_year:st.endYear})
+      .then(()=>rerenderView(State.curView));
+  }).catch(err=>{
+    if(saveBtn) saveBtn.disabled = false;
+    if(errEl) errEl.textContent = err.message || String(err);
+    toast('保存失败：'+err.message,'err');
+  });
+  return false;
+}
+
 function handleAction(act, btn, e){
   const view = activeView();
   switch(act){
@@ -5063,13 +5267,56 @@ function handleAction(act, btn, e){
         setBusy(false); if(btnEl) btnEl.disabled = false;
         appendLog(`[导入] 融资回报完成：新增 ${res.inserted} / 覆盖 ${res.updated} / 跳过合计 ${res.skipped_total}`,'OK');
         toast(`融资回报导入完成：新增 ${res.inserted} 行，覆盖 ${res.updated} 行，跳过合计 ${res.skipped_total} 行`,'ok');
-        return loadPreview('financing',{page:1,year:'',category:'',keyword:'',order:State.PREVIEW_STATE.financing.order})
-          .then(()=>rerenderView(State.curView));
+        const fst = State.PREVIEW_STATE.financing;
+        if(fst){
+          fst.startYear=''; fst.endYear=''; fst.page=1; fst.table=fst.table||'market_total';
+          loadPreview('financing',{table:fst.table, page:1, page_size:fst.size||25});
+        }
       }).catch(err=>{
         setBusy(false); if(btnEl) btnEl.disabled = false;
         appendLog(`[导入] 融资回报失败：${err.message}`,'ERR');
         toast('导入失败：'+err.message,'err');
       });
+      break;
+    }
+    /* 融资回报：页签切换 / 年份筛选重置 / 行增删改 */
+    case 'financing-tab': {
+      const st = State.PREVIEW_STATE.financing; if(!st) break;
+      const table = btn.dataset.table || 'market_total';
+      if(table === st.table) break;
+      st.table = table; st.page = 1;
+      loadPreview('financing',{table, page:1, page_size:st.size,
+        start_year:st.startYear, end_year:st.endYear})
+        .then(()=>rerenderView(State.curView));
+      break;
+    }
+    case 'financing-reset': {
+      const st = State.PREVIEW_STATE.financing; if(!st) break;
+      st.startYear = ''; st.endYear = ''; st.page = 1;
+      loadPreview('financing',{table:st.table, page:1, page_size:st.size})
+        .then(()=>rerenderView(State.curView));
+      toast('已重置年份区间','info');
+      break;
+    }
+    case 'financing-add': openFinancingRowModal('add'); break;
+    case 'financing-edit': openFinancingRowModal('edit', btn.dataset.year||''); break;
+    case 'financing-row-cancel': closeModal(); break;
+    case 'financing-row-save': saveFinancingRowModal(); break;
+    case 'financing-delete': {
+      const st = State.PREVIEW_STATE.financing; if(!st) break;
+      const year = btn.dataset.year || '';
+      const table = st.table;
+      if(!year) break;
+      modal('删除年度行', `确认删除 <b>${esc(year)}</b> 整年数据？<br>该年度在 00_数据导入模板 中的全部指标会一并移除，5 张表同步消失；此操作不可撤销。`, ()=>{
+        delJSON('/api/data/financing/rows', {table, year}).then(()=>{
+          toast(`已删除 ${year} 年度行（5 张表同步）`,'ok');
+          if(st.startYear===year || st.endYear===year){ st.startYear=''; st.endYear=''; }
+          st.page = 1;
+          return loadPreview('financing',{table, page:1, page_size:st.size,
+            start_year:st.startYear, end_year:st.endYear})
+            .then(()=>rerenderView(State.curView));
+        }).catch(e=>toast('删除失败：'+e.message,'err'));
+      }, '确认删除');
       break;
     }
     case 'filter': {
@@ -5598,6 +5845,21 @@ function bindEvents(){
       st.page = 1;
       loadPreview(kind,{page:st.page,page_size:st.size,code:st.code,start:st.start,end:st.end,order:st.order,variety:st.variety})
         .then(()=>{ renderPreviewTable(kind); renderPreviewPager(kind); });
+      return;
+    }
+    if(t.matches('[data-financing-start],[data-financing-end]')){
+      // 融资回报·年份区间：起止交叉自动对齐；变更即重载并重绘当前视图
+      const st = State.PREVIEW_STATE.financing; if(!st) return;
+      const view = activeView() || document;
+      let start = view.querySelector('[data-financing-start]')?.value || '';
+      let end = view.querySelector('[data-financing-end]')?.value || '';
+      if(start && end && finYearKey(start) > finYearKey(end)){
+        if(t.matches('[data-financing-start]')) end = start; else start = end;
+      }
+      st.startYear = start; st.endYear = end; st.page = 1;
+      loadPreview('financing',{table:st.table, page:1, page_size:st.size,
+        start_year:start, end_year:end})
+        .then(()=>rerenderView(State.curView));
       return;
     }
     if(t.matches('[data-ov-days]')){

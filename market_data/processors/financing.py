@@ -1,0 +1,323 @@
+"""融资回报：将 ``00_数据导入模板`` 长表透视成 5 张展示表 + 计算列。
+
+唯一事实源是 ``financing_return_observation``（年份 × 指标分类 × 指标名称）。
+本模块只做纯计算与校验，不读写数据库：
+
+- ``TABLES``：五张表的列定义与 Excel 表头顺序。页签命名去掉序号与
+  ``市场总量_`` 前缀，并把「回购用途拆分」放到最后；
+- 计算列（只读派生）：
+    - 融资规模 = IPO募资 + 定增募资
+    - 回报规模 = 分红总额 + 注销式回购
+- ``market_total`` 的列定义含上述两个计算列，其它表保持 Excel 列不变；
+- 校验增删改入参：只允许编辑 base 列，百分比限制 0–100。
+"""
+from __future__ import annotations
+
+import math
+import re
+from typing import Any
+
+_YEAR_RE = re.compile(r"^(\d{4})(\*?)$")
+
+# 模板 16 项指标的年度内固定顺序（与 financing_importer.INDICATOR_ORDER 一致）
+INDICATOR_SORT_ORDER = {
+    "IPO家数": 1,
+    "IPO募资": 2,
+    "定增家次": 3,
+    "定增募资": 4,
+    "定增占股权融资": 5,
+    "分红公司数": 6,
+    "分红总额": 7,
+    "分红覆盖率": 8,
+    "回购公司数": 9,
+    "回购金额": 10,
+    "回购覆盖率": 11,
+    "股权激励等": 12,
+    "股权激励占比": 13,
+    "注销式": 14,
+    "注销占比": 15,
+    "A股公司总数": 16,
+}
+
+
+def _base(key: str, label: str, category: str, indicator: str, unit: str,
+          *, scale: bool = False) -> dict[str, Any]:
+    return {
+        "key": key,
+        "label": label,
+        "kind": "base",
+        "category": category,
+        "indicator": indicator,
+        "unit": unit,
+        "scale": scale,
+        "editable": True,
+        "sort_order": INDICATOR_SORT_ORDER[indicator],
+    }
+
+
+def _calc(key: str, label: str, parts: tuple[tuple[str, str], ...],
+          formula: str) -> dict[str, Any]:
+    return {
+        "key": key,
+        "label": label,
+        "kind": "calc",
+        "parts": parts,
+        "formula": formula,
+        "tooltip": formula,
+        "unit": "亿元",
+        "scale": False,
+        "editable": False,
+        "sort_order": 0,
+    }
+
+
+TABLES: tuple[dict[str, Any], ...] = (
+    {
+        "id": "market_total",
+        "label": "市场总量",
+        "title": "A股IPO·定增·分红·回购 近10年合并主表（含2026年截至目前）",
+        "columns": (
+            _base("ipo_count", "IPO家数", "IPO", "IPO家数", "家"),
+            _base("ipo_amount", "IPO募资(亿)", "IPO", "IPO募资", "亿元", scale=True),
+            _base("placement_count", "定增家次", "定增", "定增家次", "家次"),
+            _base("placement_amount", "定增募资(亿)", "定增", "定增募资", "亿元", scale=True),
+            _base("placement_share", "定增占股权融资%", "定增", "定增占股权融资", "%"),
+            _base("dividend_count", "分红公司数", "分红", "分红公司数", "家"),
+            _base("dividend_total", "分红总额(亿)", "分红", "分红总额", "亿元", scale=True),
+            _base("dividend_coverage", "分红覆盖率%", "分红", "分红覆盖率", "%"),
+            _base("buyback_count", "回购公司数", "回购", "回购公司数", "家"),
+            _base("buyback_amount", "回购金额(亿)", "回购", "回购金额", "亿元", scale=True),
+            _base("buyback_coverage", "回购覆盖率%", "回购", "回购覆盖率", "%"),
+            _calc("financing_scale", "融资规模(亿)",
+                  (("IPO", "IPO募资"), ("定增", "定增募资")),
+                  "融资规模 = IPO募资 + 定增募资（自动计算，不可直接编辑）"),
+            _calc("return_scale", "回报规模(亿)",
+                  (("分红", "分红总额"), ("回购用途", "注销式")),
+                  "回报规模 = 分红总额 + 注销式回购（自动计算，不可直接编辑）"),
+        ),
+    },
+    {
+        "id": "placement_detail",
+        "label": "定增明细",
+        "title": "定增数量与规模明细",
+        "columns": (
+            _base("placement_count", "定增家次", "定增", "定增家次", "家次"),
+            _base("placement_amount", "定增募资(亿)", "定增", "定增募资", "亿元", scale=True),
+            _base("ipo_amount", "IPO募资(亿)", "IPO", "IPO募资", "亿元", scale=True),
+            _base("placement_share", "定增占股权融资%", "定增", "定增占股权融资", "%"),
+        ),
+    },
+    {
+        "id": "dividend_detail",
+        "label": "分红明细",
+        "title": "现金分红数量与规模明细",
+        "columns": (
+            _base("dividend_count", "分红公司数", "分红", "分红公司数", "家"),
+            _base("dividend_total", "分红总额(亿)", "分红", "分红总额", "亿元", scale=True),
+            _base("a_share_total", "A股公司总数", "分红", "A股公司总数", "家"),
+            _base("dividend_coverage", "分红覆盖率%", "分红", "分红覆盖率", "%"),
+        ),
+    },
+    {
+        "id": "buyback_detail",
+        "label": "回购明细",
+        "title": "股份回购数量与规模明细",
+        "columns": (
+            _base("buyback_count", "回购公司数", "回购", "回购公司数", "家"),
+            _base("buyback_amount", "回购金额(亿)", "回购", "回购金额", "亿元", scale=True),
+            _base("a_share_total", "A股公司总数", "分红", "A股公司总数", "家"),
+            _base("buyback_coverage", "回购覆盖率%", "回购", "回购覆盖率", "%"),
+        ),
+    },
+    {
+        "id": "buyback_usage",
+        "label": "回购用途拆分",
+        "title": "回购用途拆分：股权激励 vs 注销式（金额：亿元）",
+        "columns": (
+            _base("equity_incentive_amount", "股权激励等(亿)",
+                  "回购用途", "股权激励等", "亿元"),
+            _base("equity_incentive_pct", "占比%", "回购用途", "股权激励占比", "%"),
+            _base("cancelled_amount", "注销式(亿)", "回购用途", "注销式", "亿元"),
+            _base("cancelled_pct", "注销占比%", "回购用途", "注销占比", "%"),
+            _base("buyback_amount", "回购合计(亿)", "回购", "回购金额", "亿元", scale=True),
+        ),
+    },
+)
+
+TABLE_BY_ID: dict[str, dict[str, Any]] = {t["id"]: t for t in TABLES}
+
+
+def table_metas() -> list[dict[str, str]]:
+    """页签元数据（顺序即页签顺序）。"""
+    return [{"id": str(t["id"]), "label": str(t["label"]), "title": str(t["title"])}
+            for t in TABLES]
+
+
+def year_sort_key(label: str) -> tuple[int, int]:
+    """年份排序键：2026* 视作 2026 初步值，排在 2026 之后 / 2025 之前。"""
+    m = _YEAR_RE.match(str(label or "").strip())
+    if not m:
+        return (0, 0)
+    return (int(m.group(1)), 1 if m.group(2) else 0)
+
+
+def validate_year_label(year: Any) -> str:
+    """校验并规范化年份标签（4 位年份，可带 *）。"""
+    text = str(year if year is not None else "").strip()
+    if not _YEAR_RE.match(text):
+        raise ValueError("年份格式应为 4 位年份（可带 *，如 2027 或 2027*）")
+    return text
+
+
+def parse_year_label(year_label: str) -> tuple[int, int]:
+    """返回 ``(year, is_preliminary)``；调用前应已通过 ``validate_year_label``。"""
+    text = validate_year_label(year_label)
+    m = _YEAR_RE.match(text)
+    assert m is not None
+    return int(m.group(1)), (1 if m.group(2) else 0)
+
+
+def _public_column(col: dict[str, Any]) -> dict[str, Any]:
+    out = {k: v for k, v in col.items() if k not in ("parts", "sort_order")}
+    if col["kind"] == "calc":
+        out["formula"] = col["formula"]
+        out["tooltip"] = col["tooltip"]
+    return out
+
+
+def public_columns(table_id: str) -> list[dict[str, Any]]:
+    spec = TABLE_BY_ID.get(table_id)
+    if not spec:
+        raise ValueError("未知的表格")
+    return [_public_column(c) for c in spec["columns"]]
+
+
+def _column_value(cells: dict[str, Any], col: dict[str, Any]) -> float | None:
+    if col["kind"] == "calc":
+        total = 0.0
+        has = False
+        for category, indicator in col["parts"]:
+            raw = cells.get(f"{category}|{indicator}")
+            if raw is None or raw == "":
+                continue
+            try:
+                n = float(raw)
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(n):
+                continue
+            total += n
+            has = True
+        return round(total, 2) if has else None
+    raw = cells.get(f"{col['category']}|{col['indicator']}")
+    if raw is None or raw == "":
+        return None
+    try:
+        n = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return n if math.isfinite(n) else None
+
+
+def build_financing_tables(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """把明细记录透视为 5 张表（年份倒序，含计算列）。
+
+    ``records`` 需含 ``year_label`` / ``indicator_category`` / ``indicator_name`` /
+    ``value`` / ``is_preliminary`` 等字段（由 storage.read_financing_records 返回）。
+    返回值：``{"tables": [{id,label,title,columns,rows}], "years": [...升序中文字符串...]}``。
+    所有表共享同一批 ``years``（某年只在其他表有值时，本表该行显示空值 ``None``）。
+    """
+    cells_by_year: dict[str, dict[str, Any]] = {}
+    year_nums: dict[str, int] = {}
+    prelim: dict[str, bool] = {}
+    for rec in records:
+        year_label = str(rec.get("year_label") or "").strip()
+        if not year_label:
+            continue
+        category = str(rec.get("indicator_category") or "").strip()
+        indicator = str(rec.get("indicator_name") or "").strip()
+        cells_by_year.setdefault(year_label, {})[f"{category}|{indicator}"] = rec.get("value")
+        if rec.get("year") is not None:
+            try:
+                year_nums[year_label] = int(rec["year"])
+            except (TypeError, ValueError):
+                pass
+        if bool(rec.get("is_preliminary")):
+            prelim[year_label] = True
+        else:
+            prelim.setdefault(year_label, False)
+    years_desc = sorted(cells_by_year, key=year_sort_key, reverse=True)
+    years_asc = sorted(cells_by_year, key=year_sort_key)
+    tables_out: list[dict[str, Any]] = []
+    for spec in TABLES:
+        spec_columns: tuple[dict[str, Any], ...] = spec["columns"]
+        columns = [_public_column(c) for c in spec_columns]
+        rows = []
+        for year_label in years_desc:
+            cells = cells_by_year.get(year_label, {})
+            values = {str(col["key"]): _column_value(cells, col) for col in spec_columns}
+            rows.append({
+                "year": year_label,
+                "year_num": year_nums.get(year_label),
+                "preliminary": bool(prelim.get(year_label) or "*" in year_label),
+                "values": values,
+            })
+        tables_out.append({
+            "id": str(spec["id"]),
+            "label": str(spec["label"]),
+            "title": str(spec["title"]),
+            "columns": columns,
+            "rows": rows,
+        })
+    return {"tables": tables_out, "years": years_asc}
+
+
+def validate_row_values(table_id: str, values: Any, *,
+                        require_any: bool = False) -> list[dict[str, Any]]:
+    """校验新增/编辑行的 ``values``，返回待写入的条目列表。
+
+    仅接受该表的 base 列（计算列只读、未知列拒绝）；数值可为空（None/空串）。
+    """
+    spec = TABLE_BY_ID.get(table_id)
+    if not spec:
+        raise ValueError("未知的表格")
+    if not isinstance(values, dict):
+        raise ValueError("values 必须是对象")
+    if not values:
+        raise ValueError("未提供要更新的指标")
+    spec_columns: tuple[dict[str, Any], ...] = spec["columns"]
+    base_cols = {str(c["key"]): c for c in spec_columns if c["kind"] == "base"}
+    unknown = [str(k) for k in values if k not in base_cols]
+    if unknown:
+        raise ValueError(f"不支持编辑的列：{'、'.join(unknown)}")
+    entries: list[dict[str, Any]] = []
+    has_value = False
+    for key, raw in values.items():
+        col = base_cols[str(key)]
+        label = str(col["label"])
+        value: float | None
+        if raw is None or (isinstance(raw, str) and raw.strip() == ""):
+            value = None
+        else:
+            if isinstance(raw, bool):
+                raise ValueError(f"「{label}」必须是数字")
+            try:
+                value = float(raw)
+            except (TypeError, ValueError):
+                raise ValueError(f"「{label}」必须是数字") from None
+            if not math.isfinite(value):
+                raise ValueError(f"「{label}」必须是有限数字")
+            if col.get("unit") == "%" and not (0 <= value <= 100):
+                raise ValueError(f"「{label}」百分比应在 0–100 之间")
+            has_value = True
+        entries.append({
+            "key": str(key),
+            "category": str(col["category"]),
+            "indicator_name": str(col["indicator"]),
+            "value": value,
+            "unit": str(col["unit"]),
+            "sort_order": int(col["sort_order"]),
+        })
+    if require_any and not has_value:
+        raise ValueError("至少填写一个指标数值")
+    return entries

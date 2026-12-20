@@ -395,6 +395,71 @@ def _chart(page, chart_id: str):
     )
 
 
+def _write_financing_xlsx(path: Path) -> None:
+    """生成融资回报人工导入模板（3 年 × 16 指标，合计行 1 条）。"""
+    meta = {
+        "IPO家数": ("IPO", "家"), "IPO募资": ("IPO", "亿元"),
+        "定增家次": ("定增", "家次"), "定增募资": ("定增", "亿元"),
+        "定增占股权融资": ("定增", "%"),
+        "分红公司数": ("分红", "家"), "分红总额": ("分红", "亿元"),
+        "分红覆盖率": ("分红", "%"),
+        "回购公司数": ("回购", "家"), "回购金额": ("回购", "亿元"),
+        "回购覆盖率": ("回购", "%"),
+        "股权激励等": ("回购用途", "亿元"), "股权激励占比": ("回购用途", "%"),
+        "注销式": ("回购用途", "亿元"), "注销占比": ("回购用途", "%"),
+        "A股公司总数": ("分红", "家"),
+    }
+    years = {
+        "2016": {
+            "IPO家数": 100, "IPO募资": 1000, "定增家次": 10, "定增募资": 2000,
+            "定增占股权融资": 66.7, "分红公司数": 300, "分红总额": 400,
+            "分红覆盖率": 50.0, "回购公司数": 20, "回购金额": 50,
+            "回购覆盖率": 10.0, "股权激励等": 30, "股权激励占比": 60.0,
+            "注销式": 20, "注销占比": 40.0, "A股公司总数": 600,
+        },
+        "2025": {
+            "IPO家数": 110, "IPO募资": 1500, "定增家次": 20, "定增募资": 2500,
+            "定增占股权融资": 62.5, "分红公司数": 400, "分红总额": 500,
+            "分红覆盖率": 55.0, "回购公司数": 30, "回购金额": 60,
+            "回购覆盖率": 12.0, "股权激励等": 36, "股权激励占比": 60.0,
+            "注销式": 24, "注销占比": 40.0, "A股公司总数": 700,
+        },
+        "2026*": {
+            "IPO家数": 120, "IPO募资": 2000, "定增家次": 30, "定增募资": 3000,
+            "定增占股权融资": 60.0, "分红公司数": 500, "分红总额": 600,
+            "分红覆盖率": 60.0, "回购公司数": 40, "回购金额": 80,
+            "回购覆盖率": 15.0, "股权激励等": 50, "股权激励占比": 62.5,
+            "注销式": 30, "注销占比": 37.5, "A股公司总数": 800,
+        },
+    }
+    rows: list[list[object]] = []
+    for year, vals in years.items():
+        for name, (cat, unit) in meta.items():
+            rows.append([year, cat, name, vals[name], unit, None])
+    rows.append(["10年合计(16-25)", "IPO", "IPO家数", 1000, "家", "仅含2016-2025"])
+    pd.DataFrame(rows, columns=["年份", "指标分类", "指标名称", "数值", "单位", "口径备注"]).to_excel(
+        path, index=False, sheet_name="00_数据导入模板")
+
+
+def _open_financing_with_data(page, tmp_path: Path):
+    """在采集控制台导入融资回报模板，再切到数据预览-融资回报并等表格就绪。"""
+    xlsx = tmp_path / "融资回报.xlsx"
+    _write_financing_xlsx(xlsx)
+    _switch(page, "console")
+    console = page.locator("#v-console")
+    assert console.locator("[data-financing-file]").count() == 1
+    console.locator("[data-financing-file]").set_input_files(str(xlsx))
+    with page.expect_response(lambda r: "/api/import/financing" in r.url, timeout=20000) as resp_info:
+        console.locator('[data-act="financing-import"]').click()
+    assert resp_info.value.status == 200
+    page.wait_for_function(
+        "() => (State.PREVIEW_STATE.financing.years || []).length === 3", timeout=20000)
+    _switch(page, "prev-financing")
+    page.wait_for_function(
+        "() => document.querySelectorAll('#v-prev-financing [data-preview-table=\"financing\"] tbody tr').length === 3",
+        timeout=20000)
+
+
 class TestWebPage:
     def test_header_clock_shows_date_and_time(self, page):
         """顶部时钟显示「日期 + 时间」，与实时监控日志同一口径。"""
@@ -1151,40 +1216,161 @@ class TestWebPage:
         assert "出口额" not in text
         assert page._js_errors == []
 
-    def test_preview_financing_import_and_detail_table(self, page, tmp_path):
-        """数据采集-数据预览-融资回报：明细表六列展示，页面内上传模板增量导入。"""
-        _switch(page, "prev-financing")
-        bar = page.locator('#v-prev-financing [data-preview-filter][data-kind="financing"]')
-        assert bar.count() == 1
-        assert bar.locator("[data-filter-year]").count() == 1
-        assert bar.locator("[data-filter-category]").count() == 1
-        xlsx = tmp_path / "融资回报.xlsx"
-        pd.DataFrame([
-            [2016, "IPO", "IPO家数", 226, "家", None],
-            ["2026*", "回购用途", "注销占比", 45, "%", "新国九条"],
-            ["10年合计(16-25)", "IPO", "IPO家数", 2883, "家", "合计"],
-        ], columns=["年份", "指标分类", "指标名称", "数值", "单位", "口径备注"]).to_excel(
-            xlsx, index=False, sheet_name="00_数据导入模板")
-        page.locator('#v-prev-financing [data-financing-file]').set_input_files(str(xlsx))
-        page.locator('#v-prev-financing [data-act="financing-import"]').click()
-        page.wait_for_function(
-            "() => document.querySelectorAll('#v-prev-financing [data-preview-table=\"financing\"] tbody tr').length === 2",
-            timeout=15000)
-        table = page.locator('#v-prev-financing [data-preview-table="financing"]')
-        head = table.locator("thead").inner_text()
-        for col in ("年份", "指标分类", "指标名称", "数值", "单位", "口径备注"):
-            assert col in head
-        body = table.locator("tbody").inner_text()
-        assert "2016" in body and "IPO家数" in body and "2026*" in body and "注销占比" in body
-        assert "10年合计" not in body  # 合计行不入库
-        # 年份筛选下拉已由导入数据填充，按 2026* 过滤后只剩一行
-        bar = page.locator('#v-prev-financing [data-preview-filter][data-kind="financing"]')
-        bar.locator("[data-filter-year]").select_option("2026*")
-        bar.locator('[data-act="filter"]').click()
+    def test_financing_console_import_five_tabs_and_filters(self, page, tmp_path):
+        """融资回报：采集控制台导入模板；预览页 5 张表分栏、年份倒序、年份区间筛选、默认 25 行/页。"""
+        _open_financing_with_data(page, tmp_path)
+        view = page.locator("#v-prev-financing")
+        # 导入入口只在采集控制台，预览页不再放上传控件
+        assert view.locator("[data-financing-file]").count() == 0
+        assert page.locator('#v-console [data-financing-file]').count() == 1
+        assert view.locator("[data-preview-filter]").count() == 0  # 旧明细筛选条已移除
+
+        tabs = view.locator("[data-financing-tabs] .em-tab").all_inner_texts()
+        assert [t.strip() for t in tabs] == ["市场总量", "定增明细", "分红明细", "回购明细", "回购用途拆分"]
+        assert "active" in (view.locator('[data-act="financing-tab"][data-table="market_total"]')
+                            .get_attribute("class") or "")
+        assert "A股IPO" in view.locator("[data-financing-title]").inner_text()
+
+        table = view.locator('[data-preview-table="financing"] table.fin-table')
+        heads = [h.strip() for h in table.locator("thead th").all_inner_texts()]
+        assert heads[:2] == ["年份", "IPO家数"]
+        assert heads[-3:] == ["融资规模(亿)计算", "回报规模(亿)计算", "操作"]
+        assert "回购金额(亿)" in heads and "回购覆盖率%" in heads
+        assert table.locator("thead th.fin-scale").count() == 4
+        assert table.locator("thead th.fin-calc").count() == 2
+        assert table.locator("tbody td.fin-calc").count() == 6  # 3 年 × 2 计算列
+
+        rows = table.locator("tbody tr")
+        assert rows.count() == 3
+        first = rows.nth(0).inner_text()
+        assert "2026*" in first and "初步" in first
+        assert "5,000" in first and "630" in first      # 2000+3000, 600+30
+        second = rows.nth(1).inner_text()
+        assert "2025" in second and "4,000" in second and "524" in second  # 1500+2500, 500+24
+        assert "2016" in rows.nth(2).inner_text()
+        assert view.locator("[data-preview-pager] [data-page-size]").input_value() == "25"
+        pager_text = view.locator("[data-preview-pager] [data-pager]").evaluate(
+            "el => el.textContent.replace(/\\s+/g, ' ').trim()")
+        assert "共 3 条" in pager_text and "25 行/页" in pager_text
+
+        # 年份区间筛选：起始选 2026* → 只剩 2026*；重置 → 恢复 3 行
+        view.locator("[data-financing-start]").select_option("2026*")
         page.wait_for_function(
             "() => document.querySelectorAll('#v-prev-financing [data-preview-table=\"financing\"] tbody tr').length === 1",
             timeout=15000)
-        assert page.evaluate("State.PREVIEW_STATE.financing.total") == 1
+        only = view.locator('[data-preview-table="financing"] tbody tr').first.inner_text()
+        assert "2026*" in only and "2025" not in only
+        assert "筛选 1" in view.locator("[data-financing-count]").inner_text()
+        view.locator('[data-act="financing-reset"]').click()
+        page.wait_for_function(
+            "() => document.querySelectorAll('#v-prev-financing [data-preview-table=\"financing\"] tbody tr').length === 3",
+            timeout=15000)
+
+        # 切到「回购用途拆分」（置末页签）：列头与 2026* 数值正确
+        view.locator('[data-act="financing-tab"][data-table="buyback_usage"]').click()
+        page.wait_for_function(
+            "() => document.querySelector('#v-prev-financing [data-financing-title]').textContent.includes('回购用途拆分')",
+            timeout=15000)
+        assert "active" in (view.locator('[data-act="financing-tab"][data-table="buyback_usage"]')
+                            .get_attribute("class") or "")
+        heads2 = [h.strip() for h in view.locator('[data-preview-table="financing"] thead th').all_inner_texts()]
+        assert heads2 == ["年份", "股权激励等(亿)", "占比%", "注销式(亿)", "注销占比%", "回购合计(亿)", "操作"]
+        assert view.locator('[data-preview-table="financing"] thead th.fin-scale').count() == 1
+        row0 = view.locator('[data-preview-table="financing"] tbody tr').first.inner_text()
+        assert "2026*" in row0 and "50" in row0 and "62.5%" in row0 and "30" in row0 and "37.5%" in row0 and "80" in row0
+        assert page._js_errors == []
+
+    def test_financing_row_add_edit_delete(self, page, tmp_path):
+        """融资回报：新增年度 / 编辑跨表同步 / 删除整年，含客户端校验与确认弹窗。"""
+        _open_financing_with_data(page, tmp_path)
+        view = page.locator("#v-prev-financing")
+
+        # 新增 2027（市场总量表：填 IPO募资 1000 + 定增募资 500 + 分红总额 200）
+        view.locator('[data-act="financing-add"]').click()
+        modal = page.locator("#modalRoot .fin-modal-box")
+        modal.wait_for()
+        assert modal.locator("[data-fin-col]").count() == 11  # 仅 base 列，无计算列
+        assert modal.locator('[data-fin-col="financing_scale"]').count() == 0
+        modal.locator("#fin-row-year").fill("2027")
+        modal.locator('[data-fin-col="ipo_amount"]').fill("1000")
+        modal.locator('[data-fin-col="placement_amount"]').fill("500")
+        modal.locator('[data-fin-col="dividend_total"]').fill("200")
+        with page.expect_response(
+                lambda r: "/api/data/financing/rows" in r.url and r.request.method == "POST",
+                timeout=15000) as created:
+            modal.locator('[data-act="financing-row-save"]').click()
+        assert created.value.status == 200
+        page.wait_for_function(
+            "() => document.querySelectorAll('#v-prev-financing [data-preview-table=\"financing\"] tbody tr').length === 4",
+            timeout=15000)
+        first = view.locator('[data-preview-table="financing"] tbody tr').first.inner_text()
+        assert "2027" in first and "1,500" in first and "200" in first
+
+        # 客户端校验：重复年度显示错误且弹窗不关闭
+        view.locator('[data-act="financing-add"]').click()
+        modal = page.locator("#modalRoot .fin-modal-box")
+        modal.wait_for()
+        modal.locator("#fin-row-year").fill("2027")
+        modal.locator('[data-fin-col="ipo_count"]').fill("1")
+        modal.locator('[data-act="financing-row-save"]').click()
+        page.wait_for_timeout(150)
+        assert "已存在" in modal.locator("[data-fin-form-err]").inner_text()
+        modal.locator('[data-act="financing-row-cancel"]').click()
+        assert page.locator("#modalRoot .fin-modal-box").count() == 0
+
+        # 切到「定增明细」，2027 行已有定增募资 500；编辑为定增家次 25 / 募资 650
+        view.locator('[data-act="financing-tab"][data-table="placement_detail"]').click()
+        page.wait_for_function(
+            "() => document.querySelector('#v-prev-financing [data-financing-title]').textContent.includes('定增数量')",
+            timeout=15000)
+        first_row = view.locator('[data-preview-table="financing"] tbody tr').first.inner_text()
+        assert "2027" in first_row and "500" in first_row
+        view.locator('[data-act="financing-edit"][data-year="2027"]').click()
+        modal = page.locator("#modalRoot .fin-modal-box")
+        modal.wait_for()
+        assert modal.locator("#fin-row-year").is_disabled()
+        assert modal.locator("[data-fin-col]").count() == 4
+        assert modal.locator('[data-fin-col="placement_amount"]').input_value() == "500"
+        modal.locator('[data-fin-col="placement_count"]').fill("25")
+        modal.locator('[data-fin-col="placement_amount"]').fill("650")
+        with page.expect_response(
+                lambda r: "/api/data/financing/rows" in r.url and r.request.method == "PUT",
+                timeout=15000) as updated:
+            modal.locator('[data-act="financing-row-save"]').click()
+        assert updated.value.status == 200
+        page.wait_for_function(
+            "() => { const tr = document.querySelector('#v-prev-financing [data-preview-table=\"financing\"] tbody tr'); return tr && tr.innerText.includes('650'); }",
+            timeout=15000)
+        edited = view.locator('[data-preview-table="financing"] tbody tr').first.inner_text()
+        assert "2027" in edited and "25" in edited and "650" in edited
+
+        # 切回市场总量：融资规模随共享指标同步为 1,650（IPO 1000 + 定增 650）
+        view.locator('[data-act="financing-tab"][data-table="market_total"]').click()
+        page.wait_for_function(
+            "() => { const tr = document.querySelector('#v-prev-financing [data-preview-table=\"financing\"] tbody tr'); const title = document.querySelector('#v-prev-financing [data-financing-title]'); return title && title.textContent.includes('A股IPO') && tr && tr.innerText.includes('1,650'); }",
+            timeout=15000)
+
+        # 删除 2027：确认弹窗提示跨表同步，删除后恢复 3 行
+        view.locator('[data-act="financing-delete"][data-year="2027"]').click()
+        confirm = page.locator("#modalRoot .modal-box")
+        confirm.wait_for()
+        assert "5 张表同步" in confirm.inner_text()
+        with page.expect_response(
+                lambda r: "/api/data/financing/rows" in r.url and r.request.method == "DELETE",
+                timeout=15000) as deleted:
+            confirm.locator('[data-act="modal-ok"]').click()
+        assert deleted.value.status == 200
+        page.wait_for_function(
+            "() => document.querySelectorAll('#v-prev-financing [data-preview-table=\"financing\"] tbody tr').length === 3",
+            timeout=15000)
+        body = view.locator('[data-preview-table="financing"] tbody').inner_text()
+        assert "2027" not in body and "2026*" in body
+        # 切换其它表确认 2027 也已同步移除
+        view.locator('[data-act="financing-tab"][data-table="buyback_usage"]').click()
+        page.wait_for_function(
+            "() => document.querySelector('#v-prev-financing [data-financing-title]').textContent.includes('回购用途拆分')",
+            timeout=15000)
+        assert "2027" not in view.locator('[data-preview-table="financing"] tbody').inner_text()
         assert page._js_errors == []
 
     def test_preview_trade_futures_grouped_header(self, page):

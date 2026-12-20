@@ -649,6 +649,97 @@ function handleTableAction(act, btn){
 /* ==========================================================================
  * 动作分派
  * ========================================================================== */
+/* ---------------- 融资回报：新增 / 编辑年度行弹窗（写入 00_数据导入模板 长表） ---------------- */
+function openFinancingRowModal(mode, year){
+  const st = State.PREVIEW_STATE.financing; if(!st) return;
+  const cols = (st.columns||[]).filter(c=>c.kind==='base');
+  if(!cols.length){ toast('数据尚未加载完成，请稍候重试','warn'); return; }
+  const row = mode==='edit' ? (st.rows||[]).find(r=>r.year===year) : null;
+  if(mode==='edit' && !row){ toast('未找到该年度数据，请刷新后重试','warn'); return; }
+  const tableLabel = (st.tables||[]).find(t=>t.id===st.table)?.label || '';
+  const modalTitle = mode==='add' ? '新增年度行' : `编辑 ${year} 年度行`;
+  const fields = cols.map(col=>{
+    const raw = row?.values ? row.values[col.key] : null;
+    const val = (raw===null || raw===undefined) ? '' : String(raw);
+    const hint = col.unit==='%' ? '数值（0–100，不带 %）' : (col.unit ? `单位：${col.unit}` : '');
+    return `<div class="fin-field"><label>${esc(col.label)}</label>
+      <input class="prec-input" data-fin-col="${esc(col.key)}" data-fin-unit="${esc(col.unit||'')}" value="${esc(val)}" placeholder="${col.unit==='%'?'如 90.8':'请输入数值'}" autocomplete="off">
+      <span class="fin-field-hint">${esc(hint)}</span></div>`;
+  }).join('');
+  const calcNote = (st.columns||[]).some(c=>c.kind==='calc')
+    ? '<div class="fin-form-note">融资规模 / 回报规模为自动计算列，由源指标自动求和，无需填写。</div>' : '';
+  byId('modalRoot').innerHTML = `<div class="modal-mask"><div class="modal-box fin-modal-box" data-fin-mode="${esc(mode)}" data-fin-year="${esc(year||'')}" data-fin-table="${esc(st.table||'')}">
+    <div class="modal-head"><i class="ti ti-table" style="color:var(--blue)"></i>${esc(modalTitle)} <span class="fin-modal-tag">${esc(tableLabel)}</span></div>
+    <div class="modal-body">
+      <div class="fin-form-grid">
+        <div class="fin-field"><label>年份</label><input class="prec-input" id="fin-row-year" value="${esc(year||'')}" placeholder="如 2027 或 2027*" ${mode==='edit'?'disabled':''} autocomplete="off"><span class="fin-field-hint">${mode==='edit'?'年份不可修改':'4 位年份，初步值可带 *'}</span></div>
+        ${fields}
+      </div>
+      ${calcNote}
+      <div class="fin-form-err" data-fin-form-err></div>
+    </div>
+    <div class="modal-foot">
+      <span class="fin-modal-tip">${mode==='add'?'保存后该年度同步出现在所有表格中，未填指标显示 —':'修改会同步到其他表同一指标'}</span>
+      <button class="btn btn-sm" data-act="financing-row-cancel">取消</button>
+      <button class="btn btn-primary btn-sm" data-act="financing-row-save">保存</button>
+    </div>
+  </div></div>`;
+  if(mode==='add') setTimeout(()=>{ const el=byId('fin-row-year'); if(el) el.focus(); }, 30);
+}
+function saveFinancingRowModal(){
+  const box = byId('modalRoot')?.querySelector('.fin-modal-box'); if(!box) return;
+  const mode = box.dataset.finMode || 'add';
+  const table = box.dataset.finTable || '';
+  const st = State.PREVIEW_STATE.financing; if(!st) return;
+  const errEl = box.querySelector('[data-fin-form-err]');
+  const inputs = [...box.querySelectorAll('.prec-input')];
+  inputs.forEach(el=>el.classList.remove('invalid'));
+  if(errEl) errEl.textContent = '';
+  const fail = (msg, el) => { if(el) el.classList.add('invalid'); if(errEl) errEl.textContent = msg; return false; };
+  let year = '';
+  const yearEl = box.querySelector('#fin-row-year');
+  if(mode==='add'){
+    year = (yearEl?.value||'').trim();
+    if(!/^\d{4}\*?$/.test(year)) return fail('年份格式应为 4 位年份（可带 *，如 2027 或 2027*）', yearEl);
+    if((st.years||[]).includes(year)) return fail(`年度 ${year} 已存在，请直接编辑该行`, yearEl);
+  } else {
+    year = box.dataset.finYear || '';
+  }
+  const values = {};
+  let hasValue = false;
+  for(const el of box.querySelectorAll('[data-fin-col]')){
+    const key = el.dataset.finCol || '';
+    const unit = el.dataset.finUnit || '';
+    const label = el.closest('.fin-field')?.querySelector('label')?.textContent || key;
+    const raw = (el.value||'').trim();
+    if(raw === ''){ values[key] = null; continue; }
+    const num = Number(raw);
+    if(!isFinite(num)) return fail(`「${label}」请输入数字`, el);
+    if(unit === '%' && (num < 0 || num > 100)) return fail(`「${label}」百分比应在 0–100 之间`, el);
+    values[key] = num; hasValue = true;
+  }
+  if(mode==='add' && !hasValue) return fail('至少填写一个指标数值', null);
+  const saveBtn = box.querySelector('[data-act="financing-row-save"]');
+  if(saveBtn) saveBtn.disabled = true;
+  const payload = {table, year, values};
+  const req = mode==='add'
+    ? postJSON('/api/data/financing/rows', payload)
+    : api('/api/data/financing/rows', {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
+  req.then(()=>{
+    closeModal();
+    if(mode==='add'){ st.startYear=''; st.endYear=''; st.page=1; }
+    toast(mode==='add' ? `已新增 ${year} 年度行（5 张表同步）` : `已保存 ${year} 年度行修改（关联指标已同步）`, 'ok');
+    return loadPreview('financing',{table:st.table, page:st.page, page_size:st.size,
+      start_year:st.startYear, end_year:st.endYear})
+      .then(()=>rerenderView(State.curView));
+  }).catch(err=>{
+    if(saveBtn) saveBtn.disabled = false;
+    if(errEl) errEl.textContent = err.message || String(err);
+    toast('保存失败：'+err.message,'err');
+  });
+  return false;
+}
+
 function handleAction(act, btn, e){
   const view = activeView();
   switch(act){
@@ -927,13 +1018,56 @@ function handleAction(act, btn, e){
         setBusy(false); if(btnEl) btnEl.disabled = false;
         appendLog(`[导入] 融资回报完成：新增 ${res.inserted} / 覆盖 ${res.updated} / 跳过合计 ${res.skipped_total}`,'OK');
         toast(`融资回报导入完成：新增 ${res.inserted} 行，覆盖 ${res.updated} 行，跳过合计 ${res.skipped_total} 行`,'ok');
-        return loadPreview('financing',{page:1,year:'',category:'',keyword:'',order:State.PREVIEW_STATE.financing.order})
-          .then(()=>rerenderView(State.curView));
+        const fst = State.PREVIEW_STATE.financing;
+        if(fst){
+          fst.startYear=''; fst.endYear=''; fst.page=1; fst.table=fst.table||'market_total';
+          loadPreview('financing',{table:fst.table, page:1, page_size:fst.size||25});
+        }
       }).catch(err=>{
         setBusy(false); if(btnEl) btnEl.disabled = false;
         appendLog(`[导入] 融资回报失败：${err.message}`,'ERR');
         toast('导入失败：'+err.message,'err');
       });
+      break;
+    }
+    /* 融资回报：页签切换 / 年份筛选重置 / 行增删改 */
+    case 'financing-tab': {
+      const st = State.PREVIEW_STATE.financing; if(!st) break;
+      const table = btn.dataset.table || 'market_total';
+      if(table === st.table) break;
+      st.table = table; st.page = 1;
+      loadPreview('financing',{table, page:1, page_size:st.size,
+        start_year:st.startYear, end_year:st.endYear})
+        .then(()=>rerenderView(State.curView));
+      break;
+    }
+    case 'financing-reset': {
+      const st = State.PREVIEW_STATE.financing; if(!st) break;
+      st.startYear = ''; st.endYear = ''; st.page = 1;
+      loadPreview('financing',{table:st.table, page:1, page_size:st.size})
+        .then(()=>rerenderView(State.curView));
+      toast('已重置年份区间','info');
+      break;
+    }
+    case 'financing-add': openFinancingRowModal('add'); break;
+    case 'financing-edit': openFinancingRowModal('edit', btn.dataset.year||''); break;
+    case 'financing-row-cancel': closeModal(); break;
+    case 'financing-row-save': saveFinancingRowModal(); break;
+    case 'financing-delete': {
+      const st = State.PREVIEW_STATE.financing; if(!st) break;
+      const year = btn.dataset.year || '';
+      const table = st.table;
+      if(!year) break;
+      modal('删除年度行', `确认删除 <b>${esc(year)}</b> 整年数据？<br>该年度在 00_数据导入模板 中的全部指标会一并移除，5 张表同步消失；此操作不可撤销。`, ()=>{
+        delJSON('/api/data/financing/rows', {table, year}).then(()=>{
+          toast(`已删除 ${year} 年度行（5 张表同步）`,'ok');
+          if(st.startYear===year || st.endYear===year){ st.startYear=''; st.endYear=''; }
+          st.page = 1;
+          return loadPreview('financing',{table, page:1, page_size:st.size,
+            start_year:st.startYear, end_year:st.endYear})
+            .then(()=>rerenderView(State.curView));
+        }).catch(e=>toast('删除失败：'+e.message,'err'));
+      }, '确认删除');
       break;
     }
     case 'filter': {

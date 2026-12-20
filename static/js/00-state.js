@@ -55,7 +55,8 @@ const State = {
   PREVIEW_STATE: {
     ...Object.fromEntries(['macro','etf','index','trade','files'].map(k=>
       [k,{page:1,size:25,pages:1,total:0,code:'',start:'',end:'',order:'desc',variety:''}])),
-    financing:{page:1,size:25,pages:1,total:0,year:'',category:'',keyword:'',order:'asc',years:[],categories:[]},
+    financing:{page:1,size:25,pages:1,total:0,table:'market_total',
+      startYear:'',endYear:'',years:[],tables:[],title:'',columns:[],rows:[]},
   },
 
   /* ---------------- 派生指标 ---------------- */

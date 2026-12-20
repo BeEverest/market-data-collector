@@ -35,6 +35,8 @@ from .observations import (  # noqa: F401
 from .financing import (  # noqa: F401
     FINANCING_TABLE, FINANCING_DISPLAY_COLUMNS, financing_biz_key,
     upsert_financing_return, read_financing_return, financing_return_filter_options,
+    read_financing_records, add_financing_year, update_financing_year,
+    delete_financing_year,
 )
 from .trade import (  # noqa: F401
     upsert_trade_exchange, upsert_trade_margin, upsert_trade_snapshot, upsert_trade_breadth, upsert_trade_congestion, upsert_trade_risk_premium, upsert_trade_bond_yield, upsert_trade_index_futures, upsert_trade_index_futures_contracts, read_trade_index_futures_contracts, read_trade_raw, trade_raw_dates, upsert_trade, replace_trade, read_trade
@@ -119,6 +121,10 @@ __all__ = [
     "upsert_financing_return",
     "read_financing_return",
     "financing_return_filter_options",
+    "read_financing_records",
+    "add_financing_year",
+    "update_financing_year",
+    "delete_financing_year",
     "upsert_trade_exchange",
     "upsert_trade_margin",
     "upsert_trade_snapshot",

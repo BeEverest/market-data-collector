@@ -233,7 +233,6 @@ async function loadTradeLatest(){
       ['UP_COUNT','上涨家数', val('up_count'),'家','快照'],
       ['DOWN_COUNT','下跌家数', val('down_count'),'家','快照'],
     ];
-    State.TRADE_PERCENTILE = res.percentiles || null;
   } catch(e){ console.warn('trade latest', e); }
 }
 /* 权益溢价百分位：单元格悬浮显示该窗口有效样本天数（与后端 n_* 列一致） */
@@ -242,20 +241,6 @@ function premiumPctCell(v, n){
   const text = Number(v).toFixed(2) + '%';
   const tip = `样本数 ${n==null ? '—' : fmt(n)} 天`;
   return `<span class="pct-val" title="${esc(tip)}">${text}</span>`;
-}
-function tradePremiumPctTable(){
-  const p = State.TRADE_PERCENTILE;
-  if(!p || !(p.rows||[]).length){
-    return '<div class="hint">暂无百分位数据：请先在交易计算页执行「重新计算全部」（需已采集权益溢价原始数据）。</div>';
-  }
-  const wins = p.windows || [];
-  const cols = ['指标','当日溢价率(%)', ...wins.map(w=>w.label)];
-  const rows = p.rows.map(r=>[
-    esc(r.series_name || r.series_code),
-    r.value==null ? '—' : fmtNum(r.value) + '%',
-    ...wins.map(w=>premiumPctCell(r['pct_'+w.key], r['n_'+w.key])),
-  ]);
-  return tbl(cols, rows);
 }
 async function loadMonitor(sections){
   try {
@@ -1138,8 +1123,8 @@ async function loadPreview(kind, opts={}){
               variety:prev.variety||''};
     }
     const table = String(opts.code||'exchange').toLowerCase();
-    if(kind==='trade' && table==='premium_percentile'){
-      // 权益溢价百分位：独立分页接口，长表格式（一行 = 交易日 × 指标），6 窗口 + 样本数 tooltip
+    if(kind==='tradepct'){
+      // 权益溢价百分位（交易计算页）：独立分页接口，长表格式（一行 = 交易日 × 指标），6 窗口 + 样本数 tooltip
       const pctParams = new URLSearchParams({page:String(opts.page||1), page_size:String(opts.page_size||25),
                                              order: opts.order || 'desc'});
       if(opts.start) pctParams.set('start', opts.start);
@@ -1192,7 +1177,6 @@ async function loadPreview(kind, opts={}){
       breadth:['交易日期','上涨家数','下跌家数','平盘家数','数据来源','采集时间'],
       congestion:['交易日期','收盘价','前5%成交额(万亿)','全A成交额(万亿)','成交集中度前5%(%)','数据来源','采集时间'],
       risk_premium:['交易日期','万得全A风险溢价(%)','万得全A股息溢价(%)','沪深300风险溢价(%)','沪深300股息溢价(%)','万得全A收盘','沪深300收盘','数据来源','采集时间'],
-      premium_percentile:['交易日期','指标','当日溢价率(%)','近半年','近1年','近3年','近5年','近10年','全部'],
       bond_yield:['交易日期','中国国债收益率1年(%)','中国国债收益率5年(%)','中国国债收益率10年(%)','中国国债收益率30年(%)','美国国债收益率1年(%)','美国国债收益率5年(%)','美国国债收益率10年(%)','美国国债收益率30年(%)','数据来源','采集时间'],
       index_futures:['交易日期','品种','品种名称','基准指数代码','主力合约','多单量(手)','多单增减(手)','空单量(手)','空单增减(手)','净仓位(手)','期指结算价(点)','基准指数(点)','指数涨跌(点)','基差(点)','数据来源','采集时间'],
     };

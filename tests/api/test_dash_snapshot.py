@@ -38,6 +38,59 @@ def test_slice_payload_filters_series_and_index():
     assert len(payload["charts"][0]["series"][0]["data"]) == 3
 
 
+def test_slice_payload_recomputes_valuation_stats():
+    """估值图切片后必须按裁剪出的区间样本重算 stats。
+
+    快照按全量历史构建，slice_payload 只裁曲线点；原来 stats 原样保留，
+    导致切换时间区间（快捷/自定义）后 KPI 永远停在全历史值。
+    """
+    payload = {"charts": [{
+        "id": "val_hs300_fed", "layout": "valuation_stats",
+        "metric_label": "风险溢价率",
+        "series": [
+            {"name": "风险溢价率", "y_axis_index": 0,
+             "data": [["2026-09-30", 4.0], ["2026-10-31", 5.0],
+                      ["2026-11-30", 6.0], ["2026-12-01", 8.0]]},
+            {"name": "沪深300", "y_axis_index": 1,
+             "data": [["2026-09-30", 3900.0], ["2026-10-31", 3950.0],
+                      ["2026-11-30", 4000.0], ["2026-12-01", 4100.0]]},
+        ],
+        "stats": {"date": "2026-12-01", "n": 4, "value": 8.0, "mean": 5.75,
+                  "p20": 4.8, "p50": 6.0, "p80": 7.2, "cur_pct": 87.5},
+    }]}
+
+    # 裁剪到最后 2 天 [6, 8]：均值 7、线性分位 6.2/6.4/7/7.6/7.8、当前百分位 (1+0.5×1)/2×100=75
+    out = dash_snapshot.slice_payload(payload, "2026-11-01", "2026-12-31")
+    chart = out["charts"][0]
+    assert chart["series"][0]["data"] == [["2026-11-30", 6.0], ["2026-12-01", 8.0]]
+    st = chart["stats"]
+    assert st["date"] == "2026-12-01"
+    assert st["n"] == 2 and st["value"] == 8.0
+    assert st["mean"] == 7.0
+    assert st["p10"] == 6.2 and st["p20"] == 6.4 and st["p50"] == 7.0
+    assert st["p80"] == 7.6 and st["p90"] == 7.8
+    assert st["cur_pct"] == 75.0
+    # 原 payload 不被修改
+    assert payload["charts"][0]["stats"]["n"] == 4
+
+    # 裁剪后仅剩 1 天：分位全等、当前百分位 50%
+    one = dash_snapshot.slice_payload(payload, "2026-12-01", "2026-12-31")
+    st1 = one["charts"][0]["stats"]
+    assert st1["n"] == 1 and st1["mean"] == 8.0
+    assert (st1["p10"] == 8.0 and st1["p20"] == 8.0 and st1["p50"] == 8.0
+            and st1["p80"] == 8.0 and st1["p90"] == 8.0)
+    assert st1["cur_pct"] == 50.0
+
+    # 窗口裁剪同样重算（slice_window → slice_payload）
+    win = dash_snapshot.slice_window(payload, 1)
+    assert win["charts"][0]["stats"]["date"] == "2026-12-01"
+
+    # 非估值图不受影响
+    other = {"charts": [{"id": "c1", "series": [{"data": [["2026-12-01", 1]]}],
+                         "stats": {"n": 9}}]}
+    assert dash_snapshot.slice_payload(other, "2026-12-01", "2026-12-31")["charts"][0]["stats"] == {"n": 9}
+
+
 def test_slice_window_ignores_non_date_axis():
     """排名图的 x 轴是 ETF 名称，不能被当成日期参与窗口计算（曾导致 ValueError）。"""
     payload = {"charts": [{

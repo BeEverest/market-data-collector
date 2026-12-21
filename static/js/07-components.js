@@ -160,7 +160,7 @@ function previewCodeOptions(kind){
   }
   if(kind==='etf') return (State.ETF_CFG.items||[]).map(x=>({v:x.code, l:`${x.code} ${x.name||''}`.trim()}));
   if(kind==='index') return (State.INDEX_CFG.items||[]).map(x=>({v:x.code, l:`${x.code} ${x.name||''}`.trim()}));
-  if(kind==='trade') return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','权益溢价（4 指标）'],['premium_percentile','权益溢价百分位'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差']].map(([v,l])=>({v,l}));
+  if(kind==='trade') return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','权益溢价（4 指标）'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差']].map(([v,l])=>({v,l}));
   return [];
 }
 /* 精确采集代码下拉：首项“全部”，其后为具体指标/标的（value=代码） */
@@ -169,7 +169,7 @@ function precCodeOptionsHtml(kind){
   return `<option value="">全部（该类别全部）</option>` +
     opts.map(o=>`<option value="${esc(o.v)}">${esc(o.l)}</option>`).join('');
 }
-/* 日交易表名标签条：显式列出「有哪些表、当前在第几张」（8 张原始表 + 权益溢价百分位）。
+/* 日交易表名标签条：显式列出「有哪些表、当前在第几张」（8 张原始表）。
  * 原来只有一个「选择或输入代码」输入框，不展开下拉根本看不出可选范围，
  * 也看不出当前在看哪张表。样式沿用东财数据中心的浅蓝表头配色。 */
 function tradeTableTabs(current){
@@ -187,18 +187,10 @@ const filterBar = (kind='macro') => {
   const futVarOpts = [['IF','IF 沪深300股指期货'],['IH','IH 上证50股指期货'],
                       ['IC','IC 中证500股指期货'],['IM','IM 中证1000股指期货']];
   const isFutures = kind==='trade' && (st.code||'exchange')==='index_futures';
-  const isPct = kind==='trade' && (st.code||'exchange')==='premium_percentile';
-  const pctSeriesOpts = [['wind_a_fed','万得全A风险溢价'],['wind_a_dividend','万得全A股息溢价'],
-                         ['hs300_fed','沪深300风险溢价'],['hs300_dividend','沪深300股息溢价']];
   const varietyCtrl = isFutures
     ? `<select class="form-select" data-filter-variety title="按品种筛选" style="width:156px">`+
         `<option value="">品种 · 全部</option>`+
         futVarOpts.map(([v,l])=>`<option value="${v}" ${v===(st.variety||'')?'selected':''}>${esc(l)}</option>`).join('')+
-      `</select>`
-    : isPct
-    ? `<select class="form-select" data-filter-variety title="按指标筛选" style="width:170px">`+
-        `<option value="">指标 · 全部</option>`+
-        pctSeriesOpts.map(([v,l])=>`<option value="${v}" ${v===(st.variety||'')?'selected':''}>${esc(l)}</option>`).join('')+
       `</select>`
     : '';
   const codeCtrl = kind==='trade' ? varietyCtrl
@@ -576,7 +568,7 @@ const DASH_SUB = {
   trade:'4 张图 · 图1图2上下分图联动 · 图3图4独立双轴',
   futures:'4 品种 × 双口径（默认当前主力单合约 / 可切滚动主力）· 多空单量/净仓位 + 结算价/基准指数/基差 · 上下双图联动 · 横轴可滚动',
   bond:'中国 / 美国各 1 图 · 刻度自适应 · 纵轴自适应 · 期限多选（默认 1 年 / 10 年）',
-  valuation:'沪深300风险溢价率 ±1σ/±2σ 通道 · 4 指标 × 6 窗口百分位',
+  valuation:'',
 };
 /* 债券看板期限多选：后端一次给全 8 条序列，前端只控制显示哪几条。
    与 processors/dashboard.py 的 BOND_TERMS / DEFAULT_BOND_TERMS 保持一致。 */
@@ -752,10 +744,16 @@ function dashShell(grp){
         <span class="hint" data-futures-mode-hint>${futuresMode==='rolling'?'逐日主力拼接，换月处以虚线标出合约切换':'默认：当前主力合约自挂牌日起完整历史（无换月跳变）'}</span>
       </div>`
     : '';
-  // 估值当前摘要卡片（数据到达后由 renderDash 填充）
-  const valSummary = grp==='valuation'
-    ? `<div class="row row-cards" data-val-summary style="margin-bottom:12px"></div>`
-      + `<div data-val-pct-summary style="margin-bottom:12px"></div>` : '';
+  // 估值页：图内 KPI 已承载最新值/均值/分位，底部保留指标含义与口径说明
+  const valNotes = grp==='valuation'
+    ? `<div class="card val-notes" data-val-notes style="margin-top:12px"><div class="card-header"><h3 style="font-size:12.5px"><i class="ti ti-info-circle" style="color:var(--muted)"></i> 指标含义与口径说明</h3></div><div class="card-body val-notes-body">
+      <div><b>风险溢价率（FED 差值）</b>：<code>1 / 指数 PE_TTM − 10年期国债收益率</code>。衡量股票相对债券的性价比，数值越高代表股票越便宜、性价比越高。沪深300 用沪深300 PE，万得全A 用万得全A PE。</div>
+      <div><b>股息溢价率（股息率）</b>：<code>指数股息率 − 10年期国债收益率</code>。衡量股票分红回报相对债券的吸引力，数值越高代表分红回报相对债券越有吸引力。</div>
+      <div><b>历史均值</b>：当前所选时间区间内全部有效交易日样本的算术平均，画为水平参考线。</div>
+      <div><b>10 / 20 / 50 / 80 / 90 分位值</b>：把所选时间区间内的样本从小到大排序后，处于 10% / 20% / 50%（中位）/ 80% / 90% 位置的数值（线性插值，与 numpy.percentile 默认一致）；10 / 90 分位刻画区间两端极端水平。</div>
+      <div><b>百分位含义</b>：对风险溢价率与股息溢价率而言，数值越高代表股票相对债券越便宜，当前值高于 80（或 90）分位即处于区间偏高（性价比优于区间内多数时间）位置，低于 20（或 10）分位则处于区间偏低位置；当前百分位按中位秩口径自算。</div>
+      <div><b>指数收盘线（黄线，右轴）</b>：图1/图2 为沪深300收盘点位，图3/图4 为万得全A收盘点位，用于与溢价率反向对照。数据来源韭圈儿股债性价比；均值与分位按所选时间区间重算，切换区间即刷新。</div>
+    </div></div>` : '';
   // ETF 维度：四窗口资金流卡片（汇金/黄金/宽基各自取数，数据到达后由 renderDash 填充）
   const flowCards = grp==='etf' ? `<div class="etf-flow-cards" data-etf-flow-cards hidden></div>` : '';
   const hintText = grp==='financing' ? ''
@@ -764,16 +762,16 @@ function dashShell(grp){
     : grp==='fund' ? '数据来源：中国证券投资基金业协会（AMAC）月度统计，2018 年起，缺月留空不插值'
     : grp==='futures' ? '数据来源：中金所会员持仓排名（前20合计）+ 期指日行情 + 新浪基准指数（akshare）· IF 沪深300 / IH 上证50 / IC 中证500 / IM 中证1000 · 主力合约（东财主力连续规则）；当前主力单合约取全合约表该合约完整历史，滚动主力取主力表逐日拼接'
     : grp==='bond' ? '中国 / 美国各一张图 · 1/5/10/30 年（中债曲线 / 中美国债 + 新浪）· 单位 % · 刻度步长自适应纵轴'
-    : grp==='valuation' ? '百分位逐日按截至当日历史自算（近半年按自然月回推，历史不足按已有样本）· 日期只筛展示点' : '';
+    : grp==='valuation' ? '' : '';
   const ctl = grp==='financing'
     ? ''
     : `${overlay}${grp==='bond'?bondTermPicker():''}${grp==='fund'?fundTypePicker():''}
        <label class="prec-field">开始 <input class="prec-input" type="date" data-range-start value="" style="width:125px"></label>
        <label class="prec-field">结束 <input class="prec-input" type="date" data-range-end value="${State.LAST}" style="width:125px"></label>
-       ${rangeQuick('dash-'+grp,12)}${hintText?`<span class="hint">${hintText}</span>`:''}`;
+       ${rangeQuick('dash-'+grp, grp==='valuation'?36:12)}${hintText?`<span class="hint">${hintText}</span>`:''}`;
   const title=DASH_TITLE[grp]||'数据看板';
   return `<div class="card"><div class="card-header"><h3><i class="ti ti-chart-line" style="color:var(--blue)"></i> ${title}</h3>
       <div style="flex:1"></div><button class="btn btn-sm" data-act="dash-refresh"><i class="ti ti-refresh"></i> 刷新图表</button><span class="hint" data-dash-meta></span></div>
-    <div class="card-body">${valSummary}${dimTabs}${tradeTabs}${futuresModeTabs}${flowCards}${ctl?`<div class="ctl-params" style="margin-bottom:12px">${ctl}</div>`:''}
-      <div class="grid-2 ${(grp==='trade'||grp==='futures')?'one-col':''}" data-dash-charts></div></div></div>`;
+    <div class="card-body">${dimTabs}${tradeTabs}${futuresModeTabs}${flowCards}${ctl?`<div class="ctl-params" style="margin-bottom:12px">${ctl}</div>`:''}
+      <div class="grid-2 ${(grp==='trade'||grp==='futures')?'one-col':''}" data-dash-charts></div>${valNotes}</div></div>`;
 }

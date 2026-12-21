@@ -87,6 +87,10 @@ async function submitJob(url, payload, label){
           appendLog(`[${label}] 任务${word}（status=${st}）`, ok?'OK':'ERROR');
           toast(`${label}${word}`, ok?'ok':'err');
           await Promise.allSettled([loadStatus(), loadMonitor(), loadDashboard(true)]);
+          // 交易计算完成后，刷新本页权益溢价百分位表（由数据处理阶段自算）
+          if(State.curView==='tradecalc') loadPreview('tradepct').then(()=>{
+            renderPreviewTable('tradepct'); renderPreviewPager('tradepct');
+          });
         }
       } catch(e){ clearInterval(timer); setBusy(false); toast(`${label}查询失败：${e.message}`,'err'); }
     }, 1200);

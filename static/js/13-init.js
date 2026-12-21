@@ -67,12 +67,18 @@ bindEvents();
   fillDeferredData();
 })();
 
-/* 看板日期控件默认近一年（依赖 status 里的最近交易日）；只补空值，不覆盖用户已选/快捷范围 */
+/* 看板日期控件默认区间（依赖 status 里的最近交易日）；只补空值，不覆盖用户已选/快捷范围。
+ * 起始日按该视图高亮的快捷区间回推（默认近1年，估值页默认近3年），保证首屏请求带上的
+ * start/end 与 months 一致，走后端窗口归一化命中预生成快照。 */
 function applyDefaultRanges(){
   if(!State.LAST) return;
-  const e = new Date(State.LAST); const st = new Date(e); st.setMonth(st.getMonth()-12);
-  const lo = st.toISOString().slice(0,10);
-  $$('[data-range-start]').forEach(x=>{ if(!x.value) x.value = lo; });
+  $$('[data-range-start]').forEach(x=>{
+    if(x.value) return;
+    const view = x.closest('.view') || x.closest('[id^="v-"]');
+    const months = readQuickMonths(view, 12);
+    const st = new Date(State.LAST); st.setMonth(st.getMonth()-months);
+    x.value = st.toISOString().slice(0,10);
+  });
   $$('[data-range-end]').forEach(x=>{ if(!x.value) x.value = State.LAST; });
 }
 

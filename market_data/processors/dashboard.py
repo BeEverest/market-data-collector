@@ -21,6 +21,7 @@ from typing import Any
 
 import calendar
 import math
+from bisect import bisect_left, bisect_right
 from datetime import date, timedelta
 
 import pandas as pd
@@ -57,73 +58,39 @@ BROAD_INDEX_SPECS = [
     ("中证1000", "a1000", "000852"),
 ]
 
-# 估值页：沪深300风险溢价率（FED 差值）±1σ/±2σ 通道 + 4 指标 × 6 窗口百分位。
-# 百分位在数据处理阶段自行计算（trade_risk_premium_percentile），不采集源接口百分位。
-VALUATION_CHART_SPECS: list[dict[str, Any]] = [
-    {
-        "id": "val_fed_band", "title": "沪深300风险溢价率（FED 差值）· 均值 ±1σ/±2σ",
-        "note": "直采韭圈儿股债性价比：1/沪深300 PE_TTM − 10年期国债收益率；"
-                "均值与标准差为历史全样本滚动值，越高代表股票性价比越高；"
-                "右轴叠加沪深300收盘点位（点），可与溢价率反向对照",
-        "layout": "valuation_band",
-        "y_axes": [
-            {"name": "风险溢价率 (%)", "position": "left"},
-            {"name": "沪深300 (点)", "position": "right"},
-        ],
-    },
-    {
-        "id": "val_fed_percentile", "title": "沪深300风险溢价 · 多窗口百分位",
-        "note": "百分位 =（窗口内低于当日值天数 + 0.5×等于当日值天数）÷ 窗口有效样本天数 ×100%；"
-                "6 窗口：近半年(自然月回推)/近1年/近3年/近5年/近10年/全部；历史不足按已有样本；"
-                "右轴叠加沪深300收盘点位（点）",
-        "layout": "valuation_percentile",
-        "y_axes": [
-            {"name": "历史百分位 (%)", "position": "left"},
-            {"name": "沪深300 (点)", "position": "right"},
-        ],
-    },
-    {
-        "id": "val_wind_fed_percentile", "title": "万得全A风险溢价 · 多窗口百分位",
-        "note": "百分位 =（窗口内低于当日值天数 + 0.5×等于当日值天数）÷ 窗口有效样本天数 ×100%；"
-                "6 窗口：近半年(自然月回推)/近1年/近3年/近5年/近10年/全部；历史不足按已有样本；"
-                "右轴叠加万得全A收盘点位（点）",
-        "layout": "valuation_percentile",
-        "y_axes": [
-            {"name": "历史百分位 (%)", "position": "left"},
-            {"name": "万得全A (点)", "position": "right"},
-        ],
-    },
-    {
-        "id": "val_hs300_dividend_percentile", "title": "沪深300股息溢价 · 多窗口百分位",
-        "note": "百分位 =（窗口内低于当日值天数 + 0.5×等于当日值天数）÷ 窗口有效样本天数 ×100%；"
-                "6 窗口：近半年(自然月回推)/近1年/近3年/近5年/近10年/全部；历史不足按已有样本；"
-                "右轴叠加沪深300收盘点位（点）",
-        "layout": "valuation_percentile",
-        "y_axes": [
-            {"name": "历史百分位 (%)", "position": "left"},
-            {"name": "沪深300 (点)", "position": "right"},
-        ],
-    },
-    {
-        "id": "val_wind_dividend_percentile", "title": "万得全A股息溢价 · 多窗口百分位",
-        "note": "百分位 =（窗口内低于当日值天数 + 0.5×等于当日值天数）÷ 窗口有效样本天数 ×100%；"
-                "6 窗口：近半年(自然月回推)/近1年/近3年/近5年/近10年/全部；历史不足按已有样本；"
-                "右轴叠加万得全A收盘点位（点）",
-        "layout": "valuation_percentile",
-        "y_axes": [
-            {"name": "历史百分位 (%)", "position": "left"},
-            {"name": "万得全A (点)", "position": "right"},
-        ],
-    },
-]
-
-# 百分位图：图表 id → (序列代码, 右轴指数系列名称/原始行 series_code)
-VALUATION_PCT_CHARTS: tuple[tuple[str, str], ...] = (
-    ("val_fed_percentile", "hs300_fed"),
-    ("val_wind_fed_percentile", "wind_a_fed"),
-    ("val_hs300_dividend_percentile", "hs300_dividend"),
-    ("val_wind_dividend_percentile", "wind_a_dividend"),
+# 估值页：四指标各一张图（图1~图4）——沪深300/万得全A × 风险溢价率/股息溢价率。
+# 每图显示指标曲线、历史均值、20/50/80 分位参考线与对应指数收盘（右轴黄线）；
+# 均值与分位按所选时间区间内全部有效交易日样本计算（线性插值），切换区间即重算。
+VALUATION_STAT_CHARTS: tuple[tuple[str, str, str], ...] = (
+    # (图表 id, 序列代码, 指标量名)
+    ("val_hs300_fed", "hs300_fed", "风险溢价率"),
+    ("val_hs300_dividend", "hs300_dividend", "股息溢价率"),
+    ("val_wind_fed", "wind_a_fed", "风险溢价率"),
+    ("val_wind_dividend", "wind_a_dividend", "股息溢价率"),
 )
+
+
+def _valuation_specs() -> list[dict[str, Any]]:
+    specs: list[dict[str, Any]] = []
+    for idx, (chart_id, series_code, metric_label) in enumerate(VALUATION_STAT_CHARTS, start=1):
+        index_name = RISK_PREMIUM_BY_CODE.get(series_code, {}).get("index_name", "沪深300")
+        specs.append({
+            "id": chart_id,
+            "title": f"图{idx}：{index_name}{metric_label}",
+            "note": f"{metric_label}按所选时间区间内有效交易日样本计算历史均值与 20/50/80 分位参考线；"
+                    f"右轴叠加{index_name}收盘点位（黄线），可与溢价率反向对照",
+            "layout": "valuation_stats",
+            "metric_label": metric_label,
+            "index_name": index_name,
+            "y_axes": [
+                {"name": f"{metric_label} (%)", "position": "left"},
+                {"name": f"{index_name} (点)", "position": "right"},
+            ],
+        })
+    return specs
+
+
+VALUATION_CHART_SPECS: list[dict[str, Any]] = _valuation_specs()
 
 # 美国宏观图：东财 RPT_ECONOMICVALUE_USA，独立于中国宏观 8 图，避免混入不同量纲数据。
 US_MACRO_CHART_SPECS: list[dict[str, Any]] = [
@@ -1574,25 +1541,104 @@ def _row_int(value) -> int | None:
     return int(out) if out == out else None
 
 
+def _linear_quantile(sorted_vals: list[float], q: float) -> float | None:
+    """线性插值分位（与 numpy.percentile 默认 linear 一致）。"""
+    if not sorted_vals:
+        return None
+    pos = (len(sorted_vals) - 1) * q
+    base = math.floor(pos)
+    rest = pos - base
+    nxt = sorted_vals[min(base + 1, len(sorted_vals) - 1)]
+    return round(sorted_vals[base] + rest * (nxt - sorted_vals[base]), 4)
+
+
+def _window_stats(values: list[float], latest_date: str,
+                  latest_val: float | None) -> dict[str, Any]:
+    """所选时间区间内的均值 / 10-20-50-80-90 分位 / 当前百分位（中位秩口径）。"""
+    vals = sorted(v for v in values if v is not None)
+    n = len(vals)
+    stats: dict[str, Any] = {
+        "date": latest_date, "n": n, "value": _clean_number(latest_val),
+        "mean": None, "p10": None, "p20": None, "p50": None, "p80": None,
+        "p90": None, "cur_pct": None,
+    }
+    if not n:
+        return stats
+    stats["mean"] = round(sum(vals) / n, 4)
+    stats["p10"] = _linear_quantile(vals, 0.1)
+    stats["p20"] = _linear_quantile(vals, 0.2)
+    stats["p50"] = _linear_quantile(vals, 0.5)
+    stats["p80"] = _linear_quantile(vals, 0.8)
+    stats["p90"] = _linear_quantile(vals, 0.9)
+    if latest_val is not None:
+        lt = bisect_left(vals, latest_val)
+        eq = bisect_right(vals, latest_val) - lt
+        stats["cur_pct"] = round((lt + 0.5 * eq) / n * 100, 2)
+    return stats
+
+
+def _valuation_chart(spec: dict[str, Any], series: list[dict],
+                     stats: dict[str, Any]) -> dict:
+    chart = _chart(spec, series)
+    chart["metric_label"] = spec.get("metric_label", "")
+    chart["index_name"] = spec.get("index_name", "")
+    chart["stats"] = stats
+    return chart
+
+
+def valuation_stats_from_series(series: list[dict] | None) -> dict[str, Any]:
+    """从估值图的指标序列（y_axis_index == 0）重算区间统计。
+
+    快照册按全量历史构建，展示窗口/自定义区间只在 `dash_snapshot.slice_payload`
+    里裁曲线点；若不同步重算，KPI（均值 / 20-50-80 分位 / 当前百分位 / 样本数）
+    会一直停在全历史值。这里与 `build_valuation_charts` 共用 `_window_stats` 口径：
+    样本 = 序列中有效点，最新值取最后一个有效点，分位线性插值、当前百分位中位秩。
+    """
+    metric = None
+    for s in series or []:
+        if isinstance(s, dict) and (s.get("y_axis_index") or 0) == 0:
+            metric = s
+            break
+    if metric is None:
+        return _window_stats([], "", None)
+    valid: list[tuple[str, float]] = []
+    for point in metric.get("data") or []:
+        if not isinstance(point, (list, tuple)) or len(point) < 2:
+            continue
+        val = _clean_number(point[1])
+        if val is None:
+            continue
+        valid.append((str(point[0])[:10], val))
+    if not valid:
+        return _window_stats([], "", None)
+    latest_date, latest_val = valid[-1]
+    return _window_stats([v for _, v in valid], latest_date, latest_val)
+
+
 def build_valuation_charts(rp_df: pd.DataFrame, pct_df: pd.DataFrame | None = None,
                            months: int = 12, start: str | None = None,
                            end: str | None = None) -> dict:
-    """估值页：沪深300风险溢价通道 + 4 指标 × 6 窗口百分位 + 当前摘要。
+    """估值页：四指标（风险溢价率/股息溢价率 × 沪深300/万得全A）各一张图 + 摘要。
 
     rp_df 来自 trade_risk_premium_raw（权益溢价 4 序列长表），含
     trade_date / series_code / risk_premium / avg / upper1std / lower1std /
     upper2std / lower2std / ratio / close。
     pct_df 来自 trade_risk_premium_percentile（自行计算的 6 窗口百分位）；
-    未传或为空时按 rp_df 现场同口径计算（纯函数兜底，保证旧调用可用）。
+    未传或为空时按 rp_df 现场同口径计算（纯函数兜底，供摘要使用）。
 
-    - 通道图仅用 hs300_fed（沪深300 风险溢价 FED 差值）序列；
-    - 百分位图展示 6 个窗口曲线（近半年/1年/3年/5年/10年/全部），右轴叠加对应指数收盘；
-    - 百分位逐日只使用截至当日的历史（无未来数据），窗口历史不足按已有样本计算；
-    - 展示日期窗口只过滤绘制的点，不改变百分位数值本身。
+    - 四张图依次为：沪深300风险溢价率 / 沪深300股息溢价率 / 万得全A风险溢价率 / 万得全A股息溢价率；
+    - 每图返回指标曲线 + 对应指数收盘（右轴，前端画黄线），以及 stats
+      （date / n / value / mean / p10 / p20 / p50 / p80 / p90 / cur_pct）；
+    - 均值与 10/20/50/80/90 分位、当前百分位均按所选时间区间内有效样本计算
+      （分位线性插值；当前百分位为中位秩），切换区间即重算；
+    - 原 4 张多窗口百分位图已移除。
     """
     specs = {s["id"]: s for s in VALUATION_CHART_SPECS}
-    empty = {"charts": [_chart(specs[s["id"]], []) for s in VALUATION_CHART_SPECS],
-             "summary": {}, "total_days": 0}
+    empty_charts = [
+        _valuation_chart(specs[s["id"]], [], _window_stats([], "", None))
+        for s in VALUATION_CHART_SPECS
+    ]
+    empty = {"charts": empty_charts, "summary": {}, "total_days": 0}
 
     if rp_df is None or rp_df.empty or "risk_premium" not in rp_df.columns:
         return empty
@@ -1611,7 +1657,7 @@ def build_valuation_charts(rp_df: pd.DataFrame, pct_df: pd.DataFrame | None = No
     raw = raw.sort_values(["series_code", "trade_date"])
     raw = raw.drop_duplicates(["series_code", "trade_date"], keep="last").reset_index(drop=True)
 
-    # 百分位派生表：优先使用已计算落库的表，缺省时按同口径现场计算
+    # 百分位派生表：供 summary.percentile / premiums 使用（旧摘要字段保留兼容）
     if pct_df is not None and not pct_df.empty and "series_code" in pct_df.columns:
         pct = pct_df.copy()
         pct["trade_date"] = pct["trade_date"].astype(str).str[:10]
@@ -1622,108 +1668,56 @@ def build_valuation_charts(rp_df: pd.DataFrame, pct_df: pd.DataFrame | None = No
         pct = pct.sort_values(["series_code", "trade_date"])
         pct = pct.drop_duplicates(["series_code", "trade_date"], keep="last").reset_index(drop=True)
 
-    # ---------------- 通道图：仅 hs300_fed ----------------
+    # ---------------- 四指标图：指标 + 指数收盘 + 区间统计 ----------------
+    charts: list[dict[str, Any]] = []
+    for chart_id, series_code, metric_label in VALUATION_STAT_CHARTS:
+        spec = specs[chart_id]
+        index_name = RISK_PREMIUM_BY_CODE.get(series_code, {}).get("index_name", "沪深300")
+        sub = raw[raw["series_code"] == series_code].sort_values("trade_date")
+        if sub.empty:
+            charts.append(_valuation_chart(spec, [], _window_stats([], "", None)))
+            continue
+        view_sub, _, _, _ = _date_window(sub, months, start, end, "trade_date")
+        dates = [str(d)[:10] for d in view_sub["trade_date"]]
+        rp_vals = [_clean_number(v) for v in view_sub["risk_premium"]]
+        close_vals = ([_clean_number(v) for v in view_sub["close"]]
+                      if "close" in view_sub.columns else [None] * len(view_sub))
+        last_idx = next((i for i in range(len(rp_vals) - 1, -1, -1)
+                         if rp_vals[i] is not None), None)
+        latest_date = dates[last_idx] if last_idx is not None else (dates[-1] if dates else "")
+        latest_val = rp_vals[last_idx] if last_idx is not None else None
+        stats = _window_stats([v for v in rp_vals if v is not None], latest_date, latest_val)
+        series = [{
+            "name": metric_label,
+            "data": [[d, v] for d, v in zip(dates, rp_vals) if v is not None],
+            "y_axis_index": 0, "type": "line",
+        }]
+        idx_data = [[d, v] for d, v in zip(dates, close_vals) if v is not None]
+        if idx_data:
+            series.append({"name": index_name, "data": idx_data, "y_axis_index": 1, "type": "line"})
+        charts.append(_valuation_chart(spec, series, stats))
+
+    # ---------------- 摘要：最新 hs300_fed（顶部旧摘要字段保留兼容） ----------------
     hs = raw[raw["series_code"] == DEFAULT_SERIES_CODE].sort_values("trade_date").reset_index(drop=True)
     if hs.empty:
-        return empty
-
+        return {"charts": charts, "summary": {}, "total_days": 0}
     rp = pd.to_numeric(hs["risk_premium"], errors="coerce")
-    valid = rp.notna()
-    hs = hs[valid].reset_index(drop=True)
-    rp = pd.to_numeric(hs["risk_premium"], errors="coerce")
-    total = len(hs)
-    date_list = [str(d) for d in hs["trade_date"]]
+    hs = hs[rp.notna()].reset_index(drop=True)
 
     def col(df_src: pd.DataFrame, name: str) -> list[float | None]:
         if name not in df_src.columns:
             return [None] * len(df_src)
         return [_clean_number(v) for v in df_src[name]]
 
-    rp_list = [_clean_number(v) for v in rp]
+    total = len(hs)
+    date_list = [str(d) for d in hs["trade_date"]]
+    rp_list = [_clean_number(v) for v in pd.to_numeric(hs["risk_premium"], errors="coerce")]
     avg_list = col(hs, "avg")
     up1_list = col(hs, "upper1std")
     low1_list = col(hs, "lower1std")
     up2_list = col(hs, "upper2std")
     low2_list = col(hs, "lower2std")
-    hs300_list = col(hs, "close")
 
-    view_df, _, _, _ = _date_window(hs, months, start, end, "trade_date")
-    visible = set(view_df["trade_date"].astype(str).str[:10]) if not view_df.empty else set()
-
-    def series(name, data, axis=0, typ="line"):
-        return {"name": name, "data": [[d, v] for d, v in zip(date_list, data)
-                                       if v is not None and d in visible],
-                "y_axis_index": axis, "type": typ}
-
-    band_series = [
-        series("风险溢价率", rp_list),
-        series("历史均值", avg_list),
-        series("均值+1σ", up1_list),
-        series("均值−1σ", low1_list),
-        series("均值+2σ", up2_list),
-        series("均值−2σ", low2_list),
-        series("沪深300", hs300_list, 1),
-    ]
-    bands = {
-        "std1": [[d, lo, hi] for d, lo, hi in zip(date_list, low1_list, up1_list)
-                 if lo is not None and hi is not None and d in visible],
-        "std2": [[d, lo, hi] for d, lo, hi in zip(date_list, low2_list, up2_list)
-                 if lo is not None and hi is not None and d in visible],
-    }
-    band_chart = _chart(specs["val_fed_band"], band_series)
-    band_chart["bands"] = bands
-
-    # ---------------- 百分位图：4 序列 × 6 窗口 ----------------
-    def close_map(series_code: str, index_name: str) -> dict[str, float]:
-        sub = raw[raw["series_code"] == series_code]
-        if sub.empty or "close" not in sub.columns:
-            # 同指数另一序列兜底（例如股息序列暂无收盘时取 FED 序列同指数收盘）
-            same_index = [s["code"] for s in RISK_PREMIUM_SERIES
-                          if s.get("index_name") == index_name]
-            for alt in same_index:
-                sub = raw[raw["series_code"] == alt]
-                if not sub.empty:
-                    break
-        out: dict[str, float] = {}
-        if "close" in sub.columns:
-            for d, v in zip(sub["trade_date"], sub["close"]):
-                cv = _clean_number(v)
-                if cv is not None:
-                    out[str(d)[:10]] = cv
-        return out
-
-    pct_charts: list[dict] = []
-    for chart_id, series_code in VALUATION_PCT_CHARTS:
-        spec = specs[chart_id]
-        meta = RISK_PREMIUM_BY_CODE.get(series_code, {})
-        index_name = meta.get("index_name", "沪深300")
-        sub = pct[pct["series_code"] == series_code] if not pct.empty else pct
-        pct_series: list[dict] = []
-        if sub is not None and not sub.empty:
-            sub = sub.sort_values("trade_date").reset_index(drop=True)
-            sub_dates = [str(d)[:10] for d in sub["trade_date"]]
-            sub_view, _, _, _ = _date_window(sub, months, start, end, "trade_date")
-            vis = set(sub_view["trade_date"].astype(str).str[:10]) if not sub_view.empty else set()
-            for key, label, _kind, _amount in PERCENTILE_WINDOWS:
-                pfield = f"pct_{key}"
-                if pfield not in sub.columns:
-                    continue
-                data = []
-                for d, v in zip(sub_dates, sub[pfield]):
-                    if d in vis and v is not None and not (isinstance(v, float) and v != v):
-                        cv = _clean_number(v)
-                        if cv is not None:
-                            data.append([d, cv])
-                pct_series.append({"name": label, "data": data,
-                                   "y_axis_index": 0, "type": "line"})
-            closes = close_map(series_code, index_name)
-            idx_data = [[d, closes[d]] for d in sub_dates if d in vis and d in closes]
-            if idx_data:
-                pct_series.append({"name": index_name, "data": idx_data,
-                                   "y_axis_index": 1, "type": "line"})
-        pct_charts.append(_chart(spec, pct_series))
-
-    # ---------------- 摘要：最新 hs300_fed + 4 序列 6 窗口百分位 ----------------
     pct_hs = pct[pct["series_code"] == DEFAULT_SERIES_CODE] if not pct.empty else pct
     pct_all_latest = None
     if pct_hs is not None and not pct_hs.empty:
@@ -1760,8 +1754,7 @@ def build_valuation_charts(rp_df: pd.DataFrame, pct_df: pd.DataFrame | None = No
             })
     latest["premiums"] = premiums
 
-    return {"charts": [band_chart, *pct_charts], "summary": latest,
-            "total_days": total}
+    return {"charts": charts, "summary": latest, "total_days": total}
 
 
 def build_trade_charts(trade_df: pd.DataFrame, days: int | None = None,

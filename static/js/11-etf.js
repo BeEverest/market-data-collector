@@ -293,7 +293,7 @@ async function etfRenderCalcDetailPage(date, tableBox, rangeParams, st, kind){
  * 因此从 renderDash 内部提为顶层函数（无闭包依赖）。 */
 function dashCardHtml(c){
   // pair 图由外层 chart-row-pair 并排承载，自身不再跨整行
-  const wide = !!c.wide || (!c.pair && (c.layout==='etf_overlay' || c.layout==='etf_rank' || c.layout==='trade_margin_split' || c.layout==='trade_market_split' || c.layout==='trade_futures_split' || c.layout==='trade_bond_yield'));
+  const wide = !!c.wide || (!c.pair && (c.layout==='etf_overlay' || c.layout==='etf_rank' || c.layout==='valuation_stats' || c.layout==='trade_margin_split' || c.layout==='trade_market_split' || c.layout==='trade_futures_split' || c.layout==='trade_bond_yield'));
   const tall = c.layout==='trade_margin_split' || c.layout==='trade_market_split' || c.layout==='trade_futures_split' || c.layout==='etf_rank' || c.tall;
   // 汇金专属明细卡片只挂在汇金主图，避免其他维度重复出现汇金明细。
   // 只按 id 判断，不要求 layout=etf_overlay：叠加指数取不到数据（或用户选「无」）时
@@ -307,8 +307,9 @@ function dashCardHtml(c){
   const rankDetail = c.layout==='etf_rank' ? `<div class="etf-daily-detail" data-detail-for="${esc(c.id)}" hidden></div>` : '';
   const subtitle = c.subtitle
     ? `<span class="futures-subtitle" title="${esc(c.subtitle)}">${esc(c.subtitle)}${c.fallback?' · 主力表同合约兜底':''}</span>` : '';
+  const valKpi = c.layout==='valuation_stats' ? valuationKpiHtml(c) : '';
   return `<div class="card ${wide?'wide-card':''}" data-chart-card="${esc(c.id)}" data-pair="${esc(c.pair||'')}"><div class="card-header" style="padding:9px 13px"><h3 style="font-size:12.5px">${esc(c.title)}</h3>${subtitle}${c.note?`<i class="ti ti-info-circle" style="margin-left:auto;color:#8fa6c4" title="${esc(c.note)}"></i>`:''}</div>
-    <div class="card-body" style="padding:6px"><div class="chart-box ${tall?'tall':''} ${c.layout==='etf_overlay'?'overlay':''} ${(c.layout==='trade_market_split'||c.layout==='trade_futures_split')?'tm-tall':''}"></div>${rankDetail}</div></div>${extra}`;
+    <div class="card-body" style="padding:6px">${valKpi}<div class="chart-box ${tall?'tall':''} ${c.layout==='etf_overlay'?'overlay':''} ${c.layout==='valuation_stats'?'val-chart':''} ${(c.layout==='trade_market_split'||c.layout==='trade_futures_split')?'tm-tall':''}"></div>${rankDetail}</div></div>${extra}`;
 }
 
 /* 渲染单张 ETF 图（含排名图的柱子点击展开明细）。renderDash 与宽基子维度增量
@@ -415,7 +416,6 @@ function renderDash(){
   // 用户显式选定时间区间（快捷范围写入/手填日期框）时，债券图横轴默认铺满整个区间，
   // 不再被「近 250 交易日」窗口截断；区间为空时才回落到近一年窗口。
   const explicitRange = !!(range.start || (range.end && range.end !== State.LAST));
-  if(grp==='valuation') renderValuationSummary();
   const cardHtml = dashCardHtml;
   // 相邻且同 pair 的两张图包进一个整行两列容器，实现「并作一排」
   let cardsHtml = '', openPair = '';
@@ -441,7 +441,7 @@ function renderDash(){
   if(meta) meta.textContent = grp==='financing'
     ? ''
     : grp==='valuation'
-    ? `沪深300风险溢价 ±1σ/±2σ 通道 · 4 指标 × 6 窗口百分位 · 5 图`
+    ? ''
     : grp==='etf' ? `当前维度：${dimLabel} · 时间维度：${periodLabel} · 已渲染 ${list.length} 图`
     : grp==='bond' ? `已选 ${State.bondTerms.length} 项期限（${bondTermLabel()}）· 中美各 1 图 · ${list.reduce((n,c)=>n+(c.series?.length||0),0)} 条曲线`
     : grp==='futures' ? `${State.futuresMode==='rolling'?'滚动主力':'当前主力单合约'} · 4 品种 · 每图上下双 grid · 多空单量/净仓位 + 结算价/基准指数/基差 · 已渲染 ${list.length} 图`
@@ -462,8 +462,7 @@ function renderDash(){
         const target = card?.querySelector('.chart-box');
         if(!target) return;
         let ins;
-        if(c.layout==='valuation_band') ins = renderValuationBandNode(target,c,renderMonths);
-        else if(c.layout==='valuation_percentile') ins = renderValuationPercentileNode(target,c,renderMonths);
+        if(c.layout==='valuation_stats') ins = renderValuationStatsNode(target,c,renderMonths);
         else if(c.layout==='trade_margin_split') ins = renderMarginSplitNode(target,c,renderMonths);
         else if(c.layout==='trade_market_split') ins = renderTradeMarketSplitNode(target,c,renderMonths);
         else if(c.layout==='trade_futures_split') ins = renderTradeFuturesSplitNode(target,c,renderMonths);
@@ -1114,6 +1113,14 @@ function handleAction(act, btn, e){
         Object.assign(st,{page:1,year:'',category:'',keyword:'',order:'asc'});
         loadPreview('financing',{page:1,page_size:st.size,year:'',category:'',keyword:'',order:'asc'}).then(()=>{
           rerenderView(State.curView); toast('已重置融资回报筛选','info');
+        });
+        break;
+      }
+      if(kind==='tradepct'){
+        // 交易计算页的权益溢价百分位：默认展示全部逐日历史，而不是只取最新交易日
+        Object.assign(st,{page:1,code:'premium_percentile',variety:'',start:'',end:'',order:'desc'});
+        loadPreview(kind,{page:1,page_size:st.size,code:'premium_percentile',start:'',end:'',order:'desc',variety:''}).then(()=>{
+          rerenderView(State.curView); toast('已恢复全历史','info');
         });
         break;
       }

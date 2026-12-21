@@ -610,7 +610,7 @@ def api_dash_bond(request: Request, response: Response,
 
 @router.get("/api/dashboard/valuation")
 def api_dash_valuation(request: Request, response: Response,
-                       months: int = 12, start: str | None = None, end: str | None = None):
+                       months: int = 36, start: str | None = None, end: str | None = None):
     return _serve_group("valuation", {"months": months, "start": start, "end": end},
                                 request, response)
 

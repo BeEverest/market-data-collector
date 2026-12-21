@@ -44,6 +44,86 @@ def _seed_premium(db_path) -> None:
     storage.upsert_trade_risk_premium(db_path, pd.DataFrame(rows), "seed")
 
 
+class TestValuationWindowStats:
+    """估值接口：默认近3年；快捷窗口/自定义区间命中快照切片后 stats 必须随区间重算。"""
+
+    OLD_DATE = "2024-01-15"
+
+    def _seed_with_old(self, db_path):
+        _seed_premium(db_path)
+        rows = [{
+            "trade_date": self.OLD_DATE, "series_code": code,
+            "risk_premium": old_v, "ratio": 3.0, "close": close,
+            "avg": 5.0, "upper1std": 6.0, "lower1std": 4.0,
+            "upper2std": 7.0, "lower2std": 3.0,
+            "source": "测试", "collected_at": "2024-01-16 08:00:00",
+        } for code, old_v, close in (
+            ("hs300_fed", 2.0, 3900.0), ("wind_a_fed", 1.0, 5000.0),
+            ("hs300_dividend", 0.5, 3900.0), ("wind_a_dividend", 0.2, 5000.0),
+        )]
+        storage.upsert_trade_risk_premium(db_path, pd.DataFrame(rows), "seed")
+
+    def _build_book(self, db_path):
+        """同步构建测试库的快照册，避免模块导入期预热线程（读生产配置）干扰。"""
+        from market_data.api import dashboard as dash_api, runtime
+        cfg = runtime._cfg()
+        dash_api._BOOK.invalidate()
+        dash_api._BOOK._build_now(lambda: dash_api._build_book(db_path, cfg))
+        key12 = dash_api.dash_snapshot.snapshot_key("valuation", "", "", "", 12)
+        assert dash_api._BOOK.get(key12) is not None
+
+    def test_default_3y_and_windows_recompute_stats(self, client, db_path):
+        self._seed_with_old(db_path)
+        # 同步构建全量快照（含各展示窗口预切片副本），随后窗口请求命中快照
+        self._build_book(db_path)
+
+        # 默认 = 近3年（36 个月）：包含 2024-01-15 与 2026-11 共 6 个交易日
+        default = client.get("/api/dashboard/valuation")
+        assert default.status_code == 200
+        assert default.headers.get("x-dash-cache") == "snapshot"
+        d = default.json()
+        assert d["params"]["months"] == 36
+        st = d["charts"][0]["stats"]
+        assert st["n"] == 6 and st["date"] == "2026-11-22" and st["value"] == 8.0
+        # 样本 [2,4,5,6,7,8]：均值 32/6；p10/p90 = 3.0/7.5；
+        # 最新值 8 为最大 → (5+0.5×1)/6×100 = 91.67
+        assert st["mean"] == pytest.approx(5.3333)
+        assert st["p10"] == pytest.approx(3.0)
+        assert st["p90"] == pytest.approx(7.5)
+        assert st["cur_pct"] == pytest.approx(91.67)
+        # 曲线点也包含早期样本
+        assert [p[0] for p in d["charts"][0]["series"][0]["data"]][0] == self.OLD_DATE
+
+        # 近1年（12 个月，命中预生成窗口副本）：仅 2026-11 的 5 天，stats 随切片重算
+        near = client.get("/api/dashboard/valuation?months=12")
+        assert near.headers.get("x-dash-cache") == "snapshot"
+        st12 = near.json()["charts"][0]["stats"]
+        assert st12["n"] == 5
+        assert st12["mean"] == pytest.approx(6.0)
+        assert st12["cur_pct"] == pytest.approx(90.0)
+        assert [p[0] for p in near.json()["charts"][0]["series"][0]["data"]][0] == "2026-11-18"
+
+        # 自定义区间（走切片回退）：3 天 [6,7,8] → 均值 7、10/20/50/80/90 分位
+        # 6.2/6.4/7/7.6/7.8、当前百分位 83.33%
+        custom = client.get(
+            "/api/dashboard/valuation?months=12&start=2026-11-20&end=2026-11-22").json()
+        stc = custom["charts"][0]["stats"]
+        assert stc["n"] == 3 and stc["date"] == "2026-11-22"
+        assert stc["mean"] == pytest.approx(7.0)
+        assert stc["p10"] == pytest.approx(6.2)
+        assert stc["p20"] == pytest.approx(6.4)
+        assert stc["p50"] == pytest.approx(7.0)
+        assert stc["p80"] == pytest.approx(7.6)
+        assert stc["p90"] == pytest.approx(7.8)
+        assert stc["cur_pct"] == pytest.approx(83.33)
+        # 四张图统计同步按区间重算（图2 最新 5 在 [3,4,5] 中最大：p10/p90=3.2/4.8）
+        st2 = custom["charts"][1]["stats"]
+        assert st2["n"] == 3 and st2["mean"] == pytest.approx(4.0)
+        assert st2["p10"] == pytest.approx(3.2)
+        assert st2["p90"] == pytest.approx(4.8)
+        assert st2["cur_pct"] == pytest.approx(83.33)
+
+
 class TestPremiumPercentileApi:
     def test_recompute_then_preview_latest_and_dashboard(self, client, db_path):
         _seed_premium(db_path)
@@ -120,18 +200,25 @@ class TestPremiumPercentileApi:
         assert pct["rows"][0]["pct_6m"] == pytest.approx(90.0)
         assert pct["rows"][0]["n_6m"] == 5
 
-        # 估值看板：5 图（1 通道 + 4 指标 × 6 窗口百分位），摘要带 4 指标矩阵
+        # 估值看板：4 图（四指标各一图），每图带区间均值/20-50-80 分位/当前百分位；摘要仍带 4 指标矩阵
         dash = client.get("/api/dashboard/valuation").json()
         assert [c["id"] for c in dash["charts"]] == [
-            "val_fed_band", "val_fed_percentile", "val_wind_fed_percentile",
-            "val_hs300_dividend_percentile", "val_wind_dividend_percentile"]
+            "val_hs300_fed", "val_hs300_dividend", "val_wind_fed", "val_wind_dividend"]
         prem = dash["summary"]["premiums"]
         assert len(prem) == 4
         assert prem[0]["series_code"] == "hs300_fed"
         assert prem[0]["windows"]["all"] == 90.0
         assert prem[0]["samples"]["all"] == 5
-        assert [s["name"] for s in dash["charts"][1]["series"]] == [
-            "近半年", "近1年", "近3年", "近5年", "近10年", "全部", "沪深300"]
+        first = dash["charts"][0]
+        assert first["layout"] == "valuation_stats"
+        assert [s["name"] for s in first["series"]] == ["风险溢价率", "沪深300"]
+        st = first["stats"]
+        assert st["mean"] == pytest.approx(6.0)
+        assert st["p20"] == pytest.approx(4.8)
+        assert st["p50"] == pytest.approx(6.0)
+        assert st["p80"] == pytest.approx(7.2)
+        assert st["cur_pct"] == pytest.approx(90.0)
+        assert st["date"] == "2026-11-22"
 
     def test_single_day_recompute_keeps_other_percentile_rows(self, client, db_path):
         _seed_premium(db_path)

@@ -84,11 +84,21 @@ def _point_in(point: object, start: str, end: str) -> bool:
     return True
 
 
+def _valuation_stats(series: object) -> dict:
+    """切片后按指标曲线重算估值图 stats（口径与 processors.dashboard 同源）。"""
+    from .processors.dashboard import valuation_stats_from_series
+
+    return valuation_stats_from_series(series if isinstance(series, list) else [])
+
+
 def slice_payload(payload: dict, start: str = "", end: str = "") -> dict:
     """按绝对日期区间裁剪一份 payload（深拷贝必要层级，原 payload 不被修改）。
 
     只处理看板图表的两种时间序列载体：`charts[].series[].data` 与 `charts[].index_data`，
-    两者都是 `[[日期, 值], ...]`。其它字段（标题/轴/汇总）原样保留。
+    两者都是 `[[日期, 值], ...]`。其它字段（标题/轴/汇总）原样保留，
+    唯一例外是估值图（`layout == "valuation_stats"`）的 `stats`：
+    均值 / 20-50-80 分位 / 当前百分位 / 样本数必须跟随裁剪后的区间重算，
+    否则切换时间区间 KPI 仍停在全量快照时的全历史值。
     """
     if not start and not end:
         return payload
@@ -117,6 +127,8 @@ def slice_payload(payload: dict, start: str = "", end: str = "") -> dict:
             item["index_data"] = [p for p in idx
                                   if not (isinstance(p, (list, tuple)) and p)
                                   or _point_in(p[0], start, end)]
+        if chart.get("layout") == "valuation_stats" and "stats" in chart:
+            item["stats"] = _valuation_stats(item.get("series"))
         charts.append(item)
     out["charts"] = charts
     return out

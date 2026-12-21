@@ -1036,11 +1036,9 @@ class TestTradeAmountMa20:
 
 
 class TestValuationDashboard:
-    """估值页：沪深300风险溢价通道 + 4 指标 × 6 窗口百分位 + 最新摘要矩阵。"""
+    """估值页：四指标（风险溢价率/股息溢价率 × 沪深300/万得全A）各一图 + 区间均值与 20/50/80 分位。"""
 
-    SPEC_IDS = ["val_fed_band", "val_fed_percentile", "val_wind_fed_percentile",
-                "val_hs300_dividend_percentile", "val_wind_dividend_percentile"]
-    WINDOW_NAMES = ["近半年", "近1年", "近3年", "近5年", "近10年", "全部"]
+    SPEC_IDS = ["val_hs300_fed", "val_hs300_dividend", "val_wind_fed", "val_wind_dividend"]
 
     def setup_method(self):
         dates = ["2026-11-%02d" % d for d in range(18, 23)]
@@ -1062,55 +1060,68 @@ class TestValuationDashboard:
                 })
         self.df = pd.DataFrame(rows)
 
-    def test_band_and_four_percentile_charts(self):
+    def test_four_metric_charts_with_window_stats(self):
         data = build_valuation_charts(self.df, months=12)
-        assert [c["id"] for c in data["charts"]] == self.SPEC_IDS
-        band = data["charts"][0]
-        assert band["layout"] == "valuation_band"
-        names = [s["name"] for s in band["series"]]
-        assert names == ["风险溢价率", "历史均值", "均值+1σ", "均值−1σ",
-                         "均值+2σ", "均值−2σ", "沪深300"]
-        assert band["series"][0]["data"][0][0] == "2026-11-18"
-        assert len(band["bands"]["std1"]) == 5
-        assert len(band["bands"]["std2"]) == 5
-
-        pct = data["charts"][1]
-        assert pct["layout"] == "valuation_percentile"
-        assert [s["name"] for s in pct["series"]] == self.WINDOW_NAMES + ["沪深300"]
-        # 中位秩百分位（less+0.5eq）/n：逐日样本 1~5 → 50/75/83.33/87.5/90；
-        # 历史不足窗口（如近10年）按已有样本仍可算，值一致
-        for line_name in self.WINDOW_NAMES:
-            line = next(s for s in pct["series"] if s["name"] == line_name)
-            vals = [v for _, v in line["data"]]
-            assert vals == [50.0, 75.0, 83.33, 87.5, 90.0]
-        # 4 张百分位图均包含 6 窗口 + 对应指数
-        for chart, idx_name in ((data["charts"][2], "万得全A"),
-                                (data["charts"][3], "沪深300"),
-                                (data["charts"][4], "万得全A")):
-            assert chart["layout"] == "valuation_percentile"
-            assert [s["name"] for s in chart["series"]] == self.WINDOW_NAMES + [idx_name]
-
-    def test_right_axis_overlay_on_all_charts(self):
-        data = build_valuation_charts(self.df, months=12)
-        band = data["charts"][0]
-        assert [a["name"] for a in band["y_axes"]] == ["风险溢价率 (%)", "沪深300 (点)"]
-        idx = [s for s in band["series"] if s["name"] == "沪深300"][0]
-        assert idx["y_axis_index"] == 1
-        assert idx["data"] == [["2026-11-%02d" % d, 3900.0] for d in range(18, 23)]
-
-        expected = {
-            "val_fed_percentile": ("沪深300", 3900.0, "沪深300 (点)"),
-            "val_wind_fed_percentile": ("万得全A", 5000.0, "万得全A (点)"),
-            "val_hs300_dividend_percentile": ("沪深300", 3900.0, "沪深300 (点)"),
-            "val_wind_dividend_percentile": ("万得全A", 5000.0, "万得全A (点)"),
-        }
-        for chart in data["charts"][1:]:
-            idx_name, close, axis_name = expected[chart["id"]]
-            assert [a["name"] for a in chart["y_axes"]] == ["历史百分位 (%)", axis_name]
+        charts = data["charts"]
+        assert [c["id"] for c in charts] == self.SPEC_IDS
+        expected = [
+            # (title, metric_label, index_name, close, latest, mean, p10, p20, p50, p80, p90, cur_pct)
+            ("图1：沪深300风险溢价率", "风险溢价率", "沪深300", 3900.0, 8.0, 6.0, 4.4, 4.8, 6.0, 7.2, 7.6, 90.0),
+            ("图2：沪深300股息溢价率", "股息溢价率", "沪深300", 3900.0, 5.0, 3.0, 1.4, 1.8, 3.0, 4.2, 4.6, 90.0),
+            ("图3：万得全A风险溢价率", "风险溢价率", "万得全A", 5000.0, 6.0, 4.0, 2.4, 2.8, 4.0, 5.2, 5.6, 90.0),
+            ("图4：万得全A股息溢价率", "股息溢价率", "万得全A", 5000.0, 4.5, 2.5, 0.9, 1.3, 2.5, 3.7, 4.1, 90.0),
+        ]
+        for chart, exp in zip(charts, expected):
+            title, label, idx_name, close, latest, mean, p10, p20, p50, p80, p90, cur = exp
+            assert chart["title"] == title
+            assert chart["layout"] == "valuation_stats"
+            assert chart["metric_label"] == label
+            assert chart["index_name"] == idx_name
+            assert [a["name"] for a in chart["y_axes"]] == [f"{label} (%)", f"{idx_name} (点)"]
+            assert [s["name"] for s in chart["series"]] == [label, idx_name]
+            st = chart["stats"]
+            assert st["date"] == "2026-11-22"
+            assert st["n"] == 5
+            assert st["value"] == pytest.approx(latest)
+            assert st["mean"] == pytest.approx(mean)
+            # 线性插值分位（numpy.percentile 默认）：10 / 20 / 50 / 80 / 90 分位
+            assert st["p10"] == pytest.approx(p10)
+            assert st["p20"] == pytest.approx(p20)
+            assert st["p50"] == pytest.approx(p50)
+            assert st["p80"] == pytest.approx(p80)
+            assert st["p90"] == pytest.approx(p90)
+            # 当前百分位（中位秩）：最新值为最大值 → (4 + 0.5×1) / 5 × 100
+            assert st["cur_pct"] == pytest.approx(cur)
             idx_line = next(s for s in chart["series"] if s["name"] == idx_name)
             assert idx_line["y_axis_index"] == 1
-            assert all(abs(v - close) < 1e-6 for _, v in idx_line["data"])
             assert len(idx_line["data"]) == 5
+            assert all(abs(v - close) < 1e-6 for _, v in idx_line["data"])
+            metric_line = chart["series"][0]
+            assert metric_line["y_axis_index"] == 0
+            assert metric_line["data"][0][0] == "2026-11-18"
+            assert metric_line["data"][-1][0] == "2026-11-22"
+
+    def test_stats_recomputed_for_selected_window(self):
+        full = build_valuation_charts(self.df, months=0)
+        narrow = build_valuation_charts(self.df, start="2026-11-20", end="2026-11-22")
+        st_full = full["charts"][0]["stats"]
+        st_narrow = narrow["charts"][0]["stats"]
+        assert st_full["n"] == 5 and st_full["mean"] == pytest.approx(6.0)
+        # 所选区间 3 天 [6,7,8]：均值 7、10/20/50/80/90 分位 6.2/6.4/7/7.6/7.8、当前百分位 83.33
+        assert st_narrow["n"] == 3
+        assert st_narrow["date"] == "2026-11-22"
+        assert st_narrow["value"] == pytest.approx(8.0)
+        assert st_narrow["mean"] == pytest.approx(7.0)
+        assert st_narrow["p10"] == pytest.approx(6.2)
+        assert st_narrow["p20"] == pytest.approx(6.4)
+        assert st_narrow["p50"] == pytest.approx(7.0)
+        assert st_narrow["p80"] == pytest.approx(7.6)
+        assert st_narrow["p90"] == pytest.approx(7.8)
+        assert st_narrow["cur_pct"] == pytest.approx(83.33)
+        line = narrow["charts"][0]["series"][0]
+        assert [d for d, _ in line["data"]] == ["2026-11-20", "2026-11-21", "2026-11-22"]
+        assert [d for d, _ in narrow["charts"][0]["series"][1]["data"]] == [
+            "2026-11-20", "2026-11-21", "2026-11-22"]
 
     def test_summary_latest_and_premium_matrix(self):
         data = build_valuation_charts(self.df, months=12)
@@ -1130,30 +1141,23 @@ class TestValuationDashboard:
         assert prem[0]["samples"]["10y"] == 5
         assert prem[0]["samples"]["all"] == 5
 
-    def test_uses_precomputed_percentile_table_when_given(self):
+    def test_charts_stats_use_raw_series_when_percentile_table_given(self):
         from market_data.premium_series import compute_premium_percentile_rows
         pct = pd.DataFrame(compute_premium_percentile_rows(self.df.to_dict("records")))
         pct.loc[pct["series_code"] == "hs300_fed", "pct_6m"] = 77.77
         data = build_valuation_charts(self.df, pct, months=12)
-        pct_chart = data["charts"][1]
-        line = next(s for s in pct_chart["series"] if s["name"] == "近半年")
-        assert line["data"][-1][1] == 77.77
+        # 摘要仍取百分位表的 pct_all；四图均值/分位按所选区间原始序列计算，不受派生表影响
         assert data["summary"]["percentile"] == 90.0
+        st = data["charts"][0]["stats"]
+        assert st["p50"] == pytest.approx(6.0)
+        assert st["n"] == 5
+        assert data["charts"][0]["series"][0]["name"] == "风险溢价率"
 
     def test_empty_input(self):
         data = build_valuation_charts(pd.DataFrame(), months=12)
         assert data["summary"] == {}
         assert [c["id"] for c in data["charts"]] == self.SPEC_IDS
-
-    def test_date_window_only_filters_display(self):
-        # 展示窗口只筛绘制的点，不重算百分位（逐日口径本身也不使用未来数据）
-        full = build_valuation_charts(self.df, months=0)
-        narrow = build_valuation_charts(self.df, start="2026-11-20", end="2026-11-22")
-        full_line = next(s for s in full["charts"][1]["series"] if s["name"] == "全部")
-        narrow_line = next(s for s in narrow["charts"][1]["series"] if s["name"] == "全部")
-        assert full_line["data"][-1][1] == narrow_line["data"][-1][1] == 90.0
-        assert [d for d, _ in narrow_line["data"]] == [
-            "2026-11-20", "2026-11-21", "2026-11-22"]
+        assert all(c["stats"]["n"] == 0 and c["series"] == [] for c in data["charts"])
 
 
 class TestBroadEtfDashboard:

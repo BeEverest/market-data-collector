@@ -4593,3 +4593,34 @@ class TestDashboardGroupSplit:
         assert bundle, f"未走 bundle 合并请求：{group}"
         assert "broad-hs300" in bundle[0] and "broad-a1000" in bundle[0]
         assert page._js_errors == []
+
+
+class TestAssetsQualityIssues:
+    """数据质量「待处理问题」：整行可点，明细弹窗给出具体日期/任务名/接口名与错误。"""
+
+    def test_issue_rows_open_detail_modal(self, page, live_server):
+        _switch(page, "assets-quality")
+        page.wait_for_selector("#v-assets-quality .asset-issue-row", timeout=15000)
+        rows = page.locator("#v-assets-quality .asset-issue-row")
+        assert rows.count() > 0
+        rows.first.click()
+        page.wait_for_selector("#modalRoot .modal-box", timeout=5000)
+        body = page.locator("#modalRoot .modal-body").inner_text()
+        assert "待处理问题明细" in page.locator("#modalRoot .modal-head").inner_text()
+        assert "问题类型" in body
+        page.keyboard.press("Escape")
+        page.wait_for_selector("#modalRoot .modal-box", state="detached", timeout=5000)
+
+        # 30 天窗口覆盖种子里的失败接口，问题行应带具体接口名，弹窗中可见错误明细
+        page.select_option("[data-asset-qdays]", "30")
+        page.wait_for_function(
+            """() => [...document.querySelectorAll('#v-assets-quality .asset-issue-row')]
+              .some(r => r.innerText.includes('接口成功率'))""",
+            timeout=15000)
+        row = page.locator("#v-assets-quality .asset-issue-row", has_text="接口成功率")
+        row.click()
+        page.wait_for_selector("#modalRoot .modal-box", timeout=5000)
+        modal = page.locator("#modalRoot .modal-body").inner_text()
+        assert "失败接口汇总" in modal or "失败调用明细" in modal
+        assert "CPI" in modal and "TimeoutError" in modal
+        assert page._js_errors == []

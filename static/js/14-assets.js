@@ -145,6 +145,193 @@ function assetTableModal(name){
 }
 function closeAssetModal(){ byId('modalRoot').innerHTML = ''; }
 
+/* ---------------- 待处理问题：点击查看明细 ---------------- */
+const ASSET_ISSUE_KIND = {
+  empty:'表无数据', freshness:'新鲜度', null_rate:'字段空值率', continuity:'交易日缺口',
+  consistency:'一致性对账', non_trading:'非交易日说明', interface_fail:'接口失败',
+  task_fail:'任务失败',
+};
+const ASSET_ISSUE_LEVEL_COLOR = {error:'var(--tblr-red)', warn:'var(--tblr-orange)', info:'var(--muted)'};
+const ASSET_CONSISTENCY_MODE = {row_count:'行数一致', date_cover:'日期覆盖', version_sync:'版本同步'};
+const assetIssueKind = it => ASSET_ISSUE_KIND[it.kind] || '数据质量';
+
+function assetDateChips(dates, opts){
+  const list = (dates || []).map(String);
+  if(!list.length) return '<div class="hint">接口未返回具体日期</div>';
+  const shown = list.slice(0, 120);
+  const tips = [];
+  const total = opts && opts.total;
+  if(total != null && Number(total) > shown.length) tips.push(`共 ${_n(total)} 天`);
+  if(opts && opts.note) tips.push(opts.note);
+  return `<div class="asset-date-chips">${shown.map(d=>`<code>${esc(d)}</code>`).join('')}</div>`
+    + (tips.length ? `<div class="hint" style="margin-top:6px">${tips.join(' · ')}</div>` : '');
+}
+
+function assetIssueDetailHtml(it){
+  const d = it.detail || {};
+  const kind = it.kind || '';
+  const grid = cells => `<div class="asset-meta-grid">${cells.filter(Boolean).join('')}</div>`;
+
+  if(kind === 'empty'){
+    return grid([
+      assetCell('问题类型', esc(assetIssueKind(it))),
+      assetCell('涉及表', `<code>${esc(it.table || '—')}</code>`),
+      assetCell('数据类', esc(d.label || '—')),
+      assetCell('基准日', esc(d.expected || '—')),
+    ]) + `<div class="asset-meta-note">该表尚无数据行，未参与新鲜度评分；请确认对应采集任务已执行成功，采集入库后重新查看即可。</div>`;
+  }
+
+  if(kind === 'freshness'){
+    return grid([
+      assetCell('问题类型', esc(assetIssueKind(it))),
+      assetCell('涉及表', `<code>${esc(it.table || '—')}</code>`),
+      assetCell('数据类', esc(d.label || '—')),
+      assetCell('最新日期', esc(d.latest || '—')),
+      assetCell('基准日', esc(d.expected || '—')),
+      assetCell('落后', `${esc(String(d.gap ?? '—'))} ${esc(d.unit || '')}`),
+      assetCell('容差', `${esc(String(d.tol ?? '—'))} ${esc(d.unit || '')}`),
+    ]) + `<div class="asset-meta-note">最新日期落后基准日 ${esc(String(d.gap ?? '—'))} ${esc(d.unit || '')}，超出容差 ${esc(String(d.tol ?? '—'))} ${esc(d.unit || '')}。</div>`;
+  }
+
+  if(kind === 'null_rate'){
+    const w = d.window_from || d.window_to
+      ? `${esc(d.window_from || '—')} ~ ${esc(d.window_to || '—')}${d.window_days ? `（${d.window_days} 个交易日）` : ''}`
+      : '—';
+    const dates = d.dates || [];
+    return grid([
+      assetCell('问题类型', esc(assetIssueKind(it))),
+      assetCell('涉及表', `<code>${esc(it.table || '—')}</code>`),
+      assetCell('数据类', esc(d.label || '—')),
+      assetCell('字段', `<code>${esc(d.column || '—')}</code>`),
+      assetCell('空值率', `<span style="color:${d.null_pct >= 20 ? 'var(--tblr-red)' : 'var(--tblr-orange)'}">${esc(String(d.null_pct ?? '—'))}%</span>`),
+      assetCell('空值 / 样本行数', `${_n(d.nulls)} / ${_n(d.total)}`),
+      assetCell('统计窗口', w),
+    ]) + `<div class="asset-meta-sec"><i class="ti ti-calendar-event" style="color:var(--tblr-orange)"></i> 空值出现的日期（${dates.length} 天）</div>`
+      + assetDateChips(dates, {total: dates.length})
+      + `<div class="hint" style="margin-top:8px">空值指该字段为 NULL 或空字符串；空值率 = 窗口内空值行数 / 窗口内样本行数。</div>`;
+  }
+
+  if(kind === 'continuity'){
+    const missing = d.missing_dates || [];
+    const w = d.window_from
+      ? `${esc(d.window_from)} ~ ${esc(d.window_to)}（${_n(d.window_days)} 个交易日）`
+      : `${_n(d.window_days)} 个交易日`;
+    return grid([
+      assetCell('问题类型', esc(assetIssueKind(it))),
+      assetCell('涉及表', `<code>${esc(it.table || '—')}</code>`),
+      assetCell('检查窗口', w),
+      assetCell('实有 / 应有', `${_n(d.actual_days)} / ${_n(d.window_days)} 天`),
+      assetCell('缺口', `<span style="color:var(--tblr-orange)">${_n(d.missing_days)} 天</span>`),
+    ]) + `<div class="asset-meta-sec"><i class="ti ti-calendar-stats" style="color:var(--tblr-orange)"></i> 缺失的交易日（${_n(d.missing_days)} 天）</div>`
+      + assetDateChips(missing, {total: d.missing_days})
+      + `<div class="hint" style="margin-top:8px">窗口以 A 股交易日历为全集，只列出该表应有但未入库的日期。</div>`;
+  }
+
+  if(kind === 'consistency'){
+    return grid([
+      assetCell('问题类型', esc(assetIssueKind(it))),
+      assetCell('检查项', esc(d.label || '—')),
+      assetCell('左表', `<code>${esc(d.left || it.table || '—')}</code>`),
+      assetCell('右表', `<code>${esc(d.right || '—')}</code>`),
+      assetCell('对账方式', esc(ASSET_CONSISTENCY_MODE[d.mode] || d.mode || '—')),
+    ]) + `<div class="asset-meta-note">${esc(d.detail || it.msg || '')}</div>`;
+  }
+
+  if(kind === 'non_trading'){
+    const dates = d.dates || [];
+    return grid([
+      assetCell('问题类型', esc(assetIssueKind(it))),
+      assetCell('涉及表', `<code>${esc(it.table || '—')}</code>`),
+      assetCell('数据类', esc(d.label || '—')),
+      assetCell('非 A 股交易日', `${_n(d.non_trading_days)} 天`),
+    ]) + `<div class="asset-meta-sec"><i class="ti ti-calendar-event" style="color:var(--muted)"></i> 非 A 股交易日日期</div>`
+      + assetDateChips(dates, {note: (d.non_trading_days || 0) > dates.length
+          ? `共 ${_n(d.non_trading_days)} 天，此处显示最近 ${dates.length} 天` : ''})
+      + `<div class="asset-meta-note">美债等海外源在 A 股休市日仍更新，汇合表会多出这些日期，属预期口径，不是脏数据。</div>`;
+  }
+
+  if(kind === 'interface_fail'){
+    const by = d.by_interface || [];
+    const recs = d.records || [];
+    const rate = d.success_rate;
+    const rateColor = rate >= 99 ? 'var(--tblr-green)' : rate >= 90 ? 'var(--tblr-orange)' : 'var(--tblr-red)';
+    const byRows = by.map(x=>[
+      esc(x.category || '—'),
+      `<code style="font-size:11px">${esc(x.key || '—')}</code>`,
+      esc(x.name || '—'),
+      `<span style="color:${x.failed ? 'var(--tblr-orange)' : 'var(--ink)'}">${_n(x.failed)}</span>`,
+      esc((x.last_run || '').slice(0,19) || '—'),
+    ]);
+    const recRows = recs.map(r=>[
+      esc((r.run_time || '').slice(0,19) || '—'),
+      esc(r.category || '—'),
+      esc(r.name || r.key || '—'),
+      `<div class="asset-issue-err">${esc(r.error || '—')}</div>`,
+    ]);
+    return grid([
+      assetCell('问题类型', esc(assetIssueKind(it))),
+      assetCell('统计窗口', `近 ${esc(String(d.window_days ?? '—'))} 天`),
+      assetCell('调用 / 失败', `${_n(d.calls)} / ${_n(d.failed)}`),
+      assetCell('成功率', `<span style="color:${rateColor}">${esc(String(rate ?? '—'))}%</span>`),
+    ])
+      + (byRows.length ? `<div class="asset-meta-sec"><i class="ti ti-plug" style="color:var(--tblr-orange)"></i> 失败接口汇总（${byRows.length} 个）</div>`
+          + `<div class="asset-issue-scroll">${tbl(['分类','接口','名称','失败次数','最近失败'], byRows)}</div>` : '')
+      + (recRows.length ? `<div class="asset-meta-sec"><i class="ti ti-list" style="color:var(--tblr-orange)"></i> 失败调用明细（最近 ${recRows.length} 条，共 ${_n(d.records_total ?? recRows.length)} 次）</div>`
+          + `<div class="asset-issue-scroll">${tbl(['调用时间','分类','接口名称','错误信息'], recRows)}</div>` : '');
+  }
+
+  if(kind === 'task_fail'){
+    const tasks = d.tasks || [];
+    const rows = tasks.map(t=>{
+      const param = t.params == null ? '' : (typeof t.params === 'string' ? t.params : JSON.stringify(t.params));
+      const meta = [t.kind, t.category].filter(Boolean).join(' / ');
+      const time = [t.queued_at, t.end_at].filter(Boolean).join(' → ');
+      return [
+        `<div style="font-weight:600;color:var(--ink)">${esc(t.name || '未命名任务')}</div>`
+          + `<div class="hint"><code>${esc(t.id || '—')}</code>${meta ? ` · ${esc(meta)}` : ''}${t.trigger_type ? ` · 触发 ${esc(t.trigger_type)}` : ''}</div>`,
+        `<span style="font-size:11.5px">${esc(time || '—')}</span>`,
+        param ? `<code class="asset-issue-code">${esc(param)}</code>` : '<span class="hint">—</span>',
+        `<div class="asset-issue-err">${esc(t.error || '—')}</div>`,
+      ];
+    });
+    const names = d.task_name_counts || [];
+    const nameSummary = names.length
+      ? `<div class="asset-meta-sec"><i class="ti ti-list-check" style="color:var(--tblr-orange)"></i> 失败任务汇总</div>`
+        + `<div class="asset-date-chips">${names.map(x=>`<code>${esc(x.name || '未命名任务')} × ${_n(x.count)}</code>`).join('')}</div>`
+      : '';
+    return grid([
+      assetCell('问题类型', esc(assetIssueKind(it))),
+      assetCell('统计窗口', `近 ${esc(String(d.window_days ?? '—'))} 天`),
+      assetCell('任务总数', _n(d.total)),
+      assetCell('失败数', `<span style="color:var(--tblr-orange)">${_n(d.failed)}</span>`),
+    ])
+      + nameSummary
+      + (rows.length
+          ? `<div class="asset-meta-sec"><i class="ti ti-alert-triangle" style="color:var(--tblr-red)"></i> 失败任务明细（${rows.length} 条${(d.tasks_total || 0) > rows.length ? `，共 ${_n(d.tasks_total)} 条` : ''}）</div>`
+            + `<div class="asset-issue-scroll">${tbl(['任务名称 / ID','入队 → 结束','参数','错误信息'], rows)}</div>`
+          : '<div class="hint">未查询到具体失败任务记录。</div>');
+  }
+
+  return `<div class="asset-meta-note">${esc(it.msg || '')}</div>`;
+}
+
+function assetIssueModal(idx){
+  const Q = State.ASSETS.QUALITY;
+  const it = (Q && Q.issues || [])[idx];
+  if(!it) return;
+  const color = ASSET_ISSUE_LEVEL_COLOR[it.level] || 'var(--muted)';
+  byId('modalRoot').innerHTML = `<div class="modal-mask" data-asset-mask><div class="modal-box" style="width:min(980px,100%)">
+    <div class="modal-head"><i class="ti ti-alert-triangle" style="color:${color}"></i>待处理问题明细
+      <span class="hint" style="font-weight:400;margin-left:10px">${esc(assetIssueKind(it))}</span>
+      <span class="hint" style="font-weight:400;margin-left:auto">${esc(it.table || '')}</span></div>
+    <div class="modal-body">
+      <div class="asset-meta-note" style="border-left-color:${color}">${assetStatusPill(it.level)}　${esc(it.msg || '')}</div>
+      ${assetIssueDetailHtml(it)}
+    </div>
+    <div class="modal-foot"><button class="btn btn-sm" data-asset-modal-close>关闭</button></div>
+  </div></div>`;
+}
+
 /* ==========================================================================
  * 视图一：数据表
  * ========================================================================== */
@@ -324,11 +511,12 @@ function assetQualityView(){
 
   const issueCard = Q.issues.length
     ? `<div class="card"><div class="card-header"><h3><i class="ti ti-alert-triangle" style="color:var(--tblr-orange)"></i> 待处理问题（${Q.issues.length}）</h3>`
-      + `<span class="sub">按严重程度排序 · 说明项不扣分</span></div><div class="card-body" style="padding:6px 14px">`
-      + Q.issues.map(i=>`<div style="display:flex;gap:10px;padding:8px 0;border-bottom:1px solid var(--line);font-size:12px">`
-        + `<span style="min-width:52px">${assetStatusPill(i.level)}</span>`
-        + `<code style="font-size:11px;color:var(--muted);min-width:170px">${esc(i.table)}</code>`
-        + `<span style="color:var(--ink)">${esc(i.msg)}</span></div>`).join('')
+      + `<span class="sub">按严重程度排序 · 说明项不扣分 · 点击问题查看具体明细</span></div><div class="card-body" style="padding:6px 14px">`
+      + Q.issues.map((i,idx)=>`<div class="asset-issue-row" data-asset-issue="${idx}" role="button" tabindex="0" title="点击查看具体明细">`
+        + `<span class="asset-issue-lvl">${assetStatusPill(i.level)}</span>`
+        + `<code class="asset-issue-tbl">${esc(i.table || '—')}</code>`
+        + `<span class="asset-issue-msg">${esc(i.msg)}</span>`
+        + `<span class="asset-issue-more">明细 <i class="ti ti-chevron-right"></i></span></div>`).join('')
       + `</div></div>`
     : `<div class="card"><div class="card-body"><div class="hint">未发现数据质量问题，五个维度全部达标。</div></div></div>`;
 
@@ -424,6 +612,9 @@ document.addEventListener('change', e=>{
 });
 
 document.addEventListener('click', e=>{
+  // 问题明细弹窗：点击问题行打开，弹窗内复用遮罩/关闭按钮收起
+  const issue = e.target.closest('[data-asset-issue]');
+  if(issue){ assetIssueModal(Number(issue.dataset.assetIssue)); return; }
   // 表明细弹窗：点表名打开，点遮罩/关闭按钮收起
   const link = e.target.closest('[data-asset-table]');
   if(link){ assetTableModal(link.dataset.assetTable); return; }
@@ -439,5 +630,11 @@ document.addEventListener('click', e=>{
 });
 
 document.addEventListener('keydown', e=>{
+  const row = e.target.closest ? e.target.closest('[data-asset-issue]') : null;
+  if(row && (e.key === 'Enter' || e.key === ' ')){
+    e.preventDefault();
+    assetIssueModal(Number(row.dataset.assetIssue));
+    return;
+  }
   if(e.key === 'Escape' && byId('modalRoot')?.querySelector('[data-asset-mask]')) closeAssetModal();
 });

@@ -164,6 +164,76 @@ def test_quality_flags_suppressed_trading_day(client, db_path, calendar):
     assert any("个股快照" in i["msg"] for i in data["issues"])
 
 
+def test_quality_issue_details_are_actionable(client, db_path, calendar):
+    """待处理问题必须能点开看到具体明细：空值率给具体日期、任务失败给任务名/错误。"""
+    from datetime import datetime
+
+    _seed(db_path)
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with closing(storage.connect(db_path)) as conn:
+        # 1) 字段空值：2026-12-03 的 510050 净值缺失
+        conn.execute(
+            "UPDATE etf_observation SET nav = NULL WHERE code='510050' AND trade_date='2026-12-03'")
+        # 2) 失败任务：带具体任务名、参数与错误
+        conn.execute(
+            "INSERT INTO task_run(id, kind, category, name, trigger_type, params, status, "
+            "queued_at, start_at, end_at, error) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            ("t-fail-1", "collect_trade", "collect", "ETF 日频采集", "schedule",
+             '{"codes": ["510050"]}', "failed", now, now, now, "TimeoutError: 天天基金超时"))
+        # 3) 失败接口：补一条错误文本，核对明细记录
+        conn.execute("UPDATE interface_run SET error = 'timeout' WHERE biz_key = 'i2'")
+        # 4) 非交易日行：2026-11-29 不在交易日历内
+        conn.execute(
+            "INSERT INTO trade_observation(biz_key, trade_date, total_amount, concentration5, "
+            "cn_10y, risk_premium, computed_at) "
+            "VALUES ('20261129','2026-11-29',8000.0,34.0,2.0,4.5,'2026-11-29 18:00:00')")
+        conn.commit()
+
+    data = client.get("/api/assets/quality?days=30").json()
+    issues = data["issues"]
+    assert all("kind" in i and "detail" in i for i in issues), issues
+
+    # 空值率：指出具体日期，并带样本量/窗口
+    null_issue = next(i for i in issues if i["kind"] == "null_rate"
+                      and i["detail"]["column"] == "nav")
+    assert null_issue["detail"]["dates"] == ["2026-12-03"]
+    assert null_issue["detail"]["nulls"] == 1 and null_issue["detail"]["total"] == 8
+    assert null_issue["detail"]["window_from"] == CAL_DATES[0]
+    assert null_issue["detail"]["window_to"] == CAL_DATES[-1]
+
+    # 连续性缺口：列出缺失的具体交易日
+    cont_issue = next(i for i in issues if i["kind"] == "continuity"
+                      and i["table"] == "etf_observation")
+    assert cont_issue["detail"]["missing_dates"] == ["2026-11-30"]
+    assert cont_issue["detail"]["missing_days"] == 1
+
+    # 任务失败：msg 带任务名，明细带任务名称/ID/参数/错误
+    task_issue = next(i for i in issues if i["kind"] == "task_fail")
+    assert "ETF 日频采集" in task_issue["msg"]
+    task = next(t for t in task_issue["detail"]["tasks"] if t["id"] == "t-fail-1")
+    assert task["name"] == "ETF 日频采集"
+    assert task["error"] == "TimeoutError: 天天基金超时"
+    assert task["params"] == {"codes": ["510050"]}
+    assert task_issue["detail"]["task_name_counts"][0]["name"] == "ETF 日频采集"
+
+    # 接口失败：汇总到具体接口并保留调用错误明细
+    iface_issue = next(i for i in issues if i["kind"] == "interface_fail")
+    assert any(x["key"] == "etf.share" and x["failed"] == 1
+               for x in iface_issue["detail"]["by_interface"])
+    assert any(r["key"] == "etf.share" and r["error"] == "timeout"
+               for r in iface_issue["detail"]["records"])
+    assert "ETF份额" in iface_issue["msg"]
+
+    # 非交易日说明：给出具体日期
+    non_trade = next(i for i in issues if i["kind"] == "non_trading")
+    assert "2026-11-29" in non_trade["detail"]["dates"]
+
+    # 空表：说明类型与缺失数据类
+    empty_issue = next(i for i in issues if i["kind"] == "empty"
+                       and i["table"] == "trade_snapshot_raw")
+    assert "个股快照" in empty_issue["detail"]["label"]
+
+
 def test_quality_on_empty_database_does_not_crash(client):
     """刚部署、还没采集时页面也要能打开：空表记为「尚无数据」，不能 500。"""
     data = client.get("/api/assets/quality").json()

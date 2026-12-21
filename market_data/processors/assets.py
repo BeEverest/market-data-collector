@@ -392,6 +392,12 @@ def build_assets_quality(db_path, days: int = 7) -> dict:
     return _cached(f"quality:{db_path}:{days}", lambda: _build_quality(db_path, days))
 
 
+def _clip(text, limit: int = 1000) -> str:
+    """长错误串截断，避免质量接口把整段 HTML/堆栈塞进响应。"""
+    s = str(text or "")
+    return s if len(s) <= limit else s[:limit] + "…"
+
+
 def _month_gap(expected: str, latest: str) -> int:
     try:
         ey, em = int(expected[:4]), int(expected[5:7])
@@ -434,7 +440,9 @@ def _build_quality(db_path, days: int) -> dict:
                 freshness.append({"table": t, "label": label, "latest": "", "expected": expected,
                                   "gap": None, "tol": 0, "unit": "个交易日", "score": 0.0,
                                   "status": "error", "empty": True})
-                issues.append({"level": "error", "table": t, "msg": f"{label} 尚无数据"})
+                issues.append({"level": "error", "table": t, "kind": "empty",
+                               "msg": f"{label} 尚无数据",
+                               "detail": {"label": label, "expected": expected, "freq": freq}})
                 continue
             latest = str(conn.execute(f'SELECT MAX("{col}") FROM "{t}"').fetchone()[0] or "")
             # 应收起点：后接进来的表在 QUALITY_CHECKS 里声明 since，
@@ -455,7 +463,11 @@ def _build_quality(db_path, days: int) -> dict:
                               "status": status})
             if status != "ok":
                 issues.append({"level": "warn" if status == "warn" else "error", "table": t,
-                               "msg": f"{label} 落后 {gap} {unit}（最新 {latest or '—'}）"})
+                               "kind": "freshness",
+                               "msg": f"{label} 落后 {gap} {unit}（最新 {latest or '—'}）",
+                               "detail": {"label": label, "latest": latest, "expected": expected,
+                                          "gap": gap, "tol": tol, "unit": unit,
+                                          "freq": freq, "score": round(score, 1)}})
 
             # 完整性：只查最近 60 个「A 股交易日」，避免两件事同时拉低分数：
             # ① 历史口径差异；② 美债在 A 股休市日仍有数据，汇合表里的非交易日行必然缺列。
@@ -484,8 +496,25 @@ def _build_quality(db_path, days: int) -> dict:
                         cols_detail.append({"column": k, "null_pct": pct, "nulls": nulls})
                         col_scores.append(max(0.0, 100.0 - pct * 4))
                         if pct >= 5:
-                            issues.append({"level": "warn" if pct < 20 else "error", "table": t,
-                                           "msg": f"{label}.{k} 空值率 {pct}%（近 60 个交易日）"})
+                            # 明细弹窗要指出具体是哪几天为空：窗口最多 60 个交易日，直接列全。
+                            try:
+                                bad_dates = [str(r[0]) for r in conn.execute(
+                                    f'SELECT DISTINCT "{col}" FROM "{t}" WHERE "{col}" IN ({marks}) '
+                                    f'AND ("{k}" IS NULL OR "{k}" = \'\') ORDER BY "{col}"',
+                                    (*window,))]
+                            except Exception:  # noqa: BLE001
+                                bad_dates = []
+                            issues.append({
+                                "level": "warn" if pct < 20 else "error", "table": t,
+                                "kind": "null_rate",
+                                "msg": f"{label}.{k} 空值率 {pct}%（近 60 个交易日）",
+                                "detail": {
+                                    "label": label, "column": k, "null_pct": pct,
+                                    "nulls": nulls, "total": total,
+                                    "window_from": window[0], "window_to": window[-1],
+                                    "window_days": len(window), "dates": bad_dates,
+                                },
+                            })
                     if col_scores:
                         sc = sum(col_scores) / len(col_scores)
                         completeness.append({"table": t, "label": label,
@@ -512,8 +541,14 @@ def _build_quality(db_path, days: int) -> dict:
                                    "score": round(sc, 1)})
                 if len(missing) > len(need) * 0.02:
                     issues.append({"level": "warn" if len(missing) <= len(need) * 0.1 else "error",
-                                   "table": t,
-                                   "msg": f"{label} 近 {len(need)} 个交易日缺 {len(missing)} 天"})
+                                   "table": t, "kind": "continuity",
+                                   "msg": f"{label} 近 {len(need)} 个交易日缺 {len(missing)} 天",
+                                   "detail": {"label": label, "window_days": len(need),
+                                              "actual_days": len(need & have),
+                                              "missing_days": len(missing),
+                                              "window_from": window[0] if window else "",
+                                              "window_to": window[-1] if window else "",
+                                              "missing_dates": missing[:250]}})
 
         # 一致性
         for chk in CONSISTENCY_CHECKS:
@@ -546,8 +581,10 @@ def _build_quality(db_path, days: int) -> dict:
             consistency.append({"label": chk["label"], "left": left, "right": right,
                                 "mode": mode, "ok": ok, "detail": detail})
             if not ok:
-                issues.append({"level": "warn", "table": left,
-                               "msg": f"一致性：{chk['label']} 不通过 —— {detail}"})
+                issues.append({"level": "warn", "table": left, "kind": "consistency",
+                               "msg": f"一致性：{chk['label']} 不通过 —— {detail}",
+                               "detail": {"label": chk["label"], "left": left, "right": right,
+                                          "mode": mode, "detail": detail}})
 
         # 非交易日行：美债等海外源在 A 股休市日仍有值，汇合表会多出这些日期。
         # 这是预期口径，不是脏数据，但必须在页面上讲清楚，否则用户看到空行会误判。
@@ -568,13 +605,18 @@ def _build_quality(db_path, days: int) -> dict:
                         "table": ck["table"], "label": ck["label"],
                         "non_trading_days": len(extra),
                         "sample": extra[-5:],
+                        # 供问题明细弹窗展示最近具体日期；历史跨度大，只带回最近 60 天。
+                        "dates": extra[-60:],
                         "expected": True,
                     })
             for n in calendar_notes:
                 if n["table"] == "trade_observation":
-                    issues.append({"level": "info", "table": n["table"],
+                    issues.append({"level": "info", "table": n["table"], "kind": "non_trading",
                                    "msg": (f"{n['label']} 含 {n['non_trading_days']} 个非 A 股交易日，"
-                                           "来自美债等海外源在 A 股休市日仍更新，属预期口径")})
+                                           "来自美债等海外源在 A 股休市日仍更新，属预期口径"),
+                                   "detail": {"label": n["label"],
+                                              "non_trading_days": n["non_trading_days"],
+                                              "dates": n.get("dates") or n.get("sample") or []}})
 
         # 采集健康
         since_iso = f"date('now', '-{max(1, int(days))} day')"
@@ -595,11 +637,63 @@ def _build_quality(db_path, days: int) -> dict:
             "score": round(rate, 1),
         }
         if calls and rate < 95:
-            issues.append({"level": "warn" if rate >= 90 else "error", "table": "interface_run",
-                           "msg": f"近 {days} 天接口成功率 {rate}%（{fail_n}/{calls} 失败）"})
+            by_iface = [dict(r) for r in conn.execute(f"""
+                SELECT category, interface_key AS key, MAX(interface_name) AS name,
+                       COUNT(*) AS failed, MAX(run_time) AS last_run
+                FROM interface_run
+                WHERE run_date >= {since_iso} AND status = 'failed'
+                GROUP BY category, interface_key
+                ORDER BY failed DESC, key""")]
+            fail_records = [dict(r) for r in conn.execute(f"""
+                SELECT run_time, run_date, category, interface_key AS key,
+                       interface_name AS name, error, duration_sec
+                FROM interface_run
+                WHERE run_date >= {since_iso} AND status = 'failed'
+                ORDER BY run_time DESC, rowid DESC LIMIT 100""")]
+            for r in fail_records:
+                r["error"] = _clip(r.get("error"))
+            top = "、".join(x.get("name") or x.get("key") or "" for x in by_iface[:2])
+            suffix = f"，涉及 {top}{' 等' if len(by_iface) > 2 else ''}" if top else ""
+            issues.append({
+                "level": "warn" if rate >= 90 else "error", "table": "interface_run",
+                "kind": "interface_fail",
+                "msg": f"近 {days} 天接口成功率 {rate}%（{fail_n}/{calls} 失败）{suffix}",
+                "detail": {"window_days": int(days), "calls": calls, "failed": fail_n,
+                           "success_rate": rate, "by_interface": by_iface,
+                           "records": fail_records, "records_total": fail_n},
+            })
         if t_total and t_fail:
-            issues.append({"level": "warn", "table": "task_run",
-                           "msg": f"近 {days} 天任务失败 {t_fail}/{t_total}"})
+            # 任务失败必须能落到具体任务名：列表按名称汇总 + 明细带上 id/时间/错误/参数。
+            task_rows = [dict(r) for r in conn.execute(f"""
+                SELECT id, kind, category, name, trigger_type, params, queued_at,
+                       start_at, end_at, error
+                FROM task_run
+                WHERE queued_at >= {since_iso} AND status = 'failed'
+                ORDER BY queued_at DESC, rowid DESC LIMIT 200""")]
+            for r in task_rows:
+                if r.get("error"):
+                    r["error"] = _clip(r.get("error"))
+                raw_params = r.get("params")
+                try:
+                    r["params"] = json.loads(raw_params) if raw_params else None
+                except (TypeError, ValueError):
+                    r["params"] = _clip(raw_params, 400)
+            name_counts = [dict(r) for r in conn.execute(f"""
+                SELECT name, COUNT(*) AS count
+                FROM task_run
+                WHERE queued_at >= {since_iso} AND status = 'failed'
+                GROUP BY name ORDER BY count DESC, name""")]
+            names_txt = "、".join(f"{x['name'] or '未命名任务'}×{int(x['count'])}"
+                                 for x in name_counts[:4])
+            if len(name_counts) > 4:
+                names_txt += f" 等 {len(name_counts)} 项"
+            issues.append({
+                "level": "warn", "table": "task_run", "kind": "task_fail",
+                "msg": f"近 {days} 天任务失败 {t_fail}/{t_total}（{names_txt}）",
+                "detail": {"window_days": int(days), "total": t_total, "failed": t_fail,
+                           "task_name_counts": name_counts, "tasks": task_rows,
+                           "tasks_total": t_fail},
+            })
 
     def _avg(items):
         vals = [i["score"] for i in items]

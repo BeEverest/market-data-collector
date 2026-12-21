@@ -274,7 +274,7 @@ def test_build_financing_charts_five_charts_annual_series(tmp_path):
         "图4：回报规模",
         "图5：回购用途",
     ]
-    assert all(c["adaptive_axis"] is True for c in charts)
+    assert all(c["adaptive_axis"] is True and c["annual_axis"] is True for c in charts)
 
     by_id = {c["id"]: c for c in charts}
     c1 = {s["name"]: s for s in by_id["fin_scale_return"]["series"]}
@@ -317,7 +317,8 @@ def test_build_financing_charts_five_charts_annual_series(tmp_path):
 
     empty = fin.build_financing_charts([])
     assert len(empty) == 5
-    assert all(c["series"] == [] and c["adaptive_axis"] is True for c in empty)
+    assert all(c["series"] == [] and c["adaptive_axis"] is True
+               and c["annual_axis"] is True for c in empty)
 
 
 def test_reduction_detail_yoy_share_note_and_empty_year(tmp_path):

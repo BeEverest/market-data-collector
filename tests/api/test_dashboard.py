@@ -138,6 +138,9 @@ class TestMacroDashboard:
         assert len(m2_chart["y_axes"]) == 3
         assert [s["name"] for s in m2_chart["series"]] == [
             "M2", "A股总市值", "A股总市值/M2", "上证指数"]
+        # 图5 三轴均非 0 起点自适应，最小值与横轴留白
+        assert m2_chart["adaptive_axis"] is True
+        assert all(not c.get("adaptive_axis") for c in self.charts if c["id"] != "m2_market")
         # 图6：居民存款同比多增柱 + 居民存款余额万亿元右轴线
         hh = by_id["hh_deposit"]
         assert hh["title"].endswith("居民存款同比多增、居民存款余额（万亿元）")
@@ -215,8 +218,10 @@ class TestFundDashboard:
         assert [c["id"] for c in self.charts] == ["amac_fund_scale", "amac_fund_class"]
         assert self.charts[0]["title"].startswith("图1")
         assert self.charts[1]["title"].startswith("图2")
-        # 两张图均来自 AMAC，与宏观 gdp_trade 等无关
+        # 两张图均来自 AMAC，与宏观 gdp_trade 等无关；纵轴均非 0 起点自适应 + 最小值留白
         assert all(c["id"].startswith("amac") for c in self.charts)
+        assert all(c["adaptive_axis"] is True for c in self.charts)
+        assert all("annual_axis" not in c for c in self.charts)
 
     def test_scale_chart_axes_and_units(self):
         scale = self.charts[0]
@@ -258,6 +263,7 @@ class TestFundDashboard:
         charts = build_fund_charts(pd.DataFrame(), months=3)
         assert [c["id"] for c in charts] == ["amac_fund_scale", "amac_fund_class"]
         assert all(c["series"] == [] for c in charts)
+        assert all(c["adaptive_axis"] is True for c in charts)
 
 
 class TestUsMacroDashboard:

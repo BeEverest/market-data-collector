@@ -140,6 +140,8 @@ MACRO_CHART_SPECS: list[dict[str, Any]] = [
             {"name": "A股总市值/M2 (%)", "position": "right", "offset": 0},
             {"name": "上证指数 (点)", "position": "right", "offset": 52},
         ],
+        # 各轴均非 0 起点自适应，最小值与横轴之间留白（图5）
+        "adaptive_axis": True,
     },
     {
         "id": "hh_deposit", "title": "图6：居民存款同比多增、居民存款余额（万亿元）",
@@ -172,6 +174,8 @@ FUND_CHART_SPECS: list[dict[str, Any]] = [
             {"name": "净值/份额 (万亿)", "position": "left"},
             {"name": "数量 (千只)", "position": "right"},
         ],
+        # 各轴均非 0 起点自适应，最小值与横轴之间留白（图1）
+        "adaptive_axis": True,
     },
     {
         "id": "amac_fund_class", "title": "图2：公募基金分类净值规模/份额（AMAC）",
@@ -180,6 +184,8 @@ FUND_CHART_SPECS: list[dict[str, Any]] = [
             {"name": "净值 (万亿元)", "position": "left"},
             {"name": "份额 (万亿份)", "position": "right"},
         ],
+        # 各轴均非 0 起点自适应，最小值与横轴之间留白（图2）
+        "adaptive_axis": True,
     },
 ]
 
@@ -1347,12 +1353,12 @@ TRADE_CHART_SPECS: list[dict[str, Any]] = [
 ]
 
 # 债券看板（2 图）：中国 / 美国国债收益率曲线各一张图，各自独立 Y 轴（%）。
-# 期限由前端多选控制显示；Y 轴固定 10BP(0.1%) 一格并按数据自适应、不从 0 起（前端渲染）。
+# 期限由前端多选控制显示；Y 轴刻度步长按所选期限数值自适应、不从 0 起（前端渲染）。
 BOND_CHART_SPECS: list[dict[str, Any]] = [
     {
         "id": "trade_bond_cn", "title": "中国国债收益率曲线",
         "note": "中国国债 1/5/10/30 年，单位 %；顶部「期限」可多选，默认展示 1 年与 10 年；"
-                "Y 轴每 10BP(0.1%) 一格，按所选期限数值自适应范围（不从 0 起）",
+                "Y 轴刻度步长随所选期限数值自适应，范围自适应（不从 0 起）",
         "layout": "trade_bond_yield",
         "y_axes": [
             {"name": "中国国债 (%)", "position": "left"},
@@ -1361,7 +1367,7 @@ BOND_CHART_SPECS: list[dict[str, Any]] = [
     {
         "id": "trade_bond_us", "title": "美国国债收益率曲线",
         "note": "美国国债 1/5/10/30 年，单位 %；顶部「期限」可多选，默认展示 1 年与 10 年；"
-                "Y 轴每 10BP(0.1%) 一格，按所选期限数值自适应范围（不从 0 起）；"
+                "Y 轴刻度步长随所选期限数值自适应，范围自适应（不从 0 起）；"
                 "美国 1 年期自 2023-01 起有值，更早区间该线自然留空",
         "layout": "trade_bond_yield",
         "y_axes": [
@@ -1626,7 +1632,7 @@ def build_bond_charts(trade_df: pd.DataFrame, months: int = 12,
     start/end 任一给出即按精确区间过滤，优先于 months；否则按近 months 个月
     （基于最大交易日回推，0=全部）。后端一次装配全部 8 条序列（分属中美两图，
     每图各自 y_axis_index=0），前端「期限」多选只负责显示哪些，不做二次取数或插值。
-    前端对债券图 Y 轴固定 10BP(0.1%) 间隔、scale 自适应且不从 0 起。
+    前端对债券图 Y 轴 scale 自适应且不从 0 起，刻度步长随可见区间自适应。
     """
     if trade_df is None or trade_df.empty:
         return [_chart(spec, []) for spec in BOND_CHART_SPECS]

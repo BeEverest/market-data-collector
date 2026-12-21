@@ -2647,8 +2647,8 @@ class TestDashboardNewViews:
         assert page.locator("#v-dashbond").is_visible()
         assert page._js_errors == []
 
-    def test_bond_charts_china_us_each_single_axis_with_10bp_ticks(self, page):
-        """债券页中/美各一张图（单 % 轴）：10BP 一格、纵轴自适应非 0 起点；默认 1/10 年。"""
+    def test_bond_charts_china_us_each_single_axis_with_adaptive_ticks(self, page):
+        """债券页中/美各一张图（单 % 轴）：刻度步长自适应、纵轴非 0 起点；默认 1/10 年。"""
         _switch(page, "dashbond")
         page.wait_for_function(
             """() => {
@@ -2723,10 +2723,10 @@ class TestDashboardNewViews:
         # 每张图只有 1 个 Y 轴（中国 / 美国各自独立）
         assert cn["axisCount"] == 1 and cn["axisNames"] == ["中国国债 (%)"], cn["axisNames"]
         assert us["axisCount"] == 1 and us["axisNames"] == ["美国国债 (%)"], us["axisNames"]
-        # 10BP=0.1% 一个刻度、scale 自适应（不从 0 开始）、刻度带 %
+        # 刻度步长不固定（交给 ECharts 按可见数据范围自适应）、scale 自适应（不从 0 开始）、刻度带 %
         for ch, side in ((cn, "中国"), (us, "美国")):
             assert ch["axisScales"] == [True], (side, ch["axisScales"])
-            assert ch["axisIntervals"] == [0.1], (side, ch["axisIntervals"])
+            assert ch["axisIntervals"] == [None], (side, ch["axisIntervals"])
             # 实际刻度范围按数据自适应、不从 0 起（种子：中国 ~1.2% / 美国 ~5%）
             assert isinstance(ch["yExtent"], list) and len(ch["yExtent"]) == 2, (side, ch["yExtent"])
             assert 0 < ch["yExtent"][0] < ch["yExtent"][1], (side, ch["yExtent"])
@@ -2734,7 +2734,14 @@ class TestDashboardNewViews:
                 assert ch["yExtent"][0] >= 1.0, (side, ch["yExtent"])
             else:
                 assert ch["yExtent"][0] >= 4.0, (side, ch["yExtent"])
-            assert ch["labelTexts"] == ["1.5%"], (side, ch["labelTexts"])
+            assert ch["labelTexts"] == ["1.5%"], (side, ch["labelTexts"])  # 1.50 去尾零
+            dec = page.evaluate("""() => {
+              const card = document.querySelector('[data-chart-card="trade_bond_cn"]');
+              const ins = echarts.getInstanceByDom(card.querySelector('.chart-box'));
+              const f = ins.getOption().yAxis[0].axisLabel.formatter;
+              return [f(1.55), f(2.0), f(null)];
+            }""")
+            assert dec == ["1.55%", "2%", ""], dec  # 小步长可显示两位小数
             assert "%" in ch["tooltip"], (side, ch["tooltip"])
             # 横轴可滚动/滑动：inside 滚轮缩放 + slider 底部滑块
             assert ch["zoomTypes"] == ["inside", "slider"], (side, ch["zoomTypes"])
@@ -3305,6 +3312,88 @@ class TestDashboardNewViews:
         assert out["axes"][0] == "359.63"
         assert out["trim"] == "50000"               # 刻度去掉无意义尾零，避免「50000.00」噪声
         assert out["pctAxis"] == "30.77%"
+        assert page._js_errors == []
+
+    def test_macro_m2_and_fund_charts_adaptive_nonzero_axes(self, page):
+        """宏观图5 三轴、基金图1/图2 各轴：非 0 起点自适应、最小值留白；仍按时间窗口过滤。"""
+        out = page.evaluate("""() => {
+          const mk = () => {
+            const node = document.createElement('div');
+            node.style.cssText = 'width:600px;height:320px;position:absolute;left:-9999px;top:0';
+            document.body.appendChild(node);
+            return node;
+          };
+          const months = ['2025-11','2025-12','2026-01','2026-02','2026-03','2026-04',
+                          '2026-05','2026-06','2026-07','2026-08','2026-09','2026-10'];
+          const vals = (base, step) => months.map((m, i) => [m, base + i * step]);
+          // 宏观图5：三轴（M2 / A股总市值、市值/M2、上证指数）
+          const m2 = {
+            id:'m2_market', adaptive_axis:true,
+            y_axes:[{name:'万亿元',position:'left'},
+                    {name:'A股总市值/M2 (%)',position:'right'},
+                    {name:'上证指数 (点)',position:'right',offset:52}],
+            series:[
+              {name:'M2',type:'line',y_axis_index:0,data:vals(300,3)},
+              {name:'A股总市值',type:'line',y_axis_index:0,data:vals(80,2)},
+              {name:'A股总市值/M2',type:'line',y_axis_index:1,data:vals(27,0.4)},
+              {name:'上证指数',type:'line',y_axis_index:2,data:vals(3600,20)},
+            ],
+          };
+          const insM2 = renderChartNode(mk(), m2, 6);
+          const optM2 = insM2.getOption();
+          const axesM2 = optM2.yAxis.map((a, ai) => {
+            const m = insM2.getModel().getComponent('yAxis', ai).axis.scale.getExtent();
+            return {name:a.name, scale:a.scale === true, axisMin:m[0], axisMax:m[1]};
+          });
+          const catsM2 = (optM2.xAxis[0].data || []).length;   // months=6 应过滤到约 7 个月
+          // 基金图1/图2：双轴（净值/份额、数量）
+          const fundChart = {
+            id:'amac_fund_class', adaptive_axis:true,
+            y_axes:[{name:'净值 (万亿元)',position:'left'},
+                    {name:'份额 (万亿份)',position:'right'}],
+            series:[
+              {name:'股票基金',type:'line',y_axis_index:0,dash:false,value_kind:'净值',fund_type:'股票基金',
+               data:vals(4.1,0.1)},
+              {name:'股票基金份额',type:'line',y_axis_index:1,dash:true,value_kind:'份额',fund_type:'股票基金',
+               data:vals(3.2,0.05)},
+            ],
+          };
+          const insFund = renderChartNode(mk(), fundChart, 6);
+          const optFund = insFund.getOption();
+          const axesFund = optFund.yAxis.map((a, ai) => {
+            const m = insFund.getModel().getComponent('yAxis', ai).axis.scale.getExtent();
+            return {name:a.name, scale:a.scale === true, axisMin:m[0], axisMax:m[1]};
+          });
+          // 年度序列（融资回报）带 annual_axis：不走日期过滤，全部类别保留
+          const fin = {
+            id:'fin_scale_return', adaptive_axis:true, annual_axis:true,
+            y_axes:[{name:'规模 (亿元)',position:'left'}],
+            series:[{name:'融资规模',type:'bar',y_axis_index:0,
+                    data:[['2016',1000],['2025',2000],['2026*',2100]]}],
+          };
+          const insFin = renderChartNode(mk(), fin, 1);
+          const catsFin = (insFin.getOption().xAxis[0].data || []);
+          return {axesM2, catsM2, axesFund, catsFin,
+                  fundFmt:optFund.yAxis[0].axisLabel.formatter(4.5),
+                  m2Fmt:optM2.yAxis[0].axisLabel.formatter(359.6289)};
+        }""")
+        # 宏观图5 三轴均启用自适应、非 0 起点且最小值在数据下方留白
+        assert [a["name"] for a in out["axesM2"]] == ["万亿元", "A股总市值/M2 (%)", "上证指数 (点)"]
+        for ax in out["axesM2"]:
+            assert ax["scale"] is True, ax
+            assert ax["axisMin"] > 0, ax
+            assert ax["axisMin"] < ax["axisMax"], ax
+        # months=6 时月度序列仍按时间窗口过滤（不被 adaptive_axis 绕过）
+        assert out["catsM2"] < 12, out["catsM2"]
+        # 基金图双轴同样自适应非 0 且保留两位小数刻度格式
+        assert [a["name"] for a in out["axesFund"]] == ["净值 (万亿元)", "份额 (万亿份)"]
+        for ax in out["axesFund"]:
+            assert ax["scale"] is True, ax
+            assert ax["axisMin"] > 0, ax
+        assert out["fundFmt"] == "4.50"
+        assert out["m2Fmt"] == "359.63"
+        # 融资回报年度序列仍完整保留 3 个年度（annual_axis 不受 months=1 过滤）
+        assert out["catsFin"] == ["2016", "2025", "2026*"]
         assert page._js_errors == []
 
     def test_etf_period_tabs_switch_time_dimension(self, page):

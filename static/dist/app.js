@@ -2366,7 +2366,7 @@ const DASH_SUB = {
   etf:'汇金 / 黄金 / 宽基 · 顶部标签切换 · 日/周/月时间维度 · 日期联动',
   trade:'4 张图 · 图1图2上下分图联动 · 图3图4独立双轴',
   futures:'4 品种 × 双口径（默认当前主力单合约 / 可切滚动主力）· 多空单量/净仓位 + 结算价/基准指数/基差 · 上下双图联动 · 横轴可滚动',
-  bond:'中国 / 美国各 1 图 · 10BP 刻度 · 纵轴自适应 · 期限多选（默认 1 年 / 10 年）',
+  bond:'中国 / 美国各 1 图 · 刻度自适应 · 纵轴自适应 · 期限多选（默认 1 年 / 10 年）',
   valuation:'沪深300风险溢价率（FED 差值）· ±1σ/±2σ 通道 · 全历史百分位',
 };
 /* 债券看板期限多选：后端一次给全 8 条序列，前端只控制显示哪几条。
@@ -2553,7 +2553,7 @@ function dashShell(grp){
     : grp==='macro_us' ? '数据来源：东方财富 RPT_ECONOMICVALUE_USA（美国经济数据）'
     : grp==='fund' ? '数据来源：中国证券投资基金业协会（AMAC）月度统计，2018 年起，缺月留空不插值'
     : grp==='futures' ? '数据来源：中金所会员持仓排名（前20合计）+ 期指日行情 + 新浪基准指数（akshare）· IF 沪深300 / IH 上证50 / IC 中证500 / IM 中证1000 · 主力合约（东财主力连续规则）；当前主力单合约取全合约表该合约完整历史，滚动主力取主力表逐日拼接'
-    : grp==='bond' ? '中国 / 美国各一张图 · 1/5/10/30 年（中债曲线 / 中美国债 + 新浪）· 单位 % · 10BP 一格自适应纵轴'
+    : grp==='bond' ? '中国 / 美国各一张图 · 1/5/10/30 年（中债曲线 / 中美国债 + 新浪）· 单位 % · 刻度步长自适应纵轴'
     : grp==='valuation' ? '百分位以全部历史为基准，不随日期窗口变化' : '';
   const ctl = grp==='financing'
     ? ''
@@ -3453,12 +3453,13 @@ function renderChartNode(node, chart, months, opts){
   // 未传 group 的复用场景（单测）按图表 id 兜底，保证同一套格式化生效。
   const isMacroDim = !!(opts && (opts.group==='macro' || opts.group==='macro_us'))
     || MACRO_CHART_IDS.has(chart.id);
-  // 国债收益率图（中国 / 美国各一张）：% 轴、10BP 刻度、自适应非 0 起点、横轴缩放
+  // 国债收益率图（中国 / 美国各一张）：% 轴、刻度步长随数据范围自适应、非 0 起点、横轴缩放
   const isBond = chart.layout==='trade_bond_yield'
     || chart.id==='trade_bond' || chart.id==='trade_bond_cn' || chart.id==='trade_bond_us';
   const ins = initChart(node);
-  // 融资回报为年度序列（含 2026* 这类非常规日期标签），不走日期窗口过滤
-  const categories = chart.adaptive_axis ? chartCategories(chart) : filteredData(chart, months);
+  // 融资回报为年度序列（含 2026* 这类非常规日期标签），不走日期窗口过滤；
+  // 月度图（宏观图5 / 基金行业图1、图2）只借用自适应轴，仍按时间窗口过滤。
+  const categories = chart.annual_axis ? chartCategories(chart) : filteredData(chart, months);
   const dataOf = s=>{ const m=new Map(s.data||[]); return categories.map(c=>m.has(c)?m.get(c):null); };
   const series = (chart.series||[]).map((s,i)=>{
     const values = dataOf(s);
@@ -3595,7 +3596,7 @@ function renderChartNode(node, chart, months, opts){
   // 宏观维度：所有系列统一两位小数，单位按系列所属 Y 轴名解析（% / 亿元 / 万亿元 / 千人 / 吨…）
   if(isMacroDim) tooltip.formatter = macroTooltipFormatter(chart);
   // 融资回报 5 图：tooltip 按系列所属 Y 轴名解析单位（规模亿元 / 覆盖率% / 家数）
-  if(chart.adaptive_axis){
+  if(chart.annual_axis){
     const unitOf = name=>{
       const m = String(name||'').match(/[（(]([^）)]+)[）)]/);
       const u = m ? m[1].trim() : '';
@@ -3657,12 +3658,12 @@ function renderChartNode(node, chart, months, opts){
         const unit = macroAxisUnit(a.name);
         opt.axisLabel.formatter = v => macroAxisText(v, unit);
       }
-      // 国债收益率轴（中美分图）：10BP(0.1%) 一个刻度、按数据自适应、不从 0 起；刻度统一加百分号
+      // 国债收益率轴（中美分图）：刻度步长随可见数据范围自适应（不固定 10BP）、不从 0 起；
+      // 刻度最多两位小数并去掉无意义尾零，统一带百分号（0.05 步长显示两位、0.1 步长显示一位）。
       if(isBond){
         opt.scale = true;
-        opt.interval = 0.1;
         opt.axisLabel.formatter = v => (v==null||v==='')
-          ? '' : `${Number(v).toFixed(1)}%`;
+          ? '' : `${Number(Number(v).toFixed(2))}%`;
       }
       // 基金图刻度保留两位小数，名称与刻度不重叠
       if(isFund) opt.axisLabel.formatter = v => (v==null||v==='')?'':Number(v).toFixed(2);
@@ -3685,8 +3686,8 @@ function renderChartNode(node, chart, months, opts){
         opt.axisLabel.formatter = v => (v==null||v==='')
           ? '' : `${Number(Number(v).toFixed(2))}%`;
       }
-      // 融资回报 5 图：每轴 scale 自适应，并在最小值下方留 12% 区间高度，避免曲线/柱贴底；
-      // 百分比轴刻度补 %（如覆盖率 / 占比 / 定增占股权融资）。
+      // 自适应纵轴（融资回报 5 图 + 宏观图5 + 基金行业图1/图2）：每轴 scale 自适应，
+      // 并在最小值下方留 12% 区间高度，避免曲线/柱贴底；非负数据下限不低于 0。
       if(chart.adaptive_axis){
         opt.scale = true;
         opt.min = v => {
@@ -3696,9 +3697,12 @@ function renderChartNode(node, chart, months, opts){
           if(lo >= 0) next = Math.max(0, next);
           return Number(next.toFixed(2));
         };
-        const pctAxis = /%/.test(String(a?.name||''));
-        opt.axisLabel = {...opt.axisLabel, formatter:v=>(v==null||v==='')
-          ? '' : Number(v).toLocaleString('zh-CN',{maximumFractionDigits:2}) + (pctAxis ? '%' : '')};
+        // 仅融资回报（年度序列）沿用统一刻度格式；宏观/基金保留各自既有刻度格式（两位小数/单位）
+        if(chart.annual_axis){
+          const pctAxis = /%/.test(String(a?.name||''));
+          opt.axisLabel = {...opt.axisLabel, formatter:v=>(v==null||v==='')
+            ? '' : Number(v).toLocaleString('zh-CN',{maximumFractionDigits:2}) + (pctAxis ? '%' : '')};
+        }
       }
       return opt;
     }), series, ...zoomOpt,

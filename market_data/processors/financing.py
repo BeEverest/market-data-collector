@@ -495,6 +495,7 @@ def build_financing_charts(records: list[dict[str, Any]]) -> list[dict[str, Any]
             "y_axes": spec["y_axes"],
             "series": [s for s in series if s["data"]],
             "adaptive_axis": True,
+            "annual_axis": True,
         }
         return chart
 

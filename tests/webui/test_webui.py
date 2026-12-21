@@ -940,7 +940,7 @@ class TestWebPage:
         assert state["end"] == state["last"]
         assert state["activeMonths"] == "36"
         assert reqs
-        assert "months=12" in reqs[-1]
+        assert "months=36" in reqs[-1]
         assert "start=" + state["start"] in reqs[-1]
         assert "macro_start=" not in reqs[-1]
         assert page._js_errors == []
@@ -957,7 +957,9 @@ class TestWebPage:
         chart = _chart(page, "gdp_trade")
         assert chart["categories"]
         assert min(chart["categories"]) >= "2026-08"
-        assert LATEST_MONTH in chart["categories"]
+        assert chart["categories"] == ["2026-09"]  # GDP 为季度序列，区间内仅 2026-09 季末点
+        trade_chart = _chart(page, "import_export")
+        assert LATEST_MONTH in trade_chart["categories"]  # 月度进出口含最新月份
         assert page._js_errors == []
 
     def test_trade_market_chart_uses_linked_scroll_and_wan_yi(self, page):
@@ -3702,7 +3704,9 @@ class TestDashboardNewViews:
         page.locator('.mod[data-mod="dashboard"]').click()
         _switch(page, "dashmacro")
         view = page.locator("#v-dashmacro")
-        assert "人民币存款当月新增" in view.inner_text()
+        deposit_chart = _chart(page, "loan_new_chart")
+        assert [s["name"] for s in deposit_chart["series"]] == [
+            "人民币存款当月新增", "人民币存款当月新增同比"]
         assert "人民币贷款当月新增" not in view.locator('[data-chart-card="loan_new_chart"]').inner_text()
         names = {
             "credit": "人民币贷款当月新增", "hh_deposit": "居民存款同比多增",
@@ -3720,7 +3724,11 @@ class TestDashboardNewViews:
         hh_chart = _chart(page, "hh_deposit")
         assert [s["name"] for s in hh_chart["series"]] == ["居民存款同比多增", "居民存款余额"]
         assert hh_chart["series"][1]["yAxisIndex"] == 1
-        assert "居民存款余额（万亿元）" in view.locator('[data-chart-card="hh_deposit"]').inner_text()
+        hh_axis_name = page.evaluate("""() => {
+          const dom = document.querySelector('[data-chart-card="hh_deposit"] .chart-box');
+          return echarts.getInstanceByDom(dom).getOption().yAxis[1].name;
+        }""")
+        assert hh_axis_name == "居民存款余额 (万亿元)"
         assert page._js_errors == []
 
     def test_gold_primary_chart_wide(self, page):
@@ -4444,7 +4452,7 @@ class TestDashboardGroupSplit:
         page.on("request", lambda r: reqs.append(r.url) if "/api/dashboard" in r.url else None)
 
         expected = {
-            "dashmacro": 8, "dashmacro_us": 4, "dashfund": 2,
+            "dashmacro": 9, "dashmacro_us": 4, "dashfund": 2,
             "dashtrade": 4, "dashfutures": 4, "dashbond": 2, "dashval": 7,
             "dashfinancing": 5,
         }

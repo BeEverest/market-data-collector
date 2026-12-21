@@ -295,3 +295,9 @@ class TestOnlineIncremental20261221:
         report = json.loads(proc.stdout[proc.stdout.find("{"):])
         assert report["action"] == "migrate"
         assert report["pending_row_updates"] == 2
+    def test_allowed_series_includes_csi_dividend_7(self):
+        """新增中证红利 3 序列后，验收允许 7 个 series_code（4 原有 + 3 中证红利）。"""
+        from market_data.premium_series import RISK_PREMIUM_SERIES
+
+        assert set(online.ALLOWED_SERIES) == {s["code"] for s in RISK_PREMIUM_SERIES}
+        assert len(online.ALLOWED_SERIES) == 7

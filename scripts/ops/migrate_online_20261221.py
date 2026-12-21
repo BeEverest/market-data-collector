@@ -44,7 +44,10 @@ REQUIRED_TABLES = ("meta", "trade_observation", RAW_TABLE)
 
 DEFAULT_SERIES_CODE = "hs300_fed"
 DEFAULT_SERIES_NAME = "沪深300风险溢价率(FED差值)"
-ALLOWED_SERIES = ("hs300_fed", "wind_a_fed", "hs300_dividend", "wind_a_dividend")
+ALLOWED_SERIES = (
+    "hs300_fed", "wind_a_fed", "hs300_dividend", "wind_a_dividend",
+    "csi_dividend_fed", "csi_dividend_yield", "csi_dividend",
+)
 TEMP_KEY_PREFIX = "__MIG20261221_TMP__"
 
 # PRAGMA table_info 期望：(type, notnull, dflt_value, pk)。原始表列顺序在旧库补列后不同，
@@ -146,7 +149,7 @@ class MigrationError(RuntimeError):
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
-        description="2026-12-21 线上数据库增量变更（权益溢价 4 序列 + 百分位派生表）")
+        description="2026-12-21 线上数据库增量变更（权益溢价多序列 + 百分位派生表）")
     p.add_argument("--db", default=str(DEFAULT_DB), help="SQLite 主库路径")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--apply", action="store_true", help="真正执行变更（默认 dry-run）")
@@ -435,7 +438,7 @@ def checks(conn: sqlite3.Connection, *, raw_row_count_before: int | None = None,
         # 缺 series_code 列：尚未迁移，已有行全部视为未就绪
         bad_series = int(snap["raw_row_count"] or 0)
     add("raw_series_values", bad_series == 0,
-        f"series_code 空值/非法行 {bad_series}（允许 4 序列：{', '.join(ALLOWED_SERIES)}）")
+        f"series_code 空值/非法行 {bad_series}（允许 {len(ALLOWED_SERIES)} 序列：{', '.join(ALLOWED_SERIES)}）")
 
     bad_keys = 0
     legacy = snap["raw_legacy_rows"] or 0

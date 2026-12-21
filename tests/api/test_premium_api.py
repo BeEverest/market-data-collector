@@ -1,4 +1,4 @@
-"""权益溢价 4 序列：百分位重算、接口预览与估值看板联动。"""
+"""权益溢价与中证红利 7 序列：派生、百分位重算、接口预览与估值看板联动。"""
 from __future__ import annotations
 
 import pandas as pd
@@ -29,19 +29,30 @@ def _seed_premium(db_path) -> None:
         "wind_a_fed": ([2.0, 3.0, 4.0, 5.0, 6.0], 5000.0),
         "hs300_dividend": ([1.0, 2.0, 3.0, 4.0, 5.0], 3900.0),
         "wind_a_dividend": ([0.5, 1.5, 2.5, 3.5, 4.5], 5000.0),
+        "csi_dividend_fed": ([3.0, 4.0, 5.0, 6.0, 7.0], 5500.0),
+        "csi_dividend_yield": ([2.0, 3.0, 4.0, 5.0, 6.0], 5500.0),
+        # 派生存量：股息率 − 当日 cn_10y(1.0) = [1,2,3,4,5]
+        "csi_dividend": ([1.0, 2.0, 3.0, 4.0, 5.0], 5500.0),
     }
     rows = []
     for code, (vals, close) in values.items():
+        source = ("韭圈儿·指数估值(风险溢价/股息率)"
+                  if code.startswith("csi_") else "韭圈儿·股债性价比(FED/股息溢价)")
+        if code == "csi_dividend":
+            source = "派生：中证红利股息率 − 中债10年期国债收益率"
         for day, v in zip(DATES, vals):
             rows.append({
                 "trade_date": day, "series_code": code,
                 "risk_premium": v, "ratio": 3.0, "close": close,
                 "avg": 5.0, "upper1std": 6.0, "lower1std": 4.0,
                 "upper2std": 7.0, "lower2std": 3.0,
-                "source": "韭圈儿·股债性价比(FED/股息溢价)",
+                "source": source,
                 "collected_at": "2026-11-23 08:00:00",
             })
     storage.upsert_trade_risk_premium(db_path, pd.DataFrame(rows), "seed")
+    bond_rows = [{"trade_date": day, "cn_10y": 1.0, "source": "测试",
+                  "collected_at": "2026-11-23 08:00:00"} for day in DATES]
+    storage.upsert_trade_bond_yield(db_path, pd.DataFrame(bond_rows), "seed")
 
 
 class TestValuationWindowStats:
@@ -130,15 +141,15 @@ class TestPremiumPercentileApi:
         # 未重算前百分位表为空
         before = client.get("/api/data/premium-percentile").json()
         assert before["total"] == 0 and before["rows"] == []
-        assert len(before["series"]) == 4
+        assert len(before["series"]) == 7
 
         # 全量重算同时生成权益溢价百分位
         recalc = client.post("/api/trade/recompute", json={"full": True})
         assert recalc.status_code == 200 and recalc.json()["ok"] is True
 
-        # 百分位预览：一行 = 交易日 × 指标，日期倒序，4×5=20 行
+        # 百分位预览：一行 = 交易日 × 指标，日期倒序，7×5=35 行
         data = client.get("/api/data/premium-percentile").json()
-        assert data["total"] == 20
+        assert data["total"] == 35
         assert data["columns"] == ["交易日期", "指标", "当日溢价率(%)",
                                    "近半年", "近1年", "近3年", "近5年", "近10年", "全部"]
         assert [w["label"] for w in data["windows"]] == [
@@ -151,7 +162,8 @@ class TestPremiumPercentileApi:
         assert first["pct_all"] == pytest.approx(90.0)
         assert first["n_all"] == 5 and first["n_10y"] == 5
         assert {r["series_code"] for r in data["rows"]} == {
-            "hs300_fed", "wind_a_fed", "hs300_dividend", "wind_a_dividend"}
+            "hs300_fed", "wind_a_fed", "hs300_dividend", "wind_a_dividend",
+            "csi_dividend_fed", "csi_dividend_yield", "csi_dividend"}
 
         # 指标筛选 + 日期区间 + 分页 + 升序
         filtered = client.get(
@@ -163,11 +175,11 @@ class TestPremiumPercentileApi:
             "2026-11-22", "2026-11-21", "2026-11-20"]
         page2 = client.get(
             "/api/data/premium-percentile?page=2&page_size=4&order=asc").json()
-        assert page2["total"] == 20 and page2["pages"] == 5
-        assert [r["trade_date"] for r in page2["rows"]][0] == "2026-11-19"
+        assert page2["total"] == 35 and page2["pages"] == 9
+        assert [r["trade_date"] for r in page2["rows"]][0] == "2026-11-18"
         assert client.get("/api/data/premium-percentile?series=bad").status_code == 400
 
-        # 数据预览·日交易：risk_premium 长表透视为 4 指标宽表
+        # 数据预览·日交易：risk_premium 长表透视为 7 指标宽表 + 3 收盘
         wide = client.get("/api/data/trade?code=risk_premium").json()
         assert wide["total"] == 5
         row = wide["rows"][0]
@@ -176,36 +188,44 @@ class TestPremiumPercentileApi:
         assert row["万得全A股息溢价(%)"] == pytest.approx(4.5)
         assert row["沪深300风险溢价(%)"] == pytest.approx(8.0)
         assert row["沪深300股息溢价(%)"] == pytest.approx(5.0)
+        assert row["中证红利风险溢价(%)"] == pytest.approx(7.0)
+        assert row["中证红利股息率(%)"] == pytest.approx(6.0)
+        assert row["中证红利股息溢价(%)"] == pytest.approx(5.0)
         assert row["万得全A收盘"] == pytest.approx(5000.0)
         assert row["沪深300收盘"] == pytest.approx(3900.0)
+        assert row["中证红利收盘"] == pytest.approx(5500.0)
         assert "韭圈儿" in row["数据来源"]
-        assert row["采集时间"] == "2026-11-23 08:00:00"
+        # 重算后派生行会带计算时间，采集时间取当日各序列最新时间
+        assert row["采集时间"] and row["采集时间"].startswith("2026-")
         # 数据预览 tab 也能读到百分位（与独立接口同口径）
         via_trade = client.get("/api/data/trade?code=premium_percentile").json()
-        assert via_trade["total"] == 20
+        assert via_trade["total"] == 35
 
         # 原始长表仍保留全部字段供审计
         raw = client.get("/api/trade/raw?table=risk_premium").json()
-        assert raw["total"] == 20
+        assert raw["total"] == 35
         assert {r["series_code"] for r in raw["rows"]} == {
-            "hs300_fed", "wind_a_fed", "hs300_dividend", "wind_a_dividend"}
+            "hs300_fed", "wind_a_fed", "hs300_dividend", "wind_a_dividend",
+            "csi_dividend_fed", "csi_dividend_yield", "csi_dividend"}
 
         # 交易计算页最新值接口：带最新交易日百分位矩阵
         latest = client.get("/api/trade/latest").json()
         pct = latest["percentiles"]
         assert pct["date"] == "2026-11-22"
-        assert len(pct["rows"]) == 4
+        assert len(pct["rows"]) == 7
         assert [r["series_code"] for r in pct["rows"]] == [
-            "hs300_fed", "wind_a_fed", "hs300_dividend", "wind_a_dividend"]
+            "hs300_fed", "wind_a_fed", "hs300_dividend", "wind_a_dividend",
+            "csi_dividend_fed", "csi_dividend_yield", "csi_dividend"]
         assert pct["rows"][0]["pct_6m"] == pytest.approx(90.0)
         assert pct["rows"][0]["n_6m"] == 5
 
-        # 估值看板：4 图（四指标各一图），每图带区间均值/20-50-80 分位/当前百分位；摘要仍带 4 指标矩阵
+        # 估值看板：7 图，每图带区间均值/10-20-50-80-90 分位/当前百分位；摘要仍带 7 指标矩阵
         dash = client.get("/api/dashboard/valuation").json()
         assert [c["id"] for c in dash["charts"]] == [
-            "val_hs300_fed", "val_hs300_dividend", "val_wind_fed", "val_wind_dividend"]
+            "val_hs300_fed", "val_hs300_dividend", "val_wind_fed", "val_wind_dividend",
+            "val_csi_dividend_fed", "val_csi_dividend_yield", "val_csi_dividend"]
         prem = dash["summary"]["premiums"]
-        assert len(prem) == 4
+        assert len(prem) == 7
         assert prem[0]["series_code"] == "hs300_fed"
         assert prem[0]["windows"]["all"] == 90.0
         assert prem[0]["samples"]["all"] == 5
@@ -239,7 +259,7 @@ class TestPremiumPercentileApi:
         assert len(rows) == 5
 
     def test_trade_observation_uses_hs300_fed_only(self, client, db_path):
-        """4 序列长表不能把其它序列混进交易宽表 risk_premium 列。"""
+        """多序列长表不能把其它序列混进交易宽表 risk_premium 列。"""
         _seed_premium(db_path)
         client.post("/api/trade/recompute", json={"full": True})
         df = storage.read_trade(db_path)

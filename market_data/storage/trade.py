@@ -205,9 +205,11 @@ def upsert_trade_congestion(path: str | Path, df: pd.DataFrame, run_id: str = ""
 
 @_bumps_version
 def upsert_trade_risk_premium(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
-    """幂等写入权益溢价原始表（4 序列长表：一行 = 交易日 × 序列，数据源直采值原样落库）。
+    """幂等写入权益溢价原始表（7 序列长表：一行 = 交易日 × 序列）。
 
-    兼容旧调用：缺 `series_code` 时按 `hs300_fed`（沪深300风险溢价率 FED 差值）落库。
+    前 4 个序列为 equity-bond 直采值，csi_dividend_fed / csi_dividend_yield 为指数估值接口
+    直采值，csi_dividend 为数据处理阶段派生的中证红利股息溢价率；兼容旧调用：缺
+    `series_code` 时按 `hs300_fed`（沪深300风险溢价率 FED 差值）落库。
     """
     if df is None or df.empty:
         return 0

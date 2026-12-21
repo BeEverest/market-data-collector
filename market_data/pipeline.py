@@ -36,7 +36,7 @@ class DiffSummary(TypedDict):
 
 from market_data.collectors import collect_etf, collect_index, collect_macro
 from market_data.collectors.trade import collect_trade
-from market_data.premium_series import RISK_PREMIUM_SERIES
+from market_data.premium_series import COLLECTED_RISK_PREMIUM_SERIES
 from market_data.collectors.etf import fetch_nav, get_trade_dates
 from market_data.collectors.index import INDEX_CATALOG
 from market_data.collectors.macro import CODE_TO_IFACE
@@ -513,16 +513,16 @@ def _finish_trade(monitor: Monitor, raw: dict[str, pd.DataFrame], config: dict) 
         "snapshot": ("trade.stock_snapshot",),
         "breadth": ("trade.market_breadth",),
         "congestion": ("trade.congestion",),
-        # 权益溢价 4 序列各记一条成功；完成度要求 4 个全部成功（见下方 all_required）
+        # 权益溢价/中证红利 6 个采集序列各记一条成功；完成度要求全部成功（见下方 all_required）
         "risk_premium": tuple(f"trade.risk_premium.{spec['code']}"
-                              for spec in RISK_PREMIUM_SERIES),
+                              for spec in COLLECTED_RISK_PREMIUM_SERIES),
         "bond_yield": ("trade.bond_yield",),
         # 四品种各记一条成功；完成度要求 4 个全部成功（见下方 all_required）
         "index_futures": tuple(f"trade.index_futures.{h}" for h in ("IF", "IH", "IC", "IM")),
     }
     succeeded = {(r.get("interface_key") or "") for r in getattr(monitor, "records", [])
                  if r.get("status") == "success"}
-    # 股指期货 4 品种、权益溢价 4 序列均为独立请求：任一失败则该源不算「已采集」，避免总览误报完成
+    # 股指期货 4 品种、权益溢价/中证红利 6 采集序列均为独立请求：任一失败则该源不算「已采集」，避免总览误报完成
     all_required = {"index_futures", "risk_premium"}
     stat_records = []
     for source in raw:  # raw 的键即本次实际采集的源（由 sources 配置决定）

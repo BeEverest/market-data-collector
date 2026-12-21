@@ -217,19 +217,24 @@ TABLES: dict[str, dict] = {
         },
     },
     "trade_risk_premium_raw": {
-        "purpose": "权益溢价（4 序列）：万得全A / 沪深300 × 风险溢价(FED差值) / 股息溢价，"
-                   "溢价率、股债比、指数收盘与均值 ±1/2 倍标准差通道。一行 = 交易日 × 序列。",
-        "note": "4 序列均来自韭圈儿/投研工作台 equity-bond 同源接口（tab=fed 或 dividend，"
-                "code=881001.WI 或 000300.SH），数据源已算好指标，本项目原样落库、不二次计算；"
-                "百分位不采集源接口 latest.percentile，由数据处理阶段自行计算写入 "
-                "trade_risk_premium_percentile。",
+        "purpose": "权益溢价与中证红利（7 序列）：万得全A / 沪深300 × 风险溢价(FED差值) / 股息溢价，"
+                   "以及中证红利 × 风险溢价率 / 股息率 / 股息溢价率；含溢价率、股债比、指数收盘与滚动统计。"
+                   "一行 = 交易日 × 序列。",
+        "note": "前 6 个采集序列中，沪深300/万得全A 4 序列来自韭圈儿/投研工作台 equity-bond 接口"
+                "（tab=fed 或 dividend，code=881001.WI 或 000300.SH）；中证红利风险溢价率/股息率 2 序列"
+                "来自指数估值接口（code=000922.CSI，metric=premium_diff / xilv，源历史约 2016-12-21 起）。"
+                "第 7 个序列 csi_dividend（中证红利股息溢价率）由数据处理阶段派生：当日股息率 − 当日 cn_10y，"
+                "幂等写入本表（source 标注派生）；百分位不采集源接口 latest.percentile，由数据处理阶段"
+                "自行计算写入 trade_risk_premium_percentile。",
         "columns": {
             "trade_date": "交易日",
-            "series_code": "序列代码：hs300_fed / wind_a_fed / hs300_dividend / wind_a_dividend",
+            "series_code": "序列代码：hs300_fed / wind_a_fed / hs300_dividend / wind_a_dividend / "
+                           "csi_dividend_fed / csi_dividend_yield / csi_dividend（派生）",
             "series_name": "序列名称",
-            "risk_premium": "溢价率 %（FED：1/PE − 10 年期国债；股息：股息率 − 10 年期国债）",
-            "ratio": "股债比（(1/PE 或股息率) ÷ 10 年期国债收益率）",
-            "close": "对应指数收盘（万得全A 或沪深300）",
+            "risk_premium": "指标数值 %（前 4 序列为溢价率；csi_dividend_fed 为风险溢价率、"
+                            "csi_dividend_yield 为股息率、csi_dividend 为派生股息溢价率）",
+            "ratio": "股债比（(1/PE 或股息率) ÷ 10 年期国债收益率；中证红利指数估值接口不返回）",
+            "close": "对应指数收盘（万得全A / 沪深300 / 中证红利）",
             "ma70": "70 日均线",
             "avg": "溢价率滚动均值（5 年）",
             "upper1std": "+1 倍标准差上轨",
@@ -239,8 +244,8 @@ TABLES: dict[str, dict] = {
         },
     },
     "trade_risk_premium_percentile": {
-        "purpose": "权益溢价百分位（派生表）：4 序列 × 6 窗口（近半年 / 近1年 / 近3年 / 近5年 / "
-                   "近10年 / 全部）逐日历史百分位与样本数，由数据处理阶段自行计算。",
+        "purpose": "权益溢价百分位（派生表）：7 序列（含中证红利 3 序列）× 6 窗口（近半年 / 近1年 / "
+                   "近3年 / 近5年 / 近10年 / 全部）逐日历史百分位与样本数，由数据处理阶段自行计算。",
         "note": "百分位 =（窗口内低于当日值天数 + 0.5×等于当日值天数）÷ 窗口有效样本天数 ×100，"
                 "只使用截至当日的历史（无未来数据）；近半年按自然月回推，窗口历史不足按已有样本计算；"
                 "数据可全量重建，不随原始采集清理删除。",
@@ -248,7 +253,7 @@ TABLES: dict[str, dict] = {
             "trade_date": "交易日",
             "series_code": "序列代码（同原始表）",
             "series_name": "序列名称",
-            "value": "当日溢价率 %（快照，便于核对）",
+            "value": "当日指标值 %（快照，便于核对；中证红利股息率序列为股息率）",
             "pct_6m": "近半年百分位（自然月回推 6 个月）",
             "pct_1y": "近1年百分位",
             "pct_3y": "近3年百分位",

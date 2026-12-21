@@ -176,7 +176,7 @@ def _seed_data(root: Path) -> tuple[Path, dict]:
         })
     storage.upsert_trade(db_path, pd.DataFrame(trade_rows), "webui_test")
 
-    # 权益溢价（4 序列）+ 6 窗口百分位派生表（估值看板 / 交易计算页 / 数据预览）
+    # 权益溢价与中证红利（7 序列）+ 6 窗口百分位派生表（估值看板 / 交易计算页 / 数据预览）
     from market_data.premium_series import compute_premium_percentile_rows
 
     prem_dates = ["2026-10-19", "2026-10-20", "2026-10-21",
@@ -186,6 +186,9 @@ def _seed_data(root: Path) -> tuple[Path, dict]:
         "wind_a_fed": ([3.0, 3.2, 3.5, 4.0, 4.5, 5.0], 5000.0),
         "hs300_dividend": ([1.0, 1.2, 1.5, 2.0, 2.5, 3.0], 3900.0),
         "wind_a_dividend": ([0.5, 0.7, 1.0, 1.5, 2.0, 2.5], 5000.0),
+        "csi_dividend_fed": ([4.0, 4.2, 4.5, 5.0, 5.5, 6.0], 5500.0),
+        "csi_dividend_yield": ([2.0, 2.2, 2.5, 3.0, 3.5, 4.0], 5500.0),
+        "csi_dividend": ([1.0, 1.2, 1.5, 2.0, 2.5, 3.0], 5500.0),
     }
     prem_rows = []
     for code, (vals, close) in prem_specs.items():
@@ -897,20 +900,19 @@ class TestWebPage:
             assert any(x in flat for x in variants(latest["change"])), \
                 f"单日份额变化不一致：接口={latest['change']} 卡={day['all']}"
 
-    def test_chart1_includes_latest_month_from_secondary_series(self, page):
-        """回归：GDP 为季度序列，不能让进出口同比的最新月份没有 X 轴坐标。"""
+    def test_chart1_and_chart9_series(self, page):
+        """图1为GDP、GDP同比；图9为进出口（出口额等月度系列含最新月份）。"""
         _switch(page, "dashmacro")
         chart = _chart(page, "gdp_trade")
-        assert LATEST_MONTH in chart["categories"]
-
-        # ECharts 的 series.data 已按 categories 对齐为一维数值数组。
-        trade = next(s for s in chart["series"] if s["name"] == "进出口同比")
-        pairs = dict(zip(chart["categories"], trade["data"]))
-        assert pairs[LATEST_MONTH] == pytest.approx(TRADE_YOY_LAST, abs=1e-4)
-
+        assert [s["name"] for s in chart["series"]] == ["GDP", "GDP同比"]
         gdp = next(s for s in chart["series"] if s["name"] == "GDP同比")
-        gdp_pairs = dict(zip(chart["categories"], gdp["data"]))
-        assert gdp_pairs[LATEST_MONTH] is None  # 季度点不伪造月度值
+        assert gdp["data"]
+
+        trade_chart = _chart(page, "import_export")
+        assert LATEST_MONTH in trade_chart["categories"]
+        trade = next(s for s in trade_chart["series"] if s["name"] == "进出口同比")
+        pairs = dict(zip(trade_chart["categories"], trade["data"]))
+        assert pairs[LATEST_MONTH] == pytest.approx(TRADE_YOY_LAST, abs=1e-4)
         assert page._js_errors == []
 
     def test_dashboard_default_range_last_year_not_full_load(self, page):
@@ -931,12 +933,12 @@ class TestWebPage:
           start: document.querySelector('#v-dashmacro [data-range-start]')?.value || '',
           end: document.querySelector('#v-dashmacro [data-range-end]')?.value || '',
           activeMonths: document.querySelector('#v-dashmacro .seg-btn.active[data-months]')?.dataset.months,
-          expectedStart: shiftMonth(State.LAST, -12),
+          expectedStart: shiftMonth(State.LAST, -36),
           last: State.LAST
         })""")
         assert state["start"] == state["expectedStart"]
         assert state["end"] == state["last"]
-        assert state["activeMonths"] == "12"
+        assert state["activeMonths"] == "36"
         assert reqs
         assert "months=12" in reqs[-1]
         assert "start=" + state["start"] in reqs[-1]
@@ -2177,13 +2179,14 @@ class TestDashboardNewViews:
         assert "dashval" in page.evaluate("Object.keys(VIEWS)")
         _switch(page, "dashval")
         view = page.locator("#v-dashval")
-        # 旧通道图与 4 张多窗口百分位图已移除，改为四指标各一图
+        # 旧通道图与 4 张多窗口百分位图已移除，改为七指标各一图（含中证红利 3 图）
         assert view.locator('[data-chart-card="val_fed_band"]').count() == 0
         assert view.locator('[data-chart-card="val_fed_percentile"]').count() == 0
-        for chart_id in ("val_hs300_fed", "val_hs300_dividend", "val_wind_fed", "val_wind_dividend"):
+        for chart_id in ("val_hs300_fed", "val_hs300_dividend", "val_wind_fed", "val_wind_dividend",
+                         "val_csi_dividend_fed", "val_csi_dividend_yield", "val_csi_dividend"):
             assert view.locator(f'[data-chart-card="{chart_id}"]').count() == 1, chart_id
         # 每图 7 张 KPI 卡（指标+当前百分位、均值、10/20/50/80/90 分位）
-        for chart_id in ("val_hs300_fed", "val_wind_dividend"):
+        for chart_id in ("val_hs300_fed", "val_wind_dividend", "val_csi_dividend"):
             card = view.locator(f'[data-chart-card="{chart_id}"]')
             assert card.locator(".val-kpi").count() == 7
             text = card.inner_text()
@@ -2203,6 +2206,7 @@ class TestDashboardNewViews:
         assert notes.count() == 1
         notes_text = notes.inner_text()
         assert "风险溢价率" in notes_text and "股息溢价率" in notes_text and "百分位" in notes_text
+        assert "中证红利" in notes_text and "股息率" in notes_text
         assert page._js_errors == []
 
     def test_valuation_stats_chart_series_and_tooltip(self, page):
@@ -4441,7 +4445,7 @@ class TestDashboardGroupSplit:
 
         expected = {
             "dashmacro": 8, "dashmacro_us": 4, "dashfund": 2,
-            "dashtrade": 4, "dashfutures": 4, "dashbond": 2, "dashval": 4,
+            "dashtrade": 4, "dashfutures": 4, "dashbond": 2, "dashval": 7,
             "dashfinancing": 5,
         }
         for view, count in expected.items():
@@ -4679,14 +4683,14 @@ class TestAssetsQualityIssues:
 
 
 class TestPremiumPercentileWebUI:
-    """权益溢价 4 指标：完整百分位表只在交易计算页，数据预览仅保留宽表。"""
+    """权益溢价与中证红利 7 指标：完整百分位表只在交易计算页，数据预览仅保留宽表。"""
 
     def test_tradecalc_percentile_table(self, page):
         _switch(page, "tradecalc")
         page.wait_for_function(
             """() => {
               const t = document.querySelector('#v-tradecalc [data-preview-table="tradepct"]');
-              return t && t.querySelectorAll('tbody tr').length === 24;
+              return t && t.querySelectorAll('tbody tr').length === 25 && State.PREVIEW_STATE.tradepct.total === 42;
             }""", timeout=15000)
         card = page.locator("#v-tradecalc [data-trade-pct-card]")
         text = card.inner_text()
@@ -4698,13 +4702,16 @@ class TestPremiumPercentileWebUI:
                       "近3年", "近5年", "近10年", "全部"):
             assert label in head, label
         rows = card.locator("tbody tr")
-        assert rows.count() == 24  # 4 指标 × 6 交易日：逐日历史，不是最新交易日快照
+        assert rows.count() == 25  # 第一页 25 行（共 7 指标 × 6 交易日 = 42 行，逐日历史）
         texts = rows.all_inner_texts()
         assert any("沪深300风险溢价" in x for x in texts)
         assert any("万得全A股息溢价" in x for x in texts)
+        assert any("中证红利风险溢价" in x for x in texts)
+        assert any("中证红利股息率" in x for x in texts)
+        assert any("中证红利股息溢价" in x for x in texts)
         tip = card.locator("tbody .pct-val").first.get_attribute("title") or ""
         assert "样本数" in tip and "天" in tip
-        assert page.evaluate("State.PREVIEW_STATE.tradepct.total") == 24
+        assert page.evaluate("State.PREVIEW_STATE.tradepct.total") == 42
 
         # 最新值卡片改名「交易指标最新值」并排在权益溢价百分位前；公式说明在页面底部
         html = page.locator("#v-tradecalc").inner_html()
@@ -4725,33 +4732,33 @@ class TestPremiumPercentileWebUI:
     def test_tradecalc_percentile_reset(self, page):
         _switch(page, "tradecalc")
         page.wait_for_function(
-            "() => document.querySelectorAll('#v-tradecalc [data-preview-table=\"tradepct\"] tbody tr').length === 24",
+            "() => document.querySelectorAll('#v-tradecalc [data-preview-table=\"tradepct\"] tbody tr').length === 25",
             timeout=15000)
-        # 日期筛选：只看最新交易日 4 指标
+        # 日期筛选：只看最新交易日 7 指标
         page.fill("#v-tradecalc [data-filter-start]", "2026-10-26")
         page.fill("#v-tradecalc [data-filter-end]", "2026-10-26")
         page.click("#v-tradecalc [data-act='filter']")
         page.wait_for_function(
-            "() => document.querySelectorAll('#v-tradecalc [data-preview-table=\"tradepct\"] tbody tr').length === 4",
+            "() => document.querySelectorAll('#v-tradecalc [data-preview-table=\"tradepct\"] tbody tr').length === 7",
             timeout=15000)
-        assert page.evaluate("State.PREVIEW_STATE.tradepct.total") == 4
+        assert page.evaluate("State.PREVIEW_STATE.tradepct.total") == 7
         # 默认区间：交易计算页恢复全历史
         page.click("#v-tradecalc [data-act='filter-reset']")
         page.wait_for_function(
-            "() => document.querySelectorAll('#v-tradecalc [data-preview-table=\"tradepct\"] tbody tr').length === 24",
+            "() => document.querySelectorAll('#v-tradecalc [data-preview-table=\"tradepct\"] tbody tr').length === 25",
             timeout=15000)
-        assert page.evaluate("State.PREVIEW_STATE.tradepct.total") == 24
+        assert page.evaluate("State.PREVIEW_STATE.tradepct.total") == 42
         assert page._js_errors == []
 
     def test_preview_trade_no_percentile_tab(self, page):
         _switch(page, "prev-trade")
         tabs = page.locator('#v-prev-trade .em-tab').all_inner_texts()
-        assert "权益溢价（4 指标）" in tabs
+        assert "权益溢价（7 指标）" in tabs
         assert "权益溢价百分位" not in tabs
         assert page.locator('#v-prev-trade .em-tab[data-table="premium_percentile"]').count() == 0
         assert page.locator('#v-prev-trade [data-filter-variety]').count() == 0
 
-        # 宽表仍在：4 溢价 + 2 指数收盘，按交易日一行
+        # 宽表仍在：7 指标 + 3 指数收盘，按交易日一行
         page.locator('#v-prev-trade .em-tab[data-table="risk_premium"]').click()
         page.wait_for_function(
             """() => {
@@ -4761,13 +4768,16 @@ class TestPremiumPercentileWebUI:
         head = page.locator('#v-prev-trade [data-preview-table="trade"] thead').inner_text()
         for label in ("交易日期", "万得全A风险溢价(%)", "万得全A股息溢价(%)",
                       "沪深300风险溢价(%)", "沪深300股息溢价(%)",
-                      "万得全A收盘", "沪深300收盘", "数据来源", "采集时间"):
+                      "中证红利风险溢价(%)", "中证红利股息率(%)", "中证红利股息溢价(%)",
+                      "万得全A收盘", "沪深300收盘", "中证红利收盘",
+                      "数据来源", "采集时间"):
             assert label in head, label
         first_row = page.locator('#v-prev-trade [data-preview-table="trade"] tbody tr').first
         cells = [x.strip() for x in first_row.locator("td").all_inner_texts()]
         assert cells[0] == "2026-10-26"
         assert cells[1] == "5" and cells[2] == "2.5"      # 万得全A风险溢价 / 股息溢价
         assert cells[3] == "7" and cells[4] == "3"        # 沪深300风险溢价 / 股息溢价
-        assert cells[5] == "5,000" and cells[6] == "3,900"  # 万得全A / 沪深300 收盘
-        assert "韭圈儿" in cells[7]
+        assert cells[5] == "6" and cells[6] == "4" and cells[7] == "3"  # 中证红利 风险溢价/股息率/股息溢价
+        assert cells[8] == "5,000" and cells[9] == "3,900" and cells[10] == "5,500"  # 收盘
+        assert "韭圈儿" in cells[11]
         assert page._js_errors == []

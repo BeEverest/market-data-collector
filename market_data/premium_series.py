@@ -1,10 +1,13 @@
-"""权益溢价四序列元数据 + 多窗口百分位计算（纯函数，零三方依赖）。
+"""权益溢价序列元数据 + 多窗口百分位计算（纯函数，零三方依赖）。
 
-口径（与韭圈儿/股债性价比同源接口 `funddb.cn/indicators`）：
-  - `hs300_fed`        沪深300风险溢价率(FED差值)：1/沪深300 PE_TTM − 10年期国债收益率
-  - `wind_a_fed`       万得全A风险溢价率(FED差值)：1/万得全A PE_TTM − 10年期国债收益率
-  - `hs300_dividend`   沪深300股息溢价率：沪深300股息率 − 10年期国债收益率
-  - `wind_a_dividend`  万得全A股息溢价率：万得全A股息率 − 10年期国债收益率
+口径（与韭圈儿/股债性价比 + 指数估值同源页面 `funddb.cn`）：
+  - `hs300_fed`           沪深300风险溢价率(FED差值)：1/沪深300 PE_TTM − 10年期国债收益率
+  - `wind_a_fed`          万得全A风险溢价率(FED差值)：1/万得全A PE_TTM − 10年期国债收益率
+  - `hs300_dividend`      沪深300股息溢价率：沪深300股息率 − 10年期国债收益率
+  - `wind_a_dividend`     万得全A股息溢价率：万得全A股息率 − 10年期国债收益率
+  - `csi_dividend_fed`    中证红利风险溢价率(FED差值)：指数估值接口 metric=premium_diff 直采
+  - `csi_dividend_yield`  中证红利股息率：指数估值接口 metric=xilv 直采
+  - `csi_dividend`        中证红利股息溢价率（派生）：中证红利股息率 − 当日 10 年期国债收益率
 
 百分位完全在数据处理阶段自行计算，不采集源接口的 `latest.percentile`：
   - 固定 6 个窗口：近半年（回推 6 个自然月）、近1年、近3年、近5年、近10年、全部；
@@ -17,20 +20,43 @@ from __future__ import annotations
 
 import calendar
 from bisect import bisect_left
+from typing import Any
 
-# 4 个序列：code 为落库/接口稳定标识，name 为任务与监控名称，short 为展示简称。
+# 7 个序列：code 为落库/接口稳定标识，name 为任务与监控名称，short 为展示简称。
+# origin=collect 为采集序列（6 个），origin=derived 为数据处理阶段派生序列（1 个）。
+# api=equity-bond 走股债性价比接口（tab/code），api=index-valuation 走指数估值接口（code/metric）。
 RISK_PREMIUM_SERIES: tuple[dict[str, str], ...] = (
     {"code": "hs300_fed", "name": "沪深300风险溢价率(FED差值)", "short": "沪深300风险溢价",
-     "tab": "fed", "index": "000300.SH", "index_name": "沪深300"},
+     "tab": "fed", "index": "000300.SH", "index_name": "沪深300",
+     "api": "equity-bond", "origin": "collect"},
     {"code": "wind_a_fed", "name": "万得全A风险溢价率(FED差值)", "short": "万得全A风险溢价",
-     "tab": "fed", "index": "881001.WI", "index_name": "万得全A"},
+     "tab": "fed", "index": "881001.WI", "index_name": "万得全A",
+     "api": "equity-bond", "origin": "collect"},
     {"code": "hs300_dividend", "name": "沪深300股息溢价率", "short": "沪深300股息溢价",
-     "tab": "dividend", "index": "000300.SH", "index_name": "沪深300"},
+     "tab": "dividend", "index": "000300.SH", "index_name": "沪深300",
+     "api": "equity-bond", "origin": "collect"},
     {"code": "wind_a_dividend", "name": "万得全A股息溢价率", "short": "万得全A股息溢价",
-     "tab": "dividend", "index": "881001.WI", "index_name": "万得全A"},
+     "tab": "dividend", "index": "881001.WI", "index_name": "万得全A",
+     "api": "equity-bond", "origin": "collect"},
+    {"code": "csi_dividend_fed", "name": "中证红利风险溢价率(FED差值)", "short": "中证红利风险溢价",
+     "index": "000922.CSI", "index_name": "中证红利",
+     "api": "index-valuation", "metric": "premium_diff", "origin": "collect"},
+    {"code": "csi_dividend_yield", "name": "中证红利股息率", "short": "中证红利股息率",
+     "index": "000922.CSI", "index_name": "中证红利",
+     "api": "index-valuation", "metric": "xilv", "origin": "collect"},
+    {"code": "csi_dividend", "name": "中证红利股息溢价率", "short": "中证红利股息溢价",
+     "index": "000922.CSI", "index_name": "中证红利", "origin": "derived"},
 )
 RISK_PREMIUM_BY_CODE: dict[str, dict[str, str]] = {s["code"]: s for s in RISK_PREMIUM_SERIES}
+COLLECTED_RISK_PREMIUM_SERIES: tuple[dict[str, str], ...] = tuple(
+    s for s in RISK_PREMIUM_SERIES if s.get("origin", "collect") == "collect")
+DERIVED_RISK_PREMIUM_SERIES: tuple[dict[str, str], ...] = tuple(
+    s for s in RISK_PREMIUM_SERIES if s.get("origin") == "derived")
 DEFAULT_SERIES_CODE = "hs300_fed"
+CSI_DIVIDEND_FED_CODE = "csi_dividend_fed"
+CSI_DIVIDEND_YIELD_CODE = "csi_dividend_yield"
+CSI_DIVIDEND_PREMIUM_CODE = "csi_dividend"
+DERIVED_PREMIUM_SOURCE = "派生：中证红利股息率 − 中债10年期国债收益率"
 
 # 6 个窗口：(列后缀, 展示名, 回推方式, 数量)。all = 该序列首个交易日至今。
 PERCENTILE_WINDOWS: tuple[tuple[str, str, str, int], ...] = (
@@ -147,6 +173,87 @@ def _percentile_for_window(dates: list[str], values: list[float],
         equal = le - less
         pct[i] = round((less + 0.5 * equal) * 100.0 / total, 2)
     return pct, counts
+
+
+def _finite_float(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return None
+    return out if out == out and out not in (float("inf"), float("-inf")) else None
+
+
+def compute_csi_dividend_premium_rows(
+    raw_rows: list[dict],
+    bond_rows: list[dict],
+    *,
+    source: str = DERIVED_PREMIUM_SOURCE,
+    collected_at: str = "",
+    run_id: str = "",
+) -> list[dict]:
+    """派生中证红利股息溢价率：中证红利股息率 − 当日中债10年期国债收益率。
+
+    输入为原始溢价长表行（含 csi_dividend_yield 的 risk_premium=股息率）和国债收益率行
+    （trade_date / cn_10y）；同日两者都有有效值才生成，缺任一也不做跨日插值/回填。
+    输出行与 `trade_risk_premium_raw` 字段对齐，供写入现有原始表后走同一套百分位与展示。
+    """
+    yields: dict[str, tuple[float, float | None]] = {}
+    closes: dict[str, float | None] = {}
+    for r in raw_rows or []:
+        day = str(r.get("trade_date") or "")[:10]
+        if not day:
+            continue
+        code = str(r.get("series_code") or DEFAULT_SERIES_CODE)
+        close = _finite_float(r.get("close"))
+        if code in (CSI_DIVIDEND_FED_CODE, CSI_DIVIDEND_YIELD_CODE) and close is not None:
+            prev_close = closes.get(day)
+            if prev_close is None:
+                closes[day] = close
+        if code != CSI_DIVIDEND_YIELD_CODE:
+            continue
+        val = _finite_float(r.get("risk_premium"))
+        if val is None:
+            continue
+        yields[day] = (val, close)
+    bonds: dict[str, float] = {}
+    for r in bond_rows or []:
+        day = str(r.get("trade_date") or "")[:10]
+        if not day:
+            continue
+        y10 = _finite_float(r.get("cn_10y"))
+        if y10 is not None:
+            bonds[day] = y10
+
+    name = RISK_PREMIUM_BY_CODE.get(CSI_DIVIDEND_PREMIUM_CODE, {}).get(
+        "name", "中证红利股息溢价率")
+    out: list[dict] = []
+    for day in sorted(set(yields) & set(bonds)):
+        y_div = yields[day][0]
+        value = round(y_div - bonds[day], 4)
+        close = yields[day][1]
+        if close is None:
+            close = closes.get(day)
+        out.append({
+            "biz_key": f"EP_{CSI_DIVIDEND_PREMIUM_CODE}_{day.replace('-', '')}",
+            "trade_date": day,
+            "series_code": CSI_DIVIDEND_PREMIUM_CODE,
+            "series_name": name,
+            "risk_premium": value,
+            "ratio": None,
+            "close": close,
+            "ma70": None,
+            "avg": None,
+            "upper1std": None,
+            "lower1std": None,
+            "upper2std": None,
+            "lower2std": None,
+            "source": source,
+            "collected_at": collected_at,
+            "run_id": run_id,
+        })
+    return out
 
 
 def compute_premium_percentile_rows(rows: list[dict]) -> list[dict]:

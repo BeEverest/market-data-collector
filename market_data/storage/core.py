@@ -486,7 +486,8 @@ def _init_schema_impl(path: str | Path) -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_tcongestion_date ON trade_congestion_raw(trade_date DESC);
 
-            -- 权益溢价（4 序列）：韭圈儿/投研工作台 FED 差值 + 股息溢价差值口径。
+            -- 权益溢价与中证红利（7 序列）：沪深300/万得全A 4 序列 + 中证红利风险溢价率/
+            -- 股息率（采集）+ 中证红利股息溢价率（派生，由数据处理阶段幂等写入本表）。
             -- 一行 = 一个交易日 × 一个序列（series_code：hs300_fed / wind_a_fed /
             -- hs300_dividend / wind_a_dividend）；数据源已算好指标，采集层原样落库。
             CREATE TABLE IF NOT EXISTS trade_risk_premium_raw (
@@ -822,7 +823,7 @@ def _init_schema_impl(path: str | Path) -> None:
         )
         # 2026-12-20：模板指标分类统一，旧库 `回购`/`回购用途` 行归一为 `回购及用途`（含 biz_key）
         _migrate_financing_categories(conn)
-        # 2026-12-21：权益溢价单序列 → 4 序列长表，旧行回填 hs300_fed 并重写 biz_key
+        # 2026-12-21：权益溢价单序列 → 多序列长表，旧行回填 hs300_fed 并重写 biz_key
         _migrate_risk_premium_series(conn)
         # 旧库在线升级：只补列，不重建/不清理任何采集原数据。
         _ensure_column(conn, "trade_observation", "risk_premium", "REAL")

@@ -9,6 +9,7 @@ import pytest
 import market_data.storage as storage
 from market_data.premium_series import (
     PERCENTILE_KEYS,
+    compute_csi_dividend_premium_rows,
     compute_premium_percentile_rows,
     shift_months,
 )
@@ -161,3 +162,74 @@ class TestPremiumPercentileStorage:
         assert got.iloc[0]["biz_key"] == "EP_hs300_fed_20261126"
         assert got.iloc[0]["series_code"] == "hs300_fed"
         assert got.iloc[0]["series_name"] == "沪深300风险溢价率(FED差值)"
+
+
+class TestCsiDividendPremiumDerivation:
+    """中证红利股息溢价率 = 中证红利股息率 − 当日 cn_10y（纯函数 + 处理器落库）。"""
+
+    def test_derive_only_when_yield_and_bond_both_present(self):
+        raw_rows = [
+            {"trade_date": "2026-12-16", "series_code": "csi_dividend_yield",
+             "risk_premium": 4.30, "close": 5510.0},
+            {"trade_date": "2026-12-17", "series_code": "csi_dividend_fed",
+             "risk_premium": 9.80, "close": 5520.0},
+            {"trade_date": "2026-12-17", "series_code": "csi_dividend_yield",
+             "risk_premium": 4.2251, "close": 5528.6},
+            {"trade_date": "2026-12-18", "series_code": "csi_dividend_yield",
+             "risk_premium": 4.10, "close": None},  # 无当日债券收益率 → 跳过
+        ]
+        bond_rows = [
+            {"trade_date": "2026-12-16", "cn_10y": 1.5018},
+            {"trade_date": "2026-12-17", "cn_10y": 1.4908},
+            {"trade_date": "2026-12-18", "cn_10y": None},
+        ]
+        out = compute_csi_dividend_premium_rows(
+            raw_rows, bond_rows, collected_at="2026-12-18 09:00:00", run_id="r1")
+        assert [r["trade_date"] for r in out] == ["2026-12-16", "2026-12-17"]
+        first, second = out
+        assert first["series_code"] == "csi_dividend"
+        assert first["series_name"] == "中证红利股息溢价率"
+        assert first["risk_premium"] == pytest.approx(2.7982)
+        assert first["biz_key"] == "EP_csi_dividend_20261216"
+        assert first["close"] == pytest.approx(5510.0)
+        assert first["source"].startswith("派生：")
+        assert first["run_id"] == "r1" and first["collected_at"] == "2026-12-18 09:00:00"
+        assert second["risk_premium"] == pytest.approx(2.7343)
+        # 股息行 close 缺失时可回退到同日的 csi_dividend_fed 收盘
+        assert second["close"] == pytest.approx(5528.6)
+
+    def test_recompute_writes_derived_row_and_percentile(self, db_path):
+        from market_data.processors.trade import recompute_trade_premium_percentiles
+
+        raw = pd.DataFrame([
+            {"trade_date": "2026-12-16", "series_code": "csi_dividend_fed",
+             "series_name": "中证红利风险溢价率(FED差值)", "risk_premium": 9.80,
+             "close": 5510.0, "source": "测试"},
+            {"trade_date": "2026-12-16", "series_code": "csi_dividend_yield",
+             "series_name": "中证红利股息率", "risk_premium": 4.30,
+             "close": 5510.0, "source": "测试"},
+            {"trade_date": "2026-12-17", "series_code": "csi_dividend_yield",
+             "series_name": "中证红利股息率", "risk_premium": 4.2251,
+             "close": 5528.6, "source": "测试"},
+        ])
+        bond = pd.DataFrame([
+            {"trade_date": "2026-12-16", "cn_10y": 1.5018},
+            {"trade_date": "2026-12-17", "cn_10y": 1.4908},
+        ])
+        storage.upsert_trade_risk_premium(db_path, raw, "seed")
+        storage.upsert_trade_bond_yield(db_path, bond, "seed")
+        assert recompute_trade_premium_percentiles(db_path, run_id="", full=True) == 5
+
+        got_raw = storage.read_trade_raw(db_path, "risk_premium")
+        derived = got_raw[got_raw["series_code"] == "csi_dividend"].sort_values("trade_date")
+        assert len(derived) == 2
+        assert derived["risk_premium"].tolist() == pytest.approx([2.7982, 2.7343])
+        assert derived.iloc[0]["close"] == pytest.approx(5510.0)
+
+        pct = storage.read_trade_premium_percentile(db_path)
+        assert set(pct["series_code"]) == {
+            "csi_dividend_fed", "csi_dividend_yield", "csi_dividend"}
+        assert len(pct[pct["series_code"] == "csi_dividend"]) == 2
+        last = pct[(pct["series_code"] == "csi_dividend")
+                   & (pct["trade_date"] == "2026-12-17")].iloc[0]
+        assert last["value"] == pytest.approx(2.7343)

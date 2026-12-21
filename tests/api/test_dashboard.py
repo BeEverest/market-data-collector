@@ -57,8 +57,18 @@ def _macro_rows() -> pd.DataFrame:
         })
         rows.append({
             "指标代码": "RMB_DEPOSIT", "指标名称": "人民币存款余额", "日期": date,
-            "数值": 10_000.0 + (100.0 if i % 2 else 0.0), "单位": "亿元", "同比(%)": None,
+            "数值": 10_000.0 + (100.0 if i % 2 else 0.0), "单位": "亿元", "同比(%)": 7.5,
             "环比(%)": None, "数据源": "PBC", "采集时间": "test", "run_id": "test",
+        })
+        rows.append({
+            "指标代码": "EXPORT", "指标名称": "出口额", "日期": date,
+            "数值": 3_000.0 + i, "单位": "亿美元", "同比(%)": 5.0,
+            "环比(%)": None, "数据源": "海关总署", "采集时间": "test", "run_id": "test",
+        })
+        rows.append({
+            "指标代码": "IMPORT", "指标名称": "进口额", "日期": date,
+            "数值": 2_000.0 + i, "单位": "亿美元", "同比(%)": 2.0,
+            "环比(%)": None, "数据源": "海关总署", "采集时间": "test", "run_id": "test",
         })
         rows.append({
             "指标代码": "HH_DEPOSIT", "指标名称": "居民储蓄存款余额", "日期": date,
@@ -95,60 +105,107 @@ class TestMacroDashboard:
         self.charts = build_macro_charts(
             _derived_rows(self.codes, self.dates), _macro_rows(), _index_rows(), months=3)
 
-    def test_seven_charts_in_order(self):
-        assert len(self.charts) == 8
+    def test_nine_charts_in_order(self):
+        assert len(self.charts) == 9
         assert [c["id"] for c in self.charts] == [
-            "gdp_trade", "price", "credit", "money_gap",
-            "m2_market", "hh_deposit", "gold", "loan_new_chart",
+            "gdp_trade", "import_export", "price", "credit",
+            "money_gap", "loan_new_chart", "hh_deposit", "gold", "m2_market",
         ]
-        assert self.charts[0]["title"].startswith("图1")
-        assert self.charts[7]["title"].startswith("图8")
-        # 图8：人民币存款当月新增（余额月度差分），柱状单轴
-        deposit = self.charts[7]
-        assert deposit["title"].endswith("人民币存款当月新增")
+        assert [c["title"].split("：", 1)[0] for c in self.charts] == [
+            f"图{i}" for i in range(1, 10)]
+        assert self.charts[0]["title"] == "图1：GDP"
+        assert self.charts[1]["title"] == "图2：进出口"
+        assert self.charts[2]["title"] == "图3：生产及消费"
+        assert self.charts[3]["title"] == "图4：社融及人民币贷款"
+        assert self.charts[4]["title"] == "图5：货币增速"
+        assert self.charts[5]["title"] == "图6：人民币存款"
+        assert self.charts[6]["title"] == "图7：居民存款"
+        assert self.charts[7]["title"] == "图8：黄金当月新增/吨"
+        assert self.charts[8]["title"] == "图9：A股总市值/M2"
+        # 图6：人民币存款当月新增（余额月度差分，柱）+ 人民币存款同比（右轴线）
+        deposit = self.charts[5]
         assert deposit["series"][0]["name"] == "人民币存款当月新增"
         assert deposit["series"][0]["type"] == "bar"
-        assert len(deposit["y_axes"]) == 1 and deposit["y_axes"][0]["name"] == "当月新增 (亿元)"
-        # 四组增量柱状图均带正负着色标记
+        assert len(deposit["y_axes"]) == 2
+        assert deposit["y_axes"][0]["name"] == "当月新增 (亿元)"
+        assert deposit["y_axes"][1]["name"] == "同比 (%)"
+        assert deposit["series"][1]["name"] == "人民币存款当月新增同比"
+        assert deposit["series"][1]["type"] == "line" and deposit["series"][1]["y_axis_index"] == 1
+        # 图6/图7 仅右轴（折线）自适应并从非 0 开始；左轴柱保持 0 基线
+        assert deposit["adaptive_axis"] == [1]
+        # 增量柱状图均带正负着色标记；图3 CPI-PPI 剪刀差、图5 M1-M2 剪刀差为柱状
         by_id = {c["id"]: c for c in self.charts}
         assert by_id["credit"]["series"][1]["color_by_sign"] is True
         assert by_id["hh_deposit"]["series"][0]["color_by_sign"] is True
         assert by_id["gold"]["series"][0]["color_by_sign"] is True
         assert deposit["series"][0]["color_by_sign"] is True
+        assert by_id["price"]["series"][3]["name"] == "CPI-PPI剪刀差"
+        assert by_id["price"]["series"][3]["type"] == "bar"
+        assert by_id["price"]["series"][3]["color_by_sign"] is True
+        assert by_id["money_gap"]["series"][2]["type"] == "bar"
+        assert by_id["money_gap"]["series"][2]["y_axis_index"] == 1
+        assert by_id["money_gap"]["series"][2]["color_by_sign"] is True
 
     def test_deposit_monthly_delta(self):
-        deposit = self.charts[7]  # 图8：人民币存款当月新增
+        deposit = next(c for c in self.charts if c["id"] == "loan_new_chart")  # 图6
         assert deposit["series"][0]["data"] == [["2026-09", 100.0], ["2026-10", -100.0]]
+        assert deposit["series"][1]["data"] == [
+            ["2026-08", 7.5], ["2026-09", 7.5], ["2026-10", 7.5]]
 
     def test_chart_series_and_axes(self):
         by_id = {c["id"]: c for c in self.charts}
-        # 图1 GDP 用次坐标轴（右轴），进出口同比保持左轴
+        # 图1：GDP（万亿元左轴柱）+ GDP同比（右轴线）
         gdp = by_id["gdp_trade"]
         assert len(gdp["y_axes"]) == 2
+        assert gdp["y_axes"][0]["name"] == "GDP (万亿元)"
         assert gdp["y_axes"][1]["name"] == "GDP同比 (%)"
-        assert gdp["series"][0]["name"] == "GDP同比" and gdp["series"][0]["y_axis_index"] == 1
-        assert gdp["series"][1]["name"] == "进出口同比" and gdp["series"][1]["y_axis_index"] == 0
+        assert [s["name"] for s in gdp["series"]] == ["GDP", "GDP同比"]
+        assert gdp["series"][0]["type"] == "bar" and gdp["series"][0]["y_axis_index"] == 0
+        assert gdp["series"][1]["type"] == "line" and gdp["series"][1]["y_axis_index"] == 1
+        assert gdp["series"][0]["data"][-1] == ["2026-10", 0.01]
         assert [s["name"] for s in by_id["price"]["series"]] == [
             "社零同比", "CPI同比", "PPI同比", "CPI-PPI剪刀差"]
+        # 图4：社融及人民币贷款，仅左轴自适应、右轴贷款柱保持 0 起点
         credit = by_id["credit"]
         assert len(credit["y_axes"]) == 2
         assert credit["series"][1]["y_axis_index"] == 1
         assert credit["series"][1]["type"] == "bar"
+        assert credit["adaptive_axis"] == [0]
+        # 图5：M1/M2 左轴、M1-M2 剪刀差次轴柱；仅主坐标轴自适应
+        money_gap = by_id["money_gap"]
+        assert [s["name"] for s in money_gap["series"]] == [
+            "M1同比增速", "M2同比增速", "M1-M2剪刀差"]
+        assert len(money_gap["y_axes"]) == 2
+        assert money_gap["y_axes"][0]["name"] == "同比 (%)"
+        assert money_gap["y_axes"][1]["name"] == "剪刀差 (百分点)"
+        assert money_gap["series"][0]["y_axis_index"] == 0
+        assert money_gap["series"][1]["y_axis_index"] == 0
+        assert money_gap["series"][2]["y_axis_index"] == 1
+        assert money_gap["adaptive_axis"] == [0]
+        # 图9：进口额、出口额（左轴柱）+ 进出口同比（右轴线）
+        trade = by_id["import_export"]
+        assert [s["name"] for s in trade["series"]] == ["进口额", "出口额", "进出口同比"]
+        assert trade["series"][0]["type"] == "bar" and trade["series"][0]["y_axis_index"] == 0
+        assert trade["series"][1]["type"] == "bar" and trade["series"][1]["y_axis_index"] == 0
+        assert trade["series"][2]["type"] == "line" and trade["series"][2]["y_axis_index"] == 1
+        assert trade["series"][0]["data"][-1] == ["2026-10", 2002.0]
+        assert trade["series"][1]["data"][-1] == ["2026-10", 3002.0]
         m2_chart = by_id["m2_market"]
         assert len(m2_chart["y_axes"]) == 3
         assert [s["name"] for s in m2_chart["series"]] == [
             "M2", "A股总市值", "A股总市值/M2", "上证指数"]
-        # 图5 三轴均非 0 起点自适应，最小值与横轴留白
+        # 图9 三轴均非 0 起点自适应，最小值与横轴留白（唯一全轴自适应宏观图）
         assert m2_chart["adaptive_axis"] is True
-        assert all(not c.get("adaptive_axis") for c in self.charts if c["id"] != "m2_market")
-        # 图6：居民存款同比多增柱 + 居民存款余额万亿元右轴线
+        assert all(not c.get("adaptive_axis") for c in self.charts if c["id"] != "m2_market"
+                   and c["id"] not in {"credit", "money_gap", "loan_new_chart", "hh_deposit"})
+        # 图7：居民存款同比多增柱 + 居民存款余额万亿元右轴线；仅右轴自适应
         hh = by_id["hh_deposit"]
-        assert hh["title"].endswith("居民存款同比多增、居民存款余额（万亿元）")
         assert [s["name"] for s in hh["series"]] == ["居民存款同比多增", "居民存款余额"]
         assert len(hh["y_axes"]) == 2
         assert hh["y_axes"][1]["name"] == "居民存款余额 (万亿元)"
         assert hh["series"][0]["type"] == "bar" and hh["series"][0]["y_axis_index"] == 0
         assert hh["series"][1]["type"] == "line" and hh["series"][1]["y_axis_index"] == 1
+        assert hh["adaptive_axis"] == [1]
         assert hh["series"][1]["data"] == [
             ["2026-08", 150.0], ["2026-09", 151.0], ["2026-10", 152.0]]
 
@@ -679,7 +736,7 @@ class TestDashboardApi:
         etf = client.get("/api/dashboard/etf?months=12&dim=all").json()
 
         assert macro["params"]["months"] == 12
-        assert len(macro["charts"]) == 8
+        assert len(macro["charts"]) == 9
         assert "amac_fund" not in [c["id"] for c in macro["charts"]]
         assert [c["id"] for c in fund["charts"]] == [
             "amac_fund_scale", "amac_fund_class"]
@@ -1036,9 +1093,12 @@ class TestTradeAmountMa20:
 
 
 class TestValuationDashboard:
-    """估值页：四指标（风险溢价率/股息溢价率 × 沪深300/万得全A）各一图 + 区间均值与 20/50/80 分位。"""
+    """估值页：七指标（沪深300/万得全A 溢价率 + 中证红利 风险溢价率/股息率/股息溢价率）各一图 + 区间均值与 10/20/50/80/90 分位。"""
 
-    SPEC_IDS = ["val_hs300_fed", "val_hs300_dividend", "val_wind_fed", "val_wind_dividend"]
+    SPEC_IDS = [
+        "val_hs300_fed", "val_hs300_dividend", "val_wind_fed", "val_wind_dividend",
+        "val_csi_dividend_fed", "val_csi_dividend_yield", "val_csi_dividend",
+    ]
 
     def setup_method(self):
         dates = ["2026-11-%02d" % d for d in range(18, 23)]
@@ -1048,6 +1108,9 @@ class TestValuationDashboard:
             "wind_a_fed": ([2.0, 3.0, 4.0, 5.0, 6.0], 5000.0),
             "hs300_dividend": ([1.0, 2.0, 3.0, 4.0, 5.0], 3900.0),
             "wind_a_dividend": ([0.5, 1.5, 2.5, 3.5, 4.5], 5000.0),
+            "csi_dividend_fed": ([3.0, 4.0, 5.0, 6.0, 7.0], 5500.0),
+            "csi_dividend_yield": ([2.0, 3.0, 4.0, 5.0, 6.0], 5500.0),
+            "csi_dividend": ([1.0, 2.0, 3.0, 4.0, 5.0], 5500.0),
         }
         for code, (rp, close) in series_values.items():
             for d, v in zip(dates, rp):
@@ -1070,6 +1133,9 @@ class TestValuationDashboard:
             ("图2：沪深300股息溢价率", "股息溢价率", "沪深300", 3900.0, 5.0, 3.0, 1.4, 1.8, 3.0, 4.2, 4.6, 90.0),
             ("图3：万得全A风险溢价率", "风险溢价率", "万得全A", 5000.0, 6.0, 4.0, 2.4, 2.8, 4.0, 5.2, 5.6, 90.0),
             ("图4：万得全A股息溢价率", "股息溢价率", "万得全A", 5000.0, 4.5, 2.5, 0.9, 1.3, 2.5, 3.7, 4.1, 90.0),
+            ("图5：中证红利风险溢价率", "风险溢价率", "中证红利", 5500.0, 7.0, 5.0, 3.4, 3.8, 5.0, 6.2, 6.6, 90.0),
+            ("图6：中证红利股息率", "股息率", "中证红利", 5500.0, 6.0, 4.0, 2.4, 2.8, 4.0, 5.2, 5.6, 90.0),
+            ("图7：中证红利股息溢价率", "股息溢价率", "中证红利", 5500.0, 5.0, 3.0, 1.4, 1.8, 3.0, 4.2, 4.6, 90.0),
         ]
         for chart, exp in zip(charts, expected):
             title, label, idx_name, close, latest, mean, p10, p20, p50, p80, p90, cur = exp
@@ -1133,7 +1199,8 @@ class TestValuationDashboard:
         assert s["total_days"] == 5
         prem = s["premiums"]
         assert [x["series_code"] for x in prem] == [
-            "hs300_fed", "wind_a_fed", "hs300_dividend", "wind_a_dividend"]
+            "hs300_fed", "wind_a_fed", "hs300_dividend", "wind_a_dividend",
+            "csi_dividend_fed", "csi_dividend_yield", "csi_dividend"]
         assert prem[0]["series_name"] == "沪深300风险溢价"
         assert prem[0]["windows"]["all"] == 90.0
         assert set(prem[0]["windows"]) == {"6m", "1y", "3y", "5y", "10y", "all"}
@@ -1146,7 +1213,7 @@ class TestValuationDashboard:
         pct = pd.DataFrame(compute_premium_percentile_rows(self.df.to_dict("records")))
         pct.loc[pct["series_code"] == "hs300_fed", "pct_6m"] = 77.77
         data = build_valuation_charts(self.df, pct, months=12)
-        # 摘要仍取百分位表的 pct_all；四图均值/分位按所选区间原始序列计算，不受派生表影响
+        # 摘要仍取百分位表的 pct_all；各图均值/分位按所选区间原始序列计算，不受派生表影响
         assert data["summary"]["percentile"] == 90.0
         st = data["charts"][0]["stats"]
         assert st["p50"] == pytest.approx(6.0)
@@ -1953,7 +2020,7 @@ class TestDashboardGroups:
         first = client.get("/api/dashboard/fund").json()
         second = client.get("/api/dashboard/fund").json()
         assert first["charts"] == second["charts"]
-        assert second["group"] == "fund" and second["params"]["months"] == 12
+        assert second["group"] == "fund" and second["params"]["months"] == 36
         assert isinstance(second["cached"], bool)
 
 

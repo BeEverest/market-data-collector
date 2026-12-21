@@ -24,11 +24,13 @@ import pandas as pd
 
 import market_data.storage as storage
 from ..premium_series import (
+    CSI_DIVIDEND_PREMIUM_CODE,
     DEFAULT_SERIES_CODE,
     PERCENTILE_WINDOWS,
     PERCENTILE_WINDOW_LABELS,
     RISK_PREMIUM_BY_CODE,
     RISK_PREMIUM_SERIES,
+    compute_csi_dividend_premium_rows,
     compute_premium_percentile_rows,
 )
 
@@ -342,7 +344,7 @@ def recompute_trade(db_path: str | Path, config: dict | None = None, run_id: str
         mg_row = mg_df.iloc[0].to_dict() if not mg_df.empty else None
         br_row = br_df.iloc[0].to_dict() if not br_df.empty else None
         cg_row = cg_df.iloc[0].to_dict() if not cg_df.empty else None
-        # 权益溢价原始表为 4 序列长表：宽表 risk_premium 只取沪深300风险溢价(FED差值)
+        # 权益溢价原始表为多序列长表（含中证红利）：宽表 risk_premium 只取沪深300风险溢价(FED差值)
         rp_row = pick_hs300_premium_row(rp_df)
         by_row = by_df.iloc[0].to_dict() if not by_df.empty else None
         rec = compute_trade(ex_row, mg_row, snap_df, policy, day, br_row, cg_row, rp_row,
@@ -362,21 +364,53 @@ def recompute_trade(db_path: str | Path, config: dict | None = None, run_id: str
 def recompute_trade_premium_percentiles(db_path: str | Path, run_id: str = "",
                                         full: bool = False,
                                         dates: list[str] | None = None) -> int:
-    """数据处理阶段自行计算权益溢价 6 窗口百分位并写入派生表。
+    """数据处理阶段派生中证红利股息溢价率，并计算权益溢价 6 窗口百分位。
 
+    - 先用「中证红利股息率 − 当日 cn_10y」派生 csi_dividend，幂等写回现有原始长表；
+      再按全部序列（4 原有 + 中证红利 3 序列 = 7 序列）计算 6 窗口百分位。
     - full=True 或未给 run_id：按原始长表全量重算并整表替换；
     - run_id 给定（定时增量）：只刷新本次采集写入的交易日（按 biz_key upsert）；
     - dates 指定（手动按日重算）：只刷新指定交易日。
     百分位始终使用该序列截至当日的完整历史，不用未来数据；窗口历史不足按已有样本计算。
     """
     raw = storage.read_trade_raw(db_path, "risk_premium")
-    if raw.empty:
-        computed: list[dict] = []
-    else:
+    if not raw.empty:
         raw = raw.copy()
         raw["trade_date"] = raw["trade_date"].astype(str).str[:10]
-        computed = compute_premium_percentile_rows(raw.to_dict("records"))
     computed_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    # 增量的目标交易日在写入派生行之前确定，避免派生行全部带本次 run_id 导致全日期刷新
+    target: set[str] | None = None
+    if not (full or not run_id):
+        if dates is None:
+            if not raw.empty and "run_id" in raw.columns:
+                target = {str(d)[:10] for d in
+                          raw.loc[raw["run_id"].astype(str) == str(run_id), "trade_date"]}
+            else:
+                target = set()
+        else:
+            target = {str(d)[:10] for d in dates}
+        if not target:
+            logger.info("[权益溢价百分位] 增量重算：run_id=%s 无目标交易日，跳过", run_id)
+            return 0
+
+    # 派生中证红利股息溢价率并写入现有原始表；随后纳入百分位计算
+    if not raw.empty:
+        bond = storage.read_trade_raw(db_path, "bond_yield")
+        bond_rows = bond.to_dict("records") if not bond.empty else []
+        derived_rows = compute_csi_dividend_premium_rows(
+            raw.to_dict("records"), bond_rows,
+            collected_at=computed_at, run_id=run_id or "")
+        if derived_rows:
+            derived_df = pd.DataFrame(derived_rows)
+            storage.upsert_trade_risk_premium(db_path, derived_df, run_id or "")
+            if "series_code" in raw.columns:
+                raw = raw[raw["series_code"].astype(str) != CSI_DIVIDEND_PREMIUM_CODE]
+            raw = pd.concat([raw, derived_df], ignore_index=True, sort=False)
+        computed = compute_premium_percentile_rows(raw.to_dict("records"))
+    else:
+        computed = []
+
     if full or not run_id:
         df = pd.DataFrame(computed)
         if not df.empty:
@@ -386,17 +420,7 @@ def recompute_trade_premium_percentiles(db_path: str | Path, run_id: str = "",
         logger.info("[权益溢价百分位] 全量重算完成：%d 行（run_id=%s）", n, run_id or "全部")
         return n
 
-    if dates is None:
-        if "run_id" in raw.columns:
-            target = {str(d)[:10] for d in
-                      raw.loc[raw["run_id"].astype(str) == str(run_id), "trade_date"]}
-        else:
-            target = set()
-    else:
-        target = {str(d)[:10] for d in dates}
-    if not target:
-        logger.info("[权益溢价百分位] 增量重算：run_id=%s 无目标交易日，跳过", run_id)
-        return 0
+    assert target is not None
     rows = [r for r in computed if r.get("trade_date") in target]
     df = pd.DataFrame(rows)
     if df.empty:
@@ -419,7 +443,7 @@ def _finite(value):
 
 
 def latest_percentile_snapshot(db_path: str | Path) -> dict:
-    """最新交易日 4 序列 × 6 窗口百分位（含各窗口样本数），供交易计算页卡片。"""
+    """最新交易日全部序列（含中证红利 3 序列）× 6 窗口百分位（含各窗口样本数），供交易计算页。"""
     df = storage.read_trade_premium_percentile(db_path)
     empty = {"date": "", "windows": [{"key": k, "label": PERCENTILE_WINDOW_LABELS[k]}
                                      for k, _, _, _ in PERCENTILE_WINDOWS],

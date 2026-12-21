@@ -68,8 +68,8 @@ bindEvents();
 })();
 
 /* 看板日期控件默认区间（依赖 status 里的最近交易日）；只补空值，不覆盖用户已选/快捷范围。
- * 起始日按该视图高亮的快捷区间回推（默认近1年，估值页默认近3年），保证首屏请求带上的
- * start/end 与 months 一致，走后端窗口归一化命中预生成快照。 */
+ * 起始日按该视图高亮的快捷区间回推（估值与宏观维度默认近3年，其余默认近1年），
+ * 保证首屏请求带上的 start/end 与 months 一致，走后端窗口归一化命中预生成快照。 */
 function applyDefaultRanges(){
   if(!State.LAST) return;
   $$('[data-range-start]').forEach(x=>{

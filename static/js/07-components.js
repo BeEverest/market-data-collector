@@ -160,7 +160,7 @@ function previewCodeOptions(kind){
   }
   if(kind==='etf') return (State.ETF_CFG.items||[]).map(x=>({v:x.code, l:`${x.code} ${x.name||''}`.trim()}));
   if(kind==='index') return (State.INDEX_CFG.items||[]).map(x=>({v:x.code, l:`${x.code} ${x.name||''}`.trim()}));
-  if(kind==='trade') return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','权益溢价（4 指标）'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差']].map(([v,l])=>({v,l}));
+  if(kind==='trade') return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','权益溢价（7 指标）'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差']].map(([v,l])=>({v,l}));
   return [];
 }
 /* 精确采集代码下拉：首项“全部”，其后为具体指标/标的（value=代码） */
@@ -561,7 +561,7 @@ function hydrateTables(){
 }
 const DASH_TITLE = {macro:'中国宏观',macro_us:'美国宏观',fund:'基金行业',etf:'ETF 维度',trade:'市场成交与两融',futures:'股指期货',bond:'债券',valuation:'估值',financing:'融资回报'};
 const DASH_SUB = {
-  macro:'8 张图 · 统一日期联动',
+  macro:'9 张图 · 统一日期联动',
   macro_us:'4 张图 · 东方财富美国经济数据口径 · 统一日期联动',
   fund:'2 张图 · AMAC 公募基金月度统计 · 统一日期联动',
   etf:'汇金 / 黄金 / 宽基 · 顶部标签切换 · 日/周/月时间维度 · 日期联动',
@@ -747,12 +747,13 @@ function dashShell(grp){
   // 估值页：图内 KPI 已承载最新值/均值/分位，底部保留指标含义与口径说明
   const valNotes = grp==='valuation'
     ? `<div class="card val-notes" data-val-notes style="margin-top:12px"><div class="card-header"><h3 style="font-size:12.5px"><i class="ti ti-info-circle" style="color:var(--muted)"></i> 指标含义与口径说明</h3></div><div class="card-body val-notes-body">
-      <div><b>风险溢价率（FED 差值）</b>：<code>1 / 指数 PE_TTM − 10年期国债收益率</code>。衡量股票相对债券的性价比，数值越高代表股票越便宜、性价比越高。沪深300 用沪深300 PE，万得全A 用万得全A PE。</div>
-      <div><b>股息溢价率（股息率）</b>：<code>指数股息率 − 10年期国债收益率</code>。衡量股票分红回报相对债券的吸引力，数值越高代表分红回报相对债券越有吸引力。</div>
+      <div><b>风险溢价率（FED 差值）</b>：<code>1 / 指数 PE_TTM − 10年期国债收益率</code>。衡量股票相对债券的性价比，数值越高代表股票越便宜、性价比越高。沪深300 用沪深300 PE，万得全A 用万得全A PE，中证红利用中证红利 PE。</div>
+      <div><b>股息率</b>：中证红利指数成分股股息率（%），来自韭圈儿指数估值接口；数值越高代表分红回报越高。现有沪深300/万得全A 不单独展示股息率，展示其减去 10 年期国债后的股息溢价率。</div>
+      <div><b>股息溢价率</b>：<code>指数股息率 − 10年期国债收益率</code>。衡量股票分红回报相对债券的吸引力，数值越高代表分红回报相对债券越有吸引力。中证红利股息溢价率由数据处理阶段按当日股息率减去当日中债10年期国债收益率派生，缺任一值则留空。</div>
       <div><b>历史均值</b>：当前所选时间区间内全部有效交易日样本的算术平均，画为水平参考线。</div>
       <div><b>10 / 20 / 50 / 80 / 90 分位值</b>：把所选时间区间内的样本从小到大排序后，处于 10% / 20% / 50%（中位）/ 80% / 90% 位置的数值（线性插值，与 numpy.percentile 默认一致）；10 / 90 分位刻画区间两端极端水平。</div>
       <div><b>百分位含义</b>：对风险溢价率与股息溢价率而言，数值越高代表股票相对债券越便宜，当前值高于 80（或 90）分位即处于区间偏高（性价比优于区间内多数时间）位置，低于 20（或 10）分位则处于区间偏低位置；当前百分位按中位秩口径自算。</div>
-      <div><b>指数收盘线（黄线，右轴）</b>：图1/图2 为沪深300收盘点位，图3/图4 为万得全A收盘点位，用于与溢价率反向对照。数据来源韭圈儿股债性价比；均值与分位按所选时间区间重算，切换区间即刷新。</div>
+      <div><b>指数收盘线（黄线，右轴）</b>：图1/图2 为沪深300收盘点位，图3/图4 为万得全A收盘点位，图5/图6/图7 为中证红利收盘点位，用于与溢价率/股息率对照。数据来源韭圈儿股债性价比与指数估值；中证红利历史自 2016-12-21 起，10年/全部窗口样本少于其余两个指数；均值与分位按所选时间区间重算，切换区间即刷新。</div>
     </div></div>` : '';
   // ETF 维度：四窗口资金流卡片（汇金/黄金/宽基各自取数，数据到达后由 renderDash 填充）
   const flowCards = grp==='etf' ? `<div class="etf-flow-cards" data-etf-flow-cards hidden></div>` : '';
@@ -768,7 +769,7 @@ function dashShell(grp){
     : `${overlay}${grp==='bond'?bondTermPicker():''}${grp==='fund'?fundTypePicker():''}
        <label class="prec-field">开始 <input class="prec-input" type="date" data-range-start value="" style="width:125px"></label>
        <label class="prec-field">结束 <input class="prec-input" type="date" data-range-end value="${State.LAST}" style="width:125px"></label>
-       ${rangeQuick('dash-'+grp, grp==='valuation'?36:12)}${hintText?`<span class="hint">${hintText}</span>`:''}`;
+       ${rangeQuick('dash-'+grp, (grp==='valuation'||grp==='macro'||grp==='macro_us'||grp==='fund')?36:12)}${hintText?`<span class="hint">${hintText}</span>`:''}`;
   const title=DASH_TITLE[grp]||'数据看板';
   return `<div class="card"><div class="card-header"><h3><i class="ti ti-chart-line" style="color:var(--blue)"></i> ${title}</h3>
       <div style="flex:1"></div><button class="btn btn-sm" data-act="dash-refresh"><i class="ti ti-refresh"></i> 刷新图表</button><span class="hint" data-dash-meta></span></div>

@@ -134,16 +134,19 @@ def api_data_index(code: str | None = None, start: str | None = None,
         df = df.sort_values("交易日期", ascending=(date_order == "asc"))
     return dataio._paged(df, page, page_size)
 
-# 权益溢价宽表预览列（4 个溢价率 + 2 个指数收盘，按日一行；原始长表仍可通过 /api/trade/raw 审计）
+# 权益溢价宽表预览列（7 个指标 + 3 个指数收盘，按日一行；原始长表仍可通过 /api/trade/raw 审计）
 PREMIUM_WIDE_SERIES = (
     ("wind_a_fed", "万得全A风险溢价(%)"),
     ("wind_a_dividend", "万得全A股息溢价(%)"),
     ("hs300_fed", "沪深300风险溢价(%)"),
     ("hs300_dividend", "沪深300股息溢价(%)"),
+    ("csi_dividend_fed", "中证红利风险溢价(%)"),
+    ("csi_dividend_yield", "中证红利股息率(%)"),
+    ("csi_dividend", "中证红利股息溢价(%)"),
 )
 PREMIUM_WIDE_COLUMNS = (
     ["交易日期"] + [label for _, label in PREMIUM_WIDE_SERIES]
-    + ["万得全A收盘", "沪深300收盘", "数据来源", "采集时间"]
+    + ["万得全A收盘", "沪深300收盘", "中证红利收盘", "数据来源", "采集时间"]
 )
 PREMIUM_PCT_COLUMNS = (
     ["交易日期", "指标", "当日溢价率(%)"]
@@ -165,7 +168,7 @@ def _num_or_none(value):
 
 def _risk_premium_wide_preview(df: pd.DataFrame, start: str | None, end: str | None,
                                page: int, page_size: int, date_order: str) -> dict:
-    """权益溢价原始长表按交易日透视为宽表（4 指标 + 2 收盘），供数据预览。"""
+    """权益溢价原始长表按交易日透视为宽表（7 指标 + 3 收盘），供数据预览。"""
     empty = {"total": 0, "pages": 1, "page": page, "page_size": page_size,
              "columns": list(PREMIUM_WIDE_COLUMNS), "rows": []}
     if df is None or df.empty or "trade_date" not in df.columns:
@@ -204,8 +207,11 @@ def _risk_premium_wide_preview(df: pd.DataFrame, start: str | None, end: str | N
             item[label] = None if rec is None else _num_or_none(rec.get("risk_premium"))
         wind_rec = slot.get("wind_a_fed") or slot.get("wind_a_dividend")
         hs_rec = slot.get("hs300_fed") or slot.get("hs300_dividend")
+        csi_rec = (slot.get("csi_dividend_fed") or slot.get("csi_dividend_yield")
+                   or slot.get("csi_dividend"))
         item["万得全A收盘"] = None if wind_rec is None else _num_or_none(wind_rec.get("close"))
         item["沪深300收盘"] = None if hs_rec is None else _num_or_none(hs_rec.get("close"))
+        item["中证红利收盘"] = None if csi_rec is None else _num_or_none(csi_rec.get("close"))
         sources: list[str] = []
         collected: list[str] = []
         for rec in slot.values():
@@ -279,7 +285,7 @@ def _premium_percentile_payload(db_path, series: str | None, start: str | None,
 def api_data_premium_percentile(series: str | None = None, start: str | None = None,
                                 end: str | None = None, page: int = 1,
                                 page_size: int = 25, order: str = "desc"):
-    """采集数据·日交易「权益溢价百分位」页签：分页查看 4 指标 × 6 窗口百分位。"""
+    """采集数据·日交易「权益溢价百分位」页签：分页查看 7 指标 × 6 窗口百分位。"""
     page = max(1, page)
     page_size = min(max(1, page_size), 100)
     date_order = "asc" if str(order).lower() == "asc" else "desc"
@@ -299,7 +305,7 @@ def api_data_trade(code: str | None = None, start: str | None = None,
     两融账户表例外：按东财「融资融券账户统计」口径，金额原样以亿元展示
     （见 state.TRADE_MARGIN_COLUMNS_CN）。
     股指期货表 `index_futures` 支持 `variety` 按品种（IF/IH/IC/IM）筛选，缺省/空=全部。
-    `risk_premium` 把多序列长表按日透视为权益溢价宽表（4 指标 + 2 收盘）；
+    `risk_premium` 把多序列长表按日透视为权益溢价宽表（7 指标 + 3 收盘）；
     `premium_percentile` 读派生表（与 `/api/data/premium-percentile` 同口径）。
     """
     page = max(1, page)

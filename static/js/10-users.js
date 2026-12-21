@@ -227,8 +227,8 @@ function switchMod(mod){
 /* ==========================================================================
  * 图表（ECharts）
  * ========================================================================== */
-/* X 轴必须取所有 series 的日期并集：图1 GDP 是季度点、进出口是月度点，
-   若只取第一条 series（GDP）作为 categories，进出口最新月份（如 2026-10）会没有坐标而不展示。 */
+/* X 轴必须取所有 series 的日期并集：消抹不同频率/缺失月份导致的尾部丢点
+   （例如季度 GDP 与月度序列混排时，不能只取第一条 series 的日期作为 categories）。 */
 function chartCategories(chart){
   const cats = new Set();
   (chart?.series||[]).forEach(s=>(s?.data||[]).forEach(p=>{
@@ -307,8 +307,8 @@ function axisOpt(ax,i){
  * 后端保留原始精度（便于核对与重算），展示层四舍五入，避免 tooltip / 刻度出现
  * 359.62897000000004 这类浮点噪声，也让 5.0 与 4.55 不再混排成两种位数。 */
 const MACRO_CHART_IDS = new Set([
-  'gdp_trade','price','credit','money_gap','m2_market','hh_deposit','gold','loan_new_chart',  // 中国宏观 8 图
-  'us_gdp','us_prices','us_employment','us_rates',                                           // 美国宏观 4 图
+  'gdp_trade','price','credit','money_gap','m2_market','hh_deposit','gold','loan_new_chart','import_export',  // 中国宏观 9 图
+  'us_gdp','us_prices','us_employment','us_rates',                                                           // 美国宏观 4 图
 ]);
 // 轴名里的单位：优先取括号内（「同比 (%)」→ %、「非农就业人数 (千人)」→ 千人）；
 // 无括号时仅当轴名本身是纯单位（如「万亿元」）才当作单位，避免把「% / 百分点」当单位拼接。
@@ -482,7 +482,7 @@ function renderChartNode(node, chart, months, opts){
     transitionDuration:0,backgroundColor:'rgba(14,22,38,.97)',borderColor:'#2b3a52',borderWidth:1,
     textStyle:{color:'#e9eef7',fontSize:11},
     extraCssText:'box-shadow:0 8px 24px rgba(0,0,0,.45);border-radius:6px;'};
-  // 宏观图（中国 8 图 / 美国 4 图）的 tooltip 在下方统一挂载：两位小数 + 各轴单位。
+  // 宏观图（中国 9 图 / 美国 4 图）的 tooltip 在下方统一挂载：两位小数 + 各轴单位。
   // 图3 两融资金流：两条序列单位都是亿元，tooltip 固定两位小数（后端已 round(2)，
   // 这里统一补零，避免 1750.7 与 1750.70 混排）；color_by_sign 的柱值在 p.value.value。
   if(isMarginFlow){
@@ -648,9 +648,12 @@ function renderChartNode(node, chart, months, opts){
         opt.axisLabel.formatter = v => (v==null||v==='')
           ? '' : `${Number(Number(v).toFixed(2))}%`;
       }
-      // 自适应纵轴（融资回报 5 图 + 宏观图5 + 基金行业图1/图2）：每轴 scale 自适应，
-      // 并在最小值下方留 12% 区间高度，避免曲线/柱贴底；非负数据下限不低于 0。
-      if(chart.adaptive_axis){
+      // 自适应纵轴（融资回报 5 图 + 宏观图4/5/6/7/9 + 基金行业图1/图2）：
+      // adaptive_axis=true 表示全部轴；数组表示仅指定轴索引自适应（如 [0] 只左轴、[1] 只右轴）。
+      // 每轴 scale 自适应，并在最小值下方留 12% 区间高度，避免曲线贴底；非负数据下限不低于 0。
+      const adaptiveOn = chart.adaptive_axis === true
+        || (Array.isArray(chart.adaptive_axis) && chart.adaptive_axis.includes(i));
+      if(adaptiveOn){
         opt.scale = true;
         opt.min = v => {
           const lo = Number(v.min ?? 0), hi = Number(v.max ?? 0);
@@ -894,7 +897,7 @@ function renderTradeFuturesSplitNode(node, chart, months){
   return ins;
 }
 /* ==========================================================================
- * 估值页图表：四指标（风险溢价率 / 股息溢价率 × 沪深300 / 万得全A）
+ * 估值页图表：七指标（沪深300/万得全A × 风险溢价率/股息溢价率；中证红利 × 风险溢价率/股息率/股息溢价率）
  *  - valuation_stats：指标曲线 + 历史均值 / 20-50-80 分位参考线 + 右轴指数收盘（黄线）
  *  - 均值与分位由后端按所选时间区间内有效样本计算（linear 分位、中位秩当前百分位），随区间重算
  * ========================================================================== */

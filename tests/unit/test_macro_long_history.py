@@ -51,6 +51,7 @@ class TestLongHistory:
         assert out.iloc[-1]["数值"] == pytest.approx(1521245.67)
 
     def test_retail_jan_feb_from_cumulative_yoy(self):
+        """仅有2月合并行时按自然日比例拆出1/2月；有1月累计行时按累计差分。"""
         df = pd.DataFrame({
             "月份": ["2026年02月份", "2026年01月份", "2025年02月份"],
             "当月": [None, None, None],
@@ -59,10 +60,31 @@ class TestLongHistory:
             "累计-同比增长": [2.8, 2.8, 4.0],
         })
         out = build_retail_jan_feb(lambda fn: df, "2026-11-23 00:00:00")
-        assert len(out) == 3
-        feb26 = out[out["日期"] == "2026-02"].iloc[0]
-        assert feb26["同比(%)"] == pytest.approx(2.8)
-        assert feb26["数值"] == pytest.approx(86078.9 - 43039.45, abs=0.01)
+        assert len(out) == 4
+        by_date = out.set_index("日期")
+        # 2026 有 1 月累计：1 月取累计值，2 月取合计 − 1 月累计
+        assert by_date.loc["2026-01", "数值"] == pytest.approx(43039.45, abs=0.01)
+        assert by_date.loc["2026-02", "数值"] == pytest.approx(86078.9 - 43039.45, abs=0.01)
+        assert by_date.loc["2026-02", "同比(%)"] == pytest.approx(2.8)
+        # 2025 仅有 2 月合并行：按 31/(31+28) 自然日比例拆分，两月合计等于累计值
+        jan25 = by_date.loc["2025-01", "数值"]
+        feb25 = by_date.loc["2025-02", "数值"]
+        assert jan25 + feb25 == pytest.approx(83730.6, abs=0.01)
+        assert jan25 / 83730.6 == pytest.approx(31 / 59, abs=1e-4)
+        assert by_date.loc["2025-01", "同比(%)"] == pytest.approx(4.0)
+        assert by_date.loc["2025-02", "同比(%)"] == pytest.approx(4.0)
+
+    def test_retail_jan_feb_keeps_published_monthly_rows(self):
+        """2011 年及以前官方已单列 1/2 月当月值，不生成估算行覆盖。"""
+        df = pd.DataFrame({
+            "月份": ["2011年02月份", "2011年01月份"],
+            "当月": [13769.1, 15249.0],
+            "同比增长": [11.6, 19.9],
+            "累计": [29018.1, 15249.0],
+            "累计-同比增长": [15.8, 19.9],
+        })
+        out = build_retail_jan_feb(lambda fn: df, "2026-11-23 00:00:00")
+        assert out.empty
 
     def test_collect_macro_long_history_respects_window(self, monkeypatch):
         """长周期补全必须与普通宏观指标一样遵守采集窗口。"""

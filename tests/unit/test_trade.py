@@ -420,7 +420,7 @@ class TestTradeStorage:
 
 
 class TestRiskPremiumCollector:
-    """权益溢价 4 序列直采测试（funddb / 韭圈儿同源接口）。"""
+    """权益溢价/中证红利 6 采集序列直采测试（equity-bond + index-valuation 两个接口）。"""
 
     @staticmethod
     def _series_payload():
@@ -434,21 +434,43 @@ class TestRiskPremiumCollector:
             {"date": "2026-11-26", "value": 5.9, "ratio": 4.7, "close": 3900.55},
         ]}
 
-    def test_collect_four_series_filters_range_and_keeps_source_fields(self, monkeypatch):
-        import requests
+    @staticmethod
+    def _index_payload(metric):
+        # 指数估值接口：premium_diff=风险溢价率，xilv=股息率；与 equity-bond 字段不同（无 ratio，有 roll_avg）
+        value = 9.6916 if metric == "premium_diff" else 4.2251
+        return {"code": "000922.CSI", "name": "中证红利", "metric": metric, "series": [
+            {"date": "2026-11-24", "value": round(value - 0.1, 4), "close": 5520.0,
+             "roll_avg": 10.0, "ma70": 9.5, "upper1std": 12.0, "lower1std": 8.0,
+             "upper2std": 14.0, "lower2std": 6.0},
+            {"date": "2026-11-25", "value": value, "close": 5528.6,
+             "roll_avg": 10.1, "ma70": 9.6, "upper1std": 12.1, "lower1std": 8.1,
+             "upper2std": 14.1, "lower2std": 6.1},
+            {"date": "2026-11-26", "value": round(value + 0.1, 4), "close": 5534.5},
+        ]}
 
-        calls = []
-
+    @staticmethod
+    def _fake_resp(payload):
         class FakeResp:
             def raise_for_status(self):
                 pass
 
             def json(self):
-                return TestRiskPremiumCollector._series_payload()
+                return payload
+        return FakeResp()
+
+    def test_collect_six_series_filters_range_and_keeps_source_fields(self, monkeypatch):
+        import requests
+
+        calls = []
 
         def fake_get(url, params=None, **kw):
-            calls.append(dict(params or {}))
-            return FakeResp()
+            p = dict(params or {})
+            calls.append((url, p))
+            if url == trade_collector.FUNDDB_INDEX_VALUATION_API:
+                return TestRiskPremiumCollector._fake_resp(
+                    TestRiskPremiumCollector._index_payload(p["metric"]))
+            return TestRiskPremiumCollector._fake_resp(
+                TestRiskPremiumCollector._series_payload())
 
         monkeypatch.setattr(requests, "get", fake_get)
 
@@ -457,17 +479,24 @@ class TestRiskPremiumCollector:
             "2026-11-25", "2026-11-25", monitor=mon,
             collected_at="2026-11-26 23:00:00", retries=1, retry_interval=0,
         )
-        # 4 个序列各请求一次，仅按区间 11-25 过滤：每个序列一行
-        assert len(calls) == 4
-        assert {(c["tab"], c["code"]) for c in calls} == {
+        # 4 个 equity-bond + 2 个 index-valuation 序列各请求一次，仅按区间 11-25 过滤
+        assert len(calls) == 6
+        eb = [p for u, p in calls if u == trade_collector.FUNDDB_EQUITY_BOND_API]
+        idx = [p for u, p in calls if u == trade_collector.FUNDDB_INDEX_VALUATION_API]
+        assert len(eb) == 4 and len(idx) == 2
+        assert {(c["tab"], c["code"]) for c in eb} == {
             ("fed", "000300.SH"), ("fed", "881001.WI"),
             ("dividend", "000300.SH"), ("dividend", "881001.WI"),
         }
-        assert {c["mode"] for c in calls} == {"diff"}
-        assert {c["years"] for c in calls} == {"1"}  # 近一年区间用 years=1
-        assert len(df) == 4
-        assert set(df["series_code"]) == {"hs300_fed", "wind_a_fed",
-                                          "hs300_dividend", "wind_a_dividend"}
+        assert {c["mode"] for c in eb} == {"diff"}
+        assert {c["years"] for c in eb} == {"1"}  # 近一年区间用 years=1
+        assert {(c["code"], c["metric"]) for c in idx} == {
+            ("000922.CSI", "premium_diff"), ("000922.CSI", "xilv")}
+        assert {c["years2"] for c in idx} == {"10"}
+        assert len(df) == 6
+        assert set(df["series_code"]) == {
+            "hs300_fed", "wind_a_fed", "hs300_dividend", "wind_a_dividend",
+            "csi_dividend_fed", "csi_dividend_yield"}
         row = df[df["series_code"] == "hs300_fed"].iloc[0]
         assert row["trade_date"] == "2026-11-25"
         assert row["risk_premium"] == pytest.approx(5.8757)
@@ -480,11 +509,22 @@ class TestRiskPremiumCollector:
         assert row["upper2std"] == pytest.approx(6.8686)
         assert row["lower2std"] == pytest.approx(4.5754)
         assert "韭圈儿" in row["source"]
-        assert len(mon.records) == 4
+        # 中证红利：风险溢价率/股息率原值分别落库，收盘同源
+        csi_fed = df[df["series_code"] == "csi_dividend_fed"].iloc[0]
+        assert csi_fed["trade_date"] == "2026-11-25"
+        assert csi_fed["risk_premium"] == pytest.approx(9.6916)
+        assert csi_fed["close"] == pytest.approx(5528.6)
+        assert csi_fed["avg"] == pytest.approx(10.1)  # 源 roll_avg 落 avg
+        assert csi_fed["source"] == "韭圈儿·指数估值(风险溢价/股息率)"
+        csi_yield = df[df["series_code"] == "csi_dividend_yield"].iloc[0]
+        assert csi_yield["risk_premium"] == pytest.approx(4.2251)
+        assert csi_yield["close"] == pytest.approx(5528.6)
+        assert len(mon.records) == 6
         assert all(r["status"] == "success" for r in mon.records)
         assert {r["interface_key"] for r in mon.records} == {
             "trade.risk_premium.hs300_fed", "trade.risk_premium.wind_a_fed",
             "trade.risk_premium.hs300_dividend", "trade.risk_premium.wind_a_dividend",
+            "trade.risk_premium.csi_dividend_fed", "trade.risk_premium.csi_dividend_yield",
         }
         assert all(r["rows"] == 1 for r in mon.records)
 
@@ -501,30 +541,29 @@ class TestRiskPremiumCollector:
             collected_at="2026-11-26 23:00:00", retries=1, retry_interval=0,
         )
         assert df.empty
-        # 4 个序列各自独立重试/失败记录，单个失败不阻断其余序列
-        assert len(mon.records) == 4
+        # 6 个序列各自独立重试/失败记录，单个失败不阻断其余序列
+        assert len(mon.records) == 6
         assert all(r["status"] == "failed" for r in mon.records)
         assert all("funddb unavailable" in r["error"] for r in mon.records)
         assert {r["interface_key"] for r in mon.records} == {
             "trade.risk_premium.hs300_fed", "trade.risk_premium.wind_a_fed",
             "trade.risk_premium.hs300_dividend", "trade.risk_premium.wind_a_dividend",
+            "trade.risk_premium.csi_dividend_fed", "trade.risk_premium.csi_dividend_yield",
         }
 
     def test_collect_one_series_failure_keeps_others(self, monkeypatch):
-        """单个序列失败：其余 3 个序列仍返回落库数据，监控各记各的。"""
+        """单个序列失败：其余 5 个采集序列仍返回落库数据，监控各记各的。"""
         import requests
 
         def fake_get(url, params=None, **kw):
-            if params and params.get("code") == "881001.WI" and params.get("tab") == "dividend":
+            p = dict(params or {})
+            if p.get("code") == "881001.WI" and p.get("tab") == "dividend":
                 raise RuntimeError("one series down")
-
-            class FakeResp:
-                def raise_for_status(self):
-                    pass
-
-                def json(self):
-                    return TestRiskPremiumCollector._series_payload()
-            return FakeResp()
+            if url == trade_collector.FUNDDB_INDEX_VALUATION_API:
+                return TestRiskPremiumCollector._fake_resp(
+                    TestRiskPremiumCollector._index_payload(p["metric"]))
+            return TestRiskPremiumCollector._fake_resp(
+                TestRiskPremiumCollector._series_payload())
 
         monkeypatch.setattr(requests, "get", fake_get)
         mon = _FakeMonitor()
@@ -532,7 +571,7 @@ class TestRiskPremiumCollector:
             "2026-11-25", "2026-11-25", monitor=mon,
             collected_at="2026-11-26 23:00:00", retries=1, retry_interval=0,
         )
-        assert len(df) == 3
+        assert len(df) == 5
         assert "wind_a_dividend" not in set(df["series_code"])
         failed = [r for r in mon.records if r["status"] == "failed"]
         assert len(failed) == 1
@@ -551,7 +590,7 @@ class TestRiskPremiumCollector:
                 return {"series": []}
 
         def fake_get(url, params=None, **kw):
-            seen.append(dict(params or {}))
+            seen.append((url, dict(params or {})))
             return FakeResp()
 
         monkeypatch.setattr(requests, "get", fake_get)
@@ -560,7 +599,11 @@ class TestRiskPremiumCollector:
             "2007-01-01", "2026-12-18", monitor=mon,
             collected_at="2026-12-21 10:00:00", retries=1, retry_interval=0,
         )
-        assert seen and {p["years"] for p in seen} == {"-1"}
+        assert len(seen) == 6
+        eb = [p for u, p in seen if u == trade_collector.FUNDDB_EQUITY_BOND_API]
+        idx = [p for u, p in seen if u == trade_collector.FUNDDB_INDEX_VALUATION_API]
+        assert eb and {p["years"] for p in eb} == {"-1"}
+        assert len(idx) == 2 and {p["years2"] for p in idx} == {"10"}
 
     def test_catalog_exposes_direct_source(self):
         codes = {it["code"] for it in trade_collector.catalog()}
@@ -568,9 +611,9 @@ class TestRiskPremiumCollector:
         item = next(it for it in trade_collector.catalog() if it["code"] == "risk_premium")
         assert item["unit"] == "%"
         assert item["granularity"] == "交易日"
-        assert "equity-bond" in item["iface"]
-        assert "权益溢价" in item["name"]
-        assert "4 指标" in item["name"]
+        assert "equity-bond" in item["iface"] and "index-valuation" in item["iface"]
+        assert "权益溢价" in item["name"] and "中证红利" in item["name"]
+        assert "7 指标" in item["name"]
 
 
 class TestTradeCharts:

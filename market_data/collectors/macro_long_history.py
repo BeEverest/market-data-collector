@@ -8,16 +8,19 @@
     以最近一期真实余额为锚点向前逐月减去当月新增，重建历史余额。
   - 居民储蓄存款余额：macro_china_supply_of_money（储蓄存款，1993 起，余额），
     直接作为长周期余额来源；与 macro_rmb_deposit 重叠区间以官方余额表为准。
-  - 社零 1-2 月：统计局合并发布，akshare「当月/同比」为空但「累计-同比增长」有值，
-    以累计同比补同比，累计增量补当月值。
+  - 社零 1-2 月：统计局合并发布，akshare「当月/同比」为空但「累计/累计-同比增长」有值，
+    有 1 月累计值时按累计差分拆出 1/2 月；无 1 月行时按 1/2 月自然日数比例拆分 1-2 月合计，
+    同比沿用官方 1-2 月累计同比。2011 年及以前官方已单列 1/2 月当月值，保留原始采集行。
 
 所有函数返回「指标代码/名称/日期/数值/同比/环比/数据源/采集时间」统一 schema 的
 DataFrame 片段，由 collect_macro 合并去重（同 biz_key 后来者覆盖）。
 """
 from __future__ import annotations
 
+import calendar
 import logging
 from datetime import datetime
+from typing import Any
 
 import pandas as pd
 
@@ -115,27 +118,68 @@ def build_long_hh_deposit(fetch, stamp: str | None = None) -> pd.DataFrame:
 
 
 def build_retail_jan_feb(fetch, stamp: str | None = None) -> pd.DataFrame:
-    """用累计同比补社零 1-2 月（统计局合并发布，无当月值/同比）。"""
+    """补全社零 1-2 月当月值（统计局自 2012 年起仅合并发布 1-2 月累计）。
+
+    - 官方已单列 1 月、2 月当月值的年份（2011 年及以前）：不生成估算行，保留原始采集行；
+    - 有 1 月累计行时（累计=1 月值）：1 月取该累计值，2 月取 1-2 月累计 − 1 月累计；
+    - 只有 2 月合并行时：按 1 月/2 月自然日数比例拆分 1-2 月累计合计；
+    - 同比均沿用统计局 1-2 月累计同比（累计-同比增长）。
+    """
     stamp = stamp or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     df = fetch(RETAIL_IFACE)
     if df is None or df.empty or "月份" not in df.columns or "累计-同比增长" not in df.columns:
         return pd.DataFrame()
-    rows = []
-    prev_cum = None
-    for _, r in df.iloc[::-1].iterrows():  # 从旧到新，便于累计差分
+
+    # 按年份归集 1/2 月原始行，兼容接口行序任意
+    by_year: dict[int, dict[int, Any]] = {}
+    for _, r in df.iterrows():
         m = _normalize_month(r["月份"])
-        if not m or not m.endswith(("-01", "-02")):
+        if len(m) != 7 or m[5:7] not in ("01", "02"):
             continue
-        cum = _to_float(r.get("累计"))
-        yoy = _to_float(r.get("累计-同比增长"))
-        if yoy is None:
+        by_year.setdefault(int(m[:4]), {})[int(m[5:7])] = r
+
+    rows: list[dict] = []
+    for year in sorted(by_year):
+        pair = by_year[year]
+        feb = pair.get(2)
+        if feb is None:
             continue
-        # 2 月累计=1-2 月合计；1 月累计=1 月值。用同比补，累计差分可作为近似当月值。
-        value = cum
-        if m.endswith("-02") and prev_cum is not None and cum is not None:
-            value = cum - prev_cum
-        rows.append(_row("RETAIL_SALES", "社会消费品零售总额(当月)", m, value, "亿元",
-                         yoy, None, "国家统计局（1-2月累计同比口径）", stamp))
-        prev_cum = cum
+        feb_yoy = _to_float(feb.get("累计-同比增长"))
+        if feb_yoy is None:
+            continue
+        jan = pair.get(1)
+        jan_yoy = _to_float(jan.get("累计-同比增长")) if jan is not None else feb_yoy
+        feb_val = _to_float(feb.get("当月"))
+        total = _to_float(feb.get("累计"))
+        jan_val = _to_float(jan.get("当月")) if jan is not None else None
+        jan_cum = _to_float(jan.get("累计")) if jan is not None else None
+
+        # 官方已单列 1/2 月当月值：不生成估算行（原始采集行会保留）
+        if jan_val is not None and feb_val is not None:
+            continue
+
+        est_jan = jan_val
+        est_feb = feb_val
+        if est_jan is None and est_feb is None:
+            if jan_cum is not None and total is not None and 0 < jan_cum < total:
+                est_jan, est_feb = jan_cum, total - jan_cum
+            elif total is not None:
+                days_jan = 31
+                days_feb = calendar.monthrange(year, 2)[1]
+                est_jan = total * days_jan / (days_jan + days_feb)
+                est_feb = total - est_jan
+        elif est_jan is None and total is not None and total > est_feb:
+            est_jan = total - est_feb
+        elif est_feb is None and total is not None and total > est_jan:
+            est_feb = total - est_jan
+
+        source = "国家统计局（1-2月累计拆分估算）"
+        if jan_val is None and est_jan is not None:
+            rows.append(_row("RETAIL_SALES", "社会消费品零售总额(当月)", f"{year:04d}-01",
+                             est_jan, "亿元", jan_yoy, None, source, stamp))
+        if feb_val is None and est_feb is not None:
+            rows.append(_row("RETAIL_SALES", "社会消费品零售总额(当月)", f"{year:04d}-02",
+                             est_feb, "亿元", feb_yoy, None, source, stamp))
+
     logger.info("  │ [宏观长周期] 社零 1-2 月补齐 %d 条", len(rows))
     return pd.DataFrame(rows)

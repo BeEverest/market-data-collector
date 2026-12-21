@@ -552,19 +552,19 @@ def api_dash_meta(request: Request, response: Response):
 
 @router.get("/api/dashboard/macro")
 def api_dash_macro(request: Request, response: Response,
-                   months: int = 12, start: str | None = None, end: str | None = None):
+                   months: int = 36, start: str | None = None, end: str | None = None):
     return _serve_group("macro", {"months": months, "start": start, "end": end},
                                 request, response)
 
 @router.get("/api/dashboard/macro-us")
 def api_dash_macro_us(request: Request, response: Response,
-                      months: int = 12, start: str | None = None, end: str | None = None):
+                      months: int = 36, start: str | None = None, end: str | None = None):
     return _serve_group("macro_us", {"months": months, "start": start, "end": end},
                                 request, response)
 
 @router.get("/api/dashboard/fund")
 def api_dash_fund(request: Request, response: Response,
-                  months: int = 12, start: str | None = None, end: str | None = None):
+                  months: int = 36, start: str | None = None, end: str | None = None):
     return _serve_group("fund", {"months": months, "start": start, "end": end},
                                 request, response)
 

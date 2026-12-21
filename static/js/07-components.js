@@ -672,6 +672,20 @@ const ETF_DIMS = [['huijin','汇金'],['gold','黄金'],['broad','宽基']];
 // ETF 看板时间维度：日=逐交易日；周/月=该周期内各交易日环比合计（读 DWS 聚合表）
 const ETF_PERIODS = [['day','日'],['week','周'],['month','月']];
 const MACRO_DIMS = [['macro','中国'],['macro_us','美国'],['fund','基金行业']];
+// 估值顶部指数 Tab：万得全A / 沪深300 / 中证红利（对应图表归入各自 Tab）
+const VAL_DIMS = [['wind_a','万得全A'],['hs300','沪深300'],['csi_dividend','中证红利']];
+// 图归属 Tab：优先按 index_name，缺失时按图表 id 前缀兜底
+function valChartDim(c){
+  const nm = String(c?.index_name||'');
+  if(nm === '沪深300') return 'hs300';
+  if(nm === '万得全A') return 'wind_a';
+  if(nm === '中证红利') return 'csi_dividend';
+  const id = String(c?.id||'');
+  if(id.startsWith('val_hs300')) return 'hs300';
+  if(id.startsWith('val_wind')) return 'wind_a';
+  if(id.startsWith('val_csi')) return 'csi_dividend';
+  return '';
+}
 // 日交易维度顶部标签：市场成交与两融 / 股指期货（与宏观/ETF 顶部标签同形式）
 const TRADE_DIMS = [['trade','市场成交与两融'],['futures','股指期货']];
 // 股指期货双口径：默认当前主力单合约（无换月跳变），可切滚动主力（逐日主力拼接 + 换月标记）
@@ -687,6 +701,12 @@ function syncMacroDimTabs(view){
             : State.curView==='dashfund' ? 'fund' : '';
   (view||$('.view.active'))?.querySelectorAll('.macro-dim-tab').forEach(b=>{
     b.classList.toggle('active', b.dataset.macroDim===grp);
+  });
+}
+function syncValDimTabs(view){
+  const cur = VAL_DIMS.some(x=>x[0]===State.valDim) ? State.valDim : 'wind_a';
+  (view||$('.view.active'))?.querySelectorAll('.val-dim-tab').forEach(b=>{
+    b.classList.toggle('active', b.dataset.valDim===cur);
   });
 }
 function syncTradeDimTabs(view){
@@ -730,6 +750,11 @@ function dashShell(grp){
       ? `<div class="macro-dim-tabs" style="display:flex;gap:6px;margin-bottom:10px">${MACRO_DIMS.map(([k,l])=>
           `<button type="button" class="btn btn-sm macro-dim-tab ${k===grp?'active':''}" data-macro-dim="${k}">${l}</button>`).join('')}</div>`
       : '';
+  // 估值顶部指数标签：万得全A / 沪深300 / 中证红利
+  const valTabs = grp==='valuation'
+    ? `<div class="val-dim-tabs" style="display:flex;gap:6px;margin-bottom:10px">${VAL_DIMS.map(([k,l])=>
+        `<button type="button" class="btn btn-sm val-dim-tab ${k===State.valDim?'active':''}" data-val-dim="${k}">${l}</button>`).join('')}</div>`
+    : '';
   // 日交易顶部维度标签：市场成交与两融 / 股指期货
   const tradeTabs = (grp==='trade'||grp==='futures')
     ? `<div class="trade-dim-tabs" style="display:flex;gap:6px;margin-bottom:10px">${TRADE_DIMS.map(([k,l])=>
@@ -773,6 +798,6 @@ function dashShell(grp){
   const title=DASH_TITLE[grp]||'数据看板';
   return `<div class="card"><div class="card-header"><h3><i class="ti ti-chart-line" style="color:var(--blue)"></i> ${title}</h3>
       <div style="flex:1"></div><button class="btn btn-sm" data-act="dash-refresh"><i class="ti ti-refresh"></i> 刷新图表</button><span class="hint" data-dash-meta></span></div>
-    <div class="card-body">${dimTabs}${tradeTabs}${futuresModeTabs}${flowCards}${ctl?`<div class="ctl-params" style="margin-bottom:12px">${ctl}</div>`:''}
+    <div class="card-body">${dimTabs}${valTabs}${tradeTabs}${futuresModeTabs}${flowCards}${ctl?`<div class="ctl-params" style="margin-bottom:12px">${ctl}</div>`:''}
       <div class="grid-2 ${(grp==='trade'||grp==='futures')?'one-col':''}" data-dash-charts></div>${valNotes}</div></div>`;
 }

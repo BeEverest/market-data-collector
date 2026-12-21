@@ -393,6 +393,14 @@ function renderDash(){
   let allCharts = State.DB[grp].charts||[];
   // ETF 维度：严格按顶部标签（汇金/黄金/宽基）过滤，图表不得跨维度泄漏
   if(grp==='etf') allCharts = allCharts.filter(c=>c.dim===State.etfDim);
+  // 估值顶部指数标签：只显示当前指数 Tab 的图表，并按 Tab 内顺序重编「图N」
+  if(grp==='valuation'){
+    const dim = VAL_DIMS.some(x=>x[0]===State.valDim) ? State.valDim : 'wind_a';
+    const picked = allCharts.filter(c=>valChartDim(c)===dim);
+    if(picked.length || allCharts.some(c=>valChartDim(c))) allCharts = picked;
+    allCharts = allCharts.map((c,i)=>({...c,
+      title:String(c.title||'').replace(/^图\d+：/, `图${i+1}：`)}));
+  }
   // 股指期货双口径：默认当前主力单合约（current），可切滚动主力（rolling）；
   // 两口径同批返回，切换只重渲染本地图表，不重新请求/不丢日期筛选。
   if(grp==='futures'){
@@ -450,6 +458,7 @@ function renderDash(){
   // 避免数据尚未加载、renderDash 尚未执行时点击无效而停留在汇金维度。
   if(grp==='etf'){ syncEtfDimTabs(view); syncEtfPeriodBtns(view); syncEtfFlowCards(view); }
   if(grp==='macro'||grp==='macro_us'||grp==='fund') syncMacroDimTabs(view);
+  if(grp==='valuation') syncValDimTabs(view);
   if(grp==='trade'||grp==='futures') syncTradeDimTabs(view);
   if(grp==='futures') syncFuturesModeBtns(view);
   setTimeout(()=>{

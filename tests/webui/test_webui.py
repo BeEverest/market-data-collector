@@ -2184,17 +2184,42 @@ class TestDashboardNewViews:
         # 旧通道图与 4 张多窗口百分位图已移除，改为七指标各一图（含中证红利 3 图）
         assert view.locator('[data-chart-card="val_fed_band"]').count() == 0
         assert view.locator('[data-chart-card="val_fed_percentile"]').count() == 0
-        for chart_id in ("val_hs300_fed", "val_hs300_dividend", "val_wind_fed", "val_wind_dividend",
-                         "val_csi_dividend_fed", "val_csi_dividend_yield", "val_csi_dividend"):
-            assert view.locator(f'[data-chart-card="{chart_id}"]').count() == 1, chart_id
+        # 顶部指数 Tab：万得全A（默认）/ 沪深300 / 中证红利
+        tabs = view.locator(".val-dim-tab")
+        assert tabs.count() == 3
+        assert [tabs.nth(i).inner_text().strip() for i in range(3)] == ["万得全A", "沪深300", "中证红利"]
+        assert tabs.nth(0).evaluate("el => el.classList.contains('active')")
+        # 默认 Tab 只展示万得全A 2 张图，标题按 Tab 内重编为图1/图2
+        wind_cards = view.locator("[data-chart-card]")
+        assert wind_cards.count() == 2
+        assert [wind_cards.nth(i).get_attribute("data-chart-card") for i in range(2)] == [
+            "val_wind_fed", "val_wind_dividend"]
+        assert [c.locator("h3").inner_text() for c in
+                view.locator('[data-chart-card="val_wind_fed"], [data-chart-card="val_wind_dividend"]').all()] == [
+            "图1：万得全A风险溢价率", "图2：万得全A股息溢价率"]
         # 每图 7 张 KPI 卡（指标+当前百分位、均值、10/20/50/80/90 分位）
-        for chart_id in ("val_hs300_fed", "val_wind_dividend", "val_csi_dividend"):
+        for chart_id in ("val_wind_fed", "val_wind_dividend"):
             card = view.locator(f'[data-chart-card="{chart_id}"]')
             assert card.locator(".val-kpi").count() == 7
             text = card.inner_text()
             for label in ("当前百分位", "10 分位值", "20 分位值",
                           "50 分位值", "80 分位值", "90 分位值"):
                 assert label in text, label
+        # 切到沪深300 Tab：2 张图（图1/图2），万得全A 图不再显示
+        tabs.nth(1).click()
+        page.wait_for_timeout(300)
+        assert [c.get_attribute("data-chart-card") for c in view.locator("[data-chart-card]").all()] == [
+            "val_hs300_fed", "val_hs300_dividend"]
+        assert view.locator('[data-chart-card="val_hs300_fed"] h3').inner_text() == "图1：沪深300风险溢价率"
+        assert view.locator(".val-dim-tab.active").inner_text().strip() == "沪深300"
+        # 切到中证红利 Tab：3 张图（图1/图2/图3）
+        tabs.nth(2).click()
+        page.wait_for_timeout(300)
+        assert [c.get_attribute("data-chart-card") for c in view.locator("[data-chart-card]").all()] == [
+            "val_csi_dividend_fed", "val_csi_dividend_yield", "val_csi_dividend"]
+        assert [c.locator("h3").inner_text() for c in view.locator("[data-chart-card]").all()] == [
+            "图1：中证红利风险溢价率", "图2：中证红利股息率", "图3：中证红利股息溢价率"]
+        assert view.locator(".val-dim-tab.active").inner_text().strip() == "中证红利"
         # 顶部旧摘要卡片/矩阵不再渲染
         assert view.locator("[data-val-summary]").count() == 0
         assert view.locator("[data-val-pct-summary]").count() == 0
@@ -4453,7 +4478,7 @@ class TestDashboardGroupSplit:
 
         expected = {
             "dashmacro": 9, "dashmacro_us": 4, "dashfund": 2,
-            "dashtrade": 4, "dashfutures": 4, "dashbond": 2, "dashval": 7,
+            "dashtrade": 4, "dashfutures": 4, "dashbond": 2, "dashval": 2,
             "dashfinancing": 5,
         }
         for view, count in expected.items():

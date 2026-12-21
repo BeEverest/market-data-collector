@@ -127,6 +127,18 @@ function bindEvents(){
       }else syncFuturesModeBtns(host);
       return;
     }
+    // 估值顶部指数标签：万得全A / 沪深300 / 中证红利，前端按 Tab 过滤已加载的 7 图，不重新请求
+    const valTab = e.target.closest('.val-dim-tab');
+    if(valTab){
+      const next = valTab.dataset.valDim;
+      const host = valTab.closest('.view') || activeView();
+      if(next && VAL_DIMS.some(x=>x[0]===next) && next!==State.valDim){
+        State.valDim = next;
+        syncValDimTabs(host);
+        renderDash();
+      }else syncValDimTabs(host);
+      return;
+    }
     // ETF 维度标签：全局委托，数据加载前点击也能立即切换并高亮
     const dim = e.target.closest('.etf-dim-tab');
     if(dim){

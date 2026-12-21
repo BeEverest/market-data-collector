@@ -23,6 +23,8 @@ const State = {
   LAST: '', WEEK_START: '',
   // 股指期货看板口径：current=当前主力单合约（默认）/ rolling=滚动主力
   futuresMode: 'current',
+  // 估值看板顶部分指数 Tab：wind_a=万得全A（默认）/ hs300=沪深300 / csi_dividend=中证红利
+  valDim: 'wind_a',
 
   /* ---------------- 定时调度 ---------------- */
   SCHED_WINDOWS: {macro:{start:'',end:'',months:1}, etf:{start:'',end:'',days:1}, index:{start:'',end:''}, trade:{start:'',end:''}, last_trade_date:''},

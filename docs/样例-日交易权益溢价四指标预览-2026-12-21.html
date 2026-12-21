@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>日交易 · 权益溢价四指标预览样例</title>
+<style>
+  :root{
+    --bg:#071628; --card:#102742; --card-2:#132e4c; --card-3:#0d2038; --line:#243a59;
+    --muted:#93a9c6; --ink:#e8f0fb; --blue:#5b9bff; --blue-soft:rgba(91,155,255,.14);
+    --gold:#f5b85c; --green:#35c98b; --red:#ff5b52;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;background:var(--bg);color:var(--ink)}
+  body{padding:22px 26px 40px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
+  .wrap{max-width:1280px;margin:0 auto}
+  .page-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+  .page-head h1{font-size:17px;margin:0;letter-spacing:.2px;font-weight:650}
+  .crumb{font-size:11.5px;color:var(--muted)}
+  .tag{margin-left:auto;font-size:11px;padding:3px 9px;border-radius:999px;color:var(--gold);
+    background:rgba(245,184,92,.12);border:1px solid rgba(245,184,92,.32);white-space:nowrap}
+  .card{background:linear-gradient(180deg,#102844,#0c2039);border:1px solid var(--line);border-radius:12px;
+    box-shadow:0 14px 35px rgba(0,0,0,.22);overflow:hidden}
+  .card-head{display:flex;align-items:center;gap:10px;padding:14px 18px 12px;border-bottom:1px solid rgba(155,176,204,.14);flex-wrap:wrap}
+  .card-head h2{font-size:13.5px;margin:0;font-weight:650;letter-spacing:.2px}
+  .card-head .dot{width:7px;height:7px;border-radius:50%;background:var(--blue);box-shadow:0 0 0 3px rgba(91,155,255,.16)}
+  .card-head .sub{font-size:11.5px;color:var(--muted);margin-left:auto;white-space:nowrap}
+  .card-body{padding:16px 18px 18px}
+  .kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:14px}
+  .kpi{background:rgba(9,26,46,.6);border:1px solid rgba(155,176,204,.16);border-radius:9px;padding:10px 12px}
+  .kpi .k{font-size:11px;color:var(--muted);margin-bottom:5px;display:flex;align-items:center;gap:5px}
+  .kpi .k i{width:5px;height:5px;border-radius:50%;display:inline-block}
+  .kpi .v{font-size:19px;font-weight:700;line-height:1.1;font-variant-numeric:tabular-nums;letter-spacing:.2px}
+  .kpi .v small{font-size:11px;font-weight:500;color:var(--muted);margin-left:3px}
+  .kpi .d{font-size:10.5px;color:var(--muted);margin-top:5px;font-variant-numeric:tabular-nums}
+  .em-tabs{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
+  .em-tab{font-size:12px;line-height:1.4;padding:6px 12px;border-radius:5px;cursor:default;
+    border:1px solid rgba(91,155,255,.24);background:rgba(91,155,255,.06);color:var(--muted);white-space:nowrap}
+  .em-tab.active{background:rgba(91,155,255,.22);border-color:rgba(91,155,255,.68);color:var(--ink);
+    font-weight:650;box-shadow:inset 0 -2px 0 var(--blue)}
+  .toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+  .seg{display:inline-flex;border:1px solid rgba(155,176,204,.2);border-radius:7px;overflow:hidden;background:rgba(9,26,46,.5)}
+  .seg-btn{appearance:none;border:0;background:transparent;color:var(--muted);font:inherit;font-size:11.5px;
+    padding:6px 11px;cursor:pointer;transition:background .15s,color .15s}
+  .seg-btn+.seg-btn{border-left:1px solid rgba(155,176,204,.16)}
+  .seg-btn:hover{color:var(--ink);background:rgba(91,155,255,.1)}
+  .seg-btn.active{background:rgba(91,155,255,.22);color:var(--ink);font-weight:650}
+  .toolbar label{font-size:11.5px;color:var(--muted)}
+  select{appearance:none;background:rgba(9,26,46,.72);color:var(--ink);border:1px solid rgba(155,176,204,.24);
+    border-radius:6px;padding:5px 26px 5px 9px;font:inherit;font-size:11.5px;cursor:pointer;
+    background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(135deg,var(--muted) 50%,transparent 50%);
+    background-position:calc(100% - 13px) 50%,calc(100% - 9px) 50%;background-size:4px 4px,4px 4px;background-repeat:no-repeat}
+  .toolbar .meta{margin-left:auto;font-size:11.5px;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+  .table-scroll{border:1px solid rgba(91,155,255,.2);border-radius:9px;overflow:auto;max-height:570px;background:rgba(7,21,38,.45)}
+  table{border-collapse:separate;border-spacing:0;width:100%;font-size:12px}
+  thead th{position:sticky;top:0;z-index:2;background:#12305a;color:#dce9fb;font-weight:600;font-size:11.5px;
+    padding:9px 10px;border-bottom:1px solid rgba(91,155,255,.26);border-right:1px solid rgba(91,155,255,.16);
+    text-align:center;white-space:nowrap;letter-spacing:.2px}
+  thead tr:nth-child(2) th{top:35px;background:#102b50;font-size:11px;font-weight:500;color:#b9cbe4}
+  thead th:last-child{border-right:0}
+  tbody td{padding:8px 10px;border-bottom:1px solid rgba(91,155,255,.1);border-right:1px solid rgba(91,155,255,.08);
+    text-align:center;font-variant-numeric:tabular-nums;color:#d7e4f6;white-space:nowrap}
+  tbody td:first-child{text-align:left;color:var(--ink);font-weight:500;letter-spacing:.2px;
+    border-left:3px solid transparent}
+  tbody td:last-child{border-right:0}
+  tbody tr:last-child td{border-bottom:0}
+  tbody tr:hover td{background:rgba(91,155,255,.075)}
+  tbody tr:hover td:first-child{border-left-color:var(--blue)}
+  td.num{color:#eef5ff}
+  td.null{color:#607894}
+  td.src{color:var(--muted);font-size:11px;text-align:left}
+  td.ts{color:var(--muted);font-size:11px}
+  .pager{display:flex;align-items:center;gap:8px;margin-top:11px;flex-wrap:wrap}
+  .pager .info{font-size:11.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+  .pager .btns{display:flex;align-items:center;gap:5px;margin-left:auto}
+  .pg{appearance:none;border:1px solid rgba(155,176,204,.22);background:rgba(9,26,46,.55);color:var(--ink);
+    border-radius:6px;min-width:28px;height:28px;padding:0 8px;font:inherit;font-size:11.5px;cursor:pointer}
+  .pg:hover:not(:disabled){border-color:rgba(91,155,255,.62);background:rgba(91,155,255,.16)}
+  .pg.active{background:rgba(91,155,255,.3);border-color:rgba(91,155,255,.75);font-weight:650}
+  .pg:disabled{opacity:.35;cursor:default}
+  .foot-note{font-size:11px;color:var(--muted);line-height:1.75;margin-top:12px;padding-left:2px}
+  .foot-note code{color:#bcd2ee;background:rgba(91,155,255,.1);border:1px solid rgba(91,155,255,.16);
+    padding:1px 5px;border-radius:4px;font-size:10.5px}
+  @media(max-width:900px){
+    body{padding:14px 12px 28px}
+    .kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .table-scroll{max-height:480px}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="page-head">
+    <div>
+      <div class="crumb">数据采集 / 数据预览 · 日交易</div>
+      <h1 style="margin-top:3px">权益溢价（4 指标）· 数据预览样例</h1>
+    </div>
+    <span class="tag">预览样例 · 未改生产代码</span>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      <span class="dot"></span>
+      <h2>日交易 · 权益溢价</h2>
+      <span class="sub" id="rangeSub">—</span>
+    </div>
+    <div class="card-body">
+      <div class="kpis" id="kpis"></div>
+
+      <div class="em-tabs" aria-label="日交易原始表页签（示意）">
+        <div class="em-tab">交易所概况</div>
+        <div class="em-tab">两融账户</div>
+        <div class="em-tab">全A个股快照</div>
+        <div class="em-tab">涨跌家数</div>
+        <div class="em-tab">成交集中度</div>
+        <div class="em-tab active">权益溢价（4 指标）</div>
+        <div class="em-tab">国债收益率</div>
+        <div class="em-tab">股指期货持仓与基差</div>
+      </div>
+
+      <div class="toolbar">
+        <div class="seg" id="rangeSeg">
+          <button class="seg-btn" data-range="22">近 1 月</button>
+          <button class="seg-btn active" data-range="66">近 3 月</button>
+          <button class="seg-btn" data-range="0">近 1 年</button>
+        </div>
+        <label for="pageSize">每页</label>
+        <select id="pageSize">
+          <option value="25" selected>25 行</option>
+          <option value="50">50 行</option>
+          <option value="100">100 行</option>
+        </select>
+        <span class="meta" id="tableMeta">—</span>
+      </div>
+
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th rowspan="2">交易日期</th>
+              <th colspan="4">权益溢价率（%）</th>
+              <th colspan="2">指数收盘（点）</th>
+              <th rowspan="2">数据来源</th>
+              <th rowspan="2">采集时间</th>
+            </tr>
+            <tr>
+              <th>万得全A风险溢价</th>
+              <th>万得全A股息溢价</th>
+              <th>沪深300风险溢价</th>
+              <th>沪深300股息溢价</th>
+              <th>万得全A</th>
+              <th>沪深300</th>
+            </tr>
+          </thead>
+          <tbody id="tbody"></tbody>
+        </table>
+      </div>
+
+      <div class="pager">
+        <span class="info" id="pageInfo">—</span>
+        <div class="btns" id="pagerBtns"></div>
+      </div>
+      <div class="foot-note">
+        样例数据为 <code>funddb.cn/indicators</code> 接口 2026-12-21 实测，展示近一年 241 个交易日；缺失值显示 <code>—</code>（如 2026-08-28 万得全A 无值）。
+        生产中一行对应一个交易日，由后端将长表按 <code>series_code</code> 透视为宽表；原始长表仍保留股债比、70 日均线、均值与 ±1σ/±2σ 通道字段。
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const ROWS = [{"d":"2026-12-18","wind_a_fed":3.5785,"wind_a_dividend":0.5746,"hs300_fed":6.0433,"hs300_dividend":1.4964,"wa_close":5451.1,"hs_close":3990.6961},{"d":"2026-12-17","wind_a_fed":3.5879,"wind_a_dividend":0.5592,"hs300_fed":6.0779,"hs300_dividend":1.4774,"wa_close":5475.41,"hs_close":3992.5415},{"d":"2026-12-16","wind_a_fed":3.5718,"wind_a_dividend":0.5482,"hs300_fed":6.0523,"hs300_dividend":1.4613,"wa_close":5475.41,"hs_close":3995.2034},{"d":"2026-12-15","wind_a_fed":3.5649,"wind_a_dividend":0.619,"hs300_fed":5.9965,"hs300_dividend":1.5961,"wa_close":5479.64,"hs_close":3991.326},{"d":"2026-12-14","wind_a_fed":3.5505,"wind_a_dividend":0.6023,"hs300_fed":5.9707,"hs300_dividend":1.582,"wa_close":5483.24,"hs_close":3998.2548},{"d":"2026-12-11","wind_a_fed":3.546,"wind_a_dividend":0.6327,"hs300_fed":5.8892,"hs300_dividend":1.7347,"wa_close":5460,"hs_close":3989.7512},{"d":"2026-12-10","wind_a_fed":3.5032,"wind_a_dividend":0.5655,"hs300_fed":5.8962,"hs300_dividend":1.6001,"wa_close":5497.44,"hs_close":4016.9479},{"d":"2026-12-09","wind_a_fed":3.5265,"wind_a_dividend":0.5732,"hs300_fed":5.8963,"hs300_dividend":1.5904,"wa_close":5444.83,"hs_close":3995.8478},{"d":"2026-12-08","wind_a_fed":3.4968,"wind_a_dividend":0.5439,"hs300_fed":5.8631,"hs300_dividend":1.5686,"wa_close":5478.85,"hs_close":4013.8429},{"d":"2026-12-07","wind_a_fed":3.5615,"wind_a_dividend":0.5816,"hs300_fed":5.8075,"hs300_dividend":1.5644,"wa_close":5374.74,"hs_close":3994.1096},{"d":"2026-12-04","wind_a_fed":3.5181,"wind_a_dividend":0.552,"hs300_fed":5.7839,"hs300_dividend":1.5498,"wa_close":5422.32,"hs_close":4005.7912},{"d":"2026-12-03","wind_a_fed":3.4272,"wind_a_dividend":0.5122,"hs300_fed":5.7453,"hs300_dividend":1.5325,"wa_close":5564.39,"hs_close":4059.9323},{"d":"2026-12-02","wind_a_fed":3.4242,"wind_a_dividend":0.5091,"hs300_fed":5.7697,"hs300_dividend":1.5195,"wa_close":5564.21,"hs_close":4076.0921},{"d":"2026-12-01","wind_a_fed":3.4424,"wind_a_dividend":0.5074,"hs300_fed":5.7532,"hs300_dividend":1.5058,"wa_close":5525.43,"hs_close":4082.2679},{"d":"2026-11-30","wind_a_fed":3.4896,"wind_a_dividend":0.516,"hs300_fed":5.6977,"hs300_dividend":1.4701,"wa_close":5581.75,"hs_close":4114.3166},{"d":"2026-11-27","wind_a_fed":3.4764,"wind_a_dividend":0.5028,"hs300_fed":5.6718,"hs300_dividend":1.4693,"wa_close":5423.36,"hs_close":4063.064},{"d":"2026-11-26","wind_a_fed":3.7138,"wind_a_dividend":0.6188,"hs300_fed":5.8757,"hs300_dividend":1.5355,"wa_close":5112.28,"hs_close":3900.5483},{"d":"2026-11-25","wind_a_fed":3.7165,"wind_a_dividend":0.6186,"hs300_fed":5.9021,"hs300_dividend":1.5456,"wa_close":5118.73,"hs_close":3898.2356},{"d":"2026-11-24","wind_a_fed":3.5987,"wind_a_dividend":0.5647,"hs300_fed":5.8321,"hs300_dividend":1.5154,"wa_close":5270.36,"hs_close":3963.8232},{"d":"2026-11-23","wind_a_fed":3.644,"wind_a_dividend":0.5939,"hs300_fed":5.8495,"hs300_dividend":1.5222,"wa_close":5269.36,"hs_close":3958.2938},{"d":"2026-11-20","wind_a_fed":3.6498,"wind_a_dividend":0.5997,"hs300_fed":5.8015,"hs300_dividend":1.5309,"wa_close":5194.02,"hs_close":3954.565},{"d":"2026-11-19","wind_a_fed":3.5606,"wind_a_dividend":0.5545,"hs300_fed":5.7768,"hs300_dividend":1.5264,"wa_close":5342.54,"hs_close":3984.8399},{"d":"2026-11-18","wind_a_fed":3.5128,"wind_a_dividend":0.5208,"hs300_fed":5.8189,"hs300_dividend":1.5245,"wa_close":5392.6,"hs_close":3983.7667},{"d":"2026-11-17","wind_a_fed":3.4965,"wind_a_dividend":0.5045,"hs300_fed":5.8293,"hs300_dividend":1.5215,"wa_close":5402.3,"hs_close":3976.4629},{"d":"2026-11-16","wind_a_fed":3.379,"wind_a_dividend":0.4415,"hs300_fed":5.8072,"hs300_dividend":1.4989,"wa_close":5436.62,"hs_close":3979.8035},{"d":"2026-11-13","wind_a_fed":3.3952,"wind_a_dividend":0.4577,"hs300_fed":5.829,"hs300_dividend":1.5155,"wa_close":5548.75,"hs_close":4016.2897},{"d":"2026-11-12","wind_a_fed":3.3571,"wind_a_dividend":0.4368,"hs300_fed":5.8529,"hs300_dividend":1.5359,"wa_close":5639.14,"hs_close":4043.9254},{"d":"2026-11-11","wind_a_fed":3.3125,"wind_a_dividend":0.4161,"hs300_fed":5.8219,"hs300_dividend":1.5233,"wa_close":5710.23,"hs_close":4075.7093},{"d":"2026-11-10","wind_a_fed":3.3515,"wind_a_dividend":0.4535,"hs300_fed":5.8239,"hs300_dividend":1.5587,"wa_close":5659.28,"hs_close":4059.1105},{"d":"2026-11-09","wind_a_fed":3.3902,"wind_a_dividend":0.4826,"hs300_fed":5.7962,"hs300_dividend":1.5521,"wa_close":5612.32,"hs_close":4056.1081},{"d":"2026-11-06","wind_a_fed":3.3908,"wind_a_dividend":0.4832,"hs300_fed":5.8209,"hs300_dividend":1.5645,"wa_close":5607.34,"hs_close":4054.2769},{"d":"2026-11-05","wind_a_fed":3.3078,"wind_a_dividend":0.4262,"hs300_fed":5.7696,"hs300_dividend":1.5253,"wa_close":5713.38,"hs_close":4113.4112},{"d":"2026-11-04","wind_a_fed":3.3281,"wind_a_dividend":0.4423,"hs300_fed":5.7335,"hs300_dividend":1.5047,"wa_close":5641.11,"hs_close":4101.335},{"d":"2026-11-03","wind_a_fed":3.4372,"wind_a_dividend":0.489,"hs300_fed":5.7739,"hs300_dividend":1.5165,"wa_close":5459.96,"hs_close":4008.8748},{"d":"2026-11-02","wind_a_fed":3.3732,"wind_a_dividend":0.4457,"hs300_fed":5.7504,"hs300_dividend":1.4988,"wa_close":5516.25,"hs_close":4016.9179},{"d":"2026-10-30","wind_a_fed":3.4677,"wind_a_dividend":0.42,"hs300_fed":6.0793,"hs300_dividend":1.5032,"wa_close":5425,"hs_close":3985.501},{"d":"2026-10-29","wind_a_fed":3.4944,"wind_a_dividend":0.4467,"hs300_fed":6.0267,"hs300_dividend":1.5036,"wa_close":5555.06,"hs_close":4041.8376},{"d":"2026-10-28","wind_a_fed":3.4728,"wind_a_dividend":0.4055,"hs300_fed":6.1274,"hs300_dividend":1.5088,"wa_close":5675.72,"hs_close":4083.8702},{"d":"2026-10-27","wind_a_fed":3.5422,"wind_a_dividend":0.4442,"hs300_fed":6.1807,"hs300_dividend":1.5318,"wa_close":5589.1,"hs_close":4049.5516},{"d":"2026-10-26","wind_a_fed":3.4463,"wind_a_dividend":0.3924,"hs300_fed":6.1031,"hs300_dividend":1.4887,"wa_close":5716.59,"hs_close":4103.5432},{"d":"2026-10-23","wind_a_fed":3.4882,"wind_a_dividend":0.41,"hs300_fed":6.1604,"hs300_dividend":1.5358,"wa_close":5761.99,"hs_close":4105.3286},{"d":"2026-10-22","wind_a_fed":3.4868,"wind_a_dividend":0.4086,"hs300_fed":6.2045,"hs300_dividend":1.5169,"wa_close":5647.98,"hs_close":4036.2966},{"d":"2026-10-21","wind_a_fed":3.389,"wind_a_dividend":0.3588,"hs300_fed":6.131,"hs300_dividend":1.4816,"wa_close":5789.9,"hs_close":4111.9325},{"d":"2026-10-20","wind_a_fed":3.3621,"wind_a_dividend":0.2846,"hs300_fed":6.0508,"hs300_dividend":1.3029,"wa_close":5813.81,"hs_close":4152.1076},{"d":"2026-10-19","wind_a_fed":3.3528,"wind_a_dividend":0.2703,"hs300_fed":6.0063,"hs300_dividend":1.2727,"wa_close":5796.08,"hs_close":4174.5349},{"d":"2026-10-16","wind_a_fed":3.357,"wind_a_dividend":0.282,"hs300_fed":6.0438,"hs300_dividend":1.3531,"wa_close":5795.41,"hs_close":4170.6131},{"d":"2026-10-15","wind_a_fed":3.3524,"wind_a_dividend":0.2799,"hs300_fed":6.0283,"hs300_dividend":1.2833,"wa_close":5787.54,"hs_close":4166.0124},{"d":"2026-10-14","wind_a_fed":3.2648,"wind_a_dividend":0.2384,"hs300_fed":5.9797,"hs300_dividend":1.2581,"wa_close":5922.77,"hs_close":4217.6801},{"d":"2026-10-13","wind_a_fed":3.196,"wind_a_dividend":0.1946,"hs300_fed":5.9188,"hs300_dividend":1.2247,"wa_close":6017.89,"hs_close":4275.68},{"d":"2026-10-12","wind_a_fed":3.1892,"wind_a_dividend":0.1878,"hs300_fed":5.91,"hs300_dividend":1.2171,"wa_close":6018.66,"hs_close":4287.9798},{"d":"2026-10-09","wind_a_fed":3.1282,"wind_a_dividend":0.1536,"hs300_fed":5.913,"hs300_dividend":1.2127,"wa_close":6107,"hs_close":4317.2549},{"d":"2026-10-08","wind_a_fed":3.1317,"wind_a_dividend":0.1501,"hs300_fed":5.9138,"hs300_dividend":1.2109,"wa_close":6095.79,"hs_close":4310.2765},{"d":"2026-09-30","wind_a_fed":3.082,"wind_a_dividend":0.1278,"hs300_fed":5.8962,"hs300_dividend":1.2214,"wa_close":6195.79,"hs_close":4357.6155},{"d":"2026-09-29","wind_a_fed":3.0972,"wind_a_dividend":0.143,"hs300_fed":5.9397,"hs300_dividend":1.1439,"wa_close":6199.56,"hs_close":4345.2088},{"d":"2026-09-28","wind_a_fed":3.007,"wind_a_dividend":0.111,"hs300_fed":5.9295,"hs300_dividend":1.1275,"wa_close":6176.22,"hs_close":4340.755},{"d":"2026-09-24","wind_a_fed":3.0122,"wind_a_dividend":0.1162,"hs300_fed":5.8425,"hs300_dividend":1.1133,"wa_close":6350.25,"hs_close":4439.1443},{"d":"2026-09-23","wind_a_fed":2.9382,"wind_a_dividend":0.0693,"hs300_fed":5.7645,"hs300_dividend":1.0576,"wa_close":6468.9,"hs_close":4517.2785},{"d":"2026-09-22","wind_a_fed":2.9207,"wind_a_dividend":0.0609,"hs300_fed":5.7188,"hs300_dividend":1.0416,"wa_close":6496,"hs_close":4544.5875},{"d":"2026-09-21","wind_a_fed":2.9683,"wind_a_dividend":0.0671,"hs300_fed":5.7238,"hs300_dividend":1.0382,"wa_close":6493.32,"hs_close":4539.5654},{"d":"2026-09-18","wind_a_fed":2.9692,"wind_a_dividend":0.068,"hs300_fed":5.7831,"hs300_dividend":1.0607,"wa_close":6427.95,"hs_close":4507.3926},{"d":"2026-09-17","wind_a_fed":3.0219,"wind_a_dividend":0.1138,"hs300_fed":5.8161,"hs300_dividend":1.1266,"wa_close":6333,"hs_close":4460.1557},{"d":"2026-09-16","wind_a_fed":3.0046,"wind_a_dividend":0.1142,"hs300_fed":5.7855,"hs300_dividend":1.1227,"wa_close":6353.4,"hs_close":4480.2683},{"d":"2026-09-15","wind_a_fed":3.0461,"wind_a_dividend":0.0835,"hs300_fed":5.7974,"hs300_dividend":1.0478,"wa_close":6272.23,"hs_close":4450.0402},{"d":"2026-09-14","wind_a_fed":3.006,"wind_a_dividend":0.0812,"hs300_fed":5.7386,"hs300_dividend":1.0141,"wa_close":6313.34,"hs_close":4480.0821},{"d":"2026-09-11","wind_a_fed":3.0049,"wind_a_dividend":0.0801,"hs300_fed":5.711,"hs300_dividend":1.0221,"wa_close":6320.26,"hs_close":4510.1554},{"d":"2026-09-10","wind_a_fed":2.9607,"wind_a_dividend":0.0603,"hs300_fed":5.6717,"hs300_dividend":1.0107,"wa_close":6411.11,"hs_close":4548.3898},{"d":"2026-09-09","wind_a_fed":2.9331,"wind_a_dividend":0.0284,"hs300_fed":5.6551,"hs300_dividend":0.9559,"wa_close":6460.12,"hs_close":4572.5995},{"d":"2026-09-08","wind_a_fed":2.9353,"wind_a_dividend":0.0285,"hs300_fed":5.6816,"hs300_dividend":0.9654,"wa_close":6458.31,"hs_close":4558.7371},{"d":"2026-09-07","wind_a_fed":2.967,"wind_a_dividend":0.0602,"hs300_fed":5.6722,"hs300_dividend":0.9605,"wa_close":6457.3,"hs_close":4575.0245},{"d":"2026-09-04","wind_a_fed":2.9664,"wind_a_dividend":0.0596,"hs300_fed":5.649,"hs300_dividend":0.9807,"wa_close":6388.1,"hs_close":4548.0499},{"d":"2026-09-03","wind_a_fed":2.9413,"wind_a_dividend":0.0502,"hs300_fed":5.6508,"hs300_dividend":0.9761,"wa_close":6430.42,"hs_close":4552.5784},{"d":"2026-09-02","wind_a_fed":2.9371,"wind_a_dividend":0.0439,"hs300_fed":5.6355,"hs300_dividend":0.9658,"wa_close":6423.07,"hs_close":4547.9559},{"d":"2026-09-01","wind_a_fed":2.8954,"wind_a_dividend":0.0266,"hs300_fed":5.5658,"hs300_dividend":1.0205,"wa_close":6507.99,"hs_close":4611.4394},{"d":"2026-08-31","wind_a_fed":2.8243,"wind_a_dividend":0.0317,"hs300_fed":5.5675,"hs300_dividend":1.0137,"wa_close":6543.42,"hs_close":4625.0862},{"d":"2026-08-28","wind_a_fed":null,"wind_a_dividend":null,"hs300_fed":5.6048,"hs300_dividend":1.047,"wa_close":null,"hs_close":4609.1764},{"d":"2026-08-27","wind_a_fed":2.7123,"wind_a_dividend":0.0112,"hs300_fed":5.3826,"hs300_dividend":1.0358,"wa_close":6531.25,"hs_close":4630.277},{"d":"2026-08-26","wind_a_fed":2.7716,"wind_a_dividend":0.0413,"hs300_fed":5.4,"hs300_dividend":1.0434,"wa_close":6428,"hs_close":4590.7935},{"d":"2026-08-25","wind_a_fed":2.7968,"wind_a_dividend":0.0585,"hs300_fed":5.4472,"hs300_dividend":1.0734,"wa_close":6390.34,"hs_close":4552.0326},{"d":"2026-08-24","wind_a_fed":2.722,"wind_a_dividend":0.0506,"hs300_fed":5.4353,"hs300_dividend":1.073,"wa_close":6373.39,"hs_close":4563.1266},{"d":"2026-08-21","wind_a_fed":2.7175,"wind_a_dividend":0.0461,"hs300_fed":5.4029,"hs300_dividend":1.0694,"wa_close":6465.23,"hs_close":4618.8952},{"d":"2026-08-20","wind_a_fed":2.7047,"wind_a_dividend":0.0468,"hs300_fed":5.3699,"hs300_dividend":1.0539,"wa_close":6441.96,"hs_close":4592.7504},{"d":"2026-08-19","wind_a_fed":2.7086,"wind_a_dividend":0.0569,"hs300_fed":5.3536,"hs300_dividend":1.055,"wa_close":6402.94,"hs_close":4588.6955},{"d":"2026-08-18","wind_a_fed":2.5545,"wind_a_dividend":-0.0164,"hs300_fed":5.2201,"hs300_dividend":0.997,"wa_close":6678.92,"hs_close":4725.8134},{"d":"2026-08-17","wind_a_fed":2.6217,"wind_a_dividend":0.0276,"hs300_fed":5.2212,"hs300_dividend":0.9936,"wa_close":6696.38,"hs_close":4741.0981},{"d":"2026-08-14","wind_a_fed":2.6177,"wind_a_dividend":0.0236,"hs300_fed":5.2903,"hs300_dividend":1.0359,"wa_close":6560.42,"hs_close":4665.8812},{"d":"2026-08-13","wind_a_fed":2.6221,"wind_a_dividend":0.0168,"hs300_fed":5.2763,"hs300_dividend":1.0243,"wa_close":6539.42,"hs_close":4663.9513},{"d":"2026-08-12","wind_a_fed":2.5814,"wind_a_dividend":-0.0141,"hs300_fed":5.2415,"hs300_dividend":0.9927,"wa_close":6595.38,"hs_close":4690.9165},{"d":"2026-08-11","wind_a_fed":2.6054,"wind_a_dividend":0.0039,"hs300_fed":5.235,"hs300_dividend":0.9925,"wa_close":6530.67,"hs_close":4663.7887},{"d":"2026-08-10","wind_a_fed":2.6959,"wind_a_dividend":0.0726,"hs300_fed":5.1969,"hs300_dividend":0.9795,"wa_close":6577.67,"hs_close":4702.0247},{"d":"2026-08-07","wind_a_fed":2.6919,"wind_a_dividend":0.0686,"hs300_fed":5.2235,"hs300_dividend":1.0143,"wa_close":6542.84,"hs_close":4694.4365},{"d":"2026-08-06","wind_a_fed":2.7381,"wind_a_dividend":0.0657,"hs300_fed":5.2617,"hs300_dividend":1.0012,"wa_close":6450.54,"hs_close":4651.3098},{"d":"2026-08-05","wind_a_fed":2.7566,"wind_a_dividend":0.0763,"hs300_fed":5.2728,"hs300_dividend":1.0063,"wa_close":6433.73,"hs_close":4658.1549},{"d":"2026-08-04","wind_a_fed":2.8267,"wind_a_dividend":0.1074,"hs300_fed":5.3195,"hs300_dividend":1.0265,"wa_close":6302.79,"hs_close":4600.9304},{"d":"2026-08-03","wind_a_fed":2.8431,"wind_a_dividend":0.1331,"hs300_fed":5.2996,"hs300_dividend":1.017,"wa_close":6177.93,"hs_close":4543.1781},{"d":"2026-07-31","wind_a_fed":2.8459,"wind_a_dividend":0.1359,"hs300_fed":5.238,"hs300_dividend":1.0021,"wa_close":6209.5,"hs_close":4588.1968},{"d":"2026-07-30","wind_a_fed":2.8951,"wind_a_dividend":0.1304,"hs300_fed":5.2408,"hs300_dividend":0.9575,"wa_close":6097.7,"hs_close":4549.7201},{"d":"2026-07-29","wind_a_fed":2.8229,"wind_a_dividend":0.0771,"hs300_fed":5.2401,"hs300_dividend":0.9613,"wa_close":6220.29,"hs_close":4600.2624},{"d":"2026-07-28","wind_a_fed":2.8437,"wind_a_dividend":0.0949,"hs300_fed":5.2579,"hs300_dividend":0.9755,"wa_close":6174.9,"hs_close":4569.5235},{"d":"2026-07-27","wind_a_fed":2.7566,"wind_a_dividend":0.0463,"hs300_fed":5.1821,"hs300_dividend":0.9357,"wa_close":6346.09,"hs_close":4702.4272},{"d":"2026-07-24","wind_a_fed":2.8297,"wind_a_dividend":0.1118,"hs300_fed":5.2373,"hs300_dividend":0.9975,"wa_close":6212.73,"hs_close":4649.1917},{"d":"2026-07-23","wind_a_fed":2.7398,"wind_a_dividend":0.0675,"hs300_fed":5.1336,"hs300_dividend":0.9494,"wa_close":6351.27,"hs_close":4728.0018},{"d":"2026-07-22","wind_a_fed":2.7606,"wind_a_dividend":0.0803,"hs300_fed":5.1589,"hs300_dividend":0.9647,"wa_close":6322.97,"hs_close":4717.2442},{"d":"2026-07-21","wind_a_fed":2.7313,"wind_a_dividend":0.055,"hs300_fed":5.1556,"hs300_dividend":0.9548,"wa_close":6368.61,"hs_close":4739.2287},{"d":"2026-07-20","wind_a_fed":2.8356,"wind_a_dividend":0.0947,"hs300_fed":5.2437,"hs300_dividend":0.9883,"wa_close":6156.66,"hs_close":4598.3208},{"d":"2026-07-17","wind_a_fed":2.8531,"wind_a_dividend":0.0196,"hs300_fed":5.4088,"hs300_dividend":1.2289,"wa_close":6199.27,"hs_close":4529.1},{"d":"2026-07-16","wind_a_fed":2.6791,"wind_a_dividend":0.1063,"hs300_fed":5.2649,"hs300_dividend":1.1411,"wa_close":6508.55,"hs_close":4698.4344},{"d":"2026-07-15","wind_a_fed":2.611,"wind_a_dividend":0.0494,"hs300_fed":5.164,"hs300_dividend":1.0373,"wa_close":6635.37,"hs_close":4786.7828},{"d":"2026-07-14","wind_a_fed":null,"wind_a_dividend":null,"hs300_fed":5.1745,"hs300_dividend":1.1349,"wa_close":null,"hs_close":4796.502},{"d":"2026-07-13","wind_a_fed":2.6553,"wind_a_dividend":0.0958,"hs300_fed":5.274,"hs300_dividend":1.1689,"wa_close":6559.47,"hs_close":4695.383},{"d":"2026-07-10","wind_a_fed":2.5484,"wind_a_dividend":0.1002,"hs300_fed":5.226,"hs300_dividend":1.1924,"wa_close":6792.94,"hs_close":4780.7867},{"d":"2026-07-09","wind_a_fed":2.5105,"wind_a_dividend":0.0124,"hs300_fed":5.1516,"hs300_dividend":0.991,"wa_close":6886.52,"hs_close":4876.3125},{"d":"2026-07-08","wind_a_fed":2.5905,"wind_a_dividend":0.0315,"hs300_fed":5.2543,"hs300_dividend":0.9961,"wa_close":6723.87,"hs_close":4755.5338},{"d":"2026-07-07","wind_a_fed":2.5512,"wind_a_dividend":0.0394,"hs300_fed":5.2477,"hs300_dividend":1.0644,"wa_close":6820.58,"hs_close":4792.2624},{"d":"2026-07-06","wind_a_fed":2.4976,"wind_a_dividend":0.0121,"hs300_fed":5.2056,"hs300_dividend":1.0485,"wa_close":6935.95,"hs_close":4841.998},{"d":"2026-07-03","wind_a_fed":2.4713,"wind_a_dividend":0.0037,"hs300_fed":5.2337,"hs300_dividend":1.06,"wa_close":6994.65,"hs_close":4842.1737},{"d":"2026-07-02","wind_a_fed":2.4999,"wind_a_dividend":0.009,"hs300_fed":5.2804,"hs300_dividend":1.0656,"wa_close":6961.4,"hs_close":4812.2957},{"d":"2026-07-01","wind_a_fed":2.4011,"wind_a_dividend":-0.0448,"hs300_fed":5.1432,"hs300_dividend":1.0028,"wa_close":7162.38,"hs_close":4958.9773},{"d":"2026-06-30","wind_a_fed":2.4267,"wind_a_dividend":-0.003,"hs300_fed":5.1585,"hs300_dividend":1.062,"wa_close":7148.7,"hs_close":4979.4328},{"d":"2026-06-29","wind_a_fed":2.5149,"wind_a_dividend":0.083,"hs300_fed":5.1829,"hs300_dividend":1.0709,"wa_close":7030.19,"hs_close":4926.921},{"d":"2026-06-26","wind_a_fed":2.5005,"wind_a_dividend":0.0686,"hs300_fed":5.2397,"hs300_dividend":1.1518,"wa_close":6980.36,"hs_close":4868.2205},{"d":"2026-06-25","wind_a_fed":2.3869,"wind_a_dividend":-0.0251,"hs300_fed":5.0593,"hs300_dividend":1.0116,"wa_close":7175.28,"hs_close":5020.1038},{"d":"2026-06-24","wind_a_fed":2.3902,"wind_a_dividend":-0.0354,"hs300_fed":5.0921,"hs300_dividend":1.0151,"wa_close":7117.27,"hs_close":4943.0197},{"d":"2026-06-23","wind_a_fed":2.4057,"wind_a_dividend":-0.0237,"hs300_fed":5.0805,"hs300_dividend":1.0157,"wa_close":7064.45,"hs_close":4919.386},{"d":"2026-06-22","wind_a_fed":2.4153,"wind_a_dividend":0.0525,"hs300_fed":4.9591,"hs300_dividend":0.969,"wa_close":7213.83,"hs_close":5059.6582},{"d":"2026-06-18","wind_a_fed":2.4229,"wind_a_dividend":0.0601,"hs300_fed":5.0999,"hs300_dividend":1.1134,"wa_close":7079.23,"hs_close":4941.5986},{"d":"2026-06-17","wind_a_fed":2.4207,"wind_a_dividend":0.053,"hs300_fed":5.0593,"hs300_dividend":1.0955,"wa_close":7054.64,"hs_close":4931.3861},{"d":"2026-06-16","wind_a_fed":2.436,"wind_a_dividend":0.0376,"hs300_fed":5.0742,"hs300_dividend":1.0794,"wa_close":6993.94,"hs_close":4884.2322},{"d":"2026-06-15","wind_a_fed":2.518,"wind_a_dividend":0.1254,"hs300_fed":5.0153,"hs300_dividend":1.0444,"wa_close":6947.19,"hs_close":4891.7126},{"d":"2026-06-12","wind_a_fed":2.5199,"wind_a_dividend":0.1273,"hs300_fed":5.1911,"hs300_dividend":1.2126,"wa_close":6748.02,"hs_close":4777.3206},{"d":"2026-06-11","wind_a_fed":2.5554,"wind_a_dividend":0.1325,"hs300_fed":5.2673,"hs300_dividend":1.2364,"wa_close":6686.58,"hs_close":4722.4122},{"d":"2026-06-10","wind_a_fed":2.5406,"wind_a_dividend":0.1224,"hs300_fed":5.2451,"hs300_dividend":1.2184,"wa_close":6718.97,"hs_close":4748.5932},{"d":"2026-06-09","wind_a_fed":2.5105,"wind_a_dividend":0.0724,"hs300_fed":5.2216,"hs300_dividend":1.134,"wa_close":6805.56,"hs_close":4801.8106},{"d":"2026-06-08","wind_a_fed":2.4973,"wind_a_dividend":0.1025,"hs300_fed":5.2966,"hs300_dividend":1.169,"wa_close":6657.26,"hs_close":4713.6358},{"d":"2026-06-05","wind_a_fed":2.5041,"wind_a_dividend":0.1093,"hs300_fed":5.2278,"hs300_dividend":1.2448,"wa_close":6846.51,"hs_close":4816.9199},{"d":"2026-06-04","wind_a_fed":2.4778,"wind_a_dividend":0.0919,"hs300_fed":5.1657,"hs300_dividend":1.1422,"wa_close":6926.33,"hs_close":4904.7454},{"d":"2026-06-03","wind_a_fed":2.4487,"wind_a_dividend":0.0672,"hs300_fed":5.0985,"hs300_dividend":1.1022,"wa_close":6955.53,"hs_close":4938.8091},{"d":"2026-06-02","wind_a_fed":2.4718,"wind_a_dividend":0.0764,"hs300_fed":5.1158,"hs300_dividend":1.1128,"wa_close":6926.64,"hs_close":4914.5591},{"d":"2026-06-01","wind_a_fed":2.4986,"wind_a_dividend":0.0869,"hs300_fed":5.1835,"hs300_dividend":1.1381,"wa_close":6874.86,"hs_close":4844.2556},{"d":"2026-05-29","wind_a_fed":2.4699,"wind_a_dividend":0.091,"hs300_fed":5.1576,"hs300_dividend":1.1326,"wa_close":6927.79,"hs_close":4892.1213},{"d":"2026-05-28","wind_a_fed":2.4112,"wind_a_dividend":0.0407,"hs300_fed":5.1451,"hs300_dividend":1.1105,"wa_close":7049.16,"hs_close":4914.2133},{"d":"2026-05-27","wind_a_fed":2.4278,"wind_a_dividend":0.0384,"hs300_fed":5.1385,"hs300_dividend":1.0998,"wa_close":7007.52,"hs_close":4908.1714},{"d":"2026-05-26","wind_a_fed":null,"wind_a_dividend":null,"hs300_fed":5.0584,"hs300_dividend":1.038,"wa_close":null,"hs_close":4947.8493},{"d":"2026-05-25","wind_a_fed":null,"wind_a_dividend":null,"hs300_fed":5.0811,"hs300_dividend":1.0353,"wa_close":null,"hs_close":4921.5974},{"d":"2026-05-22","wind_a_fed":null,"wind_a_dividend":null,"hs300_fed":5.1498,"hs300_dividend":1.065,"wa_close":null,"hs_close":4845.0956},{"d":"2026-05-21","wind_a_fed":2.4358,"wind_a_dividend":0.0252,"hs300_fed":5.1998,"hs300_dividend":1.0888,"wa_close":6927.53,"hs_close":4783.0976},{"d":"2026-05-20","wind_a_fed":2.3537,"wind_a_dividend":-0.0064,"hs300_fed":5.1213,"hs300_dividend":1.068,"wa_close":7100.14,"hs_close":4850.7},{"d":"2026-05-19","wind_a_fed":2.3509,"wind_a_dividend":-0.0152,"hs300_fed":5.097,"hs300_dividend":1.0494,"wa_close":7098.45,"hs_close":4852.8832},{"d":"2026-05-18","wind_a_fed":2.3578,"wind_a_dividend":-0.0322,"hs300_fed":5.1106,"hs300_dividend":1.036,"wa_close":7044.4,"hs_close":4833.5237},{"d":"2026-05-15","wind_a_fed":2.3527,"wind_a_dividend":-0.0268,"hs300_fed":5.081,"hs300_dividend":1.0305,"wa_close":7046.4338,"hs_close":4859.5927},{"d":"2026-05-14","wind_a_fed":2.3214,"wind_a_dividend":-0.0423,"hs300_fed":5.0294,"hs300_dividend":1.009,"wa_close":7120.6994,"hs_close":4914.5971},{"d":"2026-05-13","wind_a_fed":2.2608,"wind_a_dividend":-0.065,"hs300_fed":4.9586,"hs300_dividend":0.9908,"wa_close":7267.9712,"hs_close":4998.3417},{"d":"2026-05-12","wind_a_fed":2.2944,"wind_a_dividend":-0.1246,"hs300_fed":4.9842,"hs300_dividend":0.8435,"wa_close":7177.7352,"hs_close":4948.0465},{"d":"2026-05-11","wind_a_fed":2.274,"wind_a_dividend":-0.139,"hs300_fed":4.9666,"hs300_dividend":0.8316,"wa_close":7209.9514,"hs_close":4951.8366},{"d":"2026-05-08","wind_a_fed":2.3197,"wind_a_dividend":-0.1174,"hs300_fed":5.0297,"hs300_dividend":0.9353,"wa_close":7099.3087,"hs_close":4871.9122},{"d":"2026-05-07","wind_a_fed":2.3309,"wind_a_dividend":-0.1121,"hs300_fed":5.0046,"hs300_dividend":0.9251,"wa_close":7098.8693,"hs_close":4900.5098},{"d":"2026-05-06","wind_a_fed":2.3569,"wind_a_dividend":-0.0982,"hs300_fed":4.9955,"hs300_dividend":0.9214,"wa_close":7024.1087,"hs_close":4877.0932},{"d":"2026-04-30","wind_a_fed":2.4433,"wind_a_dividend":-0.0397,"hs300_fed":5.054,"hs300_dividend":0.9807,"wa_close":6886.8345,"hs_close":4807.3069},{"d":"2026-04-29","wind_a_fed":2.462,"wind_a_dividend":-0.0342,"hs300_fed":5.0569,"hs300_dividend":0.9805,"wa_close":6869.5203,"hs_close":4810.3468},{"d":"2026-04-28","wind_a_fed":2.494,"wind_a_dividend":-0.0381,"hs300_fed":5.086,"hs300_dividend":0.976,"wa_close":6779.4878,"hs_close":4758.2083},{"d":"2026-04-27","wind_a_fed":2.4269,"wind_a_dividend":-0.0641,"hs300_fed":5.0845,"hs300_dividend":0.9637,"wa_close":6832.9618,"hs_close":4770.9469},{"d":"2026-04-24","wind_a_fed":2.4595,"wind_a_dividend":-0.0189,"hs300_fed":5.0985,"hs300_dividend":1.0313,"wa_close":6803.5022,"hs_close":4769.3688},{"d":"2026-04-23","wind_a_fed":2.4493,"wind_a_dividend":-0.0181,"hs300_fed":5.0968,"hs300_dividend":1.0353,"wa_close":6835.7936,"hs_close":4786.3273},{"d":"2026-04-22","wind_a_fed":2.4332,"wind_a_dividend":0.0004,"hs300_fed":5.1114,"hs300_dividend":1.0775,"wa_close":6897.0254,"hs_close":4799.627},{"d":"2026-04-21","wind_a_fed":2.4407,"wind_a_dividend":-0.0304,"hs300_fed":5.1054,"hs300_dividend":1.0187,"wa_close":6831.3062,"hs_close":4767.997},{"d":"2026-04-20","wind_a_fed":2.438,"wind_a_dividend":-0.0405,"hs300_fed":5.1242,"hs300_dividend":1.0193,"wa_close":6834.1433,"hs_close":4757.4419},{"d":"2026-04-17","wind_a_fed":2.4676,"wind_a_dividend":-0.0219,"hs300_fed":5.1711,"hs300_dividend":1.061,"wa_close":6784.2759,"hs_close":4728.6716},{"d":"2026-04-16","wind_a_fed":2.4531,"wind_a_dividend":-0.0378,"hs300_fed":5.1309,"hs300_dividend":1.0356,"wa_close":6768.0315,"hs_close":4736.6077},{"d":"2026-04-15","wind_a_fed":2.4956,"wind_a_dividend":-0.0113,"hs300_fed":5.1818,"hs300_dividend":1.0598,"wa_close":6675.39,"hs_close":4685.2464},{"d":"2026-04-14","wind_a_fed":2.4703,"wind_a_dividend":-0.0252,"hs300_fed":5.1654,"hs300_dividend":1.0451,"wa_close":6704.62,"hs_close":4701.2837},{"d":"2026-04-13","wind_a_fed":2.4942,"wind_a_dividend":-0.0227,"hs300_fed":5.2068,"hs300_dividend":1.0514,"wa_close":6620.1705,"hs_close":4646.1546},{"d":"2026-04-10","wind_a_fed":2.497,"wind_a_dividend":-0.0296,"hs300_fed":5.2128,"hs300_dividend":1.0469,"wa_close":6603.5487,"hs_close":4636.5655},{"d":"2026-04-09","wind_a_fed":2.5307,"wind_a_dividend":-0.0155,"hs300_fed":5.2761,"hs300_dividend":1.0687,"wa_close":6527.222,"hs_close":4566.2237},{"d":"2026-04-08","wind_a_fed":2.5059,"wind_a_dividend":-0.0259,"hs300_fed":5.2368,"hs300_dividend":1.0533,"wa_close":6570.5046,"hs_close":4595.556},{"d":"2026-04-07","wind_a_fed":2.6318,"wind_a_dividend":0.0309,"hs300_fed":5.3775,"hs300_dividend":1.1083,"wa_close":6314.7164,"hs_close":4440.6162},{"d":"2026-04-03","wind_a_fed":2.6491,"wind_a_dividend":0.0346,"hs300_fed":5.3687,"hs300_dividend":1.1007,"wa_close":6280.2563,"hs_close":4440.7889},{"d":"2026-04-02","wind_a_fed":2.5985,"wind_a_dividend":0.0142,"hs300_fed":5.3007,"hs300_dividend":1.0739,"wa_close":6355.5713,"hs_close":4478.9141},{"d":"2026-04-01","wind_a_fed":2.5497,"wind_a_dividend":-0.0061,"hs300_fed":5.2733,"hs300_dividend":1.0615,"wa_close":6449.4831,"hs_close":4526.0668},{"d":"2026-03-31","wind_a_fed":2.6492,"wind_a_dividend":0.0347,"hs300_fed":5.3523,"hs300_dividend":1.1009,"wa_close":6336.3825,"hs_close":4450.0493},{"d":"2026-03-30","wind_a_fed":2.6299,"wind_a_dividend":0.0175,"hs300_fed":5.23,"hs300_dividend":1.0915,"wa_close":6427.8412,"hs_close":4491.95},{"d":"2026-03-27","wind_a_fed":2.6294,"wind_a_dividend":0.0092,"hs300_fed":5.22,"hs300_dividend":1.0826,"wa_close":6424.8465,"hs_close":4502.5698},{"d":"2026-03-26","wind_a_fed":2.6873,"wind_a_dividend":0.0254,"hs300_fed":5.2464,"hs300_dividend":1.0936,"wa_close":6358.2648,"hs_close":4477.5343},{"d":"2026-03-25","wind_a_fed":2.6356,"wind_a_dividend":-0.0063,"hs300_fed":5.1762,"hs300_dividend":1.0597,"wa_close":6452.3981,"hs_close":4537.4656},{"d":"2026-03-24","wind_a_fed":2.6972,"wind_a_dividend":0.0194,"hs300_fed":5.2339,"hs300_dividend":1.0817,"wa_close":6338.802,"hs_close":4474.7224},{"d":"2026-03-23","wind_a_fed":2.7792,"wind_a_dividend":0.052,"hs300_fed":5.3016,"hs300_dividend":1.107,"wa_close":6207.6972,"hs_close":4417.9971},{"d":"2026-03-20","wind_a_fed":2.594,"wind_a_dividend":-0.0183,"hs300_fed":5.0973,"hs300_dividend":1.0246,"wa_close":6471.9206,"hs_close":4567.0179},{"d":"2026-03-19","wind_a_fed":2.5644,"wind_a_dividend":-0.0231,"hs300_fed":5.0692,"hs300_dividend":1.0228,"wa_close":6552.5569,"hs_close":4583.2511},{"d":"2026-03-18","wind_a_fed":2.4934,"wind_a_dividend":-0.0604,"hs300_fed":5.0195,"hs300_dividend":0.9992,"wa_close":6694.6163,"hs_close":4658.3324},{"d":"2026-03-17","wind_a_fed":2.5035,"wind_a_dividend":-0.062,"hs300_fed":5.0168,"hs300_dividend":0.9902,"wa_close":6641.552,"hs_close":4637.4392},{"d":"2026-03-16","wind_a_fed":2.4574,"wind_a_dividend":-0.0827,"hs300_fed":4.9971,"hs300_dividend":0.9828,"wa_close":6746.7614,"hs_close":4671.5591},{"d":"2026-03-13","wind_a_fed":2.4713,"wind_a_dividend":-0.0657,"hs300_fed":5.0112,"hs300_dividend":0.9992,"wa_close":6750.4522,"hs_close":4669.14},{"d":"2026-03-12","wind_a_fed":2.4441,"wind_a_dividend":-0.0727,"hs300_fed":4.9959,"hs300_dividend":0.9973,"wa_close":6814.3781,"hs_close":4687.5601},{"d":"2026-03-11","wind_a_fed":2.432,"wind_a_dividend":-0.0792,"hs300_fed":4.9957,"hs300_dividend":0.9971,"wa_close":6850.5502,"hs_close":4704.4959},{"d":"2026-03-10","wind_a_fed":2.4548,"wind_a_dividend":-0.0682,"hs300_fed":5.0541,"hs300_dividend":1.0238,"wa_close":6832.5721,"hs_close":4674.7562},{"d":"2026-03-09","wind_a_fed":2.4833,"wind_a_dividend":-0.0524,"hs300_fed":5.0659,"hs300_dividend":1.0265,"wa_close":6726.3049,"hs_close":4615.4551},{"d":"2026-03-06","wind_a_fed":2.4899,"wind_a_dividend":-0.0351,"hs300_fed":5.0761,"hs300_dividend":1.0479,"wa_close":6783.0316,"hs_close":4660.439},{"d":"2026-03-05","wind_a_fed":2.508,"wind_a_dividend":-0.0271,"hs300_fed":5.0768,"hs300_dividend":1.0464,"wa_close":6734.944,"hs_close":4647.6921},{"d":"2026-03-04","wind_a_fed":2.5454,"wind_a_dividend":-0.0083,"hs300_fed":5.1137,"hs300_dividend":1.0636,"wa_close":6662.9327,"hs_close":4602.6247},{"d":"2026-03-03","wind_a_fed":2.512,"wind_a_dividend":-0.0214,"hs300_fed":5.0324,"hs300_dividend":1.029,"wa_close":6709.2305,"hs_close":4655.8962},{"d":"2026-03-02","wind_a_fed":2.4363,"wind_a_dividend":-0.058,"hs300_fed":5.0348,"hs300_dividend":1.0314,"wa_close":6914.7202,"hs_close":4728.6688},{"d":"2026-02-27","wind_a_fed":2.3977,"wind_a_dividend":-0.1017,"hs300_fed":5.067,"hs300_dividend":1.0194,"wa_close":6942.4042,"hs_close":4710.6469},{"d":"2026-02-26","wind_a_fed":2.398,"wind_a_dividend":-0.1067,"hs300_fed":5.045,"hs300_dividend":1.0037,"wa_close":6914.3884,"hs_close":4726.8739},{"d":"2026-02-25","wind_a_fed":2.4108,"wind_a_dividend":-0.0931,"hs300_fed":5.0312,"hs300_dividend":1.0045,"wa_close":6899.993,"hs_close":4735.8858},{"d":"2026-02-24","wind_a_fed":2.4592,"wind_a_dividend":-0.0628,"hs300_fed":5.0651,"hs300_dividend":1.0268,"wa_close":6828.5813,"hs_close":4707.544},{"d":"2026-02-13","wind_a_fed":2.5153,"wind_a_dividend":-0.0348,"hs300_fed":5.144,"hs300_dividend":1.0642,"wa_close":6756.802,"hs_close":4660.4056},{"d":"2026-02-12","wind_a_fed":2.4723,"wind_a_dividend":-0.0468,"hs300_fed":5.0576,"hs300_dividend":1.0334,"wa_close":6833.8759,"hs_close":4719.578},{"d":"2026-02-11","wind_a_fed":2.4646,"wind_a_dividend":-0.0651,"hs300_fed":5.0287,"hs300_dividend":1.0023,"wa_close":6802.4215,"hs_close":4713.8185},{"d":"2026-02-10","wind_a_fed":2.462,"wind_a_dividend":-0.072,"hs300_fed":5.0262,"hs300_dividend":0.996,"wa_close":6812.6651,"hs_close":4724.2956},{"d":"2026-02-09","wind_a_fed":2.4686,"wind_a_dividend":-0.0713,"hs300_fed":5.0391,"hs300_dividend":0.9999,"wa_close":6808.5034,"hs_close":4719.0559},{"d":"2026-02-06","wind_a_fed":2.529,"wind_a_dividend":-0.0514,"hs300_fed":5.1126,"hs300_dividend":1.0215,"wa_close":6682.4687,"hs_close":4643.5959},{"d":"2026-02-05","wind_a_fed":2.519,"wind_a_dividend":-0.0707,"hs300_fed":5.0869,"hs300_dividend":0.9881,"wa_close":6695.0185,"hs_close":4670.4188},{"d":"2026-02-04","wind_a_fed":2.4785,"wind_a_dividend":-0.0955,"hs300_fed":5.0599,"hs300_dividend":0.9655,"wa_close":6770.1418,"hs_close":4698.6832},{"d":"2026-02-03","wind_a_fed":2.5108,"wind_a_dividend":-0.0834,"hs300_fed":5.1393,"hs300_dividend":0.9986,"wa_close":6739.7683,"hs_close":4660.1074},{"d":"2026-02-02","wind_a_fed":2.5763,"wind_a_dividend":-0.054,"hs300_fed":5.1738,"hs300_dividend":1.0123,"wa_close":6599.8868,"hs_close":4605.9799},{"d":"2026-01-30","wind_a_fed":2.4797,"wind_a_dividend":-0.0903,"hs300_fed":5.0473,"hs300_dividend":0.9657,"wa_close":6783.7863,"hs_close":4706.3401},{"d":"2026-01-29","wind_a_fed":2.4317,"wind_a_dividend":-0.1181,"hs300_fed":4.9716,"hs300_dividend":0.9255,"wa_close":6847.2776,"hs_close":4753.8697},{"d":"2026-01-28","wind_a_fed":2.4276,"wind_a_dividend":-0.1234,"hs300_fed":5.0247,"hs300_dividend":0.9446,"wa_close":6863.2723,"hs_close":4717.9914},{"d":"2026-01-27","wind_a_fed":2.4329,"wind_a_dividend":-0.1242,"hs300_fed":5.0482,"hs300_dividend":0.9556,"wa_close":6855.8415,"hs_close":4705.6918},{"d":"2026-01-26","wind_a_fed":2.4393,"wind_a_dividend":-0.1198,"hs300_fed":5.0479,"hs300_dividend":0.9575,"wa_close":6846.5237,"hs_close":4706.964},{"d":"2026-01-23","wind_a_fed":2.4169,"wind_a_dividend":-0.0814,"hs300_fed":5.0738,"hs300_dividend":1.0777,"wa_close":6893.1081,"hs_close":4702.4966},{"d":"2026-01-22","wind_a_fed":2.4354,"wind_a_dividend":-0.0725,"hs300_fed":5.027,"hs300_dividend":1.0572,"wa_close":6827.0542,"hs_close":4723.7091},{"d":"2026-01-21","wind_a_fed":2.4542,"wind_a_dividend":-0.0586,"hs300_fed":5.029,"hs300_dividend":1.0622,"wa_close":6797.3537,"hs_close":4723.0692},{"d":"2026-01-20","wind_a_fed":2.47,"wind_a_dividend":-0.0434,"hs300_fed":5.0151,"hs300_dividend":1.0647,"wa_close":6758.9302,"hs_close":4718.8782},{"d":"2026-01-19","wind_a_fed":2.4397,"wind_a_dividend":-0.0667,"hs300_fed":5.0034,"hs300_dividend":1.0502,"wa_close":6798.6564,"hs_close":4734.4556},{"d":"2026-01-16","wind_a_fed":2.4504,"wind_a_dividend":-0.061,"hs300_fed":4.9981,"hs300_dividend":1.0482,"wa_close":6770.7863,"hs_close":4731.8728},{"d":"2026-01-15","wind_a_fed":2.4359,"wind_a_dividend":-0.0913,"hs300_fed":4.9509,"hs300_dividend":0.9793,"wa_close":6782.5247,"hs_close":4751.4293},{"d":"2026-01-14","wind_a_fed":2.4233,"wind_a_dividend":-0.0976,"hs300_fed":4.9382,"hs300_dividend":0.9714,"wa_close":6793.6415,"hs_close":4741.9306},{"d":"2026-01-13","wind_a_fed":2.4131,"wind_a_dividend":-0.109,"hs300_fed":4.883,"hs300_dividend":0.9353,"wa_close":6772.5939,"hs_close":4761.0324},{"d":"2026-01-12","wind_a_fed":2.3834,"wind_a_dividend":-0.1313,"hs300_fed":4.8585,"hs300_dividend":0.9169,"wa_close":6853.531,"hs_close":4789.9155},{"d":"2026-01-09","wind_a_fed":2.426,"wind_a_dividend":-0.1208,"hs300_fed":4.8809,"hs300_dividend":0.9803,"wa_close":6737.7486,"hs_close":4758.9221},{"d":"2026-01-08","wind_a_fed":2.4661,"wind_a_dividend":-0.0632,"hs300_fed":4.9067,"hs300_dividend":1.0669,"wa_close":6659.2149,"hs_close":4737.6536},{"d":"2026-01-07","wind_a_fed":2.4512,"wind_a_dividend":-0.0448,"hs300_fed":4.8484,"hs300_dividend":1.1048,"wa_close":6654.1017,"hs_close":4776.6658},{"d":"2026-01-06","wind_a_fed":2.4687,"wind_a_dividend":-0.0267,"hs300_fed":4.8291,"hs300_dividend":1.1049,"wa_close":6641.7651,"hs_close":4790.6938},{"d":"2026-01-05","wind_a_fed":2.5521,"wind_a_dividend":0.0226,"hs300_fed":4.9379,"hs300_dividend":1.1656,"wa_close":6537.9407,"hs_close":4717.7457},{"d":"2025-12-31","wind_a_fed":2.6291,"wind_a_dividend":0.0619,"hs300_fed":5.0233,"hs300_dividend":1.2077,"wa_close":6410.2365,"hs_close":4629.9395},{"d":"2025-12-30","wind_a_fed":2.6339,"wind_a_dividend":0.0661,"hs300_fed":5.1678,"hs300_dividend":1.2102,"wa_close":6421.0791,"hs_close":4651.2818},{"d":"2025-12-29","wind_a_fed":2.6313,"wind_a_dividend":0.0603,"hs300_fed":5.1743,"hs300_dividend":1.2089,"wa_close":6413.0056,"hs_close":4639.3721},{"d":"2025-12-26","wind_a_fed":2.6526,"wind_a_dividend":0.0843,"hs300_fed":5.203,"hs300_dividend":1.2393,"wa_close":6431.5403,"hs_close":4657.24},{"d":"2025-12-25","wind_a_fed":2.6571,"wind_a_dividend":0.0848,"hs300_fed":5.2057,"hs300_dividend":1.2393,"wa_close":6409.8935,"hs_close":4642.5357},{"d":"2025-12-24","wind_a_fed":2.682,"wind_a_dividend":0.0916,"hs300_fed":5.219,"hs300_dividend":1.2268,"wa_close":6371.6852,"hs_close":4634.0586},{"d":"2025-12-23","wind_a_fed":2.7143,"wind_a_dividend":0.1063,"hs300_fed":5.2313,"hs300_dividend":1.2305,"wa_close":6315.376,"hs_close":4620.7341},{"d":"2025-12-22","wind_a_fed":2.7096,"wind_a_dividend":0.0979,"hs300_fed":5.2453,"hs300_dividend":1.2297,"wa_close":6319.0887,"hs_close":4611.6235}];
+const COLS = [
+  ['wind_a_fed', 4, '万得全A风险溢价'],
+  ['wind_a_dividend', 4, '万得全A股息溢价'],
+  ['hs300_fed', 4, '沪深300风险溢价'],
+  ['hs300_dividend', 4, '沪深300股息溢价'],
+];
+const COLORS = ['#5b9bff','#4fd1c5','#f5b85c','#c084fc'];
+const SOURCE = '韭圈儿·股债性价比';
+const COLLECTED = '2026-12-21 13:45:00';
+const state = { range: 66, pageSize: 25, page: 1 };
+
+function fmt(v, digits){ return (v==null || Number.isNaN(Number(v))) ? '—' : Number(v).toFixed(digits); }
+function fmtSigned(v){ return (v>=0?'+':'') + Number(v).toFixed(2); }
+
+function sliceRows(){
+  return state.range > 0 ? ROWS.slice(0, state.range) : ROWS;
+}
+function latestPair(){
+  const r = ROWS[0], p = ROWS[1] || {};
+  return {r,p};
+}
+function renderKpis(){
+  const {r,p} = latestPair();
+  document.getElementById('kpis').innerHTML = COLS.map(([key,digits,label],i)=>{
+    const cur = r[key], prev = p[key];
+    const delta = (cur==null || prev==null) ? null : cur - prev;
+    return `<div class="kpi">
+      <div class="k"><i style="background:${COLORS[i]}"></i>${label}</div>
+      <div class="v">${fmt(cur,2)}<small>%</small></div>
+      <div class="d">最新 ${r.d} · 较前日 ${delta==null?'—':fmtSigned(delta)+' pp'}</div>
+    </div>`;
+  }).join('');
+}
+
+function renderTable(){
+  const all = sliceRows();
+  const total = all.length;
+  const pages = Math.max(1, Math.ceil(total / state.pageSize));
+  if(state.page > pages) state.page = pages;
+  const start = (state.page - 1) * state.pageSize;
+  const pageRows = all.slice(start, start + state.pageSize);
+
+  document.getElementById('tbody').innerHTML = pageRows.map(r=>{
+    const cells = COLS.map(([key])=>{
+      return r[key]==null
+        ? `<td class="null">—</td>`
+        : `<td class="num">${fmt(r[key],2)}</td>`;
+    }).join('');
+    return `<tr>
+      <td>${r.d}</td>${cells}
+      <td class="num">${fmt(r.wa_close,2)}</td>
+      <td class="num">${fmt(r.hs_close,2)}</td>
+      <td class="src">${SOURCE}</td>
+      <td class="ts">${COLLECTED}</td>
+    </tr>`;
+  }).join('');
+
+  document.getElementById('rangeSub').textContent = `${all[all.length-1].d} ~ ${all[0].d} · ${total} 个交易日`;
+  document.getElementById('tableMeta').textContent = `共 ${total} 行 · 第 ${state.page} / ${pages} 页`;
+  document.getElementById('pageInfo').textContent = total
+    ? `当前显示第 ${start+1} ~ ${Math.min(start+state.pageSize, total)} 行 · 按交易日期倒序`
+    : '暂无数据';
+
+  const wrap = document.getElementById('pagerBtns');
+  const btn = (label, page, opts={}) => `<button class="pg ${opts.active?'active':''}" data-page="${page}" ${opts.disabled?'disabled':''}>${label}</button>`;
+  const nums = [];
+  const maxShow = 5;
+  let lo = Math.max(1, state.page - 2), hi = Math.min(pages, lo + maxShow - 1);
+  lo = Math.max(1, hi - maxShow + 1);
+  for(let i=lo;i<=hi;i++) nums.push(btn(String(i), i, {active:i===state.page}));
+  wrap.innerHTML = btn('‹ 上一页', state.page-1, {disabled:state.page<=1})
+    + (lo>1 ? btn('1',1) + (lo>2?'<span class="info">…</span>':'') : '')
+    + nums.join('')
+    + (hi<pages ? (hi<pages-1?'<span class="info">…</span>':'') + btn(String(pages), pages) : '')
+    + btn('下一页 ›', state.page+1, {disabled:state.page>=pages});
+}
+
+document.getElementById('rangeSeg').addEventListener('click', e=>{
+  const b = e.target.closest('[data-range]'); if(!b) return;
+  state.range = Number(b.dataset.range); state.page = 1;
+  document.querySelectorAll('#rangeSeg .seg-btn').forEach(x=>x.classList.toggle('active', x===b));
+  renderTable();
+});
+document.getElementById('pageSize').addEventListener('change', e=>{
+  state.pageSize = Number(e.target.value); state.page = 1; renderTable();
+});
+document.getElementById('pagerBtns').addEventListener('click', e=>{
+  const b = e.target.closest('[data-page]'); if(!b || b.disabled) return;
+  state.page = Number(b.dataset.page); renderTable();
+});
+renderKpis(); renderTable();
+</script>
+</body>
+</html>

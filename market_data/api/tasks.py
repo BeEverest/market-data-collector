@@ -162,20 +162,27 @@ def _recompute_trade(config: dict, trigger: str = "手动", run_id: str | None =
         br = storage.read_trade_raw(db, "breadth", trade_date, trade_date)
         cg = storage.read_trade_raw(db, "congestion", trade_date, trade_date)
         rp = storage.read_trade_raw(db, "risk_premium", trade_date, trade_date)
+        rp_row = trade_calc.pick_hs300_premium_row(rp)
         rec = trade_calc.compute_trade(
             ex.iloc[0].to_dict() if not ex.empty else None,
             mg.iloc[0].to_dict() if not mg.empty else None,
             snap, trade_calc._load_policy(config), trade_date,
             br.iloc[0].to_dict() if not br.empty else None,
             cg.iloc[0].to_dict() if not cg.empty else None,
-            rp.iloc[0].to_dict() if not rp.empty else None,
+            rp_row,
         )
         rec["computed_at"] = _dt.now().strftime("%Y-%m-%d %H:%M:%S")
         n = storage.upsert_trade(db, pd.DataFrame([rec]), "")
-        logger.info("【交易计算】%s按日重算 %s：%d 行", trigger, trade_date, n)
+        pct_n = trade_calc.recompute_trade_premium_percentiles(
+            db, run_id="", full=False, dates=[trade_date])
+        logger.info("【交易计算】%s按日重算 %s：%d 行（权益溢价百分位 %d 行）",
+                    trigger, trade_date, n, pct_n)
         return n
     n = trade_calc.recompute_trade(db, config=config, run_id=run_id, full=full)
-    logger.info("【交易计算】%s重算完成：%d 个交易日", trigger, n)
+    pct_n = trade_calc.recompute_trade_premium_percentiles(
+        db, run_id=run_id or "", full=(full or not run_id))
+    logger.info("【交易计算】%s重算完成：%d 个交易日（权益溢价百分位 %d 行）",
+                trigger, n, pct_n)
     return n
 
 def _do_collect(macro_only: bool = False, etf_only: bool = False,

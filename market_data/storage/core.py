@@ -169,6 +169,49 @@ def _migrate_financing_categories(conn: sqlite3.Connection) -> int:
     return count
 
 
+def _migrate_risk_premium_series(conn: sqlite3.Connection) -> int:
+    """权益溢价原始表多序列化迁移（幂等，无 DDL 重建）：
+
+    - 补 `series_code` / `series_name` 列；
+    - 旧行（`RP_YYYYMMDD`）回填为 `hs300_fed` 并重写 biz_key 为 `EP_hs300_fed_YYYYMMDD`；
+    - 补 `(series_code, trade_date)` 唯一索引。
+    """
+    _ensure_column(conn, "trade_risk_premium_raw", "series_code", "TEXT")
+    _ensure_column(conn, "trade_risk_premium_raw", "series_name", "TEXT")
+    default_name = "沪深300风险溢价率(FED差值)"
+    rows = conn.execute(
+        "SELECT biz_key, trade_date, series_code, series_name FROM trade_risk_premium_raw "
+        "WHERE series_code IS NULL OR series_code='' OR series_code='hs300_fed' "
+        "OR biz_key LIKE 'RP_%'"
+    ).fetchall()
+    changed = 0
+    for row in rows:
+        day = str(row["trade_date"] or "")[:10]
+        if not day:
+            continue
+        code = str(row["series_code"] or "hs300_fed")
+        name = str(row["series_name"] or (default_name if code == "hs300_fed" else code))
+        new_key = f"EP_{code}_{day.replace('-', '')}"
+        if row["biz_key"] == new_key and row["series_code"] == code and row["series_name"] == name:
+            continue
+        conn.execute(
+            "UPDATE trade_risk_premium_raw SET biz_key=?, series_code=?, series_name=? "
+            "WHERE biz_key=?", (new_key, code, name, row["biz_key"]),
+        )
+        changed += 1
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_trisk_series_date "
+        "ON trade_risk_premium_raw(series_code, trade_date)"
+    )
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_trisk_series_date "
+        "ON trade_risk_premium_raw(series_code, trade_date)"
+    )
+    if changed:
+        logger.info("权益溢价原始表多序列迁移：%d 行回填/重写业务键", changed)
+    return changed
+
+
 def _init_schema_impl(path: str | Path) -> None:
     with connect(path) as conn:
         # 2026-12-19：股指期货表只保留新口径标准 18 列；若历史旧 TinySoft 表存在，
@@ -443,11 +486,14 @@ def _init_schema_impl(path: str | Path) -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_tcongestion_date ON trade_congestion_raw(trade_date DESC);
 
-            -- 沪深300风险溢价率：韭圈儿/投研工作台 FED 差值口径，数据源已计算好指标。
-            -- 采集层原样落库，不在本项目二次计算。
+            -- 权益溢价（4 序列）：韭圈儿/投研工作台 FED 差值 + 股息溢价差值口径。
+            -- 一行 = 一个交易日 × 一个序列（series_code：hs300_fed / wind_a_fed /
+            -- hs300_dividend / wind_a_dividend）；数据源已算好指标，采集层原样落库。
             CREATE TABLE IF NOT EXISTS trade_risk_premium_raw (
                 biz_key TEXT PRIMARY KEY,
                 trade_date TEXT NOT NULL,
+                series_code TEXT,
+                series_name TEXT,
                 risk_premium REAL,
                 ratio REAL,
                 close REAL,
@@ -462,6 +508,33 @@ def _init_schema_impl(path: str | Path) -> None:
                 run_id TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_trisk_date ON trade_risk_premium_raw(trade_date DESC);
+
+            -- 权益溢价百分位（派生表，数据处理阶段自行计算，不采集源接口百分位）：
+            -- 一行 = 交易日 × 序列；6 个窗口（近半年/近1年/近3年/近5年/近10年/全部）百分位 + 样本数。
+            CREATE TABLE IF NOT EXISTS trade_risk_premium_percentile (
+                biz_key TEXT PRIMARY KEY,
+                trade_date TEXT NOT NULL,
+                series_code TEXT NOT NULL,
+                series_name TEXT,
+                value REAL,
+                pct_6m REAL,
+                pct_1y REAL,
+                pct_3y REAL,
+                pct_5y REAL,
+                pct_10y REAL,
+                pct_all REAL,
+                n_6m INTEGER,
+                n_1y INTEGER,
+                n_3y INTEGER,
+                n_5y INTEGER,
+                n_10y INTEGER,
+                n_all INTEGER,
+                computed_at TEXT,
+                run_id TEXT
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS uq_tpct_series_date
+                ON trade_risk_premium_percentile(series_code, trade_date);
+            CREATE INDEX IF NOT EXISTS idx_tpct_date ON trade_risk_premium_percentile(trade_date DESC);
 
             -- 国债收益率：中/美各 1、5、10、30 年期，采集层原样落库，不在本项目二次计算。
             -- 三个数据源按交易日合并为一行，缺的期限列留 NULL（不做跨日插值/回填）。
@@ -749,6 +822,8 @@ def _init_schema_impl(path: str | Path) -> None:
         )
         # 2026-12-20：模板指标分类统一，旧库 `回购`/`回购用途` 行归一为 `回购及用途`（含 biz_key）
         _migrate_financing_categories(conn)
+        # 2026-12-21：权益溢价单序列 → 4 序列长表，旧行回填 hs300_fed 并重写 biz_key
+        _migrate_risk_premium_series(conn)
         # 旧库在线升级：只补列，不重建/不清理任何采集原数据。
         _ensure_column(conn, "trade_observation", "risk_premium", "REAL")
         _ensure_column(conn, "trade_observation", "active_investors", "REAL")

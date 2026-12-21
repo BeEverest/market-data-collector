@@ -34,6 +34,7 @@ GROUPS: list[dict] = [
         "tables": [
             "trade_exchange_raw", "trade_margin_raw", "trade_snapshot_raw",
             "trade_breadth_raw", "trade_congestion_raw", "trade_risk_premium_raw",
+            "trade_risk_premium_percentile",
             "trade_bond_yield_raw", "trade_index_futures_raw",
             "trade_index_futures_contract_raw", "trade_observation",
         ],
@@ -216,19 +217,50 @@ TABLES: dict[str, dict] = {
         },
     },
     "trade_risk_premium_raw": {
-        "purpose": "沪深 300 风险溢价（FED 模型口径）：风险溢价、比值与均值 ±1/2 倍标准差通道。",
-        "note": "数据源已算好指标，本项目原样落库、不二次计算。",
+        "purpose": "权益溢价（4 序列）：万得全A / 沪深300 × 风险溢价(FED差值) / 股息溢价，"
+                   "溢价率、股债比、指数收盘与均值 ±1/2 倍标准差通道。一行 = 交易日 × 序列。",
+        "note": "4 序列均来自韭圈儿/投研工作台 equity-bond 同源接口（tab=fed 或 dividend，"
+                "code=881001.WI 或 000300.SH），数据源已算好指标，本项目原样落库、不二次计算；"
+                "百分位不采集源接口 latest.percentile，由数据处理阶段自行计算写入 "
+                "trade_risk_premium_percentile。",
         "columns": {
             "trade_date": "交易日",
-            "risk_premium": "风险溢价率 %（1/PE − 10 年期国债）",
-            "ratio": "风险溢价 / 均值 的比值",
-            "close": "沪深 300 收盘",
+            "series_code": "序列代码：hs300_fed / wind_a_fed / hs300_dividend / wind_a_dividend",
+            "series_name": "序列名称",
+            "risk_premium": "溢价率 %（FED：1/PE − 10 年期国债；股息：股息率 − 10 年期国债）",
+            "ratio": "股债比（(1/PE 或股息率) ÷ 10 年期国债收益率）",
+            "close": "对应指数收盘（万得全A 或沪深300）",
             "ma70": "70 日均线",
-            "avg": "风险溢价历史均值",
+            "avg": "溢价率滚动均值（5 年）",
             "upper1std": "+1 倍标准差上轨",
             "lower1std": "−1 倍标准差下轨",
             "upper2std": "+2 倍标准差上轨",
             "lower2std": "−2 倍标准差下轨",
+        },
+    },
+    "trade_risk_premium_percentile": {
+        "purpose": "权益溢价百分位（派生表）：4 序列 × 6 窗口（近半年 / 近1年 / 近3年 / 近5年 / "
+                   "近10年 / 全部）逐日历史百分位与样本数，由数据处理阶段自行计算。",
+        "note": "百分位 =（窗口内低于当日值天数 + 0.5×等于当日值天数）÷ 窗口有效样本天数 ×100，"
+                "只使用截至当日的历史（无未来数据）；近半年按自然月回推，窗口历史不足按已有样本计算；"
+                "数据可全量重建，不随原始采集清理删除。",
+        "columns": {
+            "trade_date": "交易日",
+            "series_code": "序列代码（同原始表）",
+            "series_name": "序列名称",
+            "value": "当日溢价率 %（快照，便于核对）",
+            "pct_6m": "近半年百分位（自然月回推 6 个月）",
+            "pct_1y": "近1年百分位",
+            "pct_3y": "近3年百分位",
+            "pct_5y": "近5年百分位",
+            "pct_10y": "近10年百分位",
+            "pct_all": "全部历史百分位（自序列首日）",
+            "n_6m": "近半年窗口有效样本天数",
+            "n_1y": "近1年窗口有效样本天数",
+            "n_3y": "近3年窗口有效样本天数",
+            "n_5y": "近5年窗口有效样本天数",
+            "n_10y": "近10年窗口有效样本天数",
+            "n_all": "全部历史有效样本天数",
         },
     },
     "trade_bond_yield_raw": {
@@ -606,6 +638,10 @@ INDEXES = {
     "idx_tbreadth_date": "按交易日倒序",
     "idx_tcongestion_date": "按交易日倒序",
     "idx_trisk_date": "按交易日倒序",
+    "idx_trisk_series_date": "按序列 + 交易日取时间序列",
+    "uq_trisk_series_date": "序列 + 交易日唯一约束（一行一个交易日 × 一个序列）",
+    "uq_tpct_series_date": "权益溢价百分位：序列 + 交易日唯一约束",
+    "idx_tpct_date": "权益溢价百分位：按交易日倒序",
     "idx_tbond_date": "按交易日倒序",
     "idx_tif_date": "按交易日倒序 + 品种过滤（股指期货持仓与基差）",
     "idx_tifc_contract_date": "按合约取完整历史时间序列（当前主力单合约视图）",
@@ -640,7 +676,7 @@ TRADE_SOURCE_NAMES = {
     "snapshot": "个股快照",
     "breadth": "涨跌家数",
     "congestion": "成交集中度",
-    "risk_premium": "风险溢价",
+    "risk_premium": "权益溢价",
     "bond_yield": "国债收益率",
     "index_futures": "股指期货持仓与基差",
 }
@@ -691,8 +727,10 @@ QUALITY_CHECKS: list[dict] = [
      "keys": ["up_count", "down_count"], "freq": "daily"},
     {"table": "trade_congestion_raw", "date_col": "trade_date", "label": "成交集中度",
      "keys": ["concentration5"], "freq": "daily"},
-    {"table": "trade_risk_premium_raw", "date_col": "trade_date", "label": "风险溢价",
+    {"table": "trade_risk_premium_raw", "date_col": "trade_date", "label": "权益溢价",
      "keys": ["risk_premium"], "freq": "daily"},
+    {"table": "trade_risk_premium_percentile", "date_col": "trade_date", "label": "权益溢价百分位",
+     "keys": ["value", "pct_all"], "freq": "daily"},
     {"table": "dws_etf_code_daily", "date_col": "trade_date", "label": "ETF 宽表（DWS）",
      "keys": ["shares", "net_inflow"], "freq": "daily"},
     # 月频

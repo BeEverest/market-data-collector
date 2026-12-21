@@ -10,6 +10,7 @@ from pathlib import Path
 import pandas as pd
 
 from .core import _bumps_version, _clean, connect, init_schema, trade_biz_key, trade_raw_biz_key, trade_snapshot_biz_key
+from ..premium_series import DEFAULT_SERIES_CODE, RISK_PREMIUM_BY_CODE
 
 # 股指期货原始表对外的标准 18 列。线上旧表增量补列后仍保留旧 TinySoft 列，
 # 读取时只取这 18 列，避免旧列泄露到预览/看板/接口（旧值不可靠）。
@@ -204,7 +205,10 @@ def upsert_trade_congestion(path: str | Path, df: pd.DataFrame, run_id: str = ""
 
 @_bumps_version
 def upsert_trade_risk_premium(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
-    """幂等写入沪深300风险溢价率原始表（韭圈儿 FED 差值，数据源直采值原样落库）。"""
+    """幂等写入权益溢价原始表（4 序列长表：一行 = 交易日 × 序列，数据源直采值原样落库）。
+
+    兼容旧调用：缺 `series_code` 时按 `hs300_fed`（沪深300风险溢价率 FED 差值）落库。
+    """
     if df is None or df.empty:
         return 0
     init_schema(path)
@@ -213,8 +217,11 @@ def upsert_trade_risk_premium(path: str | Path, df: pd.DataFrame, run_id: str = 
         date = str(r.get("trade_date", ""))[:10]
         if not date:
             continue
+        code = str(r.get("series_code", "") or DEFAULT_SERIES_CODE).strip() or DEFAULT_SERIES_CODE
+        meta = RISK_PREMIUM_BY_CODE.get(code, {})
+        name = str(r.get("series_name", "") or meta.get("name") or code)
         records.append((
-            trade_raw_biz_key("RP", date), date,
+            trade_raw_biz_key(f"EP_{code}", date), date, code, name,
             _clean(r.get("risk_premium")), _clean(r.get("ratio")), _clean(r.get("close")),
             _clean(r.get("ma70")), _clean(r.get("avg")),
             _clean(r.get("upper1std")), _clean(r.get("lower1std")),
@@ -224,11 +231,13 @@ def upsert_trade_risk_premium(path: str | Path, df: pd.DataFrame, run_id: str = 
     with connect(path) as conn:
         conn.executemany(
             """INSERT INTO trade_risk_premium_raw(
-                biz_key, trade_date, risk_premium, ratio, close, ma70, avg,
+                biz_key, trade_date, series_code, series_name,
+                risk_premium, ratio, close, ma70, avg,
                 upper1std, lower1std, upper2std, lower2std,
                 source, collected_at, run_id
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(biz_key) DO UPDATE SET
+                series_code=excluded.series_code, series_name=excluded.series_name,
                 risk_premium=excluded.risk_premium, ratio=excluded.ratio,
                 close=excluded.close, ma70=excluded.ma70, avg=excluded.avg,
                 upper1std=excluded.upper1std, lower1std=excluded.lower1std,
@@ -238,6 +247,111 @@ def upsert_trade_risk_premium(path: str | Path, df: pd.DataFrame, run_id: str = 
             records,
         )
     return len(records)
+
+
+PCT_COLUMNS = (
+    "biz_key", "trade_date", "series_code", "series_name", "value",
+    "pct_6m", "pct_1y", "pct_3y", "pct_5y", "pct_10y", "pct_all",
+    "n_6m", "n_1y", "n_3y", "n_5y", "n_10y", "n_all",
+    "computed_at", "run_id",
+)
+
+
+def _pct_records(df: pd.DataFrame, run_id: str) -> list[tuple]:
+    records = []
+    for _, r in df.iterrows():
+        day = str(r.get("trade_date", ""))[:10]
+        code = str(r.get("series_code", "") or "").strip()
+        if not day or not code:
+            continue
+        meta = RISK_PREMIUM_BY_CODE.get(code, {})
+        name = str(r.get("series_name", "") or meta.get("name") or code)
+        ns = []
+        for key in ("6m", "1y", "3y", "5y", "10y", "all"):
+            raw = r.get(f"n_{key}")
+            try:
+                ns.append(None if raw is None or float(raw) != float(raw) else int(float(raw)))
+            except (TypeError, ValueError):
+                ns.append(None)
+        records.append((
+            f"PCT_{code}_{day.replace('-', '')}", day, code, name,
+            _clean(r.get("value")),
+            _clean(r.get("pct_6m")), _clean(r.get("pct_1y")), _clean(r.get("pct_3y")),
+            _clean(r.get("pct_5y")), _clean(r.get("pct_10y")), _clean(r.get("pct_all")),
+            *ns,
+            str(r.get("computed_at", "") or ""), run_id or str(r.get("run_id", "") or ""),
+        ))
+    return records
+
+
+@_bumps_version
+def replace_trade_risk_premium_percentile(path: str | Path, df: pd.DataFrame,
+                                          run_id: str = "") -> int:
+    """全量重建权益溢价百分位派生表（整表替换，清理陈旧行）。"""
+    init_schema(path)
+    records = _pct_records(df, run_id) if df is not None and not df.empty else []
+    with connect(path) as conn:
+        conn.execute("DELETE FROM trade_risk_premium_percentile")
+        if records:
+            marks = ",".join("?" for _ in PCT_COLUMNS)
+            conn.executemany(
+                f"INSERT INTO trade_risk_premium_percentile({','.join(PCT_COLUMNS)}) "
+                f"VALUES({marks})",
+                records,
+            )
+    return len(records)
+
+
+@_bumps_version
+def upsert_trade_risk_premium_percentile(path: str | Path, df: pd.DataFrame,
+                                         run_id: str = "") -> int:
+    """增量写入权益溢价百分位派生表（按 biz_key 幂等 upsert）。"""
+    if df is None or df.empty:
+        return 0
+    init_schema(path)
+    records = _pct_records(df, run_id)
+    if not records:
+        return 0
+    marks = ",".join("?" for _ in PCT_COLUMNS)
+    updates = ", ".join(f"{c}=excluded.{c}" for c in PCT_COLUMNS if c != "biz_key")
+    with connect(path) as conn:
+        conn.executemany(
+            f"INSERT INTO trade_risk_premium_percentile({','.join(PCT_COLUMNS)}) "
+            f"VALUES({marks}) ON CONFLICT(biz_key) DO UPDATE SET {updates}",
+            records,
+        )
+    return len(records)
+
+
+def read_trade_premium_percentile(path: str | Path, series_code: str | None = None,
+                                  start: str | None = None, end: str | None = None,
+                                  trade_date: str | None = None) -> pd.DataFrame:
+    """读取权益溢价百分位派生表（可按序列 / 日期 / 单日过滤）。"""
+    init_schema(path)
+    sql = ("SELECT biz_key, trade_date, series_code, series_name, value, "
+           "pct_6m, pct_1y, pct_3y, pct_5y, pct_10y, pct_all, "
+           "n_6m, n_1y, n_3y, n_5y, n_10y, n_all, computed_at, run_id "
+           "FROM trade_risk_premium_percentile")
+    where, args = [], []
+    if series_code:
+        where.append("series_code=?")
+        args.append(str(series_code))
+    if trade_date:
+        where.append("trade_date=?")
+        args.append(str(trade_date)[:10])
+    else:
+        if start:
+            where.append("trade_date>=?")
+            args.append(str(start)[:10])
+        if end:
+            where.append("trade_date<=?")
+            args.append(str(end)[:10])
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY trade_date DESC, series_code ASC"
+    with connect(path) as conn:
+        rows = conn.execute(sql, args).fetchall()
+    return pd.DataFrame([dict(r) for r in rows])
 
 def upsert_trade_bond_yield(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
     """写入国债收益率原始表（按交易日 upsert，缺列留 NULL）。"""
@@ -442,7 +556,8 @@ def read_trade_raw(path: str | Path, table: str, start: str | None = None,
         args.append(str(end)[:10])
     if where:
         sql += " WHERE " + " AND ".join(where)
-    sql += " ORDER BY trade_date DESC"
+    sql += (" ORDER BY trade_date DESC, series_code ASC" if table == "risk_premium"
+            else " ORDER BY trade_date DESC")
     with connect(path) as conn:
         rows = conn.execute(sql, args).fetchall()
     return pd.DataFrame([dict(r) for r in rows])

@@ -26,7 +26,7 @@ import importlib
 import logging
 import sys
 import time
-from datetime import datetime
+from datetime import date as _date, datetime
 from pathlib import Path
 
 import pandas as pd
@@ -37,6 +37,7 @@ from ._shared import fetch_with_retry, report
 from .snapshot import SOURCE_SNAPSHOT, collect_snapshot, sina_snapshot_trade_date
 from .trade_calendar import last_completed_trade_day
 from market_data.monitoring import describe_failure
+from market_data.premium_series import RISK_PREMIUM_SERIES
 
 _BACKFILL_DIR = Path(__file__).resolve().parents[2] / "scripts" / "backfill"
 
@@ -56,7 +57,7 @@ logger = logging.getLogger(__name__)
 SOURCE_EXCHANGE = "上交所/深交所每日概况（akshare 封装）"
 SOURCE_MARGIN = "中国证券金融两融账户（akshare stock_margin_account_info）"
 SOURCE_BREADTH_SINA = "新浪财经全A快照（MCP失败降级派生）"
-SOURCE_RISK_PREMIUM = "韭圈儿·股债性价比(FED风险溢价差值)"
+SOURCE_RISK_PREMIUM = "韭圈儿·股债性价比(FED/股息溢价)"
 SOURCE_BOND_YIELD = "中债国债收益率曲线 + 中美国债收益率（akshare）"
 FUNDDB_EQUITY_BOND_API = "https://ai2.jiucaishuo.com/api/equity-bond"
 
@@ -105,9 +106,10 @@ def catalog() -> list[dict]:
         {"code": "congestion", "name": "成交集中度（前5%）", "iface": "legulegu api/stockdata/ashares-congestion",
          "unit": "%", "granularity": "交易日", "source": "乐咕乐股·大盘拥挤度",
          "fields": "前5%成交额/全部A股成交额/集中度（支持精确采集与历史补数）"},
-        {"code": "risk_premium", "name": "沪深300风险溢价率(FED差值)", "iface": "funddb api/equity-bond",
+        {"code": "risk_premium", "name": "权益溢价（4 指标）", "iface": "funddb api/equity-bond",
          "unit": "%", "granularity": "交易日", "source": SOURCE_RISK_PREMIUM,
-         "fields": "value风险溢价率/ratio股债比/close指数点位/ma70/滚动均值与±1σ±2σ通道（数据源直采，日频全历史）"},
+         "fields": "万得全A风险溢价 / 万得全A股息溢价 / 沪深300风险溢价 / 沪深300股息溢价；"
+                   "value溢价率/ratio股债比/close指数点位/ma70/滚动均值与±1σ±2σ通道（日频全历史）"},
         {"code": "bond_yield", "name": "国债收益率（中美各 1/5/10/30 年）", "iface": "bond_china_yield+bond_zh_us_yield_em+bond_gb_us_sina",
          "unit": "%", "granularity": "交易日", "source": SOURCE_BOND_YIELD,
          "fields": "中国1/5/10/30年期（中债国债收益率曲线）、美国5/10/30年期（bond_zh_us_yield_em）、美国1年期（新浪，2023-01 起）"},
@@ -393,75 +395,108 @@ def _collect_congestion(start_date: str, end_date: str, *, monitor,
         return pd.DataFrame()
 
 
+def _premium_request_years(start_date: str) -> str:
+    """近一年区间用 years=1 减少流量；跨年/历史回补用 years=-1 取全历史。"""
+    try:
+        start = datetime.strptime(str(start_date)[:10], "%Y-%m-%d").date()
+    except ValueError:
+        return "-1"
+    return "1" if (_date.today() - start).days <= 330 else "-1"
+
+
 def _collect_risk_premium(start_date: str, end_date: str, *, monitor,
                           collected_at: str, retries: int = 3,
                           retry_interval: float = 2.0) -> pd.DataFrame:
-    """直接采集沪深300风险溢价率（韭圈儿/投研工作台 FED 差值口径）。
+    """直接采集权益溢价 4 序列（韭圈儿/投研工作台 equity-bond 同源接口）。
 
-    接口一次返回全历史日频序列，本函数只按请求区间过滤并原样落库，
-    不在采集层做任何计算；风险溢价率 value 是数据源已计算好的指标。
+    4 个序列各自请求同一接口，仅 `tab/code` 不同：
+      - hs300_fed       : tab=fed,       code=000300.SH（沪深300风险溢价，原已接入）
+      - wind_a_fed      : tab=fed,       code=881001.WI（万得全A风险溢价）
+      - hs300_dividend  : tab=dividend,  code=000300.SH（沪深300股息溢价）
+      - wind_a_dividend : tab=dividend,  code=881001.WI（万得全A股息溢价）
+    采集层只把源端 10 个数据字段原样落库，不做计算；每序列独立重试与监控
+    （`trade.risk_premium.{series_code}`），单个序列失败不影响其余序列落库，
+    但全部 4 个成功才算该源采集完成（见 pipeline `all_required`）。
     """
     import requests
 
-    started = time.time()
-    params = {
-        "tab": "fed", "code": "000300.SH", "mode": "diff",
-        "years": "-1", "years2": "5",
-    }
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                       "(KHTML, like Gecko) Chrome/131.0 Safari/537.36",
         "Referer": "https://www.funddb.cn/indicators?tab=gap",
     }
+    years = _premium_request_years(start_date)
+    frames: list[pd.DataFrame] = []
+    failures: list[str] = []
 
-    def fetch() -> pd.DataFrame:
-        resp = requests.get(FUNDDB_EQUITY_BOND_API, params=params,
-                            headers=headers, timeout=60)
-        resp.raise_for_status()
-        payload = resp.json()
-        if not isinstance(payload, dict) or not isinstance(payload.get("series"), list):
-            raise RuntimeError(f"股债性价比接口返回异常：{str(payload)[:200]}")
-        if not payload["series"]:
-            raise RuntimeError("股债性价比接口返回空序列")
-        return pd.DataFrame(payload["series"])
+    for spec in RISK_PREMIUM_SERIES:
+        code, name = spec["code"], spec["name"]
+        started = time.time()
+        params = {
+            "tab": spec["tab"], "code": spec["index"], "mode": "diff",
+            "years": years, "years2": "5",
+        }
 
-    try:
-        source_df = fetch_with_retry(fetch, retries=retries,
-                                      retry_interval=retry_interval)
-        if source_df.empty:
-            raise RuntimeError("股债性价比接口未返回可用数据")
-        rows = []
-        for _, item in source_df.iterrows():
-            day = str(item.get("date", ""))[:10]
-            if not day or not (start_date <= day <= end_date):
-                continue
-            rows.append({
-                "trade_date": day,
-                "risk_premium": item.get("value"),
-                "ratio": item.get("ratio"),
-                "close": item.get("close"),
-                "ma70": item.get("ma70"),
-                "avg": item.get("avg"),
-                "upper1std": item.get("upper1std"),
-                "lower1std": item.get("lower1std"),
-                "upper2std": item.get("upper2std"),
-                "lower2std": item.get("lower2std"),
-                "source": SOURCE_RISK_PREMIUM,
-                "collected_at": collected_at,
-            })
-        df = pd.DataFrame(rows)
-        report(monitor, category="交易", key="trade.risk_premium", name="沪深300风险溢价率(FED差值)",
-               status="success", params={"start": start_date, "end": end_date,
-                                         "tab": "fed", "code": "000300.SH", "mode": "diff"},
-               started=started, attempts=1, rows=len(df))
-        return df
-    except Exception as exc:  # noqa: BLE001 - 外部数据不可用时只记失败
-        reason = describe_failure(exc)
-        report(monitor, category="交易", key="trade.risk_premium", name="沪深300风险溢价率(FED差值)",
-               status="failed", params={"start": start_date, "end": end_date},
-               started=started, attempts=retries, rows=0, error=reason)
-        logger.warning("[交易·风险溢价] 采集失败：%s", reason)
+        def fetch() -> pd.DataFrame:
+            resp = requests.get(FUNDDB_EQUITY_BOND_API, params=params,
+                                headers=headers, timeout=60)
+            resp.raise_for_status()
+            payload = resp.json()
+            if not isinstance(payload, dict) or not isinstance(payload.get("series"), list):
+                raise RuntimeError(f"股债性价比接口返回异常：{str(payload)[:200]}")
+            if not payload["series"]:
+                raise RuntimeError("股债性价比接口返回空序列")
+            return pd.DataFrame(payload["series"])
+
+        try:
+            source_df = fetch_with_retry(fetch, retries=retries,
+                                          retry_interval=retry_interval)
+            if source_df.empty:
+                raise RuntimeError("股债性价比接口未返回可用数据")
+            rows = []
+            for _, item in source_df.iterrows():
+                day = str(item.get("date", ""))[:10]
+                if not day or not (start_date <= day <= end_date):
+                    continue
+                rows.append({
+                    "trade_date": day,
+                    "series_code": code,
+                    "series_name": name,
+                    "risk_premium": item.get("value"),
+                    "ratio": item.get("ratio"),
+                    "close": item.get("close"),
+                    "ma70": item.get("ma70"),
+                    "avg": item.get("avg"),
+                    "upper1std": item.get("upper1std"),
+                    "lower1std": item.get("lower1std"),
+                    "upper2std": item.get("upper2std"),
+                    "lower2std": item.get("lower2std"),
+                    "source": SOURCE_RISK_PREMIUM,
+                    "collected_at": collected_at,
+                })
+            df = pd.DataFrame(rows)
+            report(monitor, category="交易", key=f"trade.risk_premium.{code}", name=name,
+                   status="success", params={"start": start_date, "end": end_date,
+                                             "tab": spec["tab"], "code": spec["index"],
+                                             "mode": "diff", "series_code": code},
+                   started=started, attempts=1, rows=len(df))
+            if not df.empty:
+                frames.append(df)
+        except Exception as exc:  # noqa: BLE001 - 单序列失败隔离，不阻断其余序列
+            reason = describe_failure(exc)
+            failures.append(f"{code}: {reason}")
+            report(monitor, category="交易", key=f"trade.risk_premium.{code}", name=name,
+                   status="failed", params={"start": start_date, "end": end_date,
+                                            "tab": spec["tab"], "code": spec["index"],
+                                            "mode": "diff", "series_code": code},
+                   started=started, attempts=retries, rows=0, error=reason)
+            logger.warning("[交易·权益溢价] %s 采集失败：%s", name, reason)
+
+    if not frames:
+        if failures:
+            logger.warning("[交易·权益溢价] 4 序列全部失败：%s", "；".join(failures))
         return pd.DataFrame()
+    return pd.concat(frames, ignore_index=True, sort=False)
 
 
 def _collect_bond_yield(start_date: str, end_date: str, *, monitor,

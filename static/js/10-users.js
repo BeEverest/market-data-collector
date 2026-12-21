@@ -177,7 +177,8 @@ function switchView(id, forceDash=false){
   if(id==='ovCollect') setTimeout(()=>{ renderOverview(); loadOverviewFlow(); }, 60);
   // 进入采集控制台立即补最新状态并回放日志，不等 15s 定时周期
   if(id==='console'){ refreshSummaryCards(); replayLiveLogs(); }
-  if(id==='macrocalc') setTimeout(()=>loadDerived(State.DERIVED_MONTH||PREV_MONTH), 30);
+  // 默认月份（上月）交给后端回落：上月无派生数据时回落到最近有数据的月份；用户已切到其它月份则保留
+  if(id==='macrocalc') setTimeout(()=>loadDerived(State.DERIVED_MONTH && State.DERIVED_MONTH!==PREV_MONTH ? State.DERIVED_MONTH : ''), 30);
   if(id==='etfcalc'){ syncEtfCalcDimTabs(byId('v-etfcalc')); setTimeout(()=>loadEtfCalc(), 30); }
   if(id.startsWith('prev-')) setTimeout(()=>loadPreview(id.replace('prev-','')).then(()=>rerenderView(id)), 30);
   if(id==='mon-timing') setTimeout(()=>loadApiTiming().then(()=>{ rerenderView(id); renderTimingTable(); }), 30);
@@ -968,22 +969,38 @@ function renderValuationPercentileNode(node, chart, months){
   if(!node) return null;
   const ins = initChart(node);
   const categories = filteredData(chart, months);
-  const pctS=(chart.series||[]).find(s=>s.name==='历史百分位')||{data:[]};
-  const m=new Map(pctS.data||[]);
-  const data=categories.map(c=>m.has(c)?m.get(c):null);
-  const idxS=(chart.series||[]).find(s=>s.name==='沪深300')||null;
-  const idxMap=idxS ? new Map(idxS.data||[]) : null;
-  const idxData=idxMap ? categories.map(c=>idxMap.has(c)?idxMap.get(c):null) : null;
-  const seriesList=[{name:'历史百分位',type:'line',data,smooth:true,showSymbol:false,connectNulls:true,
-      lineStyle:{width:2,color:CLR[1]},itemStyle:{color:CLR[1]},
-      areaStyle:{color:CLR[1],opacity:.12},
-      markLine:{silent:true,symbol:'none',data:[
+  const srcSeries = chart.series || [];
+  const idxSeries = srcSeries.find(s=>s.y_axis_index===1) || null;
+  const idxName = idxSeries?.name || chart.y_axes?.[1]?.name?.replace(/\s*\(点\)$/,'') || '指数';
+  const pctSeries = srcSeries.filter(s=>s.y_axis_index!==1 && s.name!==idxName);
+  const PCT_CLR = ['#5b9bff','#35c98b','#f5b85c','#c084fc','#f472b6','#22d3ee'];
+  const mapped = (s)=> {
+    const m = new Map(s.data||[]);
+    return categories.map(c=>m.has(c)?m.get(c):null);
+  };
+  const seriesList = pctSeries.map((s, i)=>{
+    const data = mapped(s);
+    const isAll = s.name==='全部';
+    const color = PCT_CLR[i % PCT_CLR.length];
+    return {
+      name: s.name, type: 'line', data, smooth: false, showSymbol: false, connectNulls: true,
+      lineStyle: {width: isAll ? 2.8 : 1.7, color, opacity: isAll ? 1 : .9},
+      itemStyle: {color},
+      ...(i===0 ? {markLine:{silent:true,symbol:'none',data:[
         {yAxis:80,lineStyle:{color:CLR[4],type:'dashed',width:1},label:{formatter:'80% 高估区',position:'insideEndTop',color:'#c5282d',fontSize:10}},
         {yAxis:20,lineStyle:{color:CLR[3],type:'dashed',width:1},label:{formatter:'20% 低估区',position:'insideEndTop',color:'#8056d8',fontSize:10}},
-      ]}}];
-  if(idxData && idxS.data.length) seriesList.push({name:'沪深300',type:'line',data:idxData,yAxisIndex:1,
-    smooth:true,showSymbol:false,connectNulls:true,lineStyle:{width:1.6,color:'#e8b339',opacity:.85},itemStyle:{color:'#e8b339'}});
-  ins.setOption({animation:false,color:CLR,
+      ]}} : {}),
+    };
+  });
+  if(idxSeries && (idxSeries.data||[]).length){
+    seriesList.push({
+      name: idxSeries.name, type: 'line', data: mapped(idxSeries), yAxisIndex: 1,
+      smooth: true, showSymbol: false, connectNulls: true,
+      lineStyle: {width: 1.5, color: '#e8b339', opacity: .8}, itemStyle: {color: '#e8b339'},
+    });
+  }
+  const rightName = chart.y_axes?.[1]?.name || `${idxName} (点)`;
+  ins.setOption({animation:false,color:PCT_CLR,
     tooltip:{trigger:'axis',axisPointer:{type:'cross'},confine:true,
       formatter: params => {
         const rows = Array.isArray(params) ? params : (params ? [params] : []);
@@ -991,23 +1008,25 @@ function renderValuationPercentileNode(node, chart, months){
         const title = esc(rows[0]?.axisValueLabel ?? rows[0]?.name ?? '');
         const body = rows.map(p=>{
           const nm = esc(p.seriesName ?? '');
-          const isIdx = nm === '沪深300';
+          const isIdx = nm === esc(idxName);
           const raw = p.value;
           const val = (raw==null||raw==='') ? '—'
-            : Number(raw).toLocaleString('zh-CN',{maximumFractionDigits:isIdx?0:1}) + (isIdx?' 点':'%');
+            : isIdx
+              ? Number(raw).toLocaleString('zh-CN',{maximumFractionDigits:0}) + ' 点'
+              : fmtNum(raw) + '%';
           return `<div style="display:flex;justify-content:space-between;gap:18px;align-items:center;margin-top:3px">`
             + `<span style="display:inline-flex;align-items:center;gap:5px">${p.marker||''}${nm}</span>`
             + `<b style="color:#fff;margin-left:auto">${val}</b></div>`;
         }).join('');
         return `<div style="min-width:185px"><div style="font-weight:600;margin-bottom:4px">${title}</div>${body}</div>`;
       }},
-    legend:{top:2,type:'scroll',show:!!(idxData && idxS.data.length),textStyle:{fontSize:10}},
-    grid:{left:58,right:(idxData && idxS.data.length)?62:38,top:44,bottom:64},
+    legend:{top:2,type:'scroll',textStyle:{fontSize:10}},
+    grid:{left:58,right:(idxSeries && (idxSeries.data||[]).length)?62:38,top:44,bottom:64},
     xAxis:{type:'category',data:categories,axisLabel:{fontSize:9,hideOverlap:true,rotate:categories.length>18?30:0},axisLine:{lineStyle:{color:'#e3e9f2'}}},
     yAxis:[
       {type:'value',min:0,max:100,name:'历史百分位 (%)',nameTextStyle:{fontSize:9,color:'#8a97ac'},
         axisLabel:{fontSize:9,color:'#8a97ac',formatter:'{value}%'},splitLine:{lineStyle:{color:'#edf1f7'}}},
-      {type:'value',scale:true,name:'沪深300 (点)',position:'right',nameTextStyle:{fontSize:9,color:'#8a97ac'},
+      {type:'value',scale:true,name:rightName,position:'right',nameTextStyle:{fontSize:9,color:'#8a97ac'},
         axisLabel:{fontSize:9,color:'#8a97ac',formatter:v=>Number(v).toFixed(0)},splitLine:{show:false}},
     ],
     dataZoom:[{type:'inside'},{type:'slider',height:16,bottom:6,brushSelect:false}],
@@ -1022,10 +1041,25 @@ function renderValuationSummary(){
   const pctCls = pct==null?'neutral':(pct>=80?'down':pct<=20?'up':'neutral');
   const pctTag = pct==null?'—':(pct>=80?'高估区（股票偏贵）':pct<=20?'低估区（股票便宜）':'中性区间');
   box.innerHTML =
-    statCard('gauge','ic-blue', s.risk_premium==null?'—':fmtNum(s.risk_premium)+'%', `当前风险溢价率 · ${s.date||'—'}`, s.avg==null?'':`均值 ${fmtNum(s.avg)}%`, 't-blue')+
-    statCard('percent','ic-green', pct==null?'—':fmtNum(pct)+'%', '当前全历史百分位', pctTag, pctCls)+
+    statCard('gauge','ic-blue', s.risk_premium==null?'—':fmtNum(s.risk_premium)+'%', `当前沪深300风险溢价率 · ${s.date||'—'}`, s.avg==null?'':`均值 ${fmtNum(s.avg)}%`, 't-blue')+
+    statCard('percent','ic-green', pct==null?'—':fmtNum(pct)+'%', '沪深300风险溢价 · 全历史百分位', pctTag, pctCls)+
     statCard('trending-up','ic-orange', s.upper1std==null?'—':`${fmtNum(s.lower1std)}% ~ ${fmtNum(s.upper1std)}%`, '均值 ±1σ 区间', s.upper2std==null?'':`±2σ ${fmtNum(s.lower2std)}% ~ ${fmtNum(s.upper2std)}%`, 't-orange')+
     statCard('calendar','ic-purple', fmt(s.total_days||0), '历史交易日样本', s.close==null?'':`沪深300收盘 ${fmtNum(s.close)}`, 't-blue');
+
+  // 4 指标 × 6 窗口最新百分位矩阵（悬浮单元格显示样本数）
+  const host = $('.view.active [data-val-pct-summary]'); if(!host) return;
+  const prem = s.premiums || [];
+  if(!prem.length){ host.innerHTML = ''; return; }
+  const wins = [['6m','近半年'],['1y','近1年'],['3y','近3年'],['5y','近5年'],['10y','近10年'],['all','全部']];
+  const cols = ['指标','当日溢价率(%)', ...wins.map(w=>w[1])];
+  const rows = prem.map(p=>[
+    esc(p.series_name || p.series_code),
+    p.value==null ? '—' : fmtNum(p.value) + '%',
+    ...wins.map(([k])=>premiumPctCell(p.windows?.[k], p.samples?.[k])),
+  ]);
+  host.innerHTML = `<div class="card"><div class="card-header"><h3><i class="ti ti-list-check" style="color:var(--blue)"></i> 权益溢价 · 最新交易日多窗口百分位</h3>`
+    + `<span class="sub">${esc(prem[0]?.date || s.date || '')} · 4 指标 × 6 窗口 · 悬浮查看各窗口样本数</span></div>`
+    + `<div class="card-body">${tbl(cols, rows)}</div></div>`;
 }
 
 /* ==========================================================================

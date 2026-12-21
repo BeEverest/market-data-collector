@@ -176,6 +176,33 @@ def _seed_data(root: Path) -> tuple[Path, dict]:
         })
     storage.upsert_trade(db_path, pd.DataFrame(trade_rows), "webui_test")
 
+    # 权益溢价（4 序列）+ 6 窗口百分位派生表（估值看板 / 交易计算页 / 数据预览）
+    from market_data.premium_series import compute_premium_percentile_rows
+
+    prem_dates = ["2026-10-19", "2026-10-20", "2026-10-21",
+                  "2026-10-22", "2026-10-23", "2026-10-26"]
+    prem_specs = {
+        "hs300_fed": ([5.0, 5.2, 5.5, 6.0, 6.5, 7.0], 3900.0),
+        "wind_a_fed": ([3.0, 3.2, 3.5, 4.0, 4.5, 5.0], 5000.0),
+        "hs300_dividend": ([1.0, 1.2, 1.5, 2.0, 2.5, 3.0], 3900.0),
+        "wind_a_dividend": ([0.5, 0.7, 1.0, 1.5, 2.0, 2.5], 5000.0),
+    }
+    prem_rows = []
+    for code, (vals, close) in prem_specs.items():
+        for day, val in zip(prem_dates, vals):
+            prem_rows.append({
+                "trade_date": day, "series_code": code, "risk_premium": val,
+                "ratio": 3.0, "close": close, "ma70": 5.0, "avg": 5.0,
+                "upper1std": 6.0, "lower1std": 4.0, "upper2std": 7.0, "lower2std": 3.0,
+                "source": "韭圈儿·股债性价比(FED/股息溢价)",
+                "collected_at": "2026-10-27 08:00:00",
+            })
+    storage.upsert_trade_risk_premium(db_path, pd.DataFrame(prem_rows), "webui_test")
+    prem_pct = pd.DataFrame(compute_premium_percentile_rows(prem_rows))
+    prem_pct["computed_at"] = "2026-10-27 08:05:00"
+    prem_pct["run_id"] = "webui_test"
+    storage.replace_trade_risk_premium_percentile(db_path, prem_pct, "webui_test")
+
     # 股指期货持仓与基差（日交易顶部「股指期货」Tab）：4 品种 × 2 个交易日
     futures_rows = []
     for idx, (code, name, spot) in enumerate((
@@ -2152,7 +2179,20 @@ class TestDashboardNewViews:
         view = page.locator("#v-dashval")
         assert view.locator("[data-val-summary] .stat-card").count() == 4
         assert view.locator('[data-chart-card="val_fed_band"]').count() == 1
-        assert view.locator('[data-chart-card="val_fed_percentile"]').count() == 1
+        for chart_id in ("val_fed_percentile", "val_wind_fed_percentile",
+                         "val_hs300_dividend_percentile", "val_wind_dividend_percentile"):
+            assert view.locator(f'[data-chart-card="{chart_id}"]').count() == 1, chart_id
+        # 最新交易日 4 指标 × 6 窗口百分位矩阵（悬浮单元格带样本数）
+        pct_table = view.locator("[data-val-pct-summary] table")
+        assert pct_table.count() == 1
+        rows = pct_table.locator("tbody tr")
+        assert rows.count() == 4
+        assert "近半年" in pct_table.locator("thead").inner_text()
+        assert "全部" in pct_table.locator("thead").inner_text()
+        first = rows.first.inner_text()
+        assert "沪深300风险溢价" in first
+        tip = pct_table.locator("tbody .pct-val").first.get_attribute("title") or ""
+        assert "样本数" in tip and "天" in tip
         assert page._js_errors == []
 
     def test_valuation_charts_overlay_hs300_right_axis(self, page):
@@ -2187,20 +2227,52 @@ class TestDashboardNewViews:
             node.remove();
             return res;
           };
+          // 多窗口百分位：6 条窗口曲线 + 对应指数右轴；这里用 2 条窗口 + 沪深300 验证结构
+          const pctNode = document.createElement('div');
+          pctNode.style.cssText = 'width:600px;height:320px;position:absolute;left:-9999px;top:0';
+          document.body.appendChild(pctNode);
+          const pctChart = {
+            id:'val_fed_percentile', layout:'valuation_percentile',
+            y_axes:[{name:'历史百分位 (%)',position:'left'},{name:'沪深300 (点)',position:'right'}],
+            series:[
+              {name:'近半年',type:'line',y_axis_index:0,data:[['2026-11-20',72.0]]},
+              {name:'全部',type:'line',y_axis_index:0,data:[['2026-11-20',80.0]]},
+              {name:'沪深300',type:'line',y_axis_index:1,data:[['2026-11-20',4100.5]]},
+            ],
+          };
+          const insPct = renderValuationPercentileNode(pctNode, pctChart, 6);
+          const optPct = insPct.getOption();
+          const ttPct = Array.isArray(optPct.tooltip) ? optPct.tooltip[0] : optPct.tooltip;
+          const tipPct = ttPct.formatter([
+            {axisValueLabel:'2026-11-20',seriesName:'近半年',value:72.0,marker:'<span>●</span>',color:'#f00'},
+            {axisValueLabel:'2026-11-20',seriesName:'全部',value:80.0,marker:'<span>●</span>',color:'#f00'},
+            {axisValueLabel:'2026-11-20',seriesName:'沪深300',value:4100.5,marker:'<span>●</span>',color:'#f00'},
+          ]);
+          pctNode.remove();
           return {
             band: mk('val_fed_band','valuation_band','风险溢价率',5.6,
               [{name:'风险溢价率 (%)',position:'left'},{name:'沪深300 (点)',position:'right'}]),
-            pct: mk('val_fed_percentile','valuation_percentile','历史百分位',72.0,
-              [{name:'历史百分位 (%)',position:'left'},{name:'沪深300 (点)',position:'right'}]),
+            pct: {
+              axisNames:(optPct.yAxis||[]).map(a=>a.name),
+              axisPositions:(optPct.yAxis||[]).map(a=>a.position||'left'),
+              series:(optPct.series||[]).map(s=>[s.name,s.yAxisIndex==null?0:s.yAxisIndex]),
+              tip: tipPct,
+            },
           };
         }""")
-        for key, main_name in (("band", "风险溢价率"), ("pct", "历史百分位")):
-            res = out[key]
-            assert res["axisNames"] == [f"{main_name} (%)", "沪深300 (点)"], res["axisNames"]
-            assert res["axisPositions"] == ["left", "right"]
-            assert ["沪深300", 1] in res["series"], res["series"]
-            assert "4,101 点" in res["tip"] or "4101 点" in res["tip"], res["tip"]
-            assert ("5.6 %" in res["tip"]) if key == "band" else ("72%" in res["tip"]), res["tip"]
+        band_res = out["band"]
+        assert band_res["axisNames"] == ["风险溢价率 (%)", "沪深300 (点)"]
+        assert band_res["axisPositions"] == ["left", "right"]
+        assert ["沪深300", 1] in band_res["series"]
+        assert "4,101 点" in band_res["tip"] or "4101 点" in band_res["tip"]
+        assert "5.6 %" in band_res["tip"]
+        pct_res = out["pct"]
+        assert pct_res["axisNames"] == ["历史百分位 (%)", "沪深300 (点)"]
+        assert pct_res["axisPositions"] == ["left", "right"]
+        assert ["近半年", 0] in pct_res["series"] and ["全部", 0] in pct_res["series"]
+        assert ["沪深300", 1] in pct_res["series"]
+        assert "72%" in pct_res["tip"] and "80%" in pct_res["tip"]
+        assert "4,101 点" in pct_res["tip"] or "4101 点" in pct_res["tip"]
         assert page._js_errors == []
 
     def test_valuation_nav_icon_exists(self, page):
@@ -2559,7 +2631,8 @@ class TestDashboardNewViews:
             min:(y.min && typeof y.min === 'object' && 'value' in y.min) ? y.min.value : (y.min ?? null),
           }));
           const series = (opt.series || []).map(s => ({
-            name:s.name, yAxisIndex:s.yAxisIndex, xAxisIndex:s.xAxisIndex,
+            name:s.name, yAxisIndex:s.yAxisIndex == null ? 0 : s.yAxisIndex,
+            xAxisIndex:s.xAxisIndex == null ? 0 : s.xAxisIndex,
           }));
           const tt = (Array.isArray(opt.tooltip) ? opt.tooltip[0] : opt.tooltip) || {};
           let tip = '';
@@ -3027,7 +3100,8 @@ class TestDashboardNewViews:
         assert out["full"]["interval"] == "auto"
         assert out["full"]["fmt"] == "2026-12", out["full"]["fmt"]
         assert out["full"]["yScale"] is True
-        assert out["full"]["yInterval"] == 0.1
+        # 国债曲线刻度步长自适应：不再设置固定 interval（由 ECharts 自动步长）
+        assert out["full"]["yInterval"] is None
 
         # 2) 真实页面：切到近3年，横轴铺满整个所选区间
         _switch(page, "dashbond")
@@ -3531,7 +3605,7 @@ class TestDashboardNewViews:
         _click_tab_and_wait(page, '#v-dashmacro .macro-dim-tab[data-macro-dim="macro_us"]', "dashmacro_us")
         assert page.evaluate("document.querySelector('.view.active')?.id") == "v-dashmacro_us"
         assert page.evaluate("document.querySelector('.fn.active')?.dataset.view") == "dashmacro"
-        assert us.locator("[data-chart-card]").count() == 3
+        assert us.locator("[data-chart-card]").count() == 4
         assert "active" in (us.locator('[data-macro-dim="macro_us"]').get_attribute("class") or "")
 
         _click_tab_and_wait(page, '#v-dashmacro_us .macro-dim-tab[data-macro-dim="macro"]', "dashmacro")
@@ -4389,7 +4463,7 @@ class TestDashboardGroupSplit:
 
         expected = {
             "dashmacro": 8, "dashmacro_us": 4, "dashfund": 2,
-            "dashtrade": 4, "dashfutures": 4, "dashbond": 2, "dashval": 2,
+            "dashtrade": 4, "dashfutures": 4, "dashbond": 2, "dashval": 5,
             "dashfinancing": 5,
         }
         for view, count in expected.items():
@@ -4623,4 +4697,83 @@ class TestAssetsQualityIssues:
         modal = page.locator("#modalRoot .modal-body").inner_text()
         assert "失败接口汇总" in modal or "失败调用明细" in modal
         assert "CPI" in modal and "TimeoutError" in modal
+        assert page._js_errors == []
+
+
+class TestPremiumPercentileWebUI:
+    """权益溢价 4 指标：交易计算页百分位卡片 + 数据预览宽表/百分位页签。"""
+
+    def test_tradecalc_percentile_card(self, page):
+        _switch(page, "tradecalc")
+        page.wait_for_function(
+            "() => document.querySelectorAll('#v-tradecalc [data-trade-pct-card] tbody tr').length === 4",
+            timeout=15000)
+        card = page.locator("#v-tradecalc [data-trade-pct-card]")
+        text = card.inner_text()
+        assert "权益溢价百分位（最新交易日）" in text
+        assert "2026-10-26" in text
+        head = card.locator("thead").inner_text()
+        for label in ("指标", "当日溢价率(%)", "近半年", "近1年", "近3年", "近5年", "近10年", "全部"):
+            assert label in head, label
+        rows = card.locator("tbody tr")
+        assert rows.count() == 4
+        texts = rows.all_inner_texts()
+        assert any("沪深300风险溢价" in x for x in texts)
+        assert any("万得全A股息溢价" in x for x in texts)
+        tip = card.locator("tbody .pct-val").first.get_attribute("title") or ""
+        assert "样本数" in tip and "天" in tip
+        assert page._js_errors == []
+
+    def test_preview_trade_premium_wide_and_percentile_tabs(self, page):
+        _switch(page, "prev-trade")
+        tabs = page.locator('#v-prev-trade .em-tab').all_inner_texts()
+        assert "权益溢价（4 指标）" in tabs and "权益溢价百分位" in tabs
+
+        # 宽表：4 溢价 + 2 指数收盘，按交易日一行
+        page.locator('#v-prev-trade .em-tab[data-table="risk_premium"]').click()
+        page.wait_for_function(
+            """() => {
+              const t = document.querySelector('#v-prev-trade [data-preview-table="trade"]');
+              return t && t.innerText.includes('万得全A风险溢价(%)') && t.innerText.includes('2026-10-26');
+            }""", timeout=15000)
+        head = page.locator('#v-prev-trade [data-preview-table="trade"] thead').inner_text()
+        for label in ("交易日期", "万得全A风险溢价(%)", "万得全A股息溢价(%)",
+                      "沪深300风险溢价(%)", "沪深300股息溢价(%)",
+                      "万得全A收盘", "沪深300收盘", "数据来源", "采集时间"):
+            assert label in head, label
+        first_row = page.locator('#v-prev-trade [data-preview-table="trade"] tbody tr').first
+        cells = [x.strip() for x in first_row.locator("td").all_inner_texts()]
+        assert cells[0] == "2026-10-26"
+        assert cells[1] == "5" and cells[2] == "2.5"      # 万得全A风险溢价 / 股息溢价
+        assert cells[3] == "7" and cells[4] == "3"        # 沪深300风险溢价 / 股息溢价
+        assert cells[5] == "5,000" and cells[6] == "3,900"  # 万得全A / 沪深300 收盘
+        assert "韭圈儿" in cells[7]
+
+        # 百分位页签：6 窗口 + 样本数悬浮提示 + 指标筛选
+        page.locator('#v-prev-trade .em-tab[data-table="premium_percentile"]').click()
+        page.wait_for_function(
+            """() => {
+              const t = document.querySelector('#v-prev-trade [data-preview-table="trade"]');
+              return t && t.innerText.includes('近半年') && t.innerText.includes('全部')
+                && t.querySelectorAll('tbody tr').length > 0;
+            }""", timeout=15000)
+        table = page.locator('#v-prev-trade [data-preview-table="trade"]')
+        head = table.locator("thead").inner_text()
+        for label in ("交易日期", "指标", "当日溢价率(%)", "近半年", "近1年",
+                      "近3年", "近5年", "近10年", "全部"):
+            assert label in head, label
+        assert table.locator("tbody tr").count() == 24  # 4 指标 × 6 交易日
+        assert page.evaluate("State.PREVIEW_STATE.trade.total") == 24
+        assert page.locator("#v-prev-trade [data-filter-variety]").count() == 1
+        tip = table.locator("tbody .pct-val").first.get_attribute("title") or ""
+        assert "样本数" in tip and "天" in tip
+
+        # 指标筛选：仅显示万得全A风险溢价
+        page.select_option("#v-prev-trade [data-filter-variety]", "wind_a_fed")
+        page.wait_for_function(
+            """() => {
+              const rows = [...document.querySelectorAll('#v-prev-trade [data-preview-table="trade"] tbody tr')];
+              return rows.length === 6 && rows.every(r => r.innerText.includes('万得全A风险溢价'));
+            }""", timeout=15000)
+        assert page.evaluate("State.PREVIEW_STATE.trade.total") == 6
         assert page._js_errors == []

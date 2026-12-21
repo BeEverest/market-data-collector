@@ -420,7 +420,7 @@ class TestTradeStorage:
 
 
 class TestRiskPremiumCollector:
-    """沪深300风险溢价率直采测试（funddb / 韭圈儿同源接口）。"""
+    """权益溢价 4 序列直采测试（funddb / 韭圈儿同源接口）。"""
 
     @staticmethod
     def _series_payload():
@@ -434,27 +434,41 @@ class TestRiskPremiumCollector:
             {"date": "2026-11-26", "value": 5.9, "ratio": 4.7, "close": 3900.55},
         ]}
 
-    def test_collect_filters_range_and_keeps_source_fields(self, monkeypatch):
+    def test_collect_four_series_filters_range_and_keeps_source_fields(self, monkeypatch):
         import requests
+
+        calls = []
 
         class FakeResp:
             def raise_for_status(self):
                 pass
 
             def json(self):
-                return self._series_payload()
+                return TestRiskPremiumCollector._series_payload()
 
-        # 绑定实例方法供 monkeypatch 使用
-        FakeResp._series_payload = staticmethod(self._series_payload)
-        monkeypatch.setattr(requests, "get", lambda *a, **kw: FakeResp())
+        def fake_get(url, params=None, **kw):
+            calls.append(dict(params or {}))
+            return FakeResp()
+
+        monkeypatch.setattr(requests, "get", fake_get)
 
         mon = _FakeMonitor()
         df = trade_collector._collect_risk_premium(
             "2026-11-25", "2026-11-25", monitor=mon,
             collected_at="2026-11-26 23:00:00", retries=1, retry_interval=0,
         )
-        assert len(df) == 1
-        row = df.iloc[0]
+        # 4 个序列各请求一次，仅按区间 11-25 过滤：每个序列一行
+        assert len(calls) == 4
+        assert {(c["tab"], c["code"]) for c in calls} == {
+            ("fed", "000300.SH"), ("fed", "881001.WI"),
+            ("dividend", "000300.SH"), ("dividend", "881001.WI"),
+        }
+        assert {c["mode"] for c in calls} == {"diff"}
+        assert {c["years"] for c in calls} == {"1"}  # 近一年区间用 years=1
+        assert len(df) == 4
+        assert set(df["series_code"]) == {"hs300_fed", "wind_a_fed",
+                                          "hs300_dividend", "wind_a_dividend"}
+        row = df[df["series_code"] == "hs300_fed"].iloc[0]
         assert row["trade_date"] == "2026-11-25"
         assert row["risk_premium"] == pytest.approx(5.8757)
         assert row["ratio"] == pytest.approx(4.6926)
@@ -466,10 +480,13 @@ class TestRiskPremiumCollector:
         assert row["upper2std"] == pytest.approx(6.8686)
         assert row["lower2std"] == pytest.approx(4.5754)
         assert "韭圈儿" in row["source"]
-        assert len(mon.records) == 1
-        assert mon.records[0]["status"] == "success"
-        assert mon.records[0]["interface_key"] == "trade.risk_premium"
-        assert mon.records[0]["rows"] == 1
+        assert len(mon.records) == 4
+        assert all(r["status"] == "success" for r in mon.records)
+        assert {r["interface_key"] for r in mon.records} == {
+            "trade.risk_premium.hs300_fed", "trade.risk_premium.wind_a_fed",
+            "trade.risk_premium.hs300_dividend", "trade.risk_premium.wind_a_dividend",
+        }
+        assert all(r["rows"] == 1 for r in mon.records)
 
     def test_collect_failure_recorded_as_failed(self, monkeypatch):
         import requests
@@ -484,9 +501,66 @@ class TestRiskPremiumCollector:
             collected_at="2026-11-26 23:00:00", retries=1, retry_interval=0,
         )
         assert df.empty
-        assert len(mon.records) == 1
-        assert mon.records[0]["status"] == "failed"
-        assert "funddb unavailable" in mon.records[0]["error"]
+        # 4 个序列各自独立重试/失败记录，单个失败不阻断其余序列
+        assert len(mon.records) == 4
+        assert all(r["status"] == "failed" for r in mon.records)
+        assert all("funddb unavailable" in r["error"] for r in mon.records)
+        assert {r["interface_key"] for r in mon.records} == {
+            "trade.risk_premium.hs300_fed", "trade.risk_premium.wind_a_fed",
+            "trade.risk_premium.hs300_dividend", "trade.risk_premium.wind_a_dividend",
+        }
+
+    def test_collect_one_series_failure_keeps_others(self, monkeypatch):
+        """单个序列失败：其余 3 个序列仍返回落库数据，监控各记各的。"""
+        import requests
+
+        def fake_get(url, params=None, **kw):
+            if params and params.get("code") == "881001.WI" and params.get("tab") == "dividend":
+                raise RuntimeError("one series down")
+
+            class FakeResp:
+                def raise_for_status(self):
+                    pass
+
+                def json(self):
+                    return TestRiskPremiumCollector._series_payload()
+            return FakeResp()
+
+        monkeypatch.setattr(requests, "get", fake_get)
+        mon = _FakeMonitor()
+        df = trade_collector._collect_risk_premium(
+            "2026-11-25", "2026-11-25", monitor=mon,
+            collected_at="2026-11-26 23:00:00", retries=1, retry_interval=0,
+        )
+        assert len(df) == 3
+        assert "wind_a_dividend" not in set(df["series_code"])
+        failed = [r for r in mon.records if r["status"] == "failed"]
+        assert len(failed) == 1
+        assert failed[0]["interface_key"] == "trade.risk_premium.wind_a_dividend"
+
+    def test_full_history_backfill_uses_all_years(self, monkeypatch):
+        import requests
+
+        seen = []
+
+        class FakeResp:
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return {"series": []}
+
+        def fake_get(url, params=None, **kw):
+            seen.append(dict(params or {}))
+            return FakeResp()
+
+        monkeypatch.setattr(requests, "get", fake_get)
+        mon = _FakeMonitor()
+        trade_collector._collect_risk_premium(
+            "2007-01-01", "2026-12-18", monitor=mon,
+            collected_at="2026-12-21 10:00:00", retries=1, retry_interval=0,
+        )
+        assert seen and {p["years"] for p in seen} == {"-1"}
 
     def test_catalog_exposes_direct_source(self):
         codes = {it["code"] for it in trade_collector.catalog()}
@@ -495,6 +569,8 @@ class TestRiskPremiumCollector:
         assert item["unit"] == "%"
         assert item["granularity"] == "交易日"
         assert "equity-bond" in item["iface"]
+        assert "权益溢价" in item["name"]
+        assert "4 指标" in item["name"]
 
 
 class TestTradeCharts:

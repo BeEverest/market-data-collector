@@ -131,6 +131,10 @@ class DashDataLoader:
     def risk_premium(self):
         return self._get(("risk",), lambda: storage.read_trade_raw(self.db, "risk_premium"))
 
+    def premium_percentile(self):
+        return self._get(("prem_pct",),
+                         lambda: storage.read_trade_premium_percentile(self.db))
+
     def etf_period(self, period: str, months: int):
         return self._get(("etf", period, months), lambda: storage.read_etf_period(
             self.db, period, limit=None, window_months=months)[1])
@@ -253,7 +257,8 @@ def _dash_group_bond(loader, p, db, cfg):
     }
 
 def _dash_group_valuation(loader, p, db, cfg):
-    return build_valuation_charts(loader.risk_premium(), months=p["months"],
+    return build_valuation_charts(loader.risk_premium(), loader.premium_percentile(),
+                                  months=p["months"],
                                   start=p.get("start"), end=p.get("end"))
 
 def _dash_group_financing(loader, p, db, cfg):

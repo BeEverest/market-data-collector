@@ -31,7 +31,7 @@ const State = {
 
   /* ---------------- 配置与目录 ---------------- */
   CATALOG: {macro:[],etf:[],index:[]},
-  MACRO_INDS: [], ETF_ITEMS: [], INDEX_ITEMS: [], TRADE_LATEST: [],
+  MACRO_INDS: [], ETF_ITEMS: [], INDEX_ITEMS: [], TRADE_LATEST: [], TRADE_PERCENTILE: null,
   MACRO_CFG: {start:'',end:''},
   ETF_CFG: {codes:[],items:[]},
   INDEX_CFG: {codes:[],items:[],start_date:'',end_date:'',lookback_days:1},

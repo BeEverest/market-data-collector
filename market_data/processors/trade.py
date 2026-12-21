@@ -23,6 +23,14 @@ from pathlib import Path
 import pandas as pd
 
 import market_data.storage as storage
+from ..premium_series import (
+    DEFAULT_SERIES_CODE,
+    PERCENTILE_WINDOWS,
+    PERCENTILE_WINDOW_LABELS,
+    RISK_PREMIUM_BY_CODE,
+    RISK_PREMIUM_SERIES,
+    compute_premium_percentile_rows,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -263,6 +271,18 @@ def compute_trade(exchange_row: dict | None, margin_row: dict | None,
     }
 
 
+def pick_hs300_premium_row(df: pd.DataFrame | None) -> dict | None:
+    """从权益溢价长表取 hs300_fed（沪深300风险溢价率 FED 差值）单行。"""
+    if df is None or df.empty:
+        return None
+    sub = df
+    if "series_code" in df.columns:
+        sub = df[df["series_code"] == DEFAULT_SERIES_CODE]
+    if sub.empty:
+        return None
+    return sub.iloc[0].to_dict()
+
+
 def _load_policy(config: dict | None) -> list[dict]:
     policy = (config or {}).get("trade_policy", {}).get("margin_ratio")
     return policy if isinstance(policy, list) and policy else DEFAULT_MARGIN_POLICY
@@ -322,7 +342,8 @@ def recompute_trade(db_path: str | Path, config: dict | None = None, run_id: str
         mg_row = mg_df.iloc[0].to_dict() if not mg_df.empty else None
         br_row = br_df.iloc[0].to_dict() if not br_df.empty else None
         cg_row = cg_df.iloc[0].to_dict() if not cg_df.empty else None
-        rp_row = rp_df.iloc[0].to_dict() if not rp_df.empty else None
+        # 权益溢价原始表为 4 序列长表：宽表 risk_premium 只取沪深300风险溢价(FED差值)
+        rp_row = pick_hs300_premium_row(rp_df)
         by_row = by_df.iloc[0].to_dict() if not by_df.empty else None
         rec = compute_trade(ex_row, mg_row, snap_df, policy, day, br_row, cg_row, rp_row,
                             bond_row=by_row)
@@ -336,6 +357,100 @@ def recompute_trade(db_path: str | Path, config: dict | None = None, run_id: str
         n = storage.upsert_trade(db_path, out, run_id or "")
     logger.info("[交易计算] 重算完成：%d 个交易日（run_id=%s）", n, run_id or "全部")
     return n
+
+
+def recompute_trade_premium_percentiles(db_path: str | Path, run_id: str = "",
+                                        full: bool = False,
+                                        dates: list[str] | None = None) -> int:
+    """数据处理阶段自行计算权益溢价 6 窗口百分位并写入派生表。
+
+    - full=True 或未给 run_id：按原始长表全量重算并整表替换；
+    - run_id 给定（定时增量）：只刷新本次采集写入的交易日（按 biz_key upsert）；
+    - dates 指定（手动按日重算）：只刷新指定交易日。
+    百分位始终使用该序列截至当日的完整历史，不用未来数据；窗口历史不足按已有样本计算。
+    """
+    raw = storage.read_trade_raw(db_path, "risk_premium")
+    if raw.empty:
+        computed: list[dict] = []
+    else:
+        raw = raw.copy()
+        raw["trade_date"] = raw["trade_date"].astype(str).str[:10]
+        computed = compute_premium_percentile_rows(raw.to_dict("records"))
+    computed_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    if full or not run_id:
+        df = pd.DataFrame(computed)
+        if not df.empty:
+            df["computed_at"] = computed_at
+            df["run_id"] = run_id or ""
+        n = storage.replace_trade_risk_premium_percentile(db_path, df, run_id or "")
+        logger.info("[权益溢价百分位] 全量重算完成：%d 行（run_id=%s）", n, run_id or "全部")
+        return n
+
+    if dates is None:
+        if "run_id" in raw.columns:
+            target = {str(d)[:10] for d in
+                      raw.loc[raw["run_id"].astype(str) == str(run_id), "trade_date"]}
+        else:
+            target = set()
+    else:
+        target = {str(d)[:10] for d in dates}
+    if not target:
+        logger.info("[权益溢价百分位] 增量重算：run_id=%s 无目标交易日，跳过", run_id)
+        return 0
+    rows = [r for r in computed if r.get("trade_date") in target]
+    df = pd.DataFrame(rows)
+    if df.empty:
+        return 0
+    df["computed_at"] = computed_at
+    df["run_id"] = run_id
+    n = storage.upsert_trade_risk_premium_percentile(db_path, df, run_id)
+    logger.info("[权益溢价百分位] 增量重算完成：%d 行（%d 个交易日，run_id=%s）",
+                n, len(target), run_id)
+    return n
+
+
+def _finite(value):
+    import math
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return None
+    return out if math.isfinite(out) else None
+
+
+def latest_percentile_snapshot(db_path: str | Path) -> dict:
+    """最新交易日 4 序列 × 6 窗口百分位（含各窗口样本数），供交易计算页卡片。"""
+    df = storage.read_trade_premium_percentile(db_path)
+    empty = {"date": "", "windows": [{"key": k, "label": PERCENTILE_WINDOW_LABELS[k]}
+                                     for k, _, _, _ in PERCENTILE_WINDOWS],
+             "rows": []}
+    if df.empty:
+        return empty
+    df = df.copy()
+    df["trade_date"] = df["trade_date"].astype(str).str[:10]
+    latest = str(df["trade_date"].max())
+    sub = df[df["trade_date"] == latest].copy()
+    order = {s["code"]: i for i, s in enumerate(RISK_PREMIUM_SERIES)}
+    sub["_ord"] = sub["series_code"].map(order).fillna(99)
+    sub = sub.sort_values(["_ord", "series_code"])
+    rows = []
+    for rec in sub.to_dict("records"):
+        code = str(rec.get("series_code") or "")
+        meta = RISK_PREMIUM_BY_CODE.get(code, {})
+        row = {
+            "series_code": code,
+            "series_name": meta.get("short") or meta.get("name") or rec.get("series_name") or code,
+            "value": _finite(rec.get("value")),
+        }
+        for key, _label, _kind, _amount in PERCENTILE_WINDOWS:
+            row[f"pct_{key}"] = _finite(rec.get(f"pct_{key}"))
+            raw_n = rec.get(f"n_{key}")
+            row[f"n_{key}"] = int(raw_n) if raw_n is not None and _finite(raw_n) is not None else None
+        rows.append(row)
+    return {"date": latest,
+            "windows": [{"key": k, "label": PERCENTILE_WINDOW_LABELS[k]}
+                        for k, _, _, _ in PERCENTILE_WINDOWS],
+            "rows": rows}
 
 
 def latest_snapshot(db_path: str | Path) -> dict:
@@ -359,4 +474,5 @@ def latest_snapshot(db_path: str | Path) -> dict:
         "raw_bond_yield": len(storage.read_trade_raw(db_path, "bond_yield")),
     }
     return {"latest": latest, "coverage": coverage,
+            "percentiles": latest_percentile_snapshot(db_path),
             "indicators": [{"code": c, **m} for c, m in INDICATORS.items()]}

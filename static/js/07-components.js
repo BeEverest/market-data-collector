@@ -160,7 +160,7 @@ function previewCodeOptions(kind){
   }
   if(kind==='etf') return (State.ETF_CFG.items||[]).map(x=>({v:x.code, l:`${x.code} ${x.name||''}`.trim()}));
   if(kind==='index') return (State.INDEX_CFG.items||[]).map(x=>({v:x.code, l:`${x.code} ${x.name||''}`.trim()}));
-  if(kind==='trade') return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','沪深300风险溢价率'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差']].map(([v,l])=>({v,l}));
+  if(kind==='trade') return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','权益溢价（4 指标）'],['premium_percentile','权益溢价百分位'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差']].map(([v,l])=>({v,l}));
   return [];
 }
 /* 精确采集代码下拉：首项“全部”，其后为具体指标/标的（value=代码） */
@@ -169,7 +169,7 @@ function precCodeOptionsHtml(kind){
   return `<option value="">全部（该类别全部）</option>` +
     opts.map(o=>`<option value="${esc(o.v)}">${esc(o.l)}</option>`).join('');
 }
-/* 日交易 8 张原始表的表名标签条：显式列出「有哪些表、当前在第几张」。
+/* 日交易表名标签条：显式列出「有哪些表、当前在第几张」（8 张原始表 + 权益溢价百分位）。
  * 原来只有一个「选择或输入代码」输入框，不展开下拉根本看不出可选范围，
  * 也看不出当前在看哪张表。样式沿用东财数据中心的浅蓝表头配色。 */
 function tradeTableTabs(current){
@@ -187,10 +187,18 @@ const filterBar = (kind='macro') => {
   const futVarOpts = [['IF','IF 沪深300股指期货'],['IH','IH 上证50股指期货'],
                       ['IC','IC 中证500股指期货'],['IM','IM 中证1000股指期货']];
   const isFutures = kind==='trade' && (st.code||'exchange')==='index_futures';
+  const isPct = kind==='trade' && (st.code||'exchange')==='premium_percentile';
+  const pctSeriesOpts = [['wind_a_fed','万得全A风险溢价'],['wind_a_dividend','万得全A股息溢价'],
+                         ['hs300_fed','沪深300风险溢价'],['hs300_dividend','沪深300股息溢价']];
   const varietyCtrl = isFutures
     ? `<select class="form-select" data-filter-variety title="按品种筛选" style="width:156px">`+
         `<option value="">品种 · 全部</option>`+
         futVarOpts.map(([v,l])=>`<option value="${v}" ${v===(st.variety||'')?'selected':''}>${esc(l)}</option>`).join('')+
+      `</select>`
+    : isPct
+    ? `<select class="form-select" data-filter-variety title="按指标筛选" style="width:170px">`+
+        `<option value="">指标 · 全部</option>`+
+        pctSeriesOpts.map(([v,l])=>`<option value="${v}" ${v===(st.variety||'')?'selected':''}>${esc(l)}</option>`).join('')+
       `</select>`
     : '';
   const codeCtrl = kind==='trade' ? varietyCtrl
@@ -568,7 +576,7 @@ const DASH_SUB = {
   trade:'4 张图 · 图1图2上下分图联动 · 图3图4独立双轴',
   futures:'4 品种 × 双口径（默认当前主力单合约 / 可切滚动主力）· 多空单量/净仓位 + 结算价/基准指数/基差 · 上下双图联动 · 横轴可滚动',
   bond:'中国 / 美国各 1 图 · 刻度自适应 · 纵轴自适应 · 期限多选（默认 1 年 / 10 年）',
-  valuation:'沪深300风险溢价率（FED 差值）· ±1σ/±2σ 通道 · 全历史百分位',
+  valuation:'沪深300风险溢价率 ±1σ/±2σ 通道 · 4 指标 × 6 窗口百分位',
 };
 /* 债券看板期限多选：后端一次给全 8 条序列，前端只控制显示哪几条。
    与 processors/dashboard.py 的 BOND_TERMS / DEFAULT_BOND_TERMS 保持一致。 */
@@ -746,7 +754,8 @@ function dashShell(grp){
     : '';
   // 估值当前摘要卡片（数据到达后由 renderDash 填充）
   const valSummary = grp==='valuation'
-    ? `<div class="row row-cards" data-val-summary style="margin-bottom:12px"></div>` : '';
+    ? `<div class="row row-cards" data-val-summary style="margin-bottom:12px"></div>`
+      + `<div data-val-pct-summary style="margin-bottom:12px"></div>` : '';
   // ETF 维度：四窗口资金流卡片（汇金/黄金/宽基各自取数，数据到达后由 renderDash 填充）
   const flowCards = grp==='etf' ? `<div class="etf-flow-cards" data-etf-flow-cards hidden></div>` : '';
   const hintText = grp==='financing' ? ''
@@ -755,7 +764,7 @@ function dashShell(grp){
     : grp==='fund' ? '数据来源：中国证券投资基金业协会（AMAC）月度统计，2018 年起，缺月留空不插值'
     : grp==='futures' ? '数据来源：中金所会员持仓排名（前20合计）+ 期指日行情 + 新浪基准指数（akshare）· IF 沪深300 / IH 上证50 / IC 中证500 / IM 中证1000 · 主力合约（东财主力连续规则）；当前主力单合约取全合约表该合约完整历史，滚动主力取主力表逐日拼接'
     : grp==='bond' ? '中国 / 美国各一张图 · 1/5/10/30 年（中债曲线 / 中美国债 + 新浪）· 单位 % · 刻度步长自适应纵轴'
-    : grp==='valuation' ? '百分位以全部历史为基准，不随日期窗口变化' : '';
+    : grp==='valuation' ? '百分位逐日按截至当日历史自算（近半年按自然月回推，历史不足按已有样本）· 日期只筛展示点' : '';
   const ctl = grp==='financing'
     ? ''
     : `${overlay}${grp==='bond'?bondTermPicker():''}${grp==='fund'?fundTypePicker():''}

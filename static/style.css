@@ -650,3 +650,6 @@ body,.app-shell,.layout,.main,#views{background:var(--bg)!important;color:var(--
 .fin-modal-box .modal-foot{align-items:center}
 .fin-modal-tip{font-size:11px;color:var(--muted);margin-right:auto}
 @media (max-width:760px){.fin-form-grid{grid-template-columns:1fr}.fin-meta{margin-left:0;width:100%}}
+
+/* 权益溢价百分位：悬浮样本数提示 */
+.pct-val{border-bottom:1px dotted rgba(155,176,204,.55);cursor:help}

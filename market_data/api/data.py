@@ -16,6 +16,12 @@ import market_data.storage as storage
 from ..processors import financing as financing_calc
 from ..processors import trade as trade_calc
 from ..processors.etf_change import compute_etf_changes
+from ..premium_series import (
+    DEFAULT_SERIES_CODE,
+    PERCENTILE_WINDOWS,
+    RISK_PREMIUM_BY_CODE,
+    RISK_PREMIUM_SERIES,
+)
 
 router = APIRouter()
 
@@ -128,27 +134,190 @@ def api_data_index(code: str | None = None, start: str | None = None,
         df = df.sort_values("交易日期", ascending=(date_order == "asc"))
     return dataio._paged(df, page, page_size)
 
+# 权益溢价宽表预览列（4 个溢价率 + 2 个指数收盘，按日一行；原始长表仍可通过 /api/trade/raw 审计）
+PREMIUM_WIDE_SERIES = (
+    ("wind_a_fed", "万得全A风险溢价(%)"),
+    ("wind_a_dividend", "万得全A股息溢价(%)"),
+    ("hs300_fed", "沪深300风险溢价(%)"),
+    ("hs300_dividend", "沪深300股息溢价(%)"),
+)
+PREMIUM_WIDE_COLUMNS = (
+    ["交易日期"] + [label for _, label in PREMIUM_WIDE_SERIES]
+    + ["万得全A收盘", "沪深300收盘", "数据来源", "采集时间"]
+)
+PREMIUM_PCT_COLUMNS = (
+    ["交易日期", "指标", "当日溢价率(%)"]
+    + [label for _, label, _, _ in PERCENTILE_WINDOWS]
+)
+PREMIUM_PCT_WINDOWS = [
+    {"key": key, "label": label, "pct_col": f"pct_{key}", "n_col": f"n_{key}"}
+    for key, label, _, _ in PERCENTILE_WINDOWS
+]
+
+
+def _num_or_none(value):
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return None
+    return None if out != out else out  # NaN → None
+
+
+def _risk_premium_wide_preview(df: pd.DataFrame, start: str | None, end: str | None,
+                               page: int, page_size: int, date_order: str) -> dict:
+    """权益溢价原始长表按交易日透视为宽表（4 指标 + 2 收盘），供数据预览。"""
+    empty = {"total": 0, "pages": 1, "page": page, "page_size": page_size,
+             "columns": list(PREMIUM_WIDE_COLUMNS), "rows": []}
+    if df is None or df.empty or "trade_date" not in df.columns:
+        return empty
+    work = df.copy()
+    work["trade_date"] = work["trade_date"].astype(str).str[:10]
+    if start:
+        work = work[work["trade_date"] >= str(start)[:10]]
+    if end:
+        work = work[work["trade_date"] <= str(end)[:10]]
+    if work.empty:
+        return empty
+    by_day: dict[str, dict[str, dict]] = {}
+    for rec in work.to_dict("records"):
+        day = str(rec.get("trade_date") or "")[:10]
+        code = str(rec.get("series_code") or DEFAULT_SERIES_CODE)
+        if not day:
+            continue
+        slot = by_day.setdefault(day, {})
+        prev = slot.get(code)
+        # 同日同序列重复行：保留采集时间较新的一条
+        if prev is None or str(rec.get("collected_at") or "") >= str(prev.get("collected_at") or ""):
+            slot[code] = rec
+    days = sorted(by_day, reverse=(date_order != "asc"))
+    total = len(days)
+    pages = max(1, (total + page_size - 1) // page_size)
+    if page > pages:
+        page = pages
+    chunk = days[(page - 1) * page_size: page * page_size]
+    rows = []
+    for day in chunk:
+        slot = by_day[day]
+        item: dict[str, object] = {"交易日期": day}
+        for code, label in PREMIUM_WIDE_SERIES:
+            rec = slot.get(code)
+            item[label] = None if rec is None else _num_or_none(rec.get("risk_premium"))
+        wind_rec = slot.get("wind_a_fed") or slot.get("wind_a_dividend")
+        hs_rec = slot.get("hs300_fed") or slot.get("hs300_dividend")
+        item["万得全A收盘"] = None if wind_rec is None else _num_or_none(wind_rec.get("close"))
+        item["沪深300收盘"] = None if hs_rec is None else _num_or_none(hs_rec.get("close"))
+        sources: list[str] = []
+        collected: list[str] = []
+        for rec in slot.values():
+            src = str(rec.get("source") or "").strip()
+            if src and src not in sources:
+                sources.append(src)
+            ts = str(rec.get("collected_at") or "").strip()
+            if ts:
+                collected.append(ts)
+        item["数据来源"] = " / ".join(sources) if sources else "—"
+        item["采集时间"] = max(collected) if collected else "—"
+        rows.append(item)
+    return {"total": total, "pages": pages, "page": page, "page_size": page_size,
+            "columns": list(PREMIUM_WIDE_COLUMNS), "rows": rows}
+
+
+def _premium_percentile_payload(db_path, series: str | None, start: str | None,
+                                end: str | None, page: int, page_size: int,
+                                date_order: str) -> dict:
+    """权益溢价百分位派生表分页预览（一行 = 交易日 × 指标，含 6 个窗口与样本数）。"""
+    series = (series or "").strip() or None
+    if series and series not in RISK_PREMIUM_BY_CODE:
+        raise HTTPException(status_code=400,
+                            detail="series 应为 " + "/".join(s["code"] for s in RISK_PREMIUM_SERIES))
+    empty = {"total": 0, "pages": 1, "page": page, "page_size": page_size,
+             "columns": list(PREMIUM_PCT_COLUMNS), "windows": PREMIUM_PCT_WINDOWS,
+             "series": [{"code": s["code"], "name": s["short"]} for s in RISK_PREMIUM_SERIES],
+             "rows": []}
+    if not db_path:
+        return empty
+    df = storage.read_trade_premium_percentile(
+        db_path, series_code=series, start=start, end=end)
+    if df.empty:
+        return empty
+    df = df.copy()
+    df["trade_date"] = df["trade_date"].astype(str).str[:10]
+    order_map = {s["code"]: i for i, s in enumerate(RISK_PREMIUM_SERIES)}
+    df["_ord"] = df["series_code"].map(order_map).fillna(99)
+    df = df.sort_values(
+        ["trade_date", "_ord"],
+        ascending=[date_order == "asc", True],
+    ).reset_index(drop=True)
+    total = len(df)
+    pages = max(1, (total + page_size - 1) // page_size)
+    if page > pages:
+        page = pages
+    chunk = df.iloc[(page - 1) * page_size: page * page_size].copy()
+    rows = []
+    for rec in dataio._frame_to_records(chunk, page_size):
+        code = str(rec.get("series_code") or "")
+        meta = RISK_PREMIUM_BY_CODE.get(code, {})
+        row = {
+            "trade_date": rec.get("trade_date"),
+            "series_code": code,
+            "series_name": meta.get("short") or rec.get("series_name") or code,
+            "value": _num_or_none(rec.get("value")),
+        }
+        for win in PREMIUM_PCT_WINDOWS:
+            key = win["key"]
+            row[f"pct_{key}"] = _num_or_none(rec.get(f"pct_{key}"))
+            row[f"n_{key}"] = rec.get(f"n_{key}")
+        row["computed_at"] = rec.get("computed_at")
+        rows.append(row)
+    return {"total": total, "pages": pages, "page": page, "page_size": page_size,
+            "columns": list(PREMIUM_PCT_COLUMNS), "windows": PREMIUM_PCT_WINDOWS,
+            "series": [{"code": s["code"], "name": s["short"]} for s in RISK_PREMIUM_SERIES],
+            "rows": rows}
+
+
+@router.get("/api/data/premium-percentile")
+def api_data_premium_percentile(series: str | None = None, start: str | None = None,
+                                end: str | None = None, page: int = 1,
+                                page_size: int = 25, order: str = "desc"):
+    """采集数据·日交易「权益溢价百分位」页签：分页查看 4 指标 × 6 窗口百分位。"""
+    page = max(1, page)
+    page_size = min(max(1, page_size), 100)
+    date_order = "asc" if str(order).lower() == "asc" else "desc"
+    db_path = runtime._db_path(runtime._cfg())
+    return _premium_percentile_payload(db_path, series, start, end,
+                                       page, page_size, date_order)
+
+
 @router.get("/api/data/trade")
 def api_data_trade(code: str | None = None, start: str | None = None,
                    end: str | None = None, page: int = 1, page_size: int = 25,
-                   order: str = "desc", variety: str | None = None):
-    """采集数据·日交易 Tab：分页预览 8 张交易原始表（code 选表）。
+                   order: str = "desc", variety: str | None = None,
+                   series: str | None = None):
+    """采集数据·日交易 Tab：分页预览交易原始表（code 选表）+ 权益溢价派生页签。
 
     默认金额换算为万亿、投资者数量换算为万名并保留两位小数；表头中文化，隐藏 run_id。
     两融账户表例外：按东财「融资融券账户统计」口径，金额原样以亿元展示
     （见 state.TRADE_MARGIN_COLUMNS_CN）。
     股指期货表 `index_futures` 支持 `variety` 按品种（IF/IH/IC/IM）筛选，缺省/空=全部。
+    `risk_premium` 把多序列长表按日透视为权益溢价宽表（4 指标 + 2 收盘）；
+    `premium_percentile` 读派生表（与 `/api/data/premium-percentile` 同口径）。
     """
     page = max(1, page)
     page_size = min(max(1, page_size), 100)
     date_order = "asc" if str(order).lower() == "asc" else "desc"
     table = (code or "exchange").strip().lower()
-    if table not in state.TRADE_RAW_TABLES:
+    preview_tables = tuple(state.TRADE_RAW_TABLES) + ("premium_percentile",)
+    if table not in preview_tables:
         table = "exchange"
     db_path = runtime._db_path(runtime._cfg())
+    if table == "premium_percentile":
+        return _premium_percentile_payload(
+            db_path, series or (variety or None), start, end, page, page_size, date_order)
     if not db_path:
         return {"total": 0, "pages": 1, "page": page, "page_size": page_size, "rows": []}
     df = storage.read_trade_raw(db_path, table)
+    if table == "risk_premium":
+        return _risk_premium_wide_preview(df, start, end, page, page_size, date_order)
     if table == "index_futures" and str(variety or "").strip():
         # 品种下拉筛选：只对股指期货表生效；缺省/空值=全部，大小写不敏感
         wanted = str(variety).strip().upper()

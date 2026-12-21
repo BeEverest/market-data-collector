@@ -40,7 +40,7 @@ from .financing import (  # noqa: F401
     delete_financing_year_entries,
 )
 from .trade import (  # noqa: F401
-    upsert_trade_exchange, upsert_trade_margin, upsert_trade_snapshot, upsert_trade_breadth, upsert_trade_congestion, upsert_trade_risk_premium, upsert_trade_bond_yield, upsert_trade_index_futures, upsert_trade_index_futures_contracts, read_trade_index_futures_contracts, read_trade_raw, trade_raw_dates, upsert_trade, replace_trade, read_trade
+    upsert_trade_exchange, upsert_trade_margin, upsert_trade_snapshot, upsert_trade_breadth, upsert_trade_congestion, upsert_trade_risk_premium, upsert_trade_bond_yield, upsert_trade_index_futures, upsert_trade_index_futures_contracts, read_trade_index_futures_contracts, read_trade_raw, trade_raw_dates, upsert_trade_risk_premium_percentile, replace_trade_risk_premium_percentile, read_trade_premium_percentile, upsert_trade, replace_trade, read_trade
 )
 from .timing import (  # noqa: F401
     append_interface_runs, append_api_timing, read_api_timing, delete_api_timing, delete_api_timing_before, API_TIMING_KEEP, api_timing_stats, append_collection_stats, read_collection_stats, read_interface_runs, scheduled_run_history, macro_stats, etf_stats, index_stats, status_counts
@@ -133,6 +133,9 @@ __all__ = [
     "upsert_trade_breadth",
     "upsert_trade_congestion",
     "upsert_trade_risk_premium",
+    "upsert_trade_risk_premium_percentile",
+    "replace_trade_risk_premium_percentile",
+    "read_trade_premium_percentile",
     "upsert_trade_bond_yield",
     "upsert_trade_index_futures",
     "upsert_trade_index_futures_contracts",

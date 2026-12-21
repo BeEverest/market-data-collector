@@ -384,20 +384,17 @@ body,.app-shell,.layout,.main,#views{background:var(--bg)!important;color:var(--
 @media(max-width:1280px){.etf-flow-cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:680px){.etf-flow-cards{grid-template-columns:1fr}}
 
-/* 总览 · 窗口合计申赎净流入卡片（汇金 / 黄金 / 宽基，复用 ETF 窗口口径） */
+/* 总览 · 近一周每日申赎净流入 / 每日市场成交与两融净增（两张图表卡） */
 .ov-flow-grid{margin-top:2px}
 /* 卡片头部日期钉在首行右端，避免只跟在标题后面看起来像副标题 */
 .ov-flow-grid .card-header .sub{margin-left:auto;text-align:right;white-space:nowrap}
-/* 标签/日期各占等宽（1fr），数字居中于两者之间：两侧留白相等，视觉真正居中；
-   左右内边距对称，标签与标题文字对齐，日期也离右边框留白，避免贴边 */
-.ov-flow-row{display:flex;align-items:baseline;gap:8px;padding:9px 22px;
-  border-bottom:1px dashed rgba(155,176,204,.22)}
-.ov-flow-row:last-child{border-bottom:0}
-.ov-flow-nm{font-size:12px;font-weight:600;color:var(--ink);text-align:left;flex:1 1 0;min-width:0}
-.ov-flow-v{flex:0 0 auto;white-space:nowrap;
-  font-size:18px;font-weight:700;color:var(--ink);font-variant-numeric:tabular-nums;text-align:center}
-.ov-flow-date{font-size:10.5px;color:var(--muted);white-space:nowrap;text-align:right;flex:1 1 0;min-width:0}
-@media(max-width:680px){.ov-flow-v{font-size:15px}.ov-flow-date{font-size:9px}.ov-flow-nm{font-size:11px}}
+.ov-kpi-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:2px}
+.ov-kpi{background:rgba(19,46,76,.55);border:1px solid var(--line);border-radius:8px;padding:7px 10px;min-width:0}
+.ov-kpi-k{font-size:10px;line-height:1.3;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ov-kpi-v{font-size:16px;font-weight:700;line-height:1.35;color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap}
+.ov-kpi-v small{font-size:10px;font-weight:500;color:var(--muted);margin-left:2px}
+.ov-chart{height:265px;width:100%}
+@media(max-width:680px){.ov-kpi-row{grid-template-columns:1fr}.ov-kpi-v{font-size:15px}}
 
 
 /* 采集控制台分类汇总卡片（采集数量汇总 / 当日采集数据汇总） */

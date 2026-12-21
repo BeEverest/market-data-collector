@@ -49,9 +49,9 @@ def _overview_flow_payload(db) -> dict:
         if cached["key"] == key and cached["data"] is not None:
             return cached["data"]
         _, etf_df = storage.read_etf_with_changes(db, limit=None, window_months=0)
-        dims = build_overview_flow_windows(etf_df, tags)
-        # 两融余额净增：与申赎卡片共用 data_version 缓存键，一次请求带出，避免前端二次拉取。
-        margin = build_overview_margin_windows(storage.read_trade(db))
+        dims = build_overview_flow_windows(etf_df, tags, include_daily=True)
+        # 两融与成交：与申赎卡片共用 data_version 缓存键，一次请求带出，避免前端二次拉取。
+        margin = build_overview_margin_windows(storage.read_trade(db), include_daily=True)
         payload = {
             "dims": dims,
             "margin": margin,
@@ -62,7 +62,7 @@ def _overview_flow_payload(db) -> dict:
 
 @router.get("/api/overview/flow-windows")
 def api_overview_flow_windows():
-    """总览「最近一个交易日 / 近一周」三维度申赎净流入聚合（小响应、服务端缓存）。"""
+    """总览「近一周每日申赎净流入 / 每日市场成交与两融净增」聚合（小响应、服务端缓存）。"""
     db = dataio._require_db(runtime._cfg())
     return _overview_flow_payload(db)
 

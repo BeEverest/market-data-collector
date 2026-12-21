@@ -1167,23 +1167,47 @@ def _shift_ymd(ymd: str, months: int = 0, days: int = 0) -> str:
     return dt.isoformat()
 
 
+def _flow_daily(dates: list[str], net_series, change_series,
+                low: str, high: str) -> list[dict]:
+    """窗口内逐交易日净流入 / 份额变化（总览「近一周每日申赎净流入」图用）。"""
+    rows: list[dict] = []
+    for d in dates:
+        if not (low <= d <= high):
+            continue
+        rows.append({
+            "date": d,
+            "net": _clean_number(net_series.get(d)) if net_series is not None else None,
+            "change": _clean_number(change_series.get(d)) if change_series is not None else None,
+        })
+    return rows
+
+
 def build_overview_flow_windows(etf_df, tag_map: dict | None,
                                 dims: dict[str, str] | None = None,
-                                windows: tuple[str, ...] | list[str] | None = None) -> dict:
-    """资金流卡片专用聚合：一次读全量 ETF，按维度聚合若干窗口的份额变化与净流入。
+                                windows: tuple[str, ...] | list[str] | None = None,
+                                include_daily: bool = False) -> dict:
+    """资金流聚合：一次读全量 ETF，按维度聚合若干窗口的份额变化与净流入。
 
-    总览页只用「最近一个交易日 / 近一周」两窗，ETF 看板四张卡片要用半年/月/周/日四窗，
-    两者口径必须一致，因此共用本函数、由 windows 决定窗口集合。
+    总览页只用「近一周」窗口（卡片合并为「近一周每日申赎净流入」图），
+    ETF 看板四张卡片仍用半年/月/周/日四窗，两者口径必须一致，因此共用本函数、
+    由 windows 决定窗口集合。include_daily=True 时额外返回近一周逐日明细
+    （窗口内 5 个交易日，响应仍为几 KB），供总览柱状图使用。
 
     与前端 buildEtfFlowWindows 口径一致：自然日历回推且含端点；份额折算日
-    （net 为空）跳过净流入求和但仍计交易日。只返回窗口汇总，不构造两千多行逐日
-    明细——这正是把 435KB 全量 JSON 压到约 1KB 的关键。
+    （net 为空）跳过净流入求和但仍计交易日。
     """
     dims = dims or ETF_DAILY_DIM_TAGS
     tag_map = tag_map or {}
     keys = tuple(windows or FLOW_WINDOWS_DEFAULT)
     keys = tuple(k for k in keys if k in FLOW_WINDOW_SPECS) or FLOW_WINDOWS_DEFAULT
-    empty = {dim: {"windows": [], "latest": ""} for dim in dims}
+
+    def empty_dim() -> dict:
+        item: dict = {"windows": [], "latest": ""}
+        if include_daily:
+            item["daily"] = []
+        return item
+
+    empty = {dim: empty_dim() for dim in dims}
     if etf_df is None or etf_df.empty:
         return empty
 
@@ -1199,7 +1223,7 @@ def build_overview_flow_windows(etf_df, tag_map: dict | None,
                  if tag_name in (tags or [])}
         sub = df[df["基金代码"].isin(codes)] if codes else df.iloc[0:0]
         if sub.empty:
-            out[dim] = {"windows": [], "latest": ""}
+            out[dim] = empty_dim()
             continue
 
         grouped = sub.groupby("交易日期", sort=True)
@@ -1210,11 +1234,11 @@ def build_overview_flow_windows(etf_df, tag_map: dict | None,
         elif net_series is not None:
             index = net_series.index
         else:  # groupby 之后两者不可能同时为空，保险起见按空处理
-            out[dim] = {"windows": [], "latest": ""}
+            out[dim] = empty_dim()
             continue
         dates = sorted(str(d)[:10] for d in index)
         if not dates:
-            out[dim] = {"windows": [], "latest": ""}
+            out[dim] = empty_dim()
             continue
         latest = dates[-1]
 
@@ -1246,55 +1270,125 @@ def build_overview_flow_windows(etf_df, tag_map: dict | None,
             low = _shift_ymd(latest, months=-months, days=-days)
             cards.append(summarize(key, low, latest))
 
-        out[dim] = {"windows": cards, "latest": latest}
+        item = {"windows": cards, "latest": latest}
+        if include_daily:
+            week_months, week_days = FLOW_WINDOW_SPECS["week"]
+            low = _shift_ymd(latest, months=-week_months, days=-week_days)
+            item["daily"] = _flow_daily(dates, net_series, change_series, low, latest)
+        out[dim] = item
     return out
 
 
-def build_overview_margin_windows(trade_df) -> dict:
-    """总览「两融余额净增」卡片：最近一个交易日 / 近一周两窗口。
+def build_overview_margin_windows(trade_df, include_daily: bool = False) -> dict:
+    """总览「每日市场成交与两融净增」：窗口汇总 + 近一周逐日成交/两融净增。
 
-    口径与日交易看板图3「当日新增两融余额」一致：两融余额（margin_balance，亿元）
+    两融口径与日交易看板图3「当日新增两融余额」一致：margin_balance（亿元）
     按相邻两个「有值披露日」相减（两融 T+1 披露、节假日整行 NaN，不能直接 diff）。
-    窗口口径复用 FLOW_WINDOW_SPECS：day=最新披露日，week=回推 6 个自然日（含端点）；
-    「净增」取窗口内各披露日增量之和（期初余额→期末余额的净变化）。
+    旧 windows（day=最新披露日，week=以最新披露日为终点的 6 个自然日）保留兼容；
+    include_daily=True 时额外返回以「最新交易日」为终点的近一周逐日明细：
+      daily = [{date, amount, margin_chg, margin_balance}]（成交额与两融净增单位均为亿元）
+      summary = {from, to, days, amount_avg, amount_ma20, margin_net,
+                 margin_days, latest_margin_date}
+    其中 amount_ma20 为截至最新交易日最近 20 个有效交易日成交额均值。
     """
-    empty = {"windows": [], "latest": ""}
-    if trade_df is None or trade_df.empty or "margin_balance" not in trade_df.columns:
+    empty: dict = {"windows": [], "latest": ""}
+    if include_daily:
+        empty["daily"] = []
+        empty["summary"] = {
+            "from": "", "to": "", "days": 0, "amount_avg": 0.0,
+            "amount_ma20": 0.0, "margin_net": 0.0, "margin_days": 0,
+            "latest_margin_date": "",
+        }
+    if trade_df is None or trade_df.empty:
         return empty
+
     df = trade_df.copy()
     df["trade_date"] = df["trade_date"].astype(str).str[:10]
-    mb = pd.to_numeric(df["margin_balance"], errors="coerce")
-    valid = mb.notna()
-    if not valid.any():
+    df = df.sort_values("trade_date").reset_index(drop=True)
+    has_amount = "total_amount" in df.columns
+    amounts = (pd.to_numeric(df["total_amount"], errors="coerce")
+               if has_amount else pd.Series([float("nan")] * len(df)))
+
+    valid_dates: list[str] = []
+    chg_by_date: dict[str, float] = {}
+    if "margin_balance" in df.columns:
+        mb = pd.to_numeric(df["margin_balance"], errors="coerce")
+        valid_mask = mb.notna()
+        if valid_mask.any():
+            sub = df.loc[valid_mask, ["trade_date"]].copy()
+            sub["balance"] = mb[valid_mask].to_numpy(dtype="float64")
+            sub = sub.sort_values("trade_date").reset_index(drop=True)
+            # 相邻有值披露日求差：首个披露日无前值，增量为 0。
+            sub["chg"] = sub["balance"].diff().fillna(0.0)
+            valid_dates = sub["trade_date"].tolist()
+            chg_by_date = {d: float(c) for d, c in zip(valid_dates, sub["chg"])}
+
+    if not valid_dates and not include_daily:
         return empty
-    sub = df.loc[valid, ["trade_date"]].copy()
-    sub["balance"] = mb[valid].to_numpy(dtype="float64")
-    sub = sub.sort_values("trade_date").reset_index(drop=True)
-    # 相邻有值披露日求差：首个披露日无前值，增量为 0。
-    sub["chg"] = sub["balance"].diff().fillna(0.0)
-    dates = sub["trade_date"].tolist()
-    latest = dates[-1]
 
-    def summarize(key: str, low: str, high: str) -> dict:
-        idx = [i for i, d in enumerate(dates) if low <= d <= high]
-        total = float(sum(float(sub["chg"].iloc[i]) for i in idx))
-        return {
-            "key": key,
-            "from": dates[idx[0]] if idx else low,
-            "to": high,
-            "net": round(total, 4),
-            "days": len(idx),
-            "last": dates[idx[-1]] if idx else "",
+    out: dict = {"windows": [], "latest": valid_dates[-1] if valid_dates else ""}
+    if valid_dates:
+        latest = valid_dates[-1]
+
+        def summarize(key: str, low: str, high: str) -> dict:
+            idx = [i for i, d in enumerate(valid_dates) if low <= d <= high]
+            total = float(sum(chg_by_date[valid_dates[i]] for i in idx))
+            return {
+                "key": key,
+                "from": valid_dates[idx[0]] if idx else low,
+                "to": high,
+                "net": round(total, 4),
+                "days": len(idx),
+                "last": valid_dates[idx[-1]] if idx else "",
+            }
+
+        cards = []
+        for key in ("day", "week"):
+            months, days = FLOW_WINDOW_SPECS[key]
+            if not months and not days:
+                cards.append(summarize(key, latest, latest))
+            else:
+                cards.append(summarize(key, _shift_ymd(latest, months=-months, days=-days), latest))
+        out["windows"] = cards
+
+    if include_daily:
+        trade_dates = df["trade_date"].tolist()
+        latest_trade = trade_dates[-1] if trade_dates else ""
+        week_months, week_days = FLOW_WINDOW_SPECS["week"]
+        low = (_shift_ymd(latest_trade, months=-week_months, days=-week_days)
+               if latest_trade else "")
+        daily: list[dict] = []
+        win_amounts: list[float] = []
+        win_chgs: list[float] = []
+        if latest_trade:
+            for idx, row in df.iterrows():
+                d = row["trade_date"]
+                if not (low <= d <= latest_trade):
+                    continue
+                amt = _clean_number(amounts.iloc[idx]) if has_amount else None
+                chg = _clean_number(chg_by_date.get(d)) if d in chg_by_date else None
+                bal = (_clean_number(row.get("margin_balance"))
+                       if "margin_balance" in df.columns else None)
+                daily.append({"date": d, "amount": amt,
+                              "margin_chg": chg, "margin_balance": bal})
+                if amt is not None:
+                    win_amounts.append(amt)
+                if chg is not None:
+                    win_chgs.append(chg)
+        amt_valid = amounts.dropna()
+        ma20 = float(amt_valid.tail(20).mean()) if len(amt_valid) else 0.0
+        out["daily"] = daily
+        out["summary"] = {
+            "from": daily[0]["date"] if daily else low,
+            "to": latest_trade,
+            "days": len(daily),
+            "amount_avg": round(sum(win_amounts) / len(win_amounts), 4) if win_amounts else 0.0,
+            "amount_ma20": round(ma20, 4),
+            "margin_net": round(float(sum(win_chgs)), 4),
+            "margin_days": len(win_chgs),
+            "latest_margin_date": valid_dates[-1] if valid_dates else "",
         }
-
-    cards = []
-    for key in ("day", "week"):
-        months, days = FLOW_WINDOW_SPECS[key]
-        if not months and not days:
-            cards.append(summarize(key, latest, latest))
-        else:
-            cards.append(summarize(key, _shift_ymd(latest, months=-months, days=-days), latest))
-    return {"windows": cards, "latest": latest}
+    return out
 
 
 # ---------------- 交易看板（3 图；风险溢价率已迁至「估值」维度、国债收益率已迁至「债券」维度） ----------------

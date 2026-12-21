@@ -4,12 +4,20 @@
 const VIEWS = {
   /* ---------------- 总览 ---------------- */
   ovCollect:()=>`<div class="grid-2 ov-flow-grid">
-      <div class="card"><div class="card-header"><h3><i class="ti ti-calendar-event" style="color:var(--blue)"></i> 最近一个交易日 · 合计申赎净流入</h3><span class="sub" data-ov-flow-sub="day">加载中…</span></div><div class="card-body" data-ov-flow="day">${ovFlowSkeleton()}</div></div>
-      <div class="card"><div class="card-header"><h3><i class="ti ti-calendar-week" style="color:var(--ok)"></i> 近一周 · 合计申赎净流入</h3><span class="sub" data-ov-flow-sub="week">加载中…</span></div><div class="card-body" data-ov-flow="week">${ovFlowSkeleton()}</div></div>
-    </div>`
-    +`<div class="grid-2 ov-flow-grid">
-      <div class="card"><div class="card-header"><h3><i class="ti ti-calendar-event" style="color:var(--blue)"></i> 最近一个交易日 · 两融余额净增</h3><span class="sub" data-ov-margin-sub="day">加载中…</span></div><div class="card-body" data-ov-margin="day">${ovMarginSkeleton()}</div></div>
-      <div class="card"><div class="card-header"><h3><i class="ti ti-calendar-week" style="color:var(--ok)"></i> 近一周 · 两融余额净增</h3><span class="sub" data-ov-margin-sub="week">加载中…</span></div><div class="card-body" data-ov-margin="week">${ovMarginSkeleton()}</div></div>
+      <div class="card" data-ov-flow-card>
+        <div class="card-header"><h3><i class="ti ti-chart-bar" style="color:var(--blue)"></i> 近一周 · 每日申赎净流入</h3><span class="sub" data-ov-flow-sub>加载中…</span></div>
+        <div class="card-body">
+          <div class="ov-kpi-row" data-ov-flow-stats>${ovFlowSkeleton()}</div>
+          <div class="ov-chart" id="ovFlowChart" data-ov-flow-chart></div>
+        </div>
+      </div>
+      <div class="card" data-ov-margin-card>
+        <div class="card-header"><h3><i class="ti ti-chart-line" style="color:var(--ok)"></i> 近一周 · 每日市场成交与两融净增</h3><span class="sub" data-ov-margin-sub>加载中…</span></div>
+        <div class="card-body">
+          <div class="ov-kpi-row" data-ov-margin-stats>${ovMarginSkeleton()}</div>
+          <div class="ov-chart" id="ovMarginChart" data-ov-margin-chart></div>
+        </div>
+      </div>
     </div>`
     +statRow(
     statCard('database','ic-blue',fmt(State.S.macro_rows),'宏观观测',fmt(State.S.macro_indicators)+' 指标','t-blue')+

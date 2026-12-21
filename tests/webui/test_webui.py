@@ -163,7 +163,7 @@ def _seed_data(root: Path) -> tuple[Path, dict]:
         trade_rows.append({
             "trade_date": date, "total_amount": amount, "concentration5": 45.2,
             "margin_ratio": 265.0, "margin_financing_ratio": 22.5,
-            "margin_balance": 18000.0, "financing_balance": 17500.0,
+            "margin_balance": 18000.0 + i * 50, "financing_balance": 17500.0,
             "securities_balance": 500.0, "financing_to_float_mv": 2.3,
             "financing_buy_pct": 8.5, "debt_investors": 500000,
             "up_count": 2200, "down_count": 1800, "flat_count": 200,
@@ -4010,23 +4010,39 @@ class TestSchedulerOrchestrationPage:
 
 
 class TestOverviewFlowCards:
-    """总览两张窗口卡片：最近一个交易日 / 近一周 × 汇金 / 黄金 / 宽基申赎净流入（标签不带「合计」，数字居中、日期居右）。"""
+    """总览近一周两张图表卡：每日申赎净流入（左轴汇金/宽基、右轴黄金）与每日市场成交/两融净增。"""
 
-    def test_two_cards_cover_three_dimensions(self, page, live_server):
+    def test_weekly_charts_and_kpis(self, page, live_server):
         _switch(page, "ovCollect")
         page.wait_for_function(
-            "() => document.querySelectorAll('#v-ovCollect [data-ov-flow=\"day\"] .ov-flow-row').length === 3",
+            "() => document.querySelectorAll('#v-ovCollect [data-ov-flow-kpi]').length === 3",
             timeout=10000)
-        txt = page.locator("#v-ovCollect").inner_text()
-        for label in ("最近一个交易日", "近一周", "合计申赎净流入", "汇金", "黄金", "宽基"):
+        page.wait_for_timeout(350)
+        view = page.locator("#v-ovCollect")
+        txt = view.inner_text()
+        for label in ("近一周 · 每日申赎净流入", "近一周 · 每日市场成交与两融净增",
+                      "周合计 · 汇金", "周合计 · 黄金", "周合计 · 宽基",
+                      "周日均成交", "近20日均成交", "两融周净增"):
             assert label in txt, label
-        # 维度标签只写「汇金 / 黄金 / 宽基」，不再重复「合计」二字
-        for label in ("汇金合计", "黄金合计", "宽基合计"):
-            assert label not in txt, label
-        assert page.locator('[data-ov-flow="day"] .ov-flow-row').count() == 3
-        assert page.locator('[data-ov-flow="week"] .ov-flow-row').count() == 3
+        for old in ("最近一个交易日", "合计申赎净流入", "两融余额净增"):
+            assert old not in txt, old
 
-        # 新聚合接口：小响应、无逐日 rows，且六个窗口值一次到位
+        # 两张卡：每张 3 个 KPI + 一张 ECharts 图
+        assert view.locator("[data-ov-flow-card]").count() == 1
+        assert view.locator("[data-ov-margin-card]").count() == 1
+        assert view.locator("[data-ov-flow-kpi]").count() == 3
+        assert view.locator("[data-ov-margin-kpi]").count() == 3
+        assert view.locator(".ov-chart canvas").count() == 2
+
+        # KPI 数值：种子库 2026-10-23 / 10-26；汇金 +7.00、黄金 +4.80、宽基 +8.00 亿元
+        flow_txt = view.locator("[data-ov-flow-stats]").inner_text()
+        assert "+7.00" in flow_txt and "+4.80" in flow_txt and "+8.00" in flow_txt, flow_txt
+        margin_txt = view.locator("[data-ov-margin-stats]").inner_text()
+        # 周日均与近20日均均为 (7000+7200)/2 = 7100 亿 = 0.71 万亿；两融 +50 亿（2 日）
+        assert "0.71" in margin_txt and "+50.00" in margin_txt, margin_txt
+        assert "两融周净增（2 日）" in margin_txt
+
+        # 聚合接口：保留 day/week 窗口并新增逐日 daily / summary
         payload = page.evaluate(
             "async () => await fetch('/api/overview/flow-windows').then(r => r.json())")
         assert "rows" not in payload, payload
@@ -4034,40 +4050,53 @@ class TestOverviewFlowCards:
         for dim in ("huijin", "gold", "broad"):
             wins = payload["dims"][dim]["windows"]
             assert [w["key"] for w in wins] == ["day", "week"], wins
+            assert [r["date"] for r in payload["dims"][dim]["daily"]] == [
+                "2026-10-23", "2026-10-26"]
+        ms = payload["margin"]["summary"]
+        assert ms["from"] == "2026-10-23" and ms["to"] == "2026-10-26"
+        assert ms["days"] == 2 and ms["margin_days"] == 2
+        assert ms["margin_net"] == pytest.approx(50.0)
+        assert [r["date"] for r in payload["margin"]["daily"]] == [
+            "2026-10-23", "2026-10-26"]
 
-        # 首行日期靠右、数字整行精确居中、维度标签靠左
-        # 总览有两组同样式的卡片（净流入 / 两融净增），本用例只校验净流入这一组
-        geo = page.evaluate("""() => [...document.querySelectorAll(
-            '#v-ovCollect .ov-flow-grid')[0].querySelectorAll('.card')].map(card => {
-              const headRect = card.querySelector('.card-header').getBoundingClientRect();
-              const subRect = card.querySelector('.card-header .sub').getBoundingClientRect();
-              return {
-                headerDateRightGap: +(headRect.right - subRect.right).toFixed(1),
-                rows: [...card.querySelectorAll('.ov-flow-row')].map(row => {
-                  const r = row.getBoundingClientRect();
-                  const n = row.querySelector('.ov-flow-nm').getBoundingClientRect();
-                  const v = row.querySelector('.ov-flow-v').getBoundingClientRect();
-                  const d = row.querySelector('.ov-flow-date').getBoundingClientRect();
-                  const cs = getComputedStyle(row);
-                  return {
-                    // 行内左右内边距：文字应贴「内容区」边缘，而不是盒子外沿
-                    padL: +parseFloat(cs.paddingLeft || '0').toFixed(1),
-                    padR: +parseFloat(cs.paddingRight || '0').toFixed(1),
-                    nameLeftGap: +(n.left - r.left).toFixed(1),
-                    numCenterOffset: +((v.left + v.width / 2) - (r.left + r.width / 2)).toFixed(1),
-                    dateRightGap: +(r.right - d.right).toFixed(1),
-                  };
-                }),
-              };
-            })""")
-        assert len(geo) == 2, geo
-        for card in geo:
-            # .card-header 自身右侧 padding 为 15px，日期贴着内容区右边缘即视为居右
-            assert abs(card["headerDateRightGap"]) <= 16, card
-            for row in card["rows"]:
-                assert abs(row["numCenterOffset"]) <= 2, row
-                assert abs(row["dateRightGap"] - row["padR"]) <= 2, row
-                assert abs(row["nameLeftGap"] - row["padL"]) <= 2, row
+        # 图表配置：图例区分汇金/宽基/黄金；黄金走右轴；两轴零线对齐；成交图无近20日均线
+        info = page.evaluate("""() => {
+          const flowNode = document.querySelector('#v-ovCollect [data-ov-flow-chart]');
+          const marginNode = document.querySelector('#v-ovCollect [data-ov-margin-chart]');
+          const flow = echarts.getInstanceByDom(flowNode);
+          const margin = echarts.getInstanceByDom(marginNode);
+          if(!flow || !margin) return null;
+          const f = flow.getOption(), m = margin.getOption();
+          return {
+            fLegend: f.legend[0].data,
+            fSeries: f.series.map(s=>({name:s.name, type:s.type, y:s.yAxisIndex, data:s.data})),
+            fAxes: f.yAxis.map(a=>({name:a.name, min:a.min, max:a.max})),
+            mLegend: m.legend[0].data,
+            mSeries: m.series.map(s=>({name:s.name, type:s.type, y:s.yAxisIndex, data:s.data})),
+          };
+        }""")
+        assert info, "总览两张图未初始化"
+        assert info["fLegend"] == ["汇金（左轴）", "宽基（左轴）", "黄金（右轴）"]
+        assert [s["name"] for s in info["fSeries"]] == [
+            "汇金（左轴）", "宽基（左轴）", "黄金（右轴）"]
+        assert [s["y"] for s in info["fSeries"]] == [0, 0, 1]
+        assert all(s["type"] == "bar" for s in info["fSeries"])
+        axes = info["fAxes"]
+        f0 = -axes[0]["min"] / (axes[0]["max"] - axes[0]["min"])
+        f1 = -axes[1]["min"] / (axes[1]["max"] - axes[1]["min"])
+        assert abs(f0 - f1) < 1e-6, axes  # 两轴零线像素对齐
+
+        assert info["mLegend"] == ["全A成交额（左轴）", "周日均成交", "两融净增（右轴）"]
+        m_names = [s["name"] for s in info["mSeries"]]
+        assert "近20日均成交" not in m_names and "近20日均成交" not in info["mLegend"]
+        assert m_names[:3] == ["全A成交额（左轴）", "周日均成交", "两融净增（右轴）"]
+        assert info["mSeries"][1]["type"] == "line" and info["mSeries"][2]["type"] == "line"
+
+        # 图形下方不再保留口径注解
+        flow_card_txt = view.locator("[data-ov-flow-card]").inner_text()
+        margin_card_txt = view.locator("[data-ov-margin-card]").inner_text()
+        assert "周合计为区间内" not in flow_card_txt
+        assert "柱：" not in margin_card_txt
         assert page._js_errors == []
 
 

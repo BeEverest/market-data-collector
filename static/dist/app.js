@@ -1063,52 +1063,269 @@ function ovProgress(cat){
   const a=cat.actual||0, e=cat.expected||0, pct=e?Math.min(100,Math.round(a/e*100)):0;
   return `<div class="ov-pbar"><i class="${pct>=100?'ok':pct>=60?'warn':'bad'}" style="width:${pct}%"></i></div>`;
 }
-/* 总览净流入卡片：走服务端专用聚合接口 /api/overview/flow-windows，
- * 一次拿回「最近一个交易日 / 近一周 × 汇金 / 黄金 / 宽基」六个汇总值。
- * 旧实现为每张卡各拉一份 435KB 全量逐日明细再在浏览器里算，首屏经常停在
- * 「加载中…」；新响应只有几 KB，服务端按 ETF 数据版本缓存，口径保持不变。 */
-const OV_FLOW_DIMS = [['huijin','汇金'],['gold','黄金'],['broad','宽基']];
+/* 总览近一周两张图表卡：走服务端专用聚合接口 /api/overview/flow-windows，
+ * 一次拿回「近一周每日申赎净流入」（汇金/黄金/宽基）与「近一周每日市场成交与两融净增」
+ * 的逐日数据、周合计、周日均与近20日均。响应仅数 KB，服务端按数据版本缓存。 */
+const OV_FLOW_DIMS = [['huijin','汇金','#4c8bf5'],['gold','黄金','#f5b85c'],['broad','宽基','#f472b6']];
+const OV_MARGIN_KPIS = [['week_avg','周日均成交'],['ma20','近20日均成交'],['margin_net','两融周净增']];
+const ovFmt2 = v => Number(v||0).toLocaleString('zh-CN',{minimumFractionDigits:2, maximumFractionDigits:2});
+const ovSigned2 = (v, unit) => {
+  const n = Number(v||0);
+  return `<span class="${n>=0?'up':'down'}">${n>=0?'+':''}${ovFmt2(n)} <small>${unit}</small></span>`;
+};
 function ovFlowSkeleton(){
-  return OV_FLOW_DIMS.map(([dim,label])=>`<div class="ov-flow-row" data-ov-flow-dim="${dim}">
-    <span class="ov-flow-nm">${label}</span><span class="ov-flow-v muted-inline">—</span><span class="ov-flow-date">…</span></div>`).join('');
+  return OV_FLOW_DIMS.map(([dim,label])=>`<div class="ov-kpi" data-ov-flow-kpi="${dim}">
+    <div class="ov-kpi-k">周合计 · ${label}</div><div class="ov-kpi-v muted-inline">—</div></div>`).join('');
 }
-/* 两融余额净增卡骨架：与申赎卡同款布局，单行显示「两融余额 / 净增亿元 / 日期」。 */
+/* 两融卡片骨架：周日均成交 / 近20日均成交 / 两融周净增。 */
 function ovMarginSkeleton(){
-  return `<div class="ov-flow-row" data-ov-margin-row>
-    <span class="ov-flow-nm">两融余额</span><span class="ov-flow-v muted-inline">—</span><span class="ov-flow-date">…</span></div>`;
+  return OV_MARGIN_KPIS.map(([key,label])=>`<div class="ov-kpi" data-ov-margin-kpi="${key}">
+    <div class="ov-kpi-k">${label}</div><div class="ov-kpi-v muted-inline">—</div></div>`).join('');
+}
+function ovNiceStep(raw, steps){
+  steps = steps || [1,1.5,2,2.5,3,4,5,6,8,10];
+  if(!(raw>0) || !Number.isFinite(raw)) return 1;
+  const exp = Math.floor(Math.log10(raw));
+  const base = Math.pow(10, exp);
+  const f = raw / base;
+  const pick = steps.find(x=>f <= x + 1e-9) || 10;
+  return pick * base;
+}
+/* 左轴（汇金/宽基）与右轴（黄金）双轴零线对齐：两轴取同一 0 线比例（有负值 25%，
+ * 全非负则 0 贴底），并按整齐步长返回 min/max/interval。 */
+function ovZeroAlignedAxes(leftVals, rightVals){
+  const nums = arr => arr.map(Number).filter(v=>Number.isFinite(v));
+  const stat = vals => {
+    let p=0, n=0;
+    vals.forEach(v=>{ if(v>=0) p=Math.max(p,v); else n=Math.max(n,-v); });
+    return {p,n};
+  };
+  const L = stat(nums(leftVals)), R = stat(nums(rightVals));
+  const hasNeg = L.n>0 || R.n>0;
+  const build = st => {
+    if(!hasNeg){
+      const step = ovNiceStep(Math.max(st.p,1)*1.05/4);
+      return {min:0, max:Number((step*4).toFixed(6)), interval:step};
+    }
+    const need = Math.max(st.p/0.75, st.n/0.25, 1) * 1.08;
+    const step = ovNiceStep(need/4);
+    return {min:-step, max:Number((step*3).toFixed(6)), interval:step};
+  };
+  return {left:build(L), right:build(R)};
+}
+function ovTurnoverRange(vals){
+  const nums = vals.filter(v=>v!=null && Number.isFinite(v));
+  if(!nums.length) return {min:0, max:1, interval:0.2};
+  const lo = Math.min(...nums), hi = Math.max(...nums);
+  const span = Math.max(hi-lo, Math.abs(hi)*0.04, 0.05);
+  let step;
+  if(span < 0.08) step = 0.05;
+  else if(span < 0.3) step = 0.1;
+  else if(span < 0.8) step = 0.2;
+  else if(span < 2) step = 0.5;
+  else step = ovNiceStep(span/4);
+  const pad = span*0.35;
+  const min = Math.floor((lo-pad)/step)*step;
+  const max = Math.ceil((hi+pad)/step)*step;
+  return {min:Number(min.toFixed(6)), max:Number(max.toFixed(6)), interval:step};
+}
+function ovMarginRange(vals){
+  const nums = vals.filter(v=>v!=null && Number.isFinite(v));
+  const hi = Math.max(0, ...nums), lo = Math.min(0, ...nums);
+  const maxAbs = Math.max(hi, Math.abs(lo), 1);
+  const step = ovNiceStep(maxAbs/2, [1,2,2.5,5,10]);
+  const top = Math.ceil((Math.max(hi, maxAbs)*1.15)/step)*step;
+  const bottom = lo < 0 ? -Math.ceil((Math.abs(lo)*1.15)/step)*step : 0;
+  return {min:Number(bottom.toFixed(6)), max:Number(top.toFixed(6)), interval:step};
+}
+function ovChartMsg(node, msg){
+  if(!node) return;
+  const ins = (typeof echarts !== 'undefined') ? echarts.getInstanceByDom(node) : null;
+  if(ins) ins.dispose();
+  node.innerHTML = `<div class="hint" style="padding:24px 0;text-align:center">${esc(msg)}</div>`;
+}
+function ovChartInit(node){
+  if(!node || typeof echarts === 'undefined') return null;
+  const ins = echarts.getInstanceByDom(node);
+  if(!ins) node.innerHTML = '';
+  return initChart(node);
+}
+function ovFlowAxis(pos, range, name){
+  return {
+    type:'value', position:pos, min:range.min, max:range.max, interval:range.interval,
+    name, nameGap:10, axisLine:{show:false}, axisTick:{show:false},
+    axisLabel:{fontSize:10, color:'#9bb0cc', formatter:v=>v},
+    splitLine: pos==='left' ? {lineStyle:{color:'rgba(148,163,184,.10)'}} : {show:false},
+  };
+}
+function ovRenderFlowChart(node, data){
+  if(!node) return;
+  const dateSet = new Set();
+  OV_FLOW_DIMS.forEach(([dim])=>{ (data[dim]?.daily||[]).forEach(r=>{ if(r && r.date) dateSet.add(r.date); }); });
+  const dates = [...dateSet].sort();
+  if(!dates.length){ ovChartMsg(node, '暂无数据'); return; }
+  const valOf = dim => {
+    const rows = data[dim]?.daily || [];
+    const m = new Map(rows.map(r=>[r.date, r.net]));
+    return dates.map(d=> (m.has(d) && m.get(d)!=null) ? Number(m.get(d)) : null);
+  };
+  const hui = valOf('huijin'), gold = valOf('gold'), broad = valOf('broad');
+  const range = ovZeroAlignedAxes(hui.concat(broad), gold);
+  const ins = ovChartInit(node); if(!ins) return;
+  ins.setOption({
+    animationDuration:500,
+    grid:{left:58,right:58,top:42,bottom:26},
+    legend:{top:2,left:'center',itemWidth:14,itemHeight:9,itemGap:22,
+      textStyle:{fontSize:10},data:['汇金（左轴）','宽基（左轴）','黄金（右轴）']},
+    tooltip:{
+      trigger:'axis', axisPointer:{type:'shadow',shadowStyle:{color:'rgba(91,155,255,.06)'}},
+      backgroundColor:'rgba(10,24,43,.96)', borderColor:'#2c486e', borderWidth:1, textStyle:{fontSize:11},
+      formatter(ps){
+        const i = ps[0].dataIndex;
+        const rows = ps.map(p=>{
+          const v = p.value;
+          if(v==null) return `<div style="display:flex;justify-content:space-between;gap:18px;margin-top:3px"><span>${p.marker}${p.seriesName}</span><span>—</span></div>`;
+          const c = Number(v)>=0 ? '#ff3b30' : '#00d47e';
+          const s = (Number(v)>=0 ? '+' : '') + Number(v).toFixed(2);
+          return `<div style="display:flex;justify-content:space-between;gap:18px;margin-top:3px"><span>${p.marker}${p.seriesName}</span><b style="color:${c}">${s} 亿元</b></div>`;
+        }).join('');
+        return `<div style="font-weight:600;margin-bottom:2px">${esc(dates[i])}</div>${rows}`;
+      }
+    },
+    xAxis:{type:'category',data:dates.map(d=>d.slice(5)),axisTick:{show:false},
+      axisLine:{lineStyle:{color:'#243a59'}},axisLabel:{fontSize:10,color:'#9bb0cc'}},
+    yAxis:[ovFlowAxis('left', range.left, '汇金 / 宽基 (亿元)'),
+           ovFlowAxis('right', range.right, '黄金 (亿元)')],
+    series:[
+      {name:'汇金（左轴）',type:'bar',yAxisIndex:0,barWidth:16,barGap:'22%',
+       itemStyle:{color:'#4c8bf5',borderRadius:[3,3,0,0]},data:hui},
+      {name:'宽基（左轴）',type:'bar',yAxisIndex:0,barWidth:16,
+       itemStyle:{color:'#f472b6',borderRadius:[3,3,0,0]},data:broad},
+      {name:'黄金（右轴）',type:'bar',yAxisIndex:1,barWidth:12,
+       itemStyle:{color:'#f5b85c',borderRadius:[3,3,0,0]},data:gold},
+    ]
+  }, true);
+}
+function ovRenderMarginChart(node, margin){
+  if(!node) return;
+  const daily = margin?.daily || [];
+  if(!daily.length){ ovChartMsg(node, '暂无数据'); return; }
+  const dates = daily.map(r=>r.date);
+  const amt = daily.map(r=>r.amount==null ? null : Number(r.amount)/1e4);
+  const chg = daily.map(r=>r.margin_chg==null ? null : Number(r.margin_chg));
+  const summary = margin.summary || {};
+  const amtValid = amt.filter(v=>v!=null && Number.isFinite(v));
+  const weekAvg = summary.amount_avg ? Number(summary.amount_avg)/1e4
+    : (amtValid.length ? amtValid.reduce((a,b)=>a+b,0)/amtValid.length : 0);
+  const weekAvgVal = Number.isFinite(weekAvg) ? Number(weekAvg.toFixed(4)) : 0;
+  const rangeL = ovTurnoverRange(amt.concat([weekAvgVal]));
+  const rangeR = ovMarginRange(chg);
+  const dec = rangeL.interval >= 0.1 ? 1 : 2;
+  const ins = ovChartInit(node); if(!ins) return;
+  const series = [
+    {name:'全A成交额（左轴）',type:'bar',yAxisIndex:0,barWidth:22,
+     itemStyle:{color:new echarts.graphic.LinearGradient(0,0,0,1,[
+       {offset:0,color:'#4f8ff7'},{offset:1,color:'rgba(79,143,247,.45)'}
+     ]),borderRadius:[4,4,0,0]},
+     data:amt},
+    {name:'周日均成交',type:'line',yAxisIndex:0,symbol:'none',z:4,
+     lineStyle:{color:'#22d3ee',width:1.6,type:'dashed'},itemStyle:{color:'#22d3ee'},
+     data:dates.map(()=>weekAvgVal)},
+    {name:'两融净增（右轴）',type:'line',yAxisIndex:1,smooth:false,z:6,
+     symbol:'circle',symbolSize:9,connectNulls:false,
+     lineStyle:{color:'#f59e0b',width:2},
+     itemStyle:{color:p=>Number(p.value)>=0 ? '#ff3b30' : '#00d47e',
+       borderColor:'#0e2038',borderWidth:1.5},
+     label:{show:true,position:'top',distance:6,fontSize:10,color:'#9bb0cc',
+       formatter:p=>p.value==null ? '' : (Number(p.value)>=0?'+':'')+Number(p.value).toFixed(0)},
+     data:chg},
+  ];
+  const lastIdx = chg.length - 1;
+  if(lastIdx >= 0 && chg[lastIdx] == null){
+    series.push({
+      name:'待披露',type:'line',yAxisIndex:1,symbol:'emptyCircle',symbolSize:11,
+      showSymbol:true,connectNulls:false,lineStyle:{width:0,opacity:0},
+      itemStyle:{color:'#e8f0fb',borderWidth:1.8},tooltip:{show:false},z:10,
+      label:{show:true,position:'bottom',distance:7,fontSize:9.5,color:'#dbe7f7',formatter:'待披露'},
+      data:chg.map((_,i)=> i===lastIdx ? 0 : null),
+    });
+  }
+  ins.setOption({
+    animationDuration:500,
+    grid:{left:52,right:56,top:42,bottom:26},
+    legend:{top:2,left:'center',itemWidth:12,itemHeight:8,itemGap:14,textStyle:{fontSize:10},
+      data:['全A成交额（左轴）','周日均成交','两融净增（右轴）']},
+    tooltip:{
+      trigger:'axis', axisPointer:{type:'cross',crossStyle:{color:'rgba(91,155,255,.35)'}},
+      backgroundColor:'rgba(10,24,43,.96)',borderColor:'#2c486e',borderWidth:1,textStyle:{fontSize:11},
+      formatter(ps){
+        const i = ps[0].dataIndex;
+        const m = chg[i];
+        const row = (k,v,c)=>`<div style="display:flex;justify-content:space-between;gap:18px;margin-top:3px"><span>${k}</span><b${c?` style="color:${c}"`:''}>${v}</b></div>`;
+        const mHtml = m==null
+          ? row('两融余额净增','待披露（T+1）','#9bb0cc')
+          : row('两融余额净增',(m>=0?'+':'')+m.toFixed(2)+' 亿元',m>=0?'#ff3b30':'#00d47e');
+        return `<div style="font-weight:600;margin-bottom:2px">${esc(dates[i])}</div>`
+          + row('全A成交额', amt[i]==null ? '—' : amt[i].toFixed(2)+' 万亿元')
+          + row('周日均成交', weekAvgVal.toFixed(2)+' 万亿元', '#22d3ee')
+          + mHtml;
+      }
+    },
+    xAxis:{type:'category',data:dates.map(d=>d.slice(5)),axisTick:{show:false},
+      axisLine:{lineStyle:{color:'#243a59'}},axisLabel:{fontSize:10,color:'#9bb0cc'}},
+    yAxis:[
+      {type:'value',position:'left',min:rangeL.min,max:rangeL.max,interval:rangeL.interval,
+       name:'成交额 (万亿元)',nameGap:10,axisLine:{show:false},axisTick:{show:false},
+       axisLabel:{fontSize:10,color:'#9bb0cc',formatter:v=>v.toFixed(dec)},
+       splitLine:{lineStyle:{color:'rgba(148,163,184,.10)'}}},
+      {type:'value',position:'right',min:rangeR.min,max:rangeR.max,interval:rangeR.interval,
+       name:'两融净增 (亿元)',nameGap:10,splitLine:{show:false},
+       axisLine:{show:false},axisTick:{show:false},
+       axisLabel:{fontSize:10,color:'#9bb0cc',formatter:v=>v}},
+    ],
+    series: series
+  }, true);
 }
 /* 把数据写进当前 DOM：渲染时重新查节点，不持有 await 之前的引用。
  * 这样无论初始化 60ms 钩子、fillDeferredData 末尾补跑，还是切页回来，
  * 只要拿到数据就能落到当下的节点上，不受 renderViews 重建影响。 */
 function paintOverviewFlow(data){
   const view = byId('v-ovCollect'); if(!view || !data) return;
-  ['day','week'].forEach(key=>{
-    const box = view.querySelector(`[data-ov-flow="${key}"]`); if(!box) return;
-    const items = OV_FLOW_DIMS.map(([dim,label])=>({label, w:(data[dim]?.windows||[]).find(x=>x.key===key)}));
-    const ref = items[0]?.w;
-    const sub = view.querySelector(`[data-ov-flow-sub="${key}"]`);
-    if(sub) sub.textContent = ref ? (key==='day' ? ref.to : `${ref.from} ~ ${ref.to}`) : '—';
-    box.innerHTML = items.map(({label,w})=>{
-      if(!w) return `<div class="ov-flow-row"><span class="ov-flow-nm">${label}</span><span class="ov-flow-v muted-inline">—</span><span class="ov-flow-date">暂无数据</span></div>`;
-      const net = w.netDays ? signed(w.net,'亿元') : '<span class="muted-inline">无有效净值</span>';
-      const span = w.from===w.to ? w.from : `${w.from} ~ ${w.to}`;
-      return `<div class="ov-flow-row"><span class="ov-flow-nm">${label}</span><span class="ov-flow-v">${net}</span><span class="ov-flow-date">${esc(span)} · ${w.days}日</span></div>`;
+  const weekOf = dim => (data[dim]?.windows||[]).find(w=>w.key==='week');
+  const ref = weekOf('huijin') || OV_FLOW_DIMS.map(([d])=>weekOf(d)).find(Boolean);
+  const sub = view.querySelector('[data-ov-flow-sub]');
+  if(sub) sub.textContent = ref ? `${ref.from} ~ ${ref.to} · ${ref.days} 个交易日` : '—';
+  const statsBox = view.querySelector('[data-ov-flow-stats]');
+  if(statsBox){
+    statsBox.innerHTML = OV_FLOW_DIMS.map(([dim,label])=>{
+      const w = weekOf(dim);
+      const val = w && w.netDays ? ovSigned2(w.net,'亿元') : '<span class="muted-inline">—</span>';
+      return `<div class="ov-kpi" data-ov-flow-kpi="${dim}"><div class="ov-kpi-k">周合计 · ${label}</div><div class="ov-kpi-v">${val}</div></div>`;
     }).join('');
-  });
+  }
   paintOverviewMargin(data.__margin);
+  const chartNode = view.querySelector('[data-ov-flow-chart]');
+  if(chartNode) ovRenderFlowChart(chartNode, data);
 }
-/* 两融余额净增：net 为窗口内余额净变化（亿元），红增绿减沿用 signed() 口径。 */
+/* 市场成交与两融净增：summary 提供周日均/近20日均/两融周净增与窗口起止。 */
 function paintOverviewMargin(margin){
   const view = byId('v-ovCollect'); if(!view) return;
-  ['day','week'].forEach(key=>{
-    const box = view.querySelector(`[data-ov-margin="${key}"]`); if(!box) return;
-    const w = (margin?.windows||[]).find(x=>x.key===key);
-    const sub = view.querySelector(`[data-ov-margin-sub="${key}"]`);
-    if(sub) sub.textContent = w ? (key==='day' ? w.to : `${w.from} ~ ${w.to}`) : '—';
-    if(!w || !w.days){ box.innerHTML = `<div class="ov-flow-row"><span class="ov-flow-nm">两融余额</span><span class="ov-flow-v muted-inline">—</span><span class="ov-flow-date">暂无数据</span></div>`; return; }
-    const span = w.from===w.to ? w.from : `${w.from} ~ ${w.to}`;
-    box.innerHTML = `<div class="ov-flow-row"><span class="ov-flow-nm">两融余额</span><span class="ov-flow-v">${signed(w.net,'亿元')}</span><span class="ov-flow-date">${esc(span)} · ${w.days}日</span></div>`;
-  });
+  const s = margin?.summary || null;
+  const sub = view.querySelector('[data-ov-margin-sub]');
+  if(sub) sub.textContent = (s && s.days) ? `${s.from} ~ ${s.to} · ${s.days} 个交易日` : '—';
+  const statsBox = view.querySelector('[data-ov-margin-stats]');
+  if(statsBox){
+    if(!s || !s.days){
+      statsBox.innerHTML = ovMarginSkeleton();
+    }else{
+      statsBox.innerHTML = `
+        <div class="ov-kpi" data-ov-margin-kpi="week_avg"><div class="ov-kpi-k">周日均成交</div><div class="ov-kpi-v">${ovFmt2((s.amount_avg||0)/1e4)}<small>万亿元</small></div></div>
+        <div class="ov-kpi" data-ov-margin-kpi="ma20"><div class="ov-kpi-k">近20日均成交</div><div class="ov-kpi-v">${ovFmt2((s.amount_ma20||0)/1e4)}<small>万亿元</small></div></div>
+        <div class="ov-kpi" data-ov-margin-kpi="margin_net"><div class="ov-kpi-k">两融周净增（${s.margin_days||0} 日）</div><div class="ov-kpi-v">${ovSigned2(s.margin_net||0,'亿元')}</div></div>`;
+    }
+  }
+  const chartNode = view.querySelector('[data-ov-margin-chart]');
+  if(chartNode) ovRenderMarginChart(chartNode, margin);
 }
 async function loadOverviewFlow(force){
   // 有缓存先落旧值再决定是否刷新；DOM 刚被重建时也能立刻看到数字
@@ -1121,16 +1338,23 @@ async function loadOverviewFlow(force){
       const res = await apiRetry('/api/overview/flow-windows', {}, 3, 15000);
       if(seq !== State.OV_FLOW_SEQ) return;
       State.OV_FLOW_DATA = res.dims || {};
-      // 两融余额净增与申赎卡片同接口返回，挂在 dims 上随缓存一起回填。
+      // 两融与成交和申赎同接口返回，挂在 dims 上随缓存一起回填。
       State.OV_FLOW_DATA.__margin = res.margin || null;
       paintOverviewFlow(State.OV_FLOW_DATA);
     }catch(e){
       if(seq !== State.OV_FLOW_SEQ) return;
       const view = byId('v-ovCollect'); if(!view) return;
-      $$('[data-ov-flow]',view).forEach(box=>box.innerHTML=`<div class="hint">资金流卡片加载失败：${esc(e.message||e)}</div>`);
-      $$('[data-ov-flow-sub]',view).forEach(sub=>sub.textContent='加载失败');
-      $$('[data-ov-margin]',view).forEach(box=>box.innerHTML=`<div class="hint">两融余额净增加载失败：${esc(e.message||e)}</div>`);
-      $$('[data-ov-margin-sub]',view).forEach(sub=>sub.textContent='加载失败');
+      const err = esc(e.message||e);
+      const fsBox = view.querySelector('[data-ov-flow-stats]');
+      if(fsBox) fsBox.innerHTML = `<div class="hint">资金流卡片加载失败：${err}</div>`;
+      const msBox = view.querySelector('[data-ov-margin-stats]');
+      if(msBox) msBox.innerHTML = `<div class="hint">市场成交与两融加载失败：${err}</div>`;
+      const fsub = view.querySelector('[data-ov-flow-sub]');
+      if(fsub) fsub.textContent = '加载失败';
+      const msub = view.querySelector('[data-ov-margin-sub]');
+      if(msub) msub.textContent = '加载失败';
+      ovChartMsg(view.querySelector('[data-ov-flow-chart]'), '加载失败');
+      ovChartMsg(view.querySelector('[data-ov-margin-chart]'), '加载失败');
     }finally{
       State.OV_FLOW_PROMISE = null;
     }
@@ -2735,12 +2959,20 @@ document.addEventListener('click', e=>{
 const VIEWS = {
   /* ---------------- 总览 ---------------- */
   ovCollect:()=>`<div class="grid-2 ov-flow-grid">
-      <div class="card"><div class="card-header"><h3><i class="ti ti-calendar-event" style="color:var(--blue)"></i> 最近一个交易日 · 合计申赎净流入</h3><span class="sub" data-ov-flow-sub="day">加载中…</span></div><div class="card-body" data-ov-flow="day">${ovFlowSkeleton()}</div></div>
-      <div class="card"><div class="card-header"><h3><i class="ti ti-calendar-week" style="color:var(--ok)"></i> 近一周 · 合计申赎净流入</h3><span class="sub" data-ov-flow-sub="week">加载中…</span></div><div class="card-body" data-ov-flow="week">${ovFlowSkeleton()}</div></div>
-    </div>`
-    +`<div class="grid-2 ov-flow-grid">
-      <div class="card"><div class="card-header"><h3><i class="ti ti-calendar-event" style="color:var(--blue)"></i> 最近一个交易日 · 两融余额净增</h3><span class="sub" data-ov-margin-sub="day">加载中…</span></div><div class="card-body" data-ov-margin="day">${ovMarginSkeleton()}</div></div>
-      <div class="card"><div class="card-header"><h3><i class="ti ti-calendar-week" style="color:var(--ok)"></i> 近一周 · 两融余额净增</h3><span class="sub" data-ov-margin-sub="week">加载中…</span></div><div class="card-body" data-ov-margin="week">${ovMarginSkeleton()}</div></div>
+      <div class="card" data-ov-flow-card>
+        <div class="card-header"><h3><i class="ti ti-chart-bar" style="color:var(--blue)"></i> 近一周 · 每日申赎净流入</h3><span class="sub" data-ov-flow-sub>加载中…</span></div>
+        <div class="card-body">
+          <div class="ov-kpi-row" data-ov-flow-stats>${ovFlowSkeleton()}</div>
+          <div class="ov-chart" id="ovFlowChart" data-ov-flow-chart></div>
+        </div>
+      </div>
+      <div class="card" data-ov-margin-card>
+        <div class="card-header"><h3><i class="ti ti-chart-line" style="color:var(--ok)"></i> 近一周 · 每日市场成交与两融净增</h3><span class="sub" data-ov-margin-sub>加载中…</span></div>
+        <div class="card-body">
+          <div class="ov-kpi-row" data-ov-margin-stats>${ovMarginSkeleton()}</div>
+          <div class="ov-chart" id="ovMarginChart" data-ov-margin-chart></div>
+        </div>
+      </div>
     </div>`
     +statRow(
     statCard('database','ic-blue',fmt(State.S.macro_rows),'宏观观测',fmt(State.S.macro_indicators)+' 指标','t-blue')+

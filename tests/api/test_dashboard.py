@@ -1906,12 +1906,12 @@ class TestDashboardGroups:
 
 
 class TestOverviewMarginWindows:
-    """总览两融余额净增卡片：相邻有值披露日 diff + day/week 窗口汇总。"""
+    """总览「每日市场成交与两融净增」：相邻有值披露日 diff + 窗口汇总 + 逐日明细。"""
 
     @staticmethod
-    def _build(build):
+    def _build(build, **kwargs):
         from market_data.processors.dashboard import build_overview_margin_windows
-        return build_overview_margin_windows(build)
+        return build_overview_margin_windows(build, **kwargs)
 
     def test_adjacent_disclosure_diff_skips_nan_rows(self):
         """两融 T+1、节假日 NaN：增量必须按相邻有值披露日相减，首个披露日为 0。"""
@@ -1929,13 +1929,52 @@ class TestOverviewMarginWindows:
         assert by_key["week"]["net"] == pytest.approx(20.0)
         assert by_key["week"]["days"] == 4
 
+    def test_daily_week_window_includes_pending_disclosure(self):
+        """逐日窗口以最新交易日为终点：末尾两融未披露日保留在 daily，但不计入周净增。"""
+        df = pd.DataFrame({
+            "trade_date": ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05"],
+            "total_amount": [10000.0, 11000.0, 12000.0, 13000.0, 14000.0],
+            "margin_balance": [1000.0, None, 1015.5, 1010.0, None],
+        })
+        out = self._build(df, include_daily=True)
+        summary = out["summary"]
+        assert summary["from"] == "2026-12-01"
+        assert summary["to"] == "2026-12-05"
+        assert summary["days"] == 5
+        # 有值披露日：12-01(0)、12-03(+15.5)、12-04(-5.5)；12-05 待披露
+        assert summary["margin_days"] == 3
+        assert summary["margin_net"] == pytest.approx(10.0)
+        assert summary["latest_margin_date"] == "2026-12-04"
+        assert summary["amount_avg"] == pytest.approx(12000.0)
+        assert summary["amount_ma20"] == pytest.approx(12000.0)
+        daily = out["daily"]
+        assert [r["date"] for r in daily] == [
+            "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05"]
+        assert daily[-1]["margin_chg"] is None
+        assert daily[0]["amount"] == pytest.approx(10000.0)
+        # 窗口外日期不进入 daily
+        df2 = df.copy()
+        df2.loc[len(df2)] = {
+            "trade_date": "2026-12-12", "total_amount": 15000.0, "margin_balance": 1030.0}
+        out2 = self._build(df2, include_daily=True)
+        assert out2["summary"]["from"] == "2026-12-12"
+        assert len(out2["daily"]) == 1
+
     def test_empty_and_missing_column(self):
         """空表 / 缺 margin_balance 列时返回空结构，不抛异常。"""
         assert self._build(pd.DataFrame())["windows"] == []
         assert self._build(pd.DataFrame({"trade_date": ["2026-12-04"]}))["windows"] == []
+        daily_empty = self._build(pd.DataFrame({"trade_date": ["2026-12-04"]}),
+                                  include_daily=True)
+        assert daily_empty["windows"] == []
+        assert len(daily_empty["daily"]) == 1
+        assert daily_empty["daily"][0]["margin_chg"] is None
+        assert daily_empty["summary"]["days"] == 1
+        assert daily_empty["summary"]["margin_days"] == 0
+        assert daily_empty["summary"]["margin_net"] == 0.0
 
     def test_flow_endpoint_carries_margin(self, client, db_path):
-        """总览卡片接口一次带出申赎 dims 与两融净增 margin。"""
+        """总览卡片接口一次带出申赎 dims（含逐日）与两融成交 margin（含逐日/摘要）。"""
         storage.upsert_trade(db_path, pd.DataFrame([
             {"trade_date": "2026-12-03", "margin_balance": 1000.0},
             {"trade_date": "2026-12-04", "margin_balance": 1012.5},
@@ -1945,6 +1984,39 @@ class TestOverviewMarginWindows:
         by_key = {w["key"]: w for w in data["margin"]["windows"]}
         assert set(by_key) == {"day", "week"}
         assert by_key["day"]["net"] == pytest.approx(12.5)
+        assert data["margin"]["summary"]["margin_net"] == pytest.approx(12.5)
+        assert [r["date"] for r in data["margin"]["daily"]] == ["2026-12-03", "2026-12-04"]
+        for dim in ("huijin", "gold", "broad"):
+            assert "daily" in data["dims"][dim]
+
+
+class TestOverviewFlowDaily:
+    """总览「近一周每日申赎净流入」：逐日明细只保留最新交易日回推 6 个自然日。"""
+
+    def test_daily_only_covers_week_window(self):
+        from market_data.processors.dashboard import build_overview_flow_windows
+        rows = []
+        for day, net in [
+            ("2026-12-01", 10.0), ("2026-12-03", 20.0), ("2026-12-04", 30.0),
+            ("2026-12-08", 40.0), ("2026-12-10", 50.0), ("2026-12-14", 60.0),
+        ]:
+            rows.append({
+                "基金代码": "510050", "交易日期": day,
+                "份额变化(亿份)": 1.0, "净流入(亿元)": net,
+            })
+        df = pd.DataFrame(rows)
+        out = build_overview_flow_windows(df, {"510050": ["汇金"]}, include_daily=True)
+        huijin = out["huijin"]
+        week = next(w for w in huijin["windows"] if w["key"] == "week")
+        assert week["from"] == "2026-12-08"
+        assert week["to"] == "2026-12-14"
+        assert week["net"] == pytest.approx(150.0)
+        assert [r["date"] for r in huijin["daily"]] == ["2026-12-08", "2026-12-10", "2026-12-14"]
+        assert [r["net"] for r in huijin["daily"]] == [40.0, 50.0, 60.0]
+        # 未要求逐日时保持旧结构，不返回 daily
+        plain = build_overview_flow_windows(df, {"510050": ["汇金"]})
+        assert "daily" not in plain["huijin"]
+        assert plain["gold"]["windows"] == []
 
 
 class TestDashSnapshotServing:

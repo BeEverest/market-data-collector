@@ -327,6 +327,7 @@ def _reset_server_singletons():
     # 名称映射 / 总览窗口缓存 / 看板与目录缓存 / 配置缓存
     api_runtime._name_map_state.update({"at": 0.0, "map": None, "refreshing": False, "failed_at": 0.0})
     api_overview._OVERVIEW_FLOW_CACHE.update({"key": None, "data": None})
+    api_overview._OVERVIEW_MARKET_CACHE.update({"key": None, "data": None})
     api_runtime._invalidate_dash_cache()
     api_state._CATALOG_CACHE.update({"at": 0.0, "data": None})
     api_runtime._cfg_invalidate()
@@ -2969,12 +2970,12 @@ class TestDashboardNewViews:
         assert page._js_errors == []
 
     def test_bond_charts_china_us_each_single_axis_with_adaptive_ticks(self, page):
-        """债券页中/美各一张图（单 % 轴）：刻度步长自适应、纵轴非 0 起点；默认 1/10 年。"""
+        """债券页中/美收益率各一张 + 利差一张（各自单 % 轴）：刻度自适应、非 0 起点；默认 1/10 年。"""
         _switch(page, "dashbond")
         page.wait_for_function(
             """() => {
                  const cards = [...document.querySelectorAll('#v-dashbond [data-chart-card]')];
-                 if (cards.length !== 2) return false;
+                 if (cards.length !== 3) return false;
                  return cards.every(card => {
                    const dom = card.querySelector('.chart-box');
                    const ins = dom && echarts.getInstanceByDom(dom);
@@ -3035,12 +3036,14 @@ class TestDashboardNewViews:
                   .map(c => c.dataset.chartCard),
                 cn: pick('trade_bond_cn'),
                 us: pick('trade_bond_us'),
+                spread: pick('trade_bond_spread'),
               };
             }"""
         )
-        assert detail["cards"] == ["trade_bond_cn", "trade_bond_us"], detail["cards"]
-        cn, us = detail["cn"], detail["us"]
-        assert cn and us
+        assert detail["cards"] == [
+            "trade_bond_cn", "trade_bond_us", "trade_bond_spread"], detail["cards"]
+        cn, us, spread = detail["cn"], detail["us"], detail["spread"]
+        assert cn and us and spread
         # 每张图只有 1 个 Y 轴（中国 / 美国各自独立）
         assert cn["axisCount"] == 1 and cn["axisNames"] == ["中国国债 (%)"], cn["axisNames"]
         assert us["axisCount"] == 1 and us["axisNames"] == ["美国国债 (%)"], us["axisNames"]
@@ -3073,6 +3076,20 @@ class TestDashboardNewViews:
         assert dict(us["series"]) == {"美国国债1年": 0, "美国国债10年": 0}, us["series"]
         assert "中国国债收益率曲线" in cn["titleText"]
         assert "美国国债收益率曲线" in us["titleText"]
+        # 第三张利差图（美 − 中）：单轴、自适应、默认 1/10 年两条线、带最新利差条
+        assert spread["axisCount"] == 1 and spread["axisNames"] == ["中美利差 (%)"], spread["axisNames"]
+        assert spread["axisScales"] == [True] and spread["axisIntervals"] == [None]
+        assert isinstance(spread["yExtent"], list) and 0 < spread["yExtent"][0] < spread["yExtent"][1]
+        assert spread["labelTexts"] == ["1.5%"], spread["labelTexts"]
+        assert dict(spread["series"]) == {"中美利差1年": 0, "中美利差10年": 0}, spread["series"]
+        assert spread["zoomTypes"] == ["inside", "slider"]
+        assert "%" in spread["tooltip"]
+        assert "中美国债利差（美 − 中）" in spread["titleText"]
+        latest_strip = page.locator(
+            '#v-dashbond [data-chart-card="trade_bond_spread"] [data-bond-spread-latest]').inner_text()
+        assert "最新利差（美 − 中，按已选期限）" in latest_strip
+        assert "1年" in latest_strip and "3.47%" in latest_strip
+        assert "10年" in latest_strip and "3.39%" in latest_strip
         assert page._js_errors == []
 
     def test_bond_extrema_markers_per_series_in_range(self, page):
@@ -3129,7 +3146,7 @@ class TestDashboardNewViews:
         _switch(page, "dashbond")
         page.wait_for_function("""() => {
              const cards = [...document.querySelectorAll('#v-dashbond [data-chart-card]')];
-             if (cards.length !== 2) return false;
+             if (cards.length !== 3) return false;
              return cards.every(card => {
                const dom = card.querySelector('.chart-box');
                const ins = dom && echarts.getInstanceByDom(dom);
@@ -3153,14 +3170,17 @@ class TestDashboardNewViews:
                   })),
                 })) : [];
               };
-              return {cn: pick('trade_bond_cn'), us: pick('trade_bond_us')};
+              return {cn: pick('trade_bond_cn'), us: pick('trade_bond_us'),
+                      sp: pick('trade_bond_spread')};
             }""")
 
         marks = page_marks()
         cn_by = {x["name"]: {p["name"]: p for p in x["pts"]} for x in marks["cn"]}
         us_by = {x["name"]: {p["name"]: p for p in x["pts"]} for x in marks["us"]}
+        sp_by = {x["name"]: {p["name"]: p for p in x["pts"]} for x in marks["sp"]}
         assert set(cn_by) == {"中国国债1年", "中国国债10年"}, cn_by.keys()
         assert set(us_by) == {"美国国债1年", "美国国债10年"}, us_by.keys()
+        assert set(sp_by) == {"中美利差1年", "中美利差10年"}, sp_by.keys()
         expect = {
             "中国国债1年": ("2026-10-26", 1.16, "2026-10-23", 1.15),
             "中国国债10年": ("2026-10-26", 1.56, "2026-10-23", 1.55),
@@ -3175,6 +3195,15 @@ class TestDashboardNewViews:
         assert us_by["美国国债1年"]["最低"]["coord"] == ["2026-10-23", 4.6]
         assert us_by["美国国债10年"]["最高"]["coord"] == ["2026-10-26", 4.95]
         assert us_by["美国国债10年"]["最低"]["coord"] == ["2026-10-23", 4.9]
+        # 利差图最高/最低随对应利差线：美 1Y − 中 1Y（3.47 / 3.45）、美 10Y − 中 10Y（3.39 / 3.35）
+        assert sp_by["中美利差1年"]["最高"]["coord"] == ["2026-10-26", 3.47], sp_by["中美利差1年"]
+        assert sp_by["中美利差1年"]["最低"]["coord"] == ["2026-10-23", 3.45]
+        assert sp_by["中美利差1年"]["最高"]["label"] == "最高 3.47%"
+        assert sp_by["中美利差1年"]["最低"]["label"] == "最低 3.45%"
+        assert sp_by["中美利差10年"]["最高"]["coord"] == ["2026-10-26", 3.39], sp_by["中美利差10年"]
+        assert sp_by["中美利差10年"]["最低"]["coord"] == ["2026-10-23", 3.35]
+        assert sp_by["中美利差10年"]["最高"]["label"] == "最高 3.39%"
+        assert sp_by["中美利差10年"]["最低"]["label"] == "最低 3.35%"
 
         # 3) 期限多选新增中国 5 年：新曲线同样带最高/最低
         page.locator('#v-dashbond [data-act="bond-term-toggle"]').click()
@@ -3183,15 +3212,25 @@ class TestDashboardNewViews:
              const dom = document.querySelector(
                '#v-dashbond [data-chart-card="trade_bond_cn"] .chart-box');
              const ins = dom && echarts.getInstanceByDom(dom);
+             const sdom = document.querySelector(
+               '#v-dashbond [data-chart-card="trade_bond_spread"] .chart-box');
+             const sins = sdom && echarts.getInstanceByDom(sdom);
              const series = ins ? (ins.getOption().series || []) : [];
-             return series.length === 3 &&
-               series.every(s => (s.markPoint && s.markPoint.data || []).length === 2);
+             const sseries = sins ? (sins.getOption().series || []) : [];
+             return series.length === 3 && sseries.length === 3 &&
+               series.every(s => (s.markPoint && s.markPoint.data || []).length === 2) &&
+               sseries.every(s => (s.markPoint && s.markPoint.data || []).length === 2);
            }""", timeout=10000)
         marks = page_marks()
         cn_by = {x["name"]: {p["name"]: p for p in x["pts"]} for x in marks["cn"]}
+        sp_by = {x["name"]: {p["name"]: p for p in x["pts"]} for x in marks["sp"]}
         assert set(cn_by) == {"中国国债1年", "中国国债5年", "中国国债10年"}
         assert cn_by["中国国债5年"]["最高"]["coord"] == ["2026-10-26", 1.31]
         assert cn_by["中国国债5年"]["最低"]["coord"] == ["2026-10-23", 1.3]
+        # 勾选 cn_5y 后利差图联动多出 5 年期（美 5Y 4.79 − 中 5Y 1.31 = 3.48 / 4.75 − 1.30 = 3.45）
+        assert set(sp_by) == {"中美利差1年", "中美利差5年", "中美利差10年"}
+        assert sp_by["中美利差5年"]["最高"]["coord"] == ["2026-10-26", 3.48]
+        assert sp_by["中美利差5年"]["最低"]["coord"] == ["2026-10-23", 3.45]
 
         # 4) 区间收窄到单日：最高/最低重算到该日，同一日期同值
         view = page.locator("#v-dashbond")
@@ -3214,12 +3253,107 @@ class TestDashboardNewViews:
                        String(d.coord && d.coord[0]) === '2026-10-23'));
                }""", timeout=15000)
         marks = page_marks()
-        for chart_key in ("cn", "us"):
+        for chart_key in ("cn", "us", "sp"):
             for item in marks[chart_key]:
                 pts = {p["name"]: p for p in item["pts"]}
                 assert pts["最高"]["coord"][0] == "2026-10-23", (item["name"], pts["最高"])
                 assert pts["最低"]["coord"][0] == "2026-10-23", (item["name"], pts["最低"])
                 assert pts["最高"]["coord"][1] == pts["最低"]["coord"][1], (item["name"], pts)
+        assert page._js_errors == []
+
+    def test_bond_spread_chart_third_card_tooltip_and_negative_line(self, page):
+        """债券第三张利差图：美−中口径、tooltip 展示美/中分项、最新利差条随期限多选更新、倒挂时画 0 线。"""
+        _switch(page, "dashbond")
+        view = page.locator("#v-dashbond")
+        page.wait_for_function("""() => {
+             const cards = [...document.querySelectorAll('#v-dashbond [data-chart-card]')];
+             if (cards.length !== 3) return false;
+             const sp = document.querySelector('#v-dashbond [data-chart-card="trade_bond_spread"]');
+             const strip = sp && sp.querySelector('[data-bond-spread-latest]');
+             const dom = sp && sp.querySelector('.chart-box');
+             const ins = dom && echarts.getInstanceByDom(dom);
+             return !!(ins && strip && strip.innerText.includes('3.47%'));
+           }""", timeout=20000)
+        # 第三张卡片：标题、口径（美 − 中）
+        card_text = view.locator('[data-chart-card="trade_bond_spread"]').inner_text()
+        assert "中美国债利差（美 − 中）" in card_text
+        # tooltip：利差 + 美 X% − 中 Y% 分项 + 完整日期
+        tip = page.evaluate("""() => {
+          const dom = document.querySelector(
+            '#v-dashbond [data-chart-card="trade_bond_spread"] .chart-box');
+          const ins = echarts.getInstanceByDom(dom);
+          const o = ins.getOption();
+          const cats = (o.xAxis[0] || {}).data || [];
+          const idx = cats.indexOf('2026-10-26');
+          const tt = Array.isArray(o.tooltip) ? o.tooltip[0] : o.tooltip;
+          return tt.formatter([
+            {seriesName:'中美利差10年', value:3.39, dataIndex:idx, marker:'', axisValue:'2026-10-26',
+             axisValueLabel:'2026-10-26'},
+          ]);
+        }""")
+        assert "2026-10-26" in tip
+        assert "中美利差10年" in tip
+        assert "3.39 %" in tip, tip
+        assert "美 4.95% − 中 1.56%" in tip, tip
+
+        # 期限多选联动：勾选 cn_5y、取消默认其余 4 项后，只剩 5 年利差
+        picker = view.locator("[data-bond-picker]")
+        picker.locator('[data-act="bond-term-toggle"]').click()
+        picker.locator('[data-bond-term="cn_5y"]').check()
+        for code in ("cn_1y", "cn_10y", "us_1y", "us_10y"):
+            picker.locator(f'[data-bond-term="{code}"]').uncheck()
+        page.wait_for_function("""() => {
+             const dom = document.querySelector(
+               '#v-dashbond [data-chart-card="trade_bond_spread"] .chart-box');
+             const ins = dom && echarts.getInstanceByDom(dom);
+             const names = ins ? (ins.getOption().series || []).map(s => s.name) : [];
+             const strip = document.querySelector(
+               '#v-dashbond [data-chart-card="trade_bond_spread"] [data-bond-spread-latest]');
+             return names.length === 1 && names[0] === '中美利差5年' &&
+               strip && strip.innerText.includes('3.48%');
+           }""", timeout=10000)
+        strip_txt = view.locator(
+            '[data-chart-card="trade_bond_spread"] [data-bond-spread-latest]').inner_text()
+        assert "5年" in strip_txt and "3.48%" in strip_txt
+        picker.locator('[data-act="bond-term-reset"]').click()
+        page.wait_for_timeout(500)
+
+        # 最高 / 最低标注真实渲染（graphic 叠加，非仅 option）：恢复默认后可见 1 年 / 10 年利差极值标签
+        labels = page.evaluate("""() => {
+          const dom = document.querySelector(
+            '#v-dashbond [data-chart-card="trade_bond_spread"] .chart-box');
+          const ins = dom && echarts.getInstanceByDom(dom);
+          if(!ins) return [];
+          return ins.getZr().storage.getDisplayList()
+            .map(el => el.style && el.style.text)
+            .filter(t => t && (String(t).startsWith('最高 ') || String(t).startsWith('最低 ')));
+        }""")
+        assert "最高 3.47%" in labels and "最低 3.45%" in labels, labels
+        assert "最高 3.39%" in labels and "最低 3.35%" in labels, labels
+
+        # 倒挂（负利差）时首条序列带 0 分界线 markLine；正利差时不画
+        out = page.evaluate("""() => {
+          const draw = (vals) => {
+            const node = document.createElement('div');
+            node.style.cssText = 'width:600px;height:320px;position:absolute;left:-9999px;top:0';
+            document.body.appendChild(node);
+            const chart = {id:'trade_bond_spread', layout:'trade_bond_yield',
+              y_axes:[{name:'中美利差 (%)', position:'left'}],
+              series:[{name:'中美利差10年', term:'10y', color:'#ea8c28', type:'line',
+                y_axis_index:0, data:[['2026-10-23', vals[0]], ['2026-10-26', vals[1]]],
+                parts:[['2026-10-23', 1.4, 1.5], ['2026-10-26', 4.84, 1.52]]}]};
+            const ins = renderChartNode(node, chart, null, {fullRange:true});
+            const s0 = ins.getOption().series[0] || {};
+            const res = {markLine: s0.markLine ? (s0.markLine.data || []).map(d=>d.yAxis) : null,
+                         markPoint: (s0.markPoint && s0.markPoint.data || []).length};
+            ins.dispose(); node.remove(); return res;
+          };
+          return {neg: draw([-0.1, 3.32]), pos: draw([0.2, 3.32])};
+        }""")
+        assert out["neg"]["markLine"] == [0], out["neg"]
+        assert out["neg"]["markPoint"] == 2, out["neg"]
+        assert out["pos"]["markLine"] is None, out["pos"]
+        assert out["pos"]["markPoint"] == 2
         assert page._js_errors == []
 
     def test_bond_term_picker_multi_select(self, page):
@@ -4363,12 +4497,14 @@ class TestOverviewFlowCards:
         for old in ("最近一个交易日", "合计申赎净流入", "两融余额净增"):
             assert old not in txt, old
 
-        # 两张卡：每张 3 个 KPI + 一张 ECharts 图
+        # 前两张卡：每张 3 个 KPI + 一张 ECharts 图；另加期货净持仓图（第 3 张图）
         assert view.locator("[data-ov-flow-card]").count() == 1
         assert view.locator("[data-ov-margin-card]").count() == 1
+        assert view.locator("[data-ov-fut-card]").count() == 1
+        assert view.locator("[data-ov-val-card]").count() == 1
         assert view.locator("[data-ov-flow-kpi]").count() == 3
         assert view.locator("[data-ov-margin-kpi]").count() == 3
-        assert view.locator(".ov-chart canvas").count() == 2
+        assert view.locator(".ov-chart canvas").count() == 3
 
         # KPI 数值：种子库 2026-10-23 / 10-26；汇金 +7.00、黄金 +4.80、宽基 +8.00 亿元
         flow_txt = view.locator("[data-ov-flow-stats]").inner_text()
@@ -4433,6 +4569,136 @@ class TestOverviewFlowCards:
         margin_card_txt = view.locator("[data-ov-margin-card]").inner_text()
         assert "周合计为区间内" not in flow_card_txt
         assert "柱：" not in margin_card_txt
+        assert page._js_errors == []
+
+
+    def test_market_watch_futures_and_valuation(self, page, live_server):
+        """总览新增：近一周股指期货净持仓走势（线+基差柱）与主要指数估值（含中证红利）。"""
+        _switch(page, "ovCollect")
+        page.wait_for_selector('#v-ovCollect [data-ov-val-row="csi_dividend"]', timeout=10000)
+        page.wait_for_timeout(350)
+        view = page.locator("#v-ovCollect")
+        txt = view.inner_text()
+        for label in ("近一周 · 股指期货净持仓走势", "主要指数估值",
+                      "四品种合计净持仓", "周变动（较 10-23）", "净空最大",
+                      "基差均值（最新）", "中证红利", "风险溢价率", "估值指标"):
+            assert label in txt, label
+        # 表头不再出现「估值百分位（近 5 年）」字样
+        assert "估值百分位" not in txt
+
+        # 估值表 7 行，中证红利紧跟沪深300；指标类型 / 单位由后端返回
+        keys = view.locator("[data-ov-val-row]").evaluate_all(
+            "els => els.map(e => e.dataset.ovValRow)")
+        assert keys == ["all_a", "hs300", "csi_dividend", "kc50", "cyb", "ndx", "spx"]
+        payload = page.evaluate(
+            "async () => await fetch('/api/overview/market-watch').then(r => r.json())")
+        assert [it["name"] for it in payload["valuation"]["items"]] == [
+            "全A", "沪深300", "中证红利", "科创50", "创业板指", "纳斯达克100", "标普500"]
+        div = payload["valuation"]["items"][2]
+        div_row = view.locator('[data-ov-val-row="csi_dividend"]')
+        assert f"{div['pct_5y']:.2f}%" in div_row.inner_text()
+        assert f"{div['pct_5y']:.2f}%" in (div_row.get_attribute("title") or "")
+        assert div["metric"] == "risk_premium" and div["unit"] == "%"
+        assert div["value"] == 6.0 and div["point"] == 5500.0
+        assert payload["futures"]["summary"]["days"] == 2
+
+        sub = view.locator("[data-ov-fut-sub]").inner_text()
+        assert "2026-10-23 ~ 2026-10-26 · 2 个交易日" in sub
+        vsub = view.locator("[data-ov-val-sub]").inner_text()
+        assert "2026-10-26 · PE(TTM) / 风险溢价率 · 百分位为近 5 年" in vsub
+        assert view.locator("[data-ov-fut-kpi]").count() == 4
+
+        info = page.evaluate("""() => {
+          const node = document.querySelector('#v-ovCollect [data-ov-fut-chart]');
+          const ins = echarts.getInstanceByDom(node);
+          if(!ins) return null;
+          const o = ins.getOption();
+          return {
+            legend: o.legend[0].data,
+            series: o.series.map(s => ({name:s.name, type:s.type, y:s.yAxisIndex})),
+            axes: o.yAxis.map(a => a.name),
+          };
+        }""")
+        assert info, "股指期货净持仓图未初始化"
+        assert info["legend"] == ["IF 沪深300", "IH 上证50", "IC 中证500", "IM 中证1000"]
+        assert [s["name"] for s in info["series"]] == [
+            "IF 基差", "IH 基差", "IC 基差", "IM 基差",
+            "IF 沪深300", "IH 上证50", "IC 中证500", "IM 中证1000"]
+        assert [s["type"] for s in info["series"]] == ["bar"] * 4 + ["line"] * 4
+        assert [s["y"] for s in info["series"]] == [1] * 4 + [0] * 4
+        assert info["axes"] == ["净持仓（万手）", "基差（点）"]
+        assert page._js_errors == []
+
+    def test_market_watch_bond_yield_dual_axis_no_spread(self, page, live_server):
+        """总览第三行：近一周 10 年期中美国债收益率，左轴中债 / 右轴美债，图形不画利差；
+        KPI 卡片居中展示中债 / 美债 / 最新中美利差（美 − 中）。"""
+        cfg = json.loads(api_state.CONFIG_PATH.read_text(encoding="utf-8"))
+        db = storage.db_path(cfg, api_state.BASE_DIR)
+        dates = ["2026-10-20", "2026-10-21", "2026-10-22", "2026-10-23", "2026-10-26"]
+        cn = [1.4900, 1.4950, 1.4880, 1.4980, 1.5120]
+        us = [4.8200, 4.8700, 4.9100, 4.8400, 5.0200]
+        storage.upsert_trade_bond_yield(db, pd.DataFrame([
+            {"trade_date": d, "cn_10y": c, "us_10y": u,
+             "source": "webui_test", "collected_at": "2026-10-26 18:00:00"}
+            for d, c, u in zip(dates, cn, us)
+        ]), "webui_test")
+
+        _switch(page, "ovCollect")
+        page.evaluate("async () => { await loadOverviewMarketWatch(true); }")
+        page.wait_for_selector('#v-ovCollect [data-ov-bond-kpi="spread"]', timeout=10000)
+        page.wait_for_timeout(350)
+        view = page.locator("#v-ovCollect")
+        txt = view.inner_text()
+        for label in ("近一周 · 10年期中美国债收益率",
+                      "中国 10 年期国债收益率", "美国 10 年期国债收益率",
+                      "最新中美利差（美 − 中）"):
+            assert label in txt, label
+        assert view.locator("[data-ov-bond-kpi]").count() == 3
+
+        sub = view.locator("[data-ov-bond-sub]").inner_text()
+        assert "2026-10-20 ~ 2026-10-26 · 5 个交易日" in sub
+        assert "左轴=中债 / 右轴=美债" in sub
+        cn_kpi = view.locator('[data-ov-bond-kpi="cn"]').inner_text()
+        us_kpi = view.locator('[data-ov-bond-kpi="us"]').inner_text()
+        spread_kpi = view.locator('[data-ov-bond-kpi="spread"]').inner_text()
+        assert "1.51%" in cn_kpi and "+2.2bp" in cn_kpi and "1.49 → 1.512" in cn_kpi
+        assert "5.02%" in us_kpi and "+20.0bp" in us_kpi and "4.82 → 5.02" in us_kpi
+        # 最新利差 = 5.02 − 1.512 = 3.508 → 展示 3.51%；周变动 = (5.02−4.82) − (1.512−1.49) = +17.8bp
+        assert "3.51%" in spread_kpi and "+17.8bp" in spread_kpi, spread_kpi
+        assert "3.33 → 3.508" in spread_kpi, spread_kpi
+        # 卡片数据居中
+        align = page.evaluate("""() => {
+          const el = document.querySelector('#v-ovCollect [data-ov-bond-kpi="cn"]');
+          const cs = getComputedStyle(el);
+          return [cs.textAlign, cs.alignItems, cs.display];
+        }""")
+        assert align == ["center", "center", "flex"], align
+
+        info = page.evaluate("""() => {
+          const node = document.querySelector('#v-ovCollect [data-ov-bond-chart]');
+          const ins = echarts.getInstanceByDom(node);
+          if(!ins) return null;
+          const o = ins.getOption();
+          return {
+            legend: o.legend[0].data,
+            series: o.series.map(s => ({
+              name:s.name, type:s.type, y:s.yAxisIndex,
+              dashed: !!(s.lineStyle && s.lineStyle.type === 'dashed'),
+            })),
+            axes: o.yAxis.map(a => ({name:a.name, pos:a.position})),
+            hasSpread: o.series.some(s => String(s.name).includes('利差'))
+              || o.yAxis.some(a => String(a.name).includes('利差')),
+          };
+        }""")
+        assert info, "国债收益率图未初始化"
+        assert info["legend"] == [
+            "中国 10 年期国债收益率（左轴）", "美国 10 年期国债收益率（右轴）"]
+        assert [x["type"] for x in info["series"]] == ["line", "line"]
+        assert [x["y"] for x in info["series"]] == [0, 1]
+        assert not any(x["dashed"] for x in info["series"])
+        assert info["axes"] == [
+            {"name": "中债（%）", "pos": "left"}, {"name": "美债（%）", "pos": "right"}]
+        assert info["hasSpread"] is False
         assert page._js_errors == []
 
 
@@ -4725,7 +4991,7 @@ class TestDashboardGroupSplit:
 
         expected = {
             "dashmacro": 9, "dashmacro_us": 4, "dashfund": 2,
-            "dashtrade": 4, "dashfutures": 4, "dashbond": 2, "dashval": 2,
+            "dashtrade": 4, "dashfutures": 4, "dashbond": 3, "dashval": 2,
             "dashfinancing": 5,
         }
         for view, count in expected.items():

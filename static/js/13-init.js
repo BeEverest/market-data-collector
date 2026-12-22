@@ -107,7 +107,7 @@ async function fillDeferredData(){
   // 总览净流入卡片：renderViews() 重建了骨架，且 catalog 等慢接口可能耗时数十秒，
   // 期间 60ms 的 switchView 钩子早已结束。这里在 DOM 重建后无条件补跑一次取数，
   // 否则卡片会一直停在「加载中…」。内置序号作废机制保证重复调用不串数据。
-  if(State.curView==='ovCollect') loadOverviewFlow();
+  if(State.curView==='ovCollect'){ loadOverviewFlow(); loadOverviewMarketWatch(); }
   // 供自动化测试与「数据是否就绪」判断使用：补齐并重渲染后才置 true
   window.__APP_DATA_READY = true;
 }

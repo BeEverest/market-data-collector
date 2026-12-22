@@ -356,6 +356,7 @@ def read_trade_premium_percentile(path: str | Path, series_code: str | None = No
         rows = conn.execute(sql, args).fetchall()
     return pd.DataFrame([dict(r) for r in rows])
 
+@_bumps_version
 def upsert_trade_bond_yield(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
     """写入国债收益率原始表（按交易日 upsert，缺列留 NULL）。"""
     if df is None or df.empty:

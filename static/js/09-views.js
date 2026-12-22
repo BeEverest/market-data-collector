@@ -18,6 +18,33 @@ const VIEWS = {
           <div class="ov-chart" id="ovMarginChart" data-ov-margin-chart></div>
         </div>
       </div>
+    </div>
+    <div class="grid-2 ov-market-grid">
+      <div class="card" data-ov-fut-card>
+        <div class="card-header"><h3><i class="ti ti-chart-line" style="color:var(--purple)"></i> 近一周 · 股指期货净持仓走势</h3><span class="sub" data-ov-fut-sub>加载中…</span></div>
+        <div class="card-body">
+          <div class="ov-kpi-row ov-kpi-row-4" data-ov-fut-stats>${ovFutSkeleton()}</div>
+          <div class="ov-chart" id="ovFutChart" data-ov-fut-chart></div>
+          <div class="ov-foot-note">折线：净持仓 = 前 20 名会员多单 − 空单（万手，左轴）；柱状：基差 = 基准指数收盘 − 期货结算价（点，右轴，正值为贴水）。口径固定为最新交易日主力合约逐日，避免交割换月跳变。</div>
+        </div>
+      </div>
+      <div class="card" data-ov-val-card>
+        <div class="card-header"><h3><i class="ti ti-table" style="color:var(--warn)"></i> 主要指数估值</h3><span class="sub" data-ov-val-sub>加载中…</span></div>
+        <div class="card-body">
+          <div class="ov-val-table" data-ov-val-table><div class="hint" style="padding:28px 0;text-align:center">加载中…</div></div>
+          <div class="ov-foot-note">全A / 沪深300 / 中证红利 使用风险溢价率（%）及百分位；其余 4 个指数使用 PE(TTM，倍) 及百分位。百分位默认近 5 年，悬浮行可看近 10 年 / 近 3 年 / 近 1 年。PE 百分位越低越便宜（蓝），风险溢价率越高越便宜（金）。</div>
+        </div>
+      </div>
+    </div>
+    <div class="ov-bond-row">
+      <div class="card" data-ov-bond-card>
+        <div class="card-header"><h3><i class="ti ti-chart-line" style="color:var(--blue)"></i> 近一周 · 10年期中美国债收益率</h3><span class="sub" data-ov-bond-sub>加载中…</span></div>
+        <div class="card-body">
+          <div class="ov-kpi-row ov-kpi-row-3" data-ov-bond-stats>${ovBondSkeleton()}</div>
+          <div class="ov-chart" id="ovBondChart" data-ov-bond-chart></div>
+          <div class="ov-foot-note">数据：<code>trade_bond_yield_raw.cn_10y</code> / <code>us_10y</code>（中债 / 中美国债收益率，单位 %）；左轴=中债、右轴=美债，各自独立刻度，图形仅展示两条收益率曲线；卡片展示最新中美利差（美 − 中）及周变动。周变动单位 bp（1bp = 0.01 个百分点），红升绿降，颜色仅表示变动方向。</div>
+        </div>
+      </div>
     </div>`
     +statRow(
     statCard('database','ic-blue',fmt(State.S.macro_rows),'宏观观测',fmt(State.S.macro_indicators)+' 指标','t-blue')+

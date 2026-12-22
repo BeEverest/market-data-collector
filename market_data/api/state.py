@@ -228,7 +228,7 @@ CRT_DIM_OPTIONS = ("all", "huijin", "gold", "broad") + tuple(
 
 # 看板接口耗时统计：全部分组接口 + ETF 日明细 + 总览窗口聚合，统一走 api_timing 表。
 DASH_TIMING_PATHS = ("/api/dashboard/etf-daily", "/api/dashboard/etf-daily/day",
-                     "/api/overview/flow-windows") + tuple(
+                     "/api/overview/flow-windows", "/api/overview/market-watch") + tuple(
     f"/api/dashboard/{name}" for name in DASH_GROUP_NAMES)
 
 _CATALOG_CACHE: dict = {"at": 0.0, "data": None}

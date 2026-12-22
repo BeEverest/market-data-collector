@@ -57,6 +57,7 @@ PATH_ROLES = {
     "/api/assets/": ("admin", "normal", "ops"),
     "/api/overview/summary": ("admin", "normal", "ops"),
     "/api/overview/flow-windows": ("admin", "normal", "ops"),
+    "/api/overview/market-watch": ("admin", "normal", "ops"),
     "/api/dw/status": ("admin", "normal", "ops"),
     "/api/monitor/": ("admin", "ops"),
     "/api/tasks": ("admin", "ops"),

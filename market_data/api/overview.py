@@ -12,7 +12,7 @@ from fastapi import APIRouter
 # 业务层依赖（单向，不反向引用上层）
 import market_data.storage as storage
 from ..processors.dashboard import build_overview_flow_windows, build_overview_margin_windows
-from ..processors.overview import build_overview_summary
+from ..processors.overview import build_overview_market_watch, build_overview_summary
 
 router = APIRouter()
 
@@ -25,6 +25,11 @@ from .state import logger  # 导入期使用（装饰器等），必须直接绑
 _OVERVIEW_FLOW_CACHE: dict = {"key": None, "data": None}
 
 _OVERVIEW_FLOW_LOCK = threading.Lock()
+
+# 总览「股指期货净持仓 + 主要指数估值」缓存：按数据版本缓存，与资金流卡片互不影响。
+_OVERVIEW_MARKET_CACHE: dict = {"key": None, "data": None}
+
+_OVERVIEW_MARKET_LOCK = threading.Lock()
 
 @router.get("/api/overview/summary")
 def api_overview_summary(days: int = 14):
@@ -65,6 +70,34 @@ def api_overview_flow_windows():
     """总览「近一周每日申赎净流入 / 每日市场成交与两融净增」聚合（小响应、服务端缓存）。"""
     db = dataio._require_db(runtime._cfg())
     return _overview_flow_payload(db)
+
+
+def _overview_market_watch_payload(db) -> dict:
+    """近一周股指期货净持仓 / 基差 + 主要指数估值 + 10 年期中美国债收益率；按数据版本缓存，独立于资金流卡片。"""
+    key = (str(db), storage.data_version(db))
+    with _OVERVIEW_MARKET_LOCK:
+        cached = _OVERVIEW_MARKET_CACHE
+        if cached["key"] == key and cached["data"] is not None:
+            return cached["data"]
+        contracts = storage.read_trade_index_futures_contracts(db)
+        if contracts is None or contracts.empty:
+            # 兼容未落全合约表的历史库：退回主力连续表（同字段结构）
+            contracts = storage.read_trade_raw(db, "index_futures")
+        payload = build_overview_market_watch(
+            contracts,
+            storage.read_trade_raw(db, "risk_premium"),
+            storage.read_trade_premium_percentile(db),
+            storage.read_trade_raw(db, "bond_yield"),
+        )
+        _OVERVIEW_MARKET_CACHE.update({"key": key, "data": payload})
+        return payload
+
+
+@router.get("/api/overview/market-watch")
+def api_overview_market_watch():
+    """总览「近一周·股指期货净持仓走势 / 主要指数估值 / 10 年期中美国债收益率」聚合（小响应、服务端缓存）。"""
+    db = dataio._require_db(runtime._cfg())
+    return _overview_market_watch_payload(db)
 
 @router.get("/api/dw/status")
 def api_dw_status():

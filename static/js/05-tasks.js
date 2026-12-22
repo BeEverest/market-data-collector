@@ -723,6 +723,378 @@ async function loadOverviewFlow(force){
   })();
   return State.OV_FLOW_PROMISE;
 }
+/* ---------- 总览「近一周 · 股指期货净持仓走势 + 主要指数估值」 ----------
+ * 走 /api/overview/market-watch 独立聚合，按数据版本缓存，失败不影响上方资金流卡片。 */
+const OV_FUT_COLORS = {IF:'#5b9bff', IH:'#22d3ee', IC:'#f5b85c', IM:'#a78bfa'};
+const OV_VAL_COLORS = {risk_premium:'#f5b85c', pe:'#5b9bff'};
+function ovFutSkeleton(){
+  return ['四品种合计净持仓','周变动','净空最大','基差均值（最新）'].map(label=>
+    `<div class="ov-kpi"><div class="ov-kpi-k">${label}</div><div class="ov-kpi-v muted-inline">—</div></div>`).join('');
+}
+function ovValTitle(it){
+  const parts = [];
+  [['5y','近5年'],['10y','近10年'],['3y','近3年'],['1y','近1年']].forEach(([w,label])=>{
+    const v = it['pct_'+w];
+    if(v!=null && Number.isFinite(Number(v))) parts.push(`${label} ${Number(v).toFixed(2)}%`);
+  });
+  return parts.join(' · ');
+}
+function ovRenderValTable(val){
+  const items = val?.items || [];
+  const head = `<div class="ov-val-row ov-val-head"><div>指数</div><div class="num">点位</div><div class="num">估值指标</div><div></div></div>`;
+  if(!items.length) return head + '<div class="hint" style="padding:24px 0;text-align:center">暂无数据</div>';
+  const rows = items.map(it=>{
+    const color = OV_VAL_COLORS[it.metric] || '#5b9bff';
+    const pct = it.pct_5y;
+    const hasPct = pct!=null && Number.isFinite(Number(pct));
+    const w = hasPct ? Math.max(0, Math.min(100, Number(pct))) : 0;
+    const point = it.point==null ? '—'
+      : Number(it.point).toLocaleString('zh-CN',{minimumFractionDigits:2, maximumFractionDigits:2});
+    const value = it.value==null ? '—' : Number(it.value).toFixed(2);
+    const unit = it.unit ? `<small>${esc(it.unit)}</small>` : '';
+    const title = ovValTitle(it);
+    return `<div class="ov-val-row" data-ov-val-row="${esc(it.key)}"${title ? ` title="${esc(title)}"` : ''}>
+      <div class="ov-val-name">${esc(it.name)}<span class="code">${esc(it.code)}</span></div>
+      <div class="num">${point}</div>
+      <div class="ov-val-metric"><span class="m-label">${esc(it.metric_label||'')}</span><b>${value}${unit}</b></div>
+      <div class="ov-val-pct">
+        <div class="ov-val-track"><span class="ov-val-fill" style="width:${w}%;background:${color}"></span>${hasPct?`<span class="ov-val-mark" style="left:${w}%;border-color:${color}"></span>`:''}</div>
+        <span class="ov-val-num" style="color:${color}">${hasPct ? Number(pct).toFixed(2)+'%' : '—'}</span>
+      </div>
+    </div>`;
+  }).join('');
+  return head + rows;
+}
+/* 净持仓轴范围：围绕 0 轴留白，全负时上限为 0（与 0 轴参考线贴合）。 */
+function ovFutNetRange(vals){
+  const nums = vals.filter(v=>v!=null && Number.isFinite(Number(v))).map(Number);
+  if(!nums.length) return {min:-1, max:0, interval:0.5};
+  const lo = Math.min(0, ...nums), hi = Math.max(0, ...nums);
+  const need = Math.max(Math.abs(lo)*1.18, hi*1.18, 1);
+  const step = ovNiceStep(need/4);
+  const min = lo < 0 ? -Math.ceil((-lo*1.18)/step)*step : 0;
+  const max = hi > 0 ? Math.ceil((hi*1.18)/step)*step : 0;
+  return {min:Number(min.toFixed(6)), max:Number(max.toFixed(6)), interval:step};
+}
+function ovBasisRange(vals){
+  const nums = vals.filter(v=>v!=null && Number.isFinite(Number(v))).map(Number);
+  const hi = nums.length ? Math.max(...nums) : 0;
+  const step = ovNiceStep(Math.max(hi*1.15, 1)/4);
+  const max = Math.max(step, Math.ceil((hi*1.15)/step)*step);
+  return {min:0, max:Number(max.toFixed(6)), interval:step};
+}
+function ovRenderFutChart(node, fut){
+  if(!node) return;
+  const dates = fut?.dates || [];
+  const vars = fut?.varieties || [];
+  if(!dates.length || !vars.length){ ovChartMsg(node, '暂无数据'); return; }
+  const axisStyle = {
+    axisLine:{lineStyle:{color:'#243a59'}}, axisTick:{show:false},
+    axisLabel:{color:'#9bb0cc',fontSize:10},
+    splitLine:{lineStyle:{color:'rgba(148,163,184,.10)'}},
+  };
+  const netRange = ovFutNetRange(vars.flatMap(v=>v.net||[]));
+  const basisRange = ovBasisRange(vars.flatMap(v=>v.basis||[]));
+  const bars = vars.map(v=>({
+    name:`${v.code} 基差`, type:'bar', yAxisIndex:1, barWidth:6, barGap:'25%', z:1,
+    itemStyle:{color:OV_FUT_COLORS[v.code]||'#5b9bff', opacity:.26, borderRadius:[2,2,0,0]},
+    emphasis:{itemStyle:{opacity:.45}},
+    data:v.basis||[],
+  }));
+  const lines = vars.map((v, idx)=>{
+    const color = OV_FUT_COLORS[v.code]||'#5b9bff';
+    const net = v.net||[];
+    const data = net.map((val, i)=>{
+      if(i !== net.length - 1) return val;
+      return {value:val, label:{show:val!=null, position:idx<2?'top':'bottom', distance:5,
+        color, fontSize:10, fontWeight:700, formatter:val==null?'':Number(val).toFixed(2)}};
+    });
+    const s = {
+      name:v.name, type:'line', yAxisIndex:0, data, symbol:'circle', symbolSize:6,
+      lineStyle:{color, width:2}, itemStyle:{color, borderColor:'#0e2038', borderWidth:1.2},
+      emphasis:{focus:'series'}, z:6,
+    };
+    if(idx === 0){
+      s.markLine = {silent:true, symbol:['none','none'],
+        lineStyle:{color:'rgba(155,176,204,.45)', type:'dashed', width:1},
+        label:{show:false}, data:[{yAxis:0}]};
+    }
+    return s;
+  });
+  const ins = ovChartInit(node); if(!ins) return;
+  ins.setOption({
+    animationDuration:500,
+    grid:{left:58,right:62,top:46,bottom:28},
+    legend:{top:2,left:'center',itemWidth:14,itemHeight:8,itemGap:16,
+      textStyle:{fontSize:10}, data:vars.map(v=>v.name)},
+    tooltip:{
+      trigger:'axis', backgroundColor:'rgba(10,24,43,.96)', borderColor:'#2c486e',
+      borderWidth:1, textStyle:{fontSize:11},
+      axisPointer:{type:'shadow', shadowStyle:{color:'rgba(91,155,255,.06)'}},
+      formatter(ps){
+        const i = ps.length ? ps[0].dataIndex : 0;
+        const rows = vars.map(v=>{
+          const n = (v.net||[])[i], b = (v.basis||[])[i];
+          const color = OV_FUT_COLORS[v.code]||'#5b9bff';
+          const nc = (n!=null && n>=0) ? '#ff3b30' : '#00d47e';
+          const ntxt = n==null ? '—' : `${n>=0?'+':''}${Number(n).toFixed(2)} 万手`;
+          const btxt = b==null ? '—' : `${b>=0?'+':''}${Number(b).toFixed(2)} 点`;
+          return `<div style="display:flex;justify-content:space-between;gap:16px;margin-top:4px;align-items:baseline">`
+            + `<span><span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${color};margin-right:5px"></span>${esc(v.name)}</span>`
+            + `<span><b style="color:${nc}">${ntxt}</b><span style="color:#9bb0cc;margin-left:10px">基差 ${btxt}</span></span></div>`;
+        }).join('');
+        return `<div style="font-weight:600;margin-bottom:2px">${esc(dates[i]||'')}</div>${rows}`;
+      }
+    },
+    xAxis:Object.assign({}, axisStyle, {type:'category', data:dates.map(d=>d.slice(5)),
+      axisLine:{lineStyle:{color:'#243a59'}}}),
+    yAxis:[
+      Object.assign({}, axisStyle, {type:'value', min:netRange.min, max:netRange.max,
+        interval:netRange.interval, name:'净持仓（万手）', nameGap:10,
+        axisLabel:{color:'#9bb0cc',fontSize:10,formatter:v=>Number(v).toFixed(1)}}),
+      Object.assign({}, axisStyle, {type:'value', min:basisRange.min, max:basisRange.max,
+        interval:basisRange.interval, name:'基差（点）', nameGap:10, splitLine:{show:false}}),
+    ],
+    series:bars.concat(lines),
+  }, true);
+}
+/* ---------- 总览第三行：近一周 10 年期中美国债收益率（左轴中债 / 右轴美债，不显示利差） ---------- */
+const OV_BOND_COLORS = {cn:'#5b9bff', us:'#f5b85c'};
+function ovBondSkeleton(){
+  return ['中国 10 年期国债收益率','美国 10 年期国债收益率','最新中美利差（美 − 中）'].map(label=>
+    `<div class="ov-kpi"><div class="ov-kpi-k">${label}</div><div class="ov-kpi-v muted-inline">—</div></div>`).join('');
+}
+function ovBondNum(v, digits){
+  if(v==null || !Number.isFinite(Number(v))) return '—';
+  return Number(v).toFixed(digits==null?2:digits);
+}
+/* 周变动文案里的起止值：最多 3 位小数并去掉尾随 0（1.501 / 1.515 / 4.84 / 5.02）。 */
+function ovBondTrim(v){
+  if(v==null || !Number.isFinite(Number(v))) return '—';
+  return String(Number(Number(v).toFixed(3)));
+}
+/* 双轴各自围绕数据范围留白并按整齐步长取整，保证两条曲线都能看清自身波动。 */
+function ovBondRange(vals){
+  const nums = (vals||[]).filter(v=>v!=null && Number.isFinite(Number(v))).map(Number);
+  if(!nums.length) return {min:0, max:1, interval:0.25};
+  const lo = Math.min(...nums), hi = Math.max(...nums);
+  const span = hi - lo;
+  const pad = span > 0 ? span*0.28 : Math.max(Math.abs(hi)*0.005, 0.01);
+  const step = ovNiceStep((span + pad*2)/3, [1,2,2.5,5,10]);
+  const min = Number((Math.floor((lo-pad)/step)*step).toFixed(6));
+  const max = Number((Math.ceil((hi+pad)/step)*step).toFixed(6));
+  return {min, max, interval:step};
+}
+function ovBondKpiHtml(s, idx){
+  const latest = s.latest==null ? '—' : `${ovBondNum(s.latest)}<small>%</small>`;
+  const chg = s.change_bp;
+  let cls = 'flat', chgTxt = '周变动 —';
+  if(chg!=null && Number.isFinite(Number(chg))){
+    cls = chg>0 ? 'up' : chg<0 ? 'down' : 'flat';
+    chgTxt = `周变动 ${chg>0?'+':''}${Number(chg).toFixed(1)}bp（${ovBondTrim(s.first)} → ${ovBondTrim(s.latest)}）`;
+  }
+  return `<div class="ov-kpi" data-ov-bond-kpi="${esc(s.key||idx)}">
+    <div class="ov-kpi-k">${esc(s.name||'')}</div>
+    <div class="ov-kpi-v">${latest}</div>
+    <div class="ov-bond-chg ${cls}">${esc(chgTxt)}</div>
+  </div>`;
+}
+/* 最新中美利差 = 美债 10Y − 中债 10Y（百分点），由卡片两张收益率最新值 / 首日值现算，
+   仅用于卡片展示；图形保持双轴两条收益率曲线不变（接口不新增利差字段）。 */
+function ovBondSpreadStat(series){
+  const byKey = {};
+  (series||[]).forEach(s=>{ if(s && s.key) byKey[s.key] = s; });
+  const cn = byKey.cn, us = byKey.us;
+  if(!cn || !us || cn.latest==null || us.latest==null) return null;
+  const num = v => (v==null || v==='' || !Number.isFinite(Number(v))) ? null : Number(v);
+  const cnL = num(cn.latest), usL = num(us.latest);
+  if(cnL==null || usL==null) return null;
+  const latest = usL - cnL;
+  let prev = null, chg = null;
+  const cnF = num(cn.first), usF = num(us.first);
+  if(cnF!=null && usF!=null){
+    prev = usF - cnF;
+    chg = (latest - prev) * 100;
+  }else if(num(cn.change_bp)!=null && num(us.change_bp)!=null){
+    chg = num(us.change_bp) - num(cn.change_bp);
+  }
+  return {latest, prev, chg};
+}
+function ovBondSpreadKpiHtml(series){
+  const st = ovBondSpreadStat(series);
+  if(!st){
+    return `<div class="ov-kpi" data-ov-bond-kpi="spread"><div class="ov-kpi-k">最新中美利差（美 − 中）</div>`
+      + `<div class="ov-kpi-v muted-inline">—</div><div class="ov-bond-chg flat">—</div></div>`;
+  }
+  const chg = st.chg;
+  let cls = 'flat', txt = '最新利差（美 − 中）';
+  if(chg!=null && Number.isFinite(chg)){
+    cls = chg>0 ? 'up' : chg<0 ? 'down' : 'flat';
+    txt = `周变动 ${chg>0?'+':''}${chg.toFixed(1)}bp（${ovBondTrim(st.prev)} → ${ovBondTrim(st.latest)}）`;
+  }
+  return `<div class="ov-kpi" data-ov-bond-kpi="spread">
+    <div class="ov-kpi-k">最新中美利差（美 − 中）</div>
+    <div class="ov-kpi-v">${ovBondNum(st.latest)}<small>%</small></div>
+    <div class="ov-bond-chg ${cls}">${esc(txt)}</div>
+  </div>`;
+}
+function ovRenderBondChart(node, bonds){
+  if(!node) return;
+  const dates = bonds?.dates || [];
+  const list = bonds?.series || [];
+  if(!dates.length || !list.length || !list.some(s=>(s.values||[]).some(v=>v!=null))){
+    ovChartMsg(node, '暂无数据'); return;
+  }
+  const axisStyle = {
+    axisLine:{lineStyle:{color:'#243a59'}}, axisTick:{show:false},
+    axisLabel:{color:'#9bb0cc',fontSize:10},
+    splitLine:{lineStyle:{color:'rgba(148,163,184,.10)'}},
+  };
+  const series = list.map((s, idx)=>{
+    const color = OV_BOND_COLORS[s.key] || (idx===0?'#5b9bff':'#f5b85c');
+    const vals = s.values || [];
+    // 中债标签朝上、美债标签朝下，避免两者同在各自高位时互相遮挡
+    const pos = idx===0 ? 'top' : 'bottom';
+    const data = vals.map((v, i)=>{
+      if(i !== vals.length - 1) return v;
+      return {value:v, label:{show:v!=null, position:pos, distance:5,
+        color, fontSize:10, fontWeight:700, backgroundColor:'rgba(7,22,40,.82)',
+        padding:[2,4], borderRadius:3,
+        formatter: v==null ? '' : `${idx===0?'中':'美'} ${ovBondNum(v)}%`}};
+    });
+    return {
+      name:`${s.name}（${idx===0?'左轴':'右轴'}）`,
+      type:'line', yAxisIndex:idx, data, symbol:'circle', symbolSize:6, z:6,
+      lineStyle:{color, width:2.2}, itemStyle:{color, borderColor:'#0e2038', borderWidth:1.2},
+      emphasis:{focus:'series'},
+    };
+  });
+  const yAxis = list.map((s, idx)=>{
+    const range = ovBondRange(s.values||[]);
+    const color = OV_BOND_COLORS[s.key] || (idx===0?'#5b9bff':'#f5b85c');
+    return Object.assign({}, axisStyle, {
+      type:'value', position: idx===0 ? 'left' : 'right',
+      min:range.min, max:range.max, interval:range.interval,
+      name: idx===0 ? '中债（%）' : '美债（%）', nameGap:12,
+      nameTextStyle:{color, fontSize:10, padding:[0,0,0,0]},
+      splitLine: idx===0 ? {lineStyle:{color:'rgba(148,163,184,.10)'}} : {show:false},
+      axisLabel:{color:'#9bb0cc', fontSize:10, formatter:v=>Number(v).toFixed(2)},
+    });
+  });
+  const ins = ovChartInit(node); if(!ins) return;
+  ins.setOption({
+    animationDuration:500,
+    grid:{left:58,right:62,top:46,bottom:26},
+    legend:{top:2,left:'center',itemWidth:16,itemHeight:8,itemGap:20,
+      textStyle:{fontSize:10}, data:series.map(x=>x.name)},
+    tooltip:{
+      trigger:'axis', backgroundColor:'rgba(10,24,43,.96)', borderColor:'#2c486e',
+      borderWidth:1, textStyle:{fontSize:11},
+      axisPointer:{type:'line', lineStyle:{color:'rgba(91,155,255,.35)'}},
+      formatter(ps){
+        const i = ps.length ? ps[0].dataIndex : 0;
+        const rows = list.map((s, idx)=>{
+          const vals = s.values || [];
+          const raw = vals[i], prevRaw = i>0 ? vals[i-1] : null;
+          const v = raw==null ? null : Number(raw);
+          const prev = prevRaw==null ? null : Number(prevRaw);
+          const color = OV_BOND_COLORS[s.key] || (idx===0?'#5b9bff':'#f5b85c');
+          let chg = '';
+          if(v!=null && Number.isFinite(v) && prev!=null && Number.isFinite(prev)){
+            const d = (v - prev)*100;
+            chg = Math.abs(d) < 0.05 ? ' 较前日 0.0bp' : ` 较前日 ${d>0?'+':''}${d.toFixed(1)}bp`;
+          }
+          const txt = (v!=null && Number.isFinite(v)) ? ovBondNum(v)+'%' : '—';
+          return '<div style="display:flex;justify-content:space-between;gap:18px;margin-top:4px;align-items:baseline">'
+            + `<span><span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${color};margin-right:5px"></span>${esc(s.name)}（${idx===0?'左轴':'右轴'}）</span>`
+            + `<span><b style="font-variant-numeric:tabular-nums">${txt}</b>`
+            + `<span style="color:#9bb0cc;font-size:10px">${chg}</span></span></div>`;
+        }).join('');
+        return `<div style="font-weight:600;margin-bottom:2px">${esc(dates[i]||'')}</div>${rows}`;
+      }
+    },
+    xAxis:Object.assign({}, axisStyle, {
+      type:'category', data:dates.map(d=>d.slice(5)),
+      boundaryGap:false, axisLine:{lineStyle:{color:'#243a59'}}
+    }),
+    yAxis,
+    series,
+  }, true);
+}
+function paintOverviewMarketWatch(data){
+  const view = byId('v-ovCollect'); if(!view || !data) return;
+  const fut = data.futures || {}, val = data.valuation || {};
+  const bonds = data.bonds || {};
+  const sum = fut.summary || {};
+  const fsub = view.querySelector('[data-ov-fut-sub]');
+  if(fsub) fsub.textContent = sum.days
+    ? `${sum.from} ~ ${sum.to} · ${sum.days} 个交易日 · 线=净持仓 / 柱=基差` : '—';
+  const fstats = view.querySelector('[data-ov-fut-stats]');
+  if(fstats){
+    if(!sum.days){
+      fstats.innerHTML = ovFutSkeleton();
+    }else{
+      const firstLabel = String(sum.from||'').slice(5);
+      const ms = sum.max_short || {};
+      const msVal = ms.value==null ? '<span class="muted-inline">—</span>' : ovSigned2(ms.value,'万手');
+      fstats.innerHTML =
+        `<div class="ov-kpi" data-ov-fut-kpi="total_net"><div class="ov-kpi-k">四品种合计净持仓</div><div class="ov-kpi-v">${ovSigned2(sum.total_net,'万手')}</div></div>`
+        + `<div class="ov-kpi" data-ov-fut-kpi="week_change"><div class="ov-kpi-k">周变动（较 ${esc(firstLabel)}）</div><div class="ov-kpi-v">${ovSigned2(sum.week_change,'万手')}</div></div>`
+        + `<div class="ov-kpi" data-ov-fut-kpi="max_short"><div class="ov-kpi-k">净空最大 · ${esc(ms.code||'—')}</div><div class="ov-kpi-v">${msVal}</div></div>`
+        + `<div class="ov-kpi" data-ov-fut-kpi="basis_avg"><div class="ov-kpi-k">基差均值（最新）</div><div class="ov-kpi-v">${ovFmt2(sum.basis_avg||0)}<small>点</small></div></div>`;
+    }
+  }
+  const vsub = view.querySelector('[data-ov-val-sub]');
+  if(vsub) vsub.textContent = val.as_of
+    ? `${val.as_of} · PE(TTM) / 风险溢价率 · 百分位为近 5 年` : '—';
+  const vtable = view.querySelector('[data-ov-val-table]');
+  if(vtable) vtable.innerHTML = ovRenderValTable(val);
+  const bsub = view.querySelector('[data-ov-bond-sub]');
+  if(bsub) bsub.textContent = bonds.days
+    ? `${bonds.from} ~ ${bonds.to} · ${bonds.days} 个交易日 · 左轴=中债 / 右轴=美债（%）` : '—';
+  const bstats = view.querySelector('[data-ov-bond-stats]');
+  if(bstats){
+    const series = bonds.series || [];
+    bstats.innerHTML = (bonds.days && series.length)
+      ? series.map(ovBondKpiHtml).join('') + ovBondSpreadKpiHtml(series) : ovBondSkeleton();
+  }
+  const fnode = view.querySelector('[data-ov-fut-chart]');
+  if(fnode) ovRenderFutChart(fnode, fut);
+  const bnode = view.querySelector('[data-ov-bond-chart]');
+  if(bnode) ovRenderBondChart(bnode, bonds);
+}
+async function loadOverviewMarketWatch(force){
+  if(State.OV_MW_DATA) paintOverviewMarketWatch(State.OV_MW_DATA);
+  if(!force && State.OV_MW_DATA) return;
+  if(!force && State.OV_MW_PROMISE) return State.OV_MW_PROMISE;
+  const seq = ++State.OV_MW_SEQ;
+  State.OV_MW_PROMISE = (async()=>{
+    try{
+      const res = await apiRetry('/api/overview/market-watch', {}, 3, 15000);
+      if(seq !== State.OV_MW_SEQ) return;
+      State.OV_MW_DATA = res || {};
+      paintOverviewMarketWatch(State.OV_MW_DATA);
+    }catch(e){
+      if(seq !== State.OV_MW_SEQ) return;
+      const view = byId('v-ovCollect'); if(!view) return;
+      const err = esc(e.message||e);
+      const fstats = view.querySelector('[data-ov-fut-stats]');
+      if(fstats) fstats.innerHTML = `<div class="hint">股指期货净持仓加载失败：${err}</div>`;
+      const vtable = view.querySelector('[data-ov-val-table]');
+      if(vtable) vtable.innerHTML = `<div class="hint" style="padding:24px 0;text-align:center">主要指数估值加载失败：${err}</div>`;
+      const fsub = view.querySelector('[data-ov-fut-sub]'); if(fsub) fsub.textContent = '加载失败';
+      const vsub = view.querySelector('[data-ov-val-sub]'); if(vsub) vsub.textContent = '加载失败';
+      const bstats = view.querySelector('[data-ov-bond-stats]');
+      if(bstats) bstats.innerHTML = `<div class="hint">国债收益率加载失败：${err}</div>`;
+      const bsub = view.querySelector('[data-ov-bond-sub]'); if(bsub) bsub.textContent = '加载失败';
+      ovChartMsg(view.querySelector('[data-ov-fut-chart]'), '加载失败');
+      ovChartMsg(view.querySelector('[data-ov-bond-chart]'), '加载失败');
+    }finally{
+      if(seq === State.OV_MW_SEQ) State.OV_MW_PROMISE = null;
+    }
+  })();
+  return State.OV_MW_PROMISE;
+}
 function ovTodayCards(){
   const cats=State.OV_SUMMARY?.categories||[];
   if(!cats.length) return '<p class="hint">汇总数据加载中…</p>';

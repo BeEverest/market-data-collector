@@ -84,6 +84,9 @@ const State = {
   OV_FLOW_SEQ: 0,
   OV_FLOW_DATA: null,
   OV_FLOW_PROMISE: null,
+  OV_MW_SEQ: 0,
+  OV_MW_DATA: null,
+  OV_MW_PROMISE: null,
 
   /* ---------------- 任务中心 ---------------- */
   TASK_STATE: {tasks:[], counts:{}, running:false, filter:'all',

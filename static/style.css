@@ -395,6 +395,50 @@ body,.app-shell,.layout,.main,#views{background:var(--bg)!important;color:var(--
 .ov-kpi-v small{font-size:10px;font-weight:500;color:var(--muted);margin-left:2px}
 .ov-chart{height:265px;width:100%}
 @media(max-width:680px){.ov-kpi-row{grid-template-columns:1fr}.ov-kpi-v{font-size:15px}}
+/* 总览第二行：股指期货净持仓走势 + 主要指数估值 */
+.ov-market-grid{margin-top:14px}
+.ov-kpi-row-4{grid-template-columns:repeat(4,minmax(0,1fr))}
+@media(max-width:1180px){.ov-kpi-row-4{grid-template-columns:repeat(2,minmax(0,1fr))}}
+/* 总览第三行：10 年期中美国债收益率（通栏单卡，左轴中债 / 右轴美债；卡片居中展示最新中美利差） */
+.ov-bond-row{margin-top:14px}
+.ov-kpi-row-2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.ov-kpi-row-3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.ov-bond-row .ov-kpi{display:flex;flex-direction:column;align-items:center;text-align:center}
+.ov-bond-row .ov-kpi-k{max-width:100%}
+.ov-bond-chg{font-size:10px;margin-top:2px;line-height:1.35;font-variant-numeric:tabular-nums;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center;max-width:100%}
+.ov-bond-chg.up{color:var(--up)} .ov-bond-chg.down{color:var(--down)} .ov-bond-chg.flat{color:var(--muted)}
+.ov-foot-note code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:9.5px;
+  color:#9ec5ff;background:rgba(91,155,255,.10);border:1px solid rgba(91,155,255,.18);
+  padding:0 3px;border-radius:3px}
+.ov-foot-note{font-size:10px;color:var(--muted);line-height:1.6;margin-top:8px;padding-top:8px;border-top:1px dashed rgba(148,163,184,.16)}
+.ov-val-table{font-size:11.5px}
+.ov-val-row{display:grid;grid-template-columns:1.05fr .8fr 1.05fr 1.95fr;align-items:center;gap:6px;
+  padding:7px 2px;border-bottom:1px solid rgba(148,163,184,.10)}
+.ov-val-row:last-child{border-bottom:none}
+.ov-val-head{font-size:10px;color:var(--muted);padding:0 2px 6px;border-bottom:1px solid rgba(148,163,184,.16)}
+.ov-val-name{font-weight:650;font-size:12px;display:flex;align-items:center;gap:5px;white-space:nowrap}
+.ov-val-name .code{font-size:9px;color:var(--muted);font-weight:400;letter-spacing:.1px}
+.ov-val-row .num{text-align:right;font-variant-numeric:tabular-nums;font-size:12.5px;font-weight:650;white-space:nowrap}
+.ov-val-metric{text-align:right;white-space:nowrap;font-size:12.5px}
+.ov-val-metric .m-label{font-size:9.5px;color:var(--muted);margin-right:3px}
+.ov-val-metric b{font-weight:700;font-variant-numeric:tabular-nums}
+.ov-val-metric small{font-size:9px;color:var(--muted);font-weight:400;margin-left:1px}
+.ov-val-pct{display:flex;align-items:center;gap:7px}
+.ov-val-track{position:relative;flex:1;min-width:56px;height:6px;border-radius:4px;background:rgba(148,163,184,.16)}
+.ov-val-fill{position:absolute;left:0;top:0;bottom:0;border-radius:4px;opacity:.55}
+.ov-val-mark{position:absolute;top:50%;width:9px;height:9px;border-radius:50%;background:#fff;
+  border:2px solid var(--muted);transform:translate(-50%,-50%);box-shadow:0 0 0 2px rgba(7,22,40,.85)}
+.ov-val-num{width:46px;text-align:right;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+@media(max-width:680px){
+  .ov-kpi-row-4{grid-template-columns:1fr}
+  .ov-kpi-row-3{grid-template-columns:1fr}
+  .ov-kpi-row-2{grid-template-columns:1fr}
+  .ov-val-row{grid-template-columns:1fr .72fr .95fr 1.5fr;gap:4px;font-size:10.5px}
+  .ov-val-name{font-size:11px}.ov-val-name .code{display:none}
+  .ov-val-metric .m-label{display:none}
+  .ov-val-num{width:40px}
+}
 
 
 /* 采集控制台分类汇总卡片（采集数量汇总 / 当日采集数据汇总） */
@@ -453,6 +497,15 @@ body,.app-shell,.layout,.main,#views{background:var(--bg)!important;color:var(--
 .bond-term-item input{width:14px;height:14px;accent-color:var(--blue);cursor:pointer;margin:0}
 .bond-term-foot{display:flex;justify-content:flex-end;margin-top:10px;padding-top:8px;border-top:1px solid var(--line)}
 .bond-term-foot .btn{font-size:11.5px;padding:3px 9px}
+/* 债券导航 · 利差图顶部「最新利差」小条 */
+.bond-spread-latest{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:2px 4px 4px;padding:0 4px}
+.bond-spread-latest-title{font-size:10.5px;color:var(--muted)}
+.bond-spread-chip{display:inline-flex;align-items:baseline;gap:5px;font-size:11px;
+  border:1px solid var(--line);background:rgba(19,46,76,.55);border-radius:20px;
+  padding:2px 9px;font-variant-numeric:tabular-nums}
+.bond-spread-chip .k{color:var(--muted);font-size:10px}
+.bond-spread-chip .v{font-weight:700;color:var(--ink)}
+.bond-spread-empty{font-size:10.5px;color:var(--muted)}
 
 /* ===== 采集控制台 · 采样方式：模块级与行级视觉层次（不用横线/竖线） ===== */
 /* 模块级：淡蓝细边框 + 柔和渐变，让采样方式温和地从其他卡片中凸显 */

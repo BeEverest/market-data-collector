@@ -824,25 +824,61 @@ class TestBondYield:
         assert [c["id"] for c in trade] == [
             "trade_market", "trade_margin", "trade_margin_flow", "trade_margin_aux"]
         charts = build_bond_charts(df, months=0)
-        assert [c["id"] for c in charts] == ["trade_bond_cn", "trade_bond_us"]
-        assert [c["title"] for c in charts] == ["中国国债收益率曲线", "美国国债收益率曲线"]
+        assert [c["id"] for c in charts] == [
+            "trade_bond_cn", "trade_bond_us", "trade_bond_spread"]
+        assert [c["title"] for c in charts] == [
+            "中国国债收益率曲线", "美国国债收益率曲线", "中美国债利差（美 − 中）"]
         assert all(c["layout"] == "trade_bond_yield" for c in charts)
         assert [a["name"] for a in charts[0]["y_axes"]] == ["中国国债 (%)"]
         assert [a["name"] for a in charts[1]["y_axes"]] == ["美国国债 (%)"]
+        assert [a["name"] for a in charts[2]["y_axes"]] == ["中美利差 (%)"]
         cn = {s["name"]: s for s in charts[0]["series"]}
         us = {s["name"]: s for s in charts[1]["series"]}
+        spread = {s["name"]: s for s in charts[2]["series"]}
         assert set(cn) == {"中国国债1年", "中国国债5年", "中国国债10年", "中国国债30年"}
         assert set(us) == {"美国国债1年", "美国国债5年", "美国国债10年", "美国国债30年"}
-        # 两个图各自单轴（y_axis_index 恒为 0）
-        assert all(s["y_axis_index"] == 0 for s in charts[0]["series"] + charts[1]["series"])
+        assert set(spread) == {"中美利差1年", "中美利差5年", "中美利差10年", "中美利差30年"}
+        # 三个图各自单轴（y_axis_index 恒为 0）
+        assert all(s["y_axis_index"] == 0
+                   for c in charts for s in c["series"])
         assert cn["中国国债10年"]["data"] == [
             ["2026-11-30", 1.58], ["2026-12-01", 1.56]]
         assert us["美国国债30年"]["data"] == [
             ["2026-11-30", 5.31], ["2026-12-01", 5.41]]
-        # 空数据仍返回两张空图
+        # 利差图（第三张）：美 − 中，带 term / 固定期限色 / tooltip 分项
+        s10 = spread["中美利差10年"]
+        assert s10["term"] == "10y" and s10["color"] == "#ea8c28"
+        assert s10["data"] == [
+            ["2026-11-30", 3.35], ["2026-12-01", 3.5]]
+        assert s10["parts"] == [
+            ["2026-11-30", 4.93, 1.58], ["2026-12-01", 5.06, 1.56]]
+        assert spread["中美利差1年"]["data"] == [
+            ["2026-11-30", 3.47], ["2026-12-01", 3.52]]
+        assert spread["中美利差30年"]["term"] == "30y"
+        assert spread["中美利差30年"]["data"] == [
+            ["2026-11-30", 3.24], ["2026-12-01", 3.36]]
+        # 空数据仍返回三张空图
         empty = build_bond_charts(pd.DataFrame(), months=0)
-        assert [c["id"] for c in empty] == ["trade_bond_cn", "trade_bond_us"]
+        assert [c["id"] for c in empty] == [
+            "trade_bond_cn", "trade_bond_us", "trade_bond_spread"]
         assert all(c["series"] == [] for c in empty)
+
+    def test_bond_spread_missing_side_day_is_gap(self):
+        """利差任一边缺值该日留空不插值；负值（倒挂）按原值返回。"""
+        df = pd.DataFrame([
+            {"trade_date": "2026-11-30", "cn_10y": 1.50, "us_10y": 1.40},
+            {"trade_date": "2026-12-01", "cn_10y": None, "us_10y": 4.80},
+            {"trade_date": "2026-12-02", "cn_10y": 1.55, "us_10y": None},
+            {"trade_date": "2026-12-03", "cn_10y": 1.52, "us_10y": 4.84},
+        ])
+        charts = build_bond_charts(df, months=0)
+        assert [c["id"] for c in charts] == [
+            "trade_bond_cn", "trade_bond_us", "trade_bond_spread"]
+        spread = {s["name"]: s for s in charts[2]["series"]}
+        s10 = spread["中美利差10年"]
+        assert s10["data"] == [["2026-11-30", -0.1], ["2026-12-03", 3.32]]
+        assert s10["parts"] == [
+            ["2026-11-30", 1.4, 1.5], ["2026-12-03", 4.84, 1.52]]
 
 
 class TestIndexFutures:

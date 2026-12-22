@@ -11,7 +11,11 @@ import market_data.storage as storage
 from market_data.api import runtime, state
 from market_data.collectors.trade import catalog as trade_catalog
 from market_data.processors.dashboard import build_etf_charts, build_etf_daily_detail, build_fund_charts, build_index_futures_charts, build_macro_charts, build_trade_charts, build_us_macro_charts, build_valuation_charts
-from market_data.processors.overview import build_overview_summary
+from market_data.processors.overview import (
+    OVERVIEW_VALUATION_DEFS,
+    build_overview_market_watch,
+    build_overview_summary,
+)
 from market_data import app as asgi_app
 
 
@@ -2265,3 +2269,199 @@ class TestDashSnapshotServing:
         data = json.loads(res.content)
         assert "error" in data["parts"]["not-a-group"]
         assert "charts" in data["parts"]["macro"]
+
+
+class TestOverviewMarketWatch:
+    """总览新增两张卡：近一周股指期货净持仓走势（线=净持仓、柱=基差）与主要指数估值。"""
+
+    def _futures_df(self):
+        rows = []
+        dates = ["2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18", "2026-12-21"]
+        for idx, code in enumerate(("IF", "IH", "IC", "IM")):
+            for j, day in enumerate(dates):
+                # 固定主力合约 2703：净持仓逐日走弱，基差为点
+                rows.append({
+                    "trade_date": day, "variety": code, "contract": f"{code}2703",
+                    "long_oi": 20000 + idx * 1000 + j * 100,
+                    "short_oi": 22000 + idx * 1000 + j * 100 + (idx + 1) * 500,
+                    "net_position": -(2000 + idx * 500 + j * 100),
+                    "basis": 50.0 + idx * 10 + j,
+                })
+            # 最新日旧合约持仓量更小：主力合约判定应取持仓量（多+空）最大的 2703
+            rows.append({
+                "trade_date": "2026-12-21", "variety": code, "contract": f"{code}2612",
+                "long_oi": 100, "short_oi": 100, "net_position": 0, "basis": 0.0,
+            })
+        return pd.DataFrame(rows)
+
+    def test_futures_fixed_at_latest_main_contract(self):
+        out = build_overview_market_watch(self._futures_df(), None, None)["futures"]
+        assert out["dates"] == ["2026-12-15", "2026-12-16", "2026-12-17",
+                                "2026-12-18", "2026-12-21"]
+        assert [v["code"] for v in out["varieties"]] == ["IF", "IH", "IC", "IM"]
+        assert all(v["contract"] == f"{v['code']}2703" for v in out["varieties"])
+        # 净持仓 / 基差单位换算：万手与点
+        assert out["varieties"][0]["net"] == [-0.2, -0.21, -0.22, -0.23, -0.24]
+        assert out["varieties"][0]["basis"] == [50.0, 51.0, 52.0, 53.0, 54.0]
+        assert out["varieties"][3]["net"][-1] == -0.39
+        # 周合计净持仓 = 末日四品种合计；周变动 = 末日合计 − 首日合计
+        latest = sum(v["net"][-1] for v in out["varieties"])
+        first = sum(v["net"][0] for v in out["varieties"])
+        assert out["summary"]["total_net"] == pytest.approx(round(latest, 2))
+        assert out["summary"]["week_change"] == pytest.approx(round(latest - first, 2))
+        # 净空最大品种与最新基差均值
+        assert out["summary"]["max_short"]["code"] == "IM"
+        assert out["summary"]["max_short"]["value"] == pytest.approx(-0.39)
+        assert out["summary"]["basis_avg"] == pytest.approx(
+            round((54.0 + 64.0 + 74.0 + 84.0) / 4, 2))
+        assert out["summary"]["from"] == "2026-12-15"
+        assert out["summary"]["to"] == "2026-12-21"
+        assert out["summary"]["days"] == 5
+
+    def test_empty_futures_returns_blank_structure(self):
+        out = build_overview_market_watch(pd.DataFrame(), None, None)["futures"]
+        assert out["dates"] == [] and out["varieties"] == []
+        assert out["summary"]["days"] == 0
+        assert out["summary"]["max_short"] == {"code": "", "name": "", "value": None}
+
+    def test_valuation_rows_order_and_metric_units(self):
+        dates = ["2026-12-18", "2026-12-21"]
+        raw_rows, pct_rows = [], []
+        for idx, (_key, _name, _code, series, _metric) in enumerate(OVERVIEW_VALUATION_DEFS):
+            for j, day in enumerate(dates):
+                raw_rows.append({
+                    "trade_date": day, "series_code": series,
+                    "risk_premium": 10.0 + idx + j, "close": 1000.0 + idx * 100 + j,
+                })
+                pct_rows.append({
+                    "trade_date": day, "series_code": series, "value": 10.0,
+                    "pct_5y": 20.0 + idx, "pct_10y": 30.0 + idx,
+                    "pct_3y": 40.0 + idx, "pct_1y": 50.0 + idx,
+                })
+        val = build_overview_market_watch(
+            None, pd.DataFrame(raw_rows), pd.DataFrame(pct_rows))["valuation"]
+        assert val["as_of"] == "2026-12-21"
+        # 中证红利紧跟在沪深300之后，使用风险溢价率（%）
+        assert [it["name"] for it in val["items"]] == [
+            "全A", "沪深300", "中证红利", "科创50", "创业板指", "纳斯达克100", "标普500"]
+        div = val["items"][2]
+        assert div["key"] == "csi_dividend" and div["series_code"] == "csi_dividend_fed"
+        assert div["metric"] == "risk_premium"
+        assert div["metric_label"] == "风险溢价率" and div["unit"] == "%"
+        # 取最新交易日且百分比/点位保留两位
+        assert div["date"] == "2026-12-21"
+        assert div["value"] == pytest.approx(13.0)
+        assert div["point"] == pytest.approx(1201.0)
+        assert div["pct_5y"] == pytest.approx(22.0)
+        assert div["pct_10y"] == pytest.approx(32.0)
+        assert div["pct_3y"] == pytest.approx(42.0)
+        assert div["pct_1y"] == pytest.approx(52.0)
+        pe = val["items"][3]
+        assert pe["metric"] == "pe" and pe["metric_label"] == "PE" and pe["unit"] == "倍"
+        # 缺失序列保留行，值为 None
+        empty = build_overview_market_watch(None, None, None)["valuation"]
+        assert len(empty["items"]) == 7 and empty["as_of"] == ""
+        assert all(it["value"] is None and it["pct_5y"] is None for it in empty["items"])
+
+    def _bonds_df(self):
+        dates = ["2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18", "2026-12-21"]
+        cn = [1.5010, 1.5018, 1.4908, 1.5054, 1.5150]
+        us = [4.8400, 4.9000, 4.9900, 4.9800, 5.0200]
+        return pd.DataFrame([
+            {"trade_date": d, "cn_10y": c, "us_10y": u,
+             "source": "测试", "collected_at": "2026-12-21 18:00:00"}
+            for d, c, u in zip(dates, cn, us)
+        ])
+
+    def test_market_watch_endpoint_and_cache(self, client, db_path):
+        # 空库：返回完整结构，前端可展示占位
+        empty = client.get("/api/overview/market-watch").json()
+        assert empty["futures"]["dates"] == []
+        assert [it["name"] for it in empty["valuation"]["items"]][2] == "中证红利"
+
+        storage.upsert_trade_index_futures_contracts(
+            db_path, self._futures_df(), "mw_test")
+        storage.upsert_trade_risk_premium(db_path, pd.DataFrame([
+            {"trade_date": "2026-12-21", "series_code": "csi_dividend_fed",
+             "risk_premium": 9.6916, "close": 5528.6037, "series_name": "中证红利风险溢价率(FED差值)"},
+            {"trade_date": "2026-12-21", "series_code": "wind_a_fed",
+             "risk_premium": 3.5457, "close": 5502.2, "series_name": "万得全A风险溢价率(FED差值)"},
+        ]), "mw_test")
+        storage.upsert_trade_risk_premium_percentile(db_path, pd.DataFrame([
+            {"trade_date": "2026-12-21", "series_code": "csi_dividend_fed", "value": 9.6916,
+             "pct_5y": 6.07, "pct_10y": 33.5, "pct_3y": 10.14, "pct_1y": 28.42},
+            {"trade_date": "2026-12-21", "series_code": "wind_a_fed", "value": 3.5457,
+             "pct_5y": 76.84, "pct_10y": 84.21, "pct_3y": 62.21, "pct_1y": 94.3},
+        ]), "mw_test")
+
+        data = client.get("/api/overview/market-watch").json()
+        assert data["futures"]["summary"]["days"] == 5
+        assert data["futures"]["varieties"][0]["contract"] == "IF2703"
+        div = next(it for it in data["valuation"]["items"] if it["key"] == "csi_dividend")
+        assert div["value"] == pytest.approx(9.69)
+        assert div["point"] == pytest.approx(5528.6)
+        assert div["pct_5y"] == pytest.approx(6.07)
+        # 近一周 10 年期中美国债收益率：左轴中债 / 右轴美债，不返回中美利差
+        storage.upsert_trade_bond_yield(db_path, self._bonds_df(), "mw_test")
+        bond_data = client.get("/api/overview/market-watch").json()
+        bonds = bond_data["bonds"]
+        assert bonds["days"] == 5
+        assert bonds["from"] == "2026-12-15" and bonds["to"] == "2026-12-21"
+        cn = next(s for s in bonds["series"] if s["key"] == "cn")
+        us = next(s for s in bonds["series"] if s["key"] == "us")
+        assert cn["name"] == "中国 10 年期国债收益率"
+        assert us["name"] == "美国 10 年期国债收益率"
+        assert cn["latest"] == pytest.approx(1.515)
+        assert us["latest"] == pytest.approx(5.02)
+        import json as _json
+        bond_text = _json.dumps(bond_data, ensure_ascii=False)
+        assert "利差" not in bond_text and "spread" not in bond_text
+
+        # 再次请求命中进程内缓存，返回相同内容
+        again = client.get("/api/overview/market-watch").json()
+        assert again["futures"]["summary"] == data["futures"]["summary"]
+        assert again["valuation"] == data["valuation"]
+        assert again["bonds"] == bonds
+
+    def test_bonds_dual_series_no_spread(self):
+        out = build_overview_market_watch(None, None, None, self._bonds_df())["bonds"]
+        assert set(out) == {"from", "to", "days", "dates", "series"}
+        assert out["dates"] == ["2026-12-15", "2026-12-16", "2026-12-17",
+                                "2026-12-18", "2026-12-21"]
+        assert [s["key"] for s in out["series"]] == ["cn", "us"]
+        assert [s["series_code"] for s in out["series"]] == ["cn_10y", "us_10y"]
+        cn, us = out["series"]
+        assert cn["values"] == [1.501, 1.5018, 1.4908, 1.5054, 1.515]
+        assert us["values"] == [4.84, 4.9, 4.99, 4.98, 5.02]
+        assert cn["first"] == pytest.approx(1.501) and cn["latest"] == pytest.approx(1.515)
+        assert cn["change_bp"] == pytest.approx(1.4)
+        assert cn["high"] == pytest.approx(1.515) and cn["low"] == pytest.approx(1.4908)
+        assert us["first"] == pytest.approx(4.84) and us["latest"] == pytest.approx(5.02)
+        assert us["change_bp"] == pytest.approx(18.0)
+        assert us["high"] == pytest.approx(5.02) and us["low"] == pytest.approx(4.84)
+        # 不返回 / 不计算中美利差
+        for s in out["series"]:
+            assert not {"spread", "spread_bp", "cn_us_spread"} & set(s)
+        import json as _json
+        text = _json.dumps(out, ensure_ascii=False)
+        assert "利差" not in text and "spread" not in text
+
+    def test_bonds_takes_last_five_trading_days(self):
+        rows = [{"trade_date": f"2026-12-{d:02d}", "cn_10y": 9.0, "us_10y": 9.0}
+                for d in (1, 2)]  # 更早的 2 日应被截掉
+        rows += [{"trade_date": d, "cn_10y": 1.5, "us_10y": 5.0}
+                 for d in ("2026-12-15", "2026-12-16", "2026-12-17",
+                           "2026-12-18", "2026-12-21")]
+        out = build_overview_market_watch(None, None, None, pd.DataFrame(rows))["bonds"]
+        assert out["from"] == "2026-12-15" and out["to"] == "2026-12-21"
+        assert out["days"] == 5
+        assert out["series"][0]["low"] == pytest.approx(1.5)
+        assert out["series"][1]["low"] == pytest.approx(5.0)
+
+    def test_bonds_empty_returns_blank_structure(self):
+        out = build_overview_market_watch(None, None, None, None)["bonds"]
+        assert out["dates"] == [] and out["days"] == 0
+        assert out["from"] == "" and out["to"] == ""
+        assert [s["key"] for s in out["series"]] == ["cn", "us"]
+        assert all(s["values"] == [] and s["latest"] is None and s["change_bp"] is None
+                   for s in out["series"])

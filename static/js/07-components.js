@@ -653,7 +653,7 @@ const DASH_SUB = {
   etf:'汇金 / 黄金 / 宽基 · 顶部标签切换 · 日/周/月时间维度 · 日期联动',
   trade:'4 张图 · 图1图2上下分图联动 · 图3图4独立双轴',
   futures:'4 品种 × 双口径（默认当前主力单合约 / 可切滚动主力）· 多空单量/净仓位 + 结算价/基准指数/基差 · 上下双图联动 · 横轴可滚动',
-  bond:'中国 / 美国各 1 图 · 刻度自适应 · 纵轴自适应 · 期限多选（默认 1 年 / 10 年）',
+  bond:'中国 / 美国各 1 图 + 中美国债利差 1 图 · 纵轴自适应 · 期限多选共用（默认 1 年 / 10 年）',
   valuation:'',
 };
 /* 债券看板期限多选：后端一次给全 8 条序列，前端只控制显示哪几条。
@@ -701,7 +701,7 @@ function bondTermPicker(){
   return `<div class="bond-term-picker" data-bond-picker>
     <button type="button" class="btn btn-sm bond-term-toggle" data-act="bond-term-toggle" aria-expanded="false" title="选择要展示的国债期限，可多选"><i class="ti ti-filter"></i> 期限：<b data-bond-term-label>${esc(bondTermLabel())}</b><i class="ti ti-chevron-down"></i></button>
     <div class="bond-term-menu" data-bond-menu hidden>
-      <div class="bond-term-head"><b>国债期限</b><span class="hint">可多选，至少保留 1 项</span></div>
+      <div class="bond-term-head"><b>国债期限</b><span class="hint">可多选，至少保留 1 项；利差图随已选期限联动</span></div>
       <div class="bond-term-cols">
         <div><div class="bond-term-grp">中国国债 · 中国图</div>${cn.map(item).join('')}</div>
         <div><div class="bond-term-grp">美国国债 · 美国图</div>${us.map(item).join('')}</div>
@@ -882,7 +882,7 @@ function dashShell(grp){
     : grp==='macro_us' ? '数据来源：东方财富 RPT_ECONOMICVALUE_USA（美国经济数据）'
     : grp==='fund' ? '数据来源：中国证券投资基金业协会（AMAC）月度统计，2018 年起，缺月留空不插值'
     : grp==='futures' ? '数据来源：中金所会员持仓排名（前20合计）+ 期指日行情 + 新浪基准指数（akshare）· IF 沪深300 / IH 上证50 / IC 中证500 / IM 中证1000 · 主力合约（东财主力连续规则）；当前主力单合约取全合约表该合约完整历史，滚动主力取主力表逐日拼接'
-    : grp==='bond' ? '中国 / 美国各一张图 · 1/5/10/30 年（中债曲线 / 中美国债 + 新浪）· 单位 % · 刻度步长自适应纵轴'
+    : grp==='bond' ? '中国 / 美国国债收益率各一图 + 中美国债利差（美 − 中）· 1/5/10/30 年 · 单位 % · 期限多选共用 · 刻度步长自适应纵轴'
     : grp==='valuation' ? '' : '';
   const ctl = grp==='financing'
     ? ''

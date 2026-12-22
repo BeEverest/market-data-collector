@@ -1568,6 +1568,17 @@ BOND_CHART_SPECS: list[dict[str, Any]] = [
             {"name": "美国国债 (%)", "position": "left"},
         ],
     },
+    {
+        "id": "trade_bond_spread", "title": "中美国债利差（美 − 中）",
+        "note": "同期限利差 = 美国国债收益率 − 中国国债收益率（%）；顶部「期限」多选与中国 / 美国图共用："
+                "任一国家勾选该期限即展示对应利差（默认 1 年 / 10 年），任一边缺值该日留空、不插值；"
+                "Y 轴自适应（不从 0 起）；区间出现负值（倒挂）时画 0 分界虚线；"
+                "最高 / 最低点随对应利差线标注",
+        "layout": "trade_bond_yield",
+        "y_axes": [
+            {"name": "中美利差 (%)", "position": "left"},
+        ],
+    },
 ]
 
 # 债券图可选期限：code → (序列名, 原始列, 所属图序号：0=中国图 / 1=美国图)
@@ -1582,6 +1593,17 @@ BOND_TERMS = [
     ("us_30y", "美国国债30年", "us_30y", 1),
 ]
 DEFAULT_BOND_TERMS = ("cn_1y", "cn_10y", "us_1y", "us_10y")
+# 利差图（第三张）：同期限利差 = 美债收益率 − 中债收益率（%）。
+# (term, 序列名, 中债列, 美债列)；配色沿用同一期限固定色（1年蓝 / 5年绿 / 10年橙 / 30年紫）。
+BOND_SPREAD_TERMS = (
+    ("1y", "中美利差1年", "cn_1y", "us_1y"),
+    ("5y", "中美利差5年", "cn_5y", "us_5y"),
+    ("10y", "中美利差10年", "cn_10y", "us_10y"),
+    ("30y", "中美利差30年", "cn_30y", "us_30y"),
+)
+BOND_SPREAD_COLORS = {
+    "1y": "#2563eb", "5y": "#16a36a", "10y": "#ea8c28", "30y": "#8056d8",
+}
 
 # 股指期货看板（日交易顶部「股指期货」Tab）：IF/IH/IC/IM 四品种各一张上下双图。
 # 上图：多单量/空单量（手）左轴 + 净仓位（手）右轴；
@@ -2060,12 +2082,14 @@ def build_trade_charts(trade_df: pd.DataFrame, days: int | None = None,
 
 def build_bond_charts(trade_df: pd.DataFrame, months: int = 12,
                       start: str | None = None, end: str | None = None) -> list[dict]:
-    """装配债券看板：中国、美国国债收益率曲线各一张图（各 1/5/10/30 年，单 % 轴）。
+    """装配债券看板：中国、美国国债收益率曲线各一张 + 中美国债利差（美 − 中）一张。
 
     数据与日交易共用 trade_observation 宽表，日期口径也一致：
     start/end 任一给出即按精确区间过滤，优先于 months；否则按近 months 个月
-    （基于最大交易日回推，0=全部）。后端一次装配全部 8 条序列（分属中美两图，
-    每图各自 y_axis_index=0），前端「期限」多选只负责显示哪些，不做二次取数或插值。
+    （基于最大交易日回推，0=全部）。后端一次装配全部 8 条收益率序列（分属中美两图）
+    与 4 条同期限利差序列（第三图，美债 − 中债，任一边缺值该日留空），
+    每图各自 y_axis_index=0；前端「期限」多选只负责显示哪些，不做二次取数或插值。
+    利差序列额外带 term / color / parts（[日期, 美债, 中债]，供 tooltip 展示分项）。
     前端对债券图 Y 轴 scale 自适应且不从 0 起，刻度步长随可见区间自适应。
     """
     if trade_df is None or trade_df.empty:
@@ -2077,12 +2101,17 @@ def build_bond_charts(trade_df: pd.DataFrame, months: int = 12,
     else:
         df, _, _, _ = _date_window(df, months, None, None, "trade_date")
 
+    dates = df["trade_date"].astype(str).to_numpy()
+    numeric: dict[str, Any] = {}
+    for col in df.columns:
+        numeric[col] = pd.to_numeric(df[col], errors="coerce").to_numpy(
+            dtype="float64", na_value=float("nan"))
+
     def series(name: str, col: str) -> dict:
         # 向量化取数：债券图 8 条序列逐行 iterrows 在长窗口下开销明显。
-        if col not in df.columns:
+        values = numeric.get(col)
+        if values is None:
             return {"name": name, "data": [], "y_axis_index": 0, "type": "line"}
-        values = pd.to_numeric(df[col], errors="coerce").to_numpy(dtype="float64", na_value=float("nan"))
-        dates = df["trade_date"].astype(str).to_numpy()
         data = []
         for i, v in enumerate(values):
             if v != v:  # NaN，源缺该期限即留空，不用其它期限/相邻交易日填充
@@ -2090,9 +2119,28 @@ def build_bond_charts(trade_df: pd.DataFrame, months: int = 12,
             data.append([dates[i], float(v)])
         return {"name": name, "data": data, "y_axis_index": 0, "type": "line"}
 
+    def spread_series(term: str, name: str, cn_col: str, us_col: str) -> dict:
+        cn = numeric.get(cn_col)
+        us = numeric.get(us_col)
+        meta = {"name": name, "term": term, "color": BOND_SPREAD_COLORS[term],
+                "y_axis_index": 0, "type": "line"}
+        if cn is None or us is None:
+            return {**meta, "data": [], "parts": []}
+        data: list[list[Any]] = []
+        parts: list[list[Any]] = []
+        for i in range(len(dates)):
+            c, u = cn[i], us[i]
+            if c != c or u != u:  # 任一边缺值：该日该期限留空，不插值
+                continue
+            data.append([dates[i], round(float(u) - float(c), 4)])
+            parts.append([dates[i], round(float(u), 4), round(float(c), 4)])
+        return {**meta, "data": data, "parts": parts}
+
     by_chart: list[list[dict]] = [[] for _ in BOND_CHART_SPECS]
     for _, name, col, chart_idx in BOND_TERMS:
         by_chart[chart_idx].append(series(name, col))
+    by_chart[2] = [spread_series(term, name, cn_col, us_col)
+                   for term, name, cn_col, us_col in BOND_SPREAD_TERMS]
     return [_chart(spec, rows) for spec, rows in zip(BOND_CHART_SPECS, by_chart)]
 
 

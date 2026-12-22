@@ -11,8 +11,11 @@
 """
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 from datetime import datetime
+
+import pandas as pd
 
 import market_data.storage as storage
 from ..collectors.macro import IFACE_NAMES, catalog as macro_catalog
@@ -240,4 +243,253 @@ def build_overview_summary(db_path, config: dict, days: int = 14,
         "categories": categories,
         "daily": daily,
         "recent_tasks": recent_tasks or [],
+    }
+
+
+# ---------------- 总览「股指期货近一周净持仓走势 + 主要指数估值」----------------
+# 近一周股指期货卡片固定展示的 4 个品种（顺序与前端 legend 一致）。
+OVERVIEW_FUTURES_DEFS = (
+    ("IF", "IF 沪深300"),
+    ("IH", "IH 上证50"),
+    ("IC", "IC 中证500"),
+    ("IM", "IM 中证1000"),
+)
+OVERVIEW_FUTURES_DAYS = 5
+
+# 主要指数估值固定行：key / 展示名 / 指数代码 / 库内序列 / 指标类型。
+# 中证红利紧跟在沪深300之后，使用风险溢价率（FED 差值）与现有序列，
+# 不再单独采集中证红利 PE；指标类型决定单位与前端配色。
+OVERVIEW_VALUATION_DEFS = (
+    ("all_a", "全A", "万得全A", "wind_a_fed", "risk_premium"),
+    ("hs300", "沪深300", "000300.SH", "hs300_fed", "risk_premium"),
+    ("csi_dividend", "中证红利", "000922.CSI", "csi_dividend_fed", "risk_premium"),
+    ("kc50", "科创50", "000688.SH", "pe_kc50", "pe"),
+    ("cyb", "创业板指", "399006.SZ", "pe_cyb", "pe"),
+    ("ndx", "纳斯达克100", "NDX.GI", "pe_ndx", "pe"),
+    ("spx", "标普500", "SPX.GI", "pe_spx", "pe"),
+)
+_METRIC_LABELS = {"risk_premium": "风险溢价率", "pe": "PE"}
+_METRIC_UNITS = {"risk_premium": "%", "pe": "倍"}
+
+
+def _to_float(value) -> float | None:
+    """宽松转 float：None / 空串 / NaN / inf 统一返回 None。"""
+    if value is None:
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    return num if math.isfinite(num) else None
+
+
+def _build_overview_futures(df) -> dict:
+    """近一周 4 品种股指期货净持仓 + 基差走势。
+
+    口径：最新交易日各品种持仓量（多+空）最大的合约为「当前主力」，
+    固定该合约回溯近 5 个交易日，避免当月合约交割换月导致净持仓跳变。
+    净持仓 / 多单 / 空单单位万手，基差单位点（正值为贴水）。
+    """
+    summary = {
+        "from": "", "to": "", "days": 0,
+        "total_net": 0.0, "week_change": 0.0,
+        "max_short": {"code": "", "name": "", "value": None},
+        "basis_avg": 0.0,
+    }
+    empty = {"dates": [], "varieties": [], "summary": summary}
+    if df is None or getattr(df, "empty", True):
+        return empty
+    if not {"trade_date", "variety", "contract"}.issubset(df.columns):
+        return empty
+    work = df.copy()
+    work["trade_date"] = work["trade_date"].astype(str).str[:10]
+    work["variety"] = work["variety"].astype(str).str.upper().str.strip()
+    work["contract"] = work["contract"].astype(str).str.upper().str.strip()
+    for col in ("long_oi", "short_oi", "net_position", "basis"):
+        if col in work.columns:
+            work[col] = pd.to_numeric(work[col], errors="coerce")
+    work = work[work["trade_date"].str.len() >= 10]
+    if work.empty:
+        return empty
+    dates = sorted(work["trade_date"].unique())[-OVERVIEW_FUTURES_DAYS:]
+    latest = dates[-1]
+    varieties: list[dict] = []
+    latest_nets: list[tuple[str, str, float]] = []
+    latest_basis: list[float] = []
+    for code, name in OVERVIEW_FUTURES_DEFS:
+        sub = work[work["variety"] == code]
+        if sub.empty:
+            varieties.append({
+                "code": code, "name": name, "contract": "",
+                "net": [None] * len(dates), "long": [None] * len(dates),
+                "short": [None] * len(dates), "basis": [None] * len(dates),
+            })
+            continue
+        day_rows = sub[sub["trade_date"] == latest]
+        if day_rows.empty:
+            day_rows = sub[sub["trade_date"] == sub["trade_date"].max()]
+        if "long_oi" in day_rows.columns and "short_oi" in day_rows.columns:
+            day_rows = day_rows.assign(
+                _oi=day_rows["long_oi"].fillna(0) + day_rows["short_oi"].fillna(0))
+            day_rows = day_rows.sort_values(["_oi", "contract"])
+        contract = str(day_rows.iloc[-1]["contract"])
+        fixed = sub[sub["contract"] == contract].drop_duplicates("trade_date", keep="last")
+        by_date = {str(r["trade_date"]): r for _, r in fixed.iterrows()}
+
+        def series_of(col: str, scale: float = 1.0) -> list[float | None]:
+            out: list[float | None] = []
+            for day in dates:
+                row = by_date.get(day)
+                val = _to_float(row.get(col)) if row is not None else None
+                out.append(round(val / scale, 2) if val is not None else None)
+            return out
+
+        long_vals = series_of("long_oi", 1e4)
+        short_vals = series_of("short_oi", 1e4)
+        net_vals: list[float | None] = []
+        for day in dates:
+            row = by_date.get(day)
+            val = _to_float(row.get("net_position")) if row is not None else None
+            net_vals.append(round(val / 1e4, 2) if val is not None else None)
+        basis_vals = series_of("basis")
+        varieties.append({
+            "code": code, "name": name, "contract": contract,
+            "net": net_vals, "long": long_vals, "short": short_vals, "basis": basis_vals,
+        })
+        if net_vals[-1] is not None:
+            latest_nets.append((code, name, net_vals[-1]))
+        if basis_vals[-1] is not None:
+            latest_basis.append(basis_vals[-1])
+
+    summary["from"], summary["to"] = dates[0], latest
+    summary["days"] = len(dates)
+    if latest_nets:
+        summary["total_net"] = round(sum(v for _, _, v in latest_nets), 2)
+        worst = min(latest_nets, key=lambda x: x[2])
+        summary["max_short"] = {"code": worst[0], "name": worst[1], "value": worst[2]}
+    pairs = [(v["net"][0], v["net"][-1]) for v in varieties
+             if v["net"] and v["net"][0] is not None and v["net"][-1] is not None]
+    if pairs:
+        summary["week_change"] = round(sum(b for _, b in pairs) - sum(a for a, _ in pairs), 2)
+    if latest_basis:
+        summary["basis_avg"] = round(sum(latest_basis) / len(latest_basis), 2)
+    return {"dates": dates, "varieties": varieties, "summary": summary}
+
+
+def _latest_by_series(df, codes: list[str]) -> dict[str, dict]:
+    """长表按 series_code 取最新交易日一行（日期升序取末尾，兼容同日重复）。"""
+    out: dict[str, dict] = {}
+    if df is None or getattr(df, "empty", True):
+        return out
+    if not {"series_code", "trade_date"}.issubset(df.columns):
+        return out
+    work = df.copy()
+    work["series_code"] = work["series_code"].astype(str)
+    work["trade_date"] = work["trade_date"].astype(str).str[:10]
+    sub = work[work["series_code"].isin(codes)].sort_values("trade_date")
+    for code, grp in sub.groupby("series_code"):
+        out[str(code)] = grp.iloc[-1].to_dict()
+    return out
+
+
+def _build_overview_valuation(risk_df, pct_df) -> dict:
+    """主要指数估值：点位 + 估值指标（风险溢价率 % / PE 倍）+ 近 5 年百分位。
+
+    百分位同时返回近 10 年 / 近 3 年 / 近 1 年，供前端悬浮查看；缺少序列时
+    该行保留、数值为 None，前端显示「—」。
+    """
+    codes = [item[3] for item in OVERVIEW_VALUATION_DEFS]
+    latest_raw = _latest_by_series(risk_df, codes)
+    latest_pct = _latest_by_series(pct_df, codes)
+    items: list[dict] = []
+    dates: list[str] = []
+    for key, name, code, series_code, metric in OVERVIEW_VALUATION_DEFS:
+        raw = latest_raw.get(series_code) or {}
+        pct = latest_pct.get(series_code) or {}
+        day = str(raw.get("trade_date") or "")[:10]
+        if day:
+            dates.append(day)
+        point = _to_float(raw.get("close"))
+        value = _to_float(raw.get("risk_premium"))
+        pct_vals = {}
+        for window in ("5y", "10y", "3y", "1y"):
+            val = _to_float(pct.get(f"pct_{window}"))
+            pct_vals[window] = round(val, 2) if val is not None else None
+        items.append({
+            "key": key, "name": name, "code": code, "series_code": series_code,
+            "metric": metric, "metric_label": _METRIC_LABELS.get(metric, metric),
+            "unit": _METRIC_UNITS.get(metric, ""),
+            "date": day,
+            "point": round(point, 2) if point is not None else None,
+            "value": round(value, 2) if value is not None else None,
+            "pct_5y": pct_vals["5y"], "pct_10y": pct_vals["10y"],
+            "pct_3y": pct_vals["3y"], "pct_1y": pct_vals["1y"],
+        })
+    return {"as_of": max(dates) if dates else "", "items": items}
+
+
+# 总览「近一周 10 年期中美国债收益率」：只展示中债 / 美债两条收益率曲线，
+# 各自独立纵轴，不计算中美利差（用户确认口径）。
+OVERVIEW_BOND_SERIES = (
+    ("cn", "中国 10 年期国债收益率", "cn_10y"),
+    ("us", "美国 10 年期国债收益率", "us_10y"),
+)
+OVERVIEW_BONDS_DAYS = 5
+
+
+def _build_overview_bonds(df) -> dict:
+    """近一周中 / 美 10 年期国债收益率（最后 5 个有数据的交易日）。
+
+    返回逐日序列与窗口首末值 / 周变动（bp）/ 高低点；周变动 = (末值 − 首值) × 100，
+    1bp = 0.01 个百分点。按用户确认不计算中美利差，前端也不展示利差。
+    """
+    columns = ("trade_date", "cn_10y", "us_10y")
+    empty_series: list[dict] = [
+        {"key": key, "name": name, "series_code": code,
+         "values": [], "latest": None, "first": None,
+         "change_bp": None, "high": None, "low": None}
+        for key, name, code in OVERVIEW_BOND_SERIES
+    ]
+    empty = {"from": "", "to": "", "days": 0, "dates": [], "series": empty_series}
+    if df is None or getattr(df, "empty", True):
+        return empty
+    if "trade_date" not in df.columns or not any(c in df.columns for c in columns[1:]):
+        return empty
+    work = df.copy()
+    work["trade_date"] = work["trade_date"].astype(str).str[:10]
+    for code in columns[1:]:
+        work[code] = (pd.to_numeric(work[code], errors="coerce")
+                      if code in work.columns else math.nan)
+    work = work[work["trade_date"].str.len() >= 10]
+    if work.empty:
+        return empty
+    work = work.sort_values("trade_date").drop_duplicates("trade_date", keep="last")
+    work = work[work[list(columns[1:])].notna().any(axis=1)]
+    if work.empty:
+        return empty
+    work = work.tail(OVERVIEW_BONDS_DAYS)
+    dates = [str(d) for d in work["trade_date"]]
+    series: list[dict] = []
+    for key, name, code in OVERVIEW_BOND_SERIES:
+        vals = [_to_float(v) for v in work[code]]
+        nums = [v for v in vals if v is not None]
+        series.append({
+            "key": key, "name": name, "series_code": code,
+            "values": [round(v, 4) if v is not None else None for v in vals],
+            "latest": round(nums[-1], 4) if nums else None,
+            "first": round(nums[0], 4) if nums else None,
+            "change_bp": round((nums[-1] - nums[0]) * 100, 1) if len(nums) >= 2 else None,
+            "high": round(max(nums), 4) if nums else None,
+            "low": round(min(nums), 4) if nums else None,
+        })
+    return {"from": dates[0], "to": dates[-1], "days": len(dates),
+            "dates": dates, "series": series}
+
+
+def build_overview_market_watch(futures_df, risk_df, pct_df, bonds_df=None) -> dict:
+    """总览「近一周股指期货净持仓 + 主要指数估值 + 10 年期中美国债收益率」聚合。"""
+    return {
+        "futures": _build_overview_futures(futures_df),
+        "valuation": _build_overview_valuation(risk_df, pct_df),
+        "bonds": _build_overview_bonds(bonds_df),
     }

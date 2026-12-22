@@ -308,8 +308,11 @@ function dashCardHtml(c){
   const subtitle = c.subtitle
     ? `<span class="futures-subtitle" title="${esc(c.subtitle)}">${esc(c.subtitle)}${c.fallback?' · 主力表同合约兜底':''}</span>` : '';
   const valKpi = c.layout==='valuation_stats' ? valuationKpiHtml(c) : '';
+  // 利差图顶部「最新利差」小条（按已选期限展示区间最后有效值，随重绘由 paintBondSpreadLatest 填充）
+  const spreadLatest = c.id==='trade_bond_spread'
+    ? `<div class="bond-spread-latest" data-bond-spread-latest></div>` : '';
   return `<div class="card ${wide?'wide-card':''}" data-chart-card="${esc(c.id)}" data-pair="${esc(c.pair||'')}"><div class="card-header" style="padding:9px 13px"><h3 style="font-size:12.5px">${esc(c.title)}</h3>${subtitle}${c.note?`<i class="ti ti-info-circle" style="margin-left:auto;color:#8fa6c4" title="${esc(c.note)}"></i>`:''}</div>
-    <div class="card-body" style="padding:6px">${valKpi}<div class="chart-box ${tall?'tall':''} ${c.layout==='etf_overlay'?'overlay':''} ${c.layout==='valuation_stats'?'val-chart':''} ${(c.layout==='trade_market_split'||c.layout==='trade_futures_split')?'tm-tall':''}"></div>${rankDetail}</div></div>${extra}`;
+    <div class="card-body" style="padding:6px">${valKpi}${spreadLatest}<div class="chart-box ${tall?'tall':''} ${c.layout==='etf_overlay'?'overlay':''} ${c.layout==='valuation_stats'?'val-chart':''} ${(c.layout==='trade_market_split'||c.layout==='trade_futures_split')?'tm-tall':''}"></div>${rankDetail}</div></div>${extra}`;
 }
 
 /* 渲染单张 ETF 图（含排名图的柱子点击展开明细）。renderDash 与宽基子维度增量
@@ -411,12 +414,20 @@ function renderDash(){
     if(picked.length) allCharts = picked;
     else allCharts = allCharts.filter(c=>(c.mode||'current')==='current');
   }
-  // 债券维度：后端一次给全 8 条期限，前端按多选只保留勾选的序列（副本，不污染 DB 原数据）
-  if(grp==='bond') allCharts = allCharts.map(c=>({...c,
-    series:(c.series||[]).filter(s=>{
+  // 债券维度：后端一次给全 8 条收益率序列 + 4 条同期限利差序列，前端按多选只保留勾选的（副本，不污染 DB 原数据）。
+  // 利差图（第三张）与顶部期限多选共用：任一国家勾选该期限（如 cn_5y 或 us_5y）即展示对应利差线。
+  if(grp==='bond') allCharts = allCharts.map(c=>{
+    if(c.id==='trade_bond_spread'){
+      return {...c, series:(c.series||[]).filter(s=>{
+        const term = String(s.term||'');
+        return !!term && State.bondTerms.some(code=>String(code).endsWith('_'+term));
+      })};
+    }
+    return {...c, series:(c.series||[]).filter(s=>{
       const term = BOND_TERM_OPTIONS.find(t=>t[1]===s.name);
       return !term || State.bondTerms.includes(term[0]);
-    })}));
+    })};
+  });
   // 基金行业图2：后端一次给全 7 类 × 净值/份额，前端按 fund_type 只保留勾选类型（副本）
   if(grp==='fund') allCharts = allCharts.map(c=> c.id==='amac_fund_class' ? {...c,
     series:(c.series||[]).filter(s=>!s.fund_type || State.fundTypes.includes(s.fund_type))} : c);
@@ -465,7 +476,7 @@ function renderDash(){
   }else if(meta) meta.textContent = grp==='financing'
     ? ''
     : grp==='etf' ? `当前维度：${dimLabel} · 时间维度：${periodLabel} · 已渲染 ${list.length} 图`
-    : grp==='bond' ? `已选 ${State.bondTerms.length} 项期限（${bondTermLabel()}）· 中美各 1 图 · ${list.reduce((n,c)=>n+(c.series?.length||0),0)} 条曲线`
+    : grp==='bond' ? `已选 ${State.bondTerms.length} 项期限（${bondTermLabel()}）· 中美各 1 图 + 利差 1 图 · ${list.reduce((n,c)=>n+(c.series?.length||0),0)} 条曲线`
     : grp==='futures' ? `${State.futuresMode==='rolling'?'滚动主力':'当前主力单合约'} · 4 品种 · 每图上下双 grid · 多空单量/净仓位 + 结算价/基准指数/基差 · 已渲染 ${list.length} 图`
     : `已渲染 ${list.length} 图`;
   // ETF 顶部标签的点击由全局事件委托统一处理（见 bindEvents），
@@ -491,6 +502,7 @@ function renderDash(){
         else if(c.layout==='trade_market_split') ins = renderTradeMarketSplitNode(target,c,renderMonths);
         else if(c.layout==='trade_futures_split') ins = renderTradeFuturesSplitNode(target,c,renderMonths);
         else ins = renderChartNode(target,c,renderMonths,{fullRange:explicitRange, group:grp});
+        if(c.id==='trade_bond_spread') paintBondSpreadLatest(card, c);
       });
     }
     // ETF 明细数据加载（防抖：快速切换/连续筛选时合并为一次，避免请求风暴）。
@@ -510,6 +522,7 @@ function scheduleEtfDetailLoad(){
 function renderOverview(){
   // DOM 重建后若已有窗口数据，立即回填卡片（取数由 loadOverviewFlow 独立负责）
   if(State.OV_FLOW_DATA) paintOverviewFlow(State.OV_FLOW_DATA);
+  if(State.OV_MW_DATA) paintOverviewMarketWatch(State.OV_MW_DATA);
   const node=byId('ovAssetChart'); if(!node) return;
   const cats=State.OV_SUMMARY?.categories||[], rows=[];
   cats.forEach(c=>(c.subs||[]).forEach(s=>rows.push({

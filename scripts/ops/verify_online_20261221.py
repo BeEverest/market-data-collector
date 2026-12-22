@@ -117,12 +117,12 @@ def collect(base: str, timeout: float) -> tuple[list[dict], dict]:
         expect([(s.get("name"), s.get("type")) for s in trade_c.get("series") or []] ==
                [("进口额", "bar"), ("出口额", "bar"), ("进出口同比", "line")], "图2 进出口系列")
         price = by_id.get("price") or {}
-        gap = next((s for s in price.get("series") or [] if s.get("name") == "CPI-PPI剪刀差"), {})
+        gap: dict = next((s for s in price.get("series") or [] if s.get("name") == "CPI-PPI剪刀差"), {})
         expect(gap.get("type") == "bar", "图3 CPI-PPI剪刀差为柱")
         credit = by_id.get("credit") or {}
         expect(credit.get("adaptive_axis") == [0], "图4 仅左轴自适应")
         mg = by_id.get("money_gap") or {}
-        mg_gap = next((s for s in mg.get("series") or [] if s.get("name") == "M1-M2剪刀差"), {})
+        mg_gap: dict = next((s for s in mg.get("series") or [] if s.get("name") == "M1-M2剪刀差"), {})
         expect(mg_gap.get("type") == "bar" and mg_gap.get("y_axis_index") == 1
                and mg.get("adaptive_axis") == [0], "图5 M1-M2次轴柱+主轴上自适应")
         dep = by_id.get("loan_new_chart") or {}

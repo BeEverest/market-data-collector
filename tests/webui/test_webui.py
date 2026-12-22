@@ -1892,7 +1892,11 @@ class TestWebPage:
         assert expanded["labelVisible"]
 
         toggle.click()
-        page.wait_for_timeout(250)
+        # 侧边栏有 width 过渡动画，固定 250ms 在全量并发下偶发读到中间宽度（>80），
+        # 改为等待实际折叠宽度到位，避免 CI 时序波动。
+        page.wait_for_function(
+            "() => document.querySelector('#sidebar').getBoundingClientRect().width < 80",
+            timeout=5000)
         collapsed = page.evaluate("""() => ({
           width: document.querySelector('#sidebar').getBoundingClientRect().width,
           collapsed: document.querySelector('.layout').classList.contains('sidebar-collapsed'),
@@ -1907,7 +1911,9 @@ class TestWebPage:
         assert collapsed["title"] == "展开导航"
 
         page.locator('#sidebar [data-act="sidebar-toggle"]').click()
-        page.wait_for_timeout(250)
+        page.wait_for_function(
+            "() => document.querySelector('#sidebar').getBoundingClientRect().width > 180",
+            timeout=5000)
         restored = page.evaluate("""() => ({
           width: document.querySelector('#sidebar').getBoundingClientRect().width,
           collapsed: document.querySelector('.layout').classList.contains('sidebar-collapsed'),
@@ -3498,7 +3504,10 @@ class TestDashboardNewViews:
             view.locator('[data-etf-period="week"]').click()
         assert page.evaluate("State.etfPeriod") == "week"
         assert "active" in (view.locator('[data-etf-period="week"]').get_attribute("class") or "")
-        assert "时间维度：周" in (view.locator("[data-dash-meta]").inner_text() or "")
+        # renderDash 有 40ms 延后绘制与元信息更新，避免全量并发下读到旧文案
+        page.wait_for_function(
+            "() => (document.querySelector('#v-dashetf [data-dash-meta]')?.textContent || '').includes('时间维度：周')",
+            timeout=5000)
         assert any("period=week" in u for u in reqs)
 
         with page.expect_response(lambda r: "/api/dashboard/etf" in r.url, timeout=30000):

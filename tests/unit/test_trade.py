@@ -691,7 +691,7 @@ class TestRiskPremiumCollector:
         assert item["unit"] == "% / 倍"
         assert item["granularity"] == "交易日"
         assert "equity-bond" in item["iface"] and "index-valuation" in item["iface"]
-        assert "权益溢价" in item["name"] and "指数PE" in item["name"]
+        assert "权益溢价" in item["name"] and "指数估值" in item["name"]
         assert "15 指标" in item["name"]
 
 

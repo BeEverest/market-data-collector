@@ -4942,7 +4942,7 @@ class TestPremiumPercentileWebUI:
 
 
 class TestPremiumSeriesPreciseCollectWebUI:
-    """采集控制台：权益溢价与指数PE 下 15 项可任意勾选/单项采集。"""
+    """采集控制台：权益溢价与指数估值下 15 项可任意勾选/单项采集。"""
 
     def test_console_precise_series_picker_and_payload(self, page):
         _switch(page, "console")
@@ -4958,6 +4958,17 @@ class TestPremiumSeriesPreciseCollectWebUI:
         assert all(boxes.nth(i).is_checked() for i in range(15))
         assert row.locator('[data-act="collect-prec"]').inner_text() == "采集所选（15 项）"
         assert panel.locator('[data-act="prec-one"]').count() == 15
+        # 采集项说明：两类指标的定义、来源、单位与单项采集操作
+        note = panel.locator('.prec-series-note')
+        assert note.count() == 1
+        note.locator('summary').click()
+        text = note.inner_text()
+        for token in ('采集项说明', '权益溢价（7 项，单位 %）', '指数估值 · PE（8 项，单位 倍）',
+                      'metric=premium_diff', 'metric=pe', '不请求外部接口', 'years2=10',
+                      '科创综指', '标普500'):
+            assert token in text, token
+        assert '韭圈儿·股债性价比(equity-bond)' in panel.locator(
+            'input[data-prec-series][value="hs300_fed"]').locator('xpath=..').get_attribute('title')
         # 取消全选 → 按钮禁用/计数 0；只勾选派生项 → 计数 1
         panel.locator('[data-prec-series-all]').uncheck()
         assert row.locator('[data-act="collect-prec"]').inner_text() == "采集所选（0 项）"
@@ -4990,4 +5001,36 @@ class TestPremiumSeriesPreciseCollectWebUI:
         assert calls[1]["payload"]["series_codes"] == ["pe_spx"]
         assert row.locator('[data-act="collect-prec"]').inner_text() == "采集所选（1 项）"
         assert panel.locator('input[data-prec-series][value="pe_spx"]').is_checked()
+        assert page._js_errors == []
+
+        # 精确采集下拉不再提供「估值指数PE」，权益溢价来源改名为「权益溢价与指数估值」
+        options = row.locator('[data-prec-code] option').evaluate_all(
+            "els => els.map(e => ({value: e.value, text: e.textContent}))")
+        assert not any(o["value"] == "index_pe" for o in options)
+        assert not any("估值指数PE" in o["text"] for o in options)
+        rp = next(o for o in options if o["value"] == "risk_premium")
+        assert rp["text"] == "权益溢价与指数估值（15 项可选）"
+        assert panel.locator('.prec-series-head b').inner_text() == "权益溢价与指数估值（15 项）"
+        assert "指数估值 · PE（8 项：科技 / 中小盘 / 海外）" in panel.inner_text()
+
+        # 只勾选 8 个指数 PE：提交 risk_premium + 8 个 pe_*，不触发其他交易指标
+        page.evaluate("""() => {
+          const boxes = [...document.querySelectorAll('#v-console [data-prec-series-panel] input[data-prec-series]')];
+          boxes.forEach(b => { b.checked = b.value.startsWith('pe_'); });
+          const row = document.querySelector('#v-console [data-prec-row]');
+          syncPrecSeriesPanel(row);
+        }""")
+        page.evaluate("window.__precCalls = []")
+        row.locator('[data-act="collect-prec"]').click()
+        calls = page.evaluate("window.__precCalls")
+        assert len(calls) == 1
+        pe_payload = calls[0]["payload"]
+        assert pe_payload["category"] == "trade"
+        assert pe_payload["codes"] == ["risk_premium"]
+        assert set(pe_payload["series_codes"]) == {
+            "pe_kc50", "pe_cyb", "pe_kczz", "pe_csi500",
+            "pe_csi1000", "pe_csi2000", "pe_ndx", "pe_spx"}
+        assert not any(c in pe_payload["series_codes"] for c in
+                       ("hs300_fed", "wind_a_fed", "csi_dividend"))
+        assert "权益溢价与指数估值" in calls[0]["label"] and "8项" in calls[0]["label"]
         assert page._js_errors == []

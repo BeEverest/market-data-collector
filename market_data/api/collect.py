@@ -18,7 +18,6 @@ from market_data.monitoring import Monitor
 from ..collectors.index import catalog as index_catalog
 from ..collectors.index import resolve_meta as resolve_index_meta
 from ..collectors.macro import catalog as macro_catalog
-from ..premium_series import RISK_PREMIUM_BY_CODE, RISK_PREMIUM_SERIES
 
 router = APIRouter()
 
@@ -275,34 +274,15 @@ def api_collect_interface(payload: dict):
     """按类别 + 指标/基金/指数代码 + 时间范围精确采集。"""
     category = payload.get("category")
     if category == "trade":
-        sources = payload.get("codes") or payload.get("sources") or []
-        if isinstance(sources, str):
-            sources = [s.strip() for s in sources.split(",") if s.strip()]
-        sources = [s for s in sources if s in state.TRADE_RAW_TABLES]
-        raw_series = payload.get("series_codes")
-        series_codes: list[str] | None = None
-        if raw_series is not None:
-            if isinstance(raw_series, str):
-                raw_series = [c.strip() for c in raw_series.split(",")]
-            series_codes = [str(c).strip() for c in raw_series if str(c).strip()]
-            if not series_codes:
-                series_codes = None
-        if series_codes is not None:
-            unknown = [c for c in series_codes if c not in RISK_PREMIUM_BY_CODE]
-            if unknown:
-                raise HTTPException(
-                    status_code=400,
-                    detail="series_codes 含未知指标：" + ", ".join(unknown)
-                    + "；可选：" + "/".join(s["code"] for s in RISK_PREMIUM_SERIES))
-            if not sources:
-                sources = ["risk_premium"]
-            elif "risk_premium" not in sources:
-                raise HTTPException(status_code=400,
-                                    detail="series_codes 仅适用于 risk_premium 来源")
-            series_codes = list(dict.fromkeys(series_codes))
+        raw_sources = payload.get("codes") or payload.get("sources") or []
+        try:
+            sources, series_codes = tasks.normalize_trade_collect_request(
+                raw_sources, payload.get("series_codes"))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         start = (payload.get("start") or "").strip() or None
         end = (payload.get("end") or "").strip() or None
-        job_name = ("交易数据采集（权益溢价与指数PE · %d 项）" % len(series_codes)
+        job_name = ("交易数据采集（权益溢价与指数估值 · %d 项）" % len(series_codes)
                     if series_codes else "交易数据采集")
         job_id = tasks._submit(
             "collect_trade",

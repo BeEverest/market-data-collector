@@ -693,3 +693,15 @@ body,.app-shell,.layout,.main,#views{background:var(--bg)!important;color:var(--
 .prec-series-item input[type=checkbox]{accent-color:var(--blue);cursor:pointer;width:13px;height:13px}
 .prec-series-one{background:rgba(91,155,255,.14);color:#9ec2ff;border:1px solid rgba(91,155,255,.38);border-radius:4px;padding:1px 5px;font-size:10px;cursor:pointer;font-family:inherit;flex:none}
 .prec-series-one:hover{background:rgba(91,155,255,.3)}
+
+.prec-series-note{margin-top:9px;border-top:1px dashed rgba(155,176,204,.25);padding-top:8px}
+.prec-series-note summary{cursor:pointer;font-size:11.5px;color:#9ec2ff;user-select:none;list-style:none}
+.prec-series-note summary::-webkit-details-marker{display:none}
+.prec-series-note summary::before{content:'▸ ';color:var(--blue)}
+.prec-series-note[open] summary::before{content:'▾ '}
+.prec-note-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;margin-top:8px}
+.prec-note-grid>div{background:rgba(9,26,46,.55);border:1px solid rgba(155,176,204,.16);border-radius:6px;padding:8px 10px}
+.prec-note-grid b{font-size:11.5px;color:var(--ink)}
+.prec-note-grid p{margin:5px 0 0;font-size:10.8px;line-height:1.75;color:var(--muted)}
+.prec-note-grid code,.prec-note-foot code{color:var(--gold);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:10px}
+.prec-note-foot{margin-top:8px;font-size:10.8px;line-height:1.75;color:var(--muted)}

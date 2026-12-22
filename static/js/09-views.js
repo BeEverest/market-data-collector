@@ -145,7 +145,7 @@ const VIEWS = {
   tradecalc:()=>`<div class="trigger-grid">
     <div class="trigger-card"><div class="tc-head"><h3>🔁 手动重算 <small>兜底</small></h3><span class="badge bg-blue-lt">已就绪</span></div><div class="tc-body">
       <div class="tc-row"><button class="btn btn-primary btn-sm" data-act="trade-recalc-all">重新计算全部</button><label class="prec-field">按交易日 <input class="prec-input" type="date" value="${State.LAST}" style="width:130px" data-trade-recalc-date></label><button class="btn btn-sm" data-act="trade-recalc-date">重算该日</button></div>
-      <div class="tc-note"><b>计算范围</b>：读取 8 类交易原始表（exchange / margin / snapshot / breadth / congestion / risk_premium / bond_yield / index_futures），重算 11 项交易指标写入 trade_observation，并派生中证红利股息溢价率、计算权益溢价与指数PE 15 指标 × 6 窗口百分位写入 trade_risk_premium_percentile。<br>「重新计算全部」：覆盖全部有原始数据的交易日，整表替换；「重算该日」：仅覆盖所选交易日。「交易指标最新值」与「权益溢价百分位」即上述计算结果；原始表只读不改、永不清理，差分/占比分母始终基于原始值计算。</div></div></div>
+      <div class="tc-note"><b>计算范围</b>：读取 8 类交易原始表（exchange / margin / snapshot / breadth / congestion / risk_premium / bond_yield / index_futures），重算 11 项交易指标写入 trade_observation，并派生中证红利股息溢价率、计算权益溢价与指数估值 15 指标 × 6 窗口百分位写入 trade_risk_premium_percentile。<br>「重新计算全部」：覆盖全部有原始数据的交易日，整表替换；「重算该日」：仅覆盖所选交易日。「交易指标最新值」与「权益溢价百分位」即上述计算结果；原始表只读不改、永不清理，差分/占比分母始终基于原始值计算。</div></div></div>
     <div class="trigger-card"><div class="tc-head"><h3>📊 原始数据覆盖</h3></div><div class="tc-body">
       <div class="tc-row"><span class="hint">交易所概况 / 两融账户 / 全A个股快照 · 共 ${fmt(State.S.trade_rows)} 交易日</span></div>
       <div class="tc-note">快照仅当日不可回溯，已由独立定时任务每日 18:00 采集，不纳入全量采集；集中度与涨跌家数自采集日起累计。八类原始表：exchange / margin / snapshot / breadth / congestion / risk_premium / bond_yield / index_futures（股指期货持仓与基差，IF/IH/IC/IM，2024-01-01 起）；其中 risk_premium 长表同时存放权益溢价 7 项与指数 PE 8 项（PE 序号 pe_*）。</div></div></div></div>
@@ -154,7 +154,7 @@ const VIEWS = {
       <div class="ctl-params" data-preview-filter data-kind="tradepct" style="margin-bottom:10px">
         <select class="form-select" data-filter-variety title="按指标筛选" style="width:170px">
           <option value="">指标 · 全部</option>
-          ${PREMIUM_PICK_SERIES.map(x=>`<option value="${x.code}" ${x.code===(State.PREVIEW_STATE.tradepct?.variety||'')?'selected':''}>${x.group==='指数PE'?'指数PE · ':''}${x.name}（${x.unit}）</option>`).join('')}
+          ${PREMIUM_PICK_SERIES.map(x=>`<option value="${x.code}" ${x.code===(State.PREVIEW_STATE.tradepct?.variety||'')?'selected':''}>${x.group==='指数PE'?'指数估值 · ':''}${x.name}（${x.unit}）</option>`).join('')}
         </select>
         <label class="prec-field">开始 <input class="prec-input" type="date" style="width:130px" data-filter-start value="${esc(State.PREVIEW_STATE.tradepct?.start||'')}"></label>
         <span class="hint">~</span>

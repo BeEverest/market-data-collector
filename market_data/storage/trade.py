@@ -205,7 +205,7 @@ def upsert_trade_congestion(path: str | Path, df: pd.DataFrame, run_id: str = ""
 
 @_bumps_version
 def upsert_trade_risk_premium(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
-    """幂等写入权益溢价与指数PE 原始表（15 序列长表：一行 = 交易日 × 序列）。
+    """幂等写入权益溢价与指数估值 原始表（15 序列长表：一行 = 交易日 × 序列）。
 
     原有权益溢价 7 序列：前 4 个为 equity-bond 直采值，csi_dividend_fed /
     csi_dividend_yield 为指数估值接口直采值，csi_dividend 为数据处理阶段派生的

@@ -806,8 +806,8 @@ function handleAction(act, btn, e){
       if(cat==='trade' && code==='risk_premium'){
         const panel = precRowPanel(row);
         const picked = precSelectedCodes(panel);
-        if(panel && !picked.length){ toast('请至少勾选 1 项权益溢价/指数PE指标','warn'); break; }
-        if(picked.length){ payload.series_codes = picked; label = `精确采集(交易·权益溢价与指数PE·${picked.length}项)`; }
+        if(panel && !picked.length){ toast('请至少勾选 1 项权益溢价/指数估值指标','warn'); break; }
+        if(picked.length){ payload.series_codes = picked; label = `精确采集(交易·权益溢价与指数估值·${picked.length}项)`; }
       }
       submitJob('/api/collect/interface', payload, label);
       break;

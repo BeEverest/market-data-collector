@@ -111,7 +111,7 @@ def catalog() -> list[dict]:
         {"code": "congestion", "name": "成交集中度（前5%）", "iface": "legulegu api/stockdata/ashares-congestion",
          "unit": "%", "granularity": "交易日", "source": "乐咕乐股·大盘拥挤度",
          "fields": "前5%成交额/全部A股成交额/集中度（支持精确采集与历史补数）"},
-        {"code": "risk_premium", "name": "权益溢价与指数PE（15 指标）",
+        {"code": "risk_premium", "name": "权益溢价与指数估值（15 指标）",
          "iface": "funddb api/equity-bond + api/index-valuation/history",
          "unit": "% / 倍", "granularity": "交易日",
          "source": SOURCE_RISK_PREMIUM + " / " + SOURCE_INDEX_VALUATION,

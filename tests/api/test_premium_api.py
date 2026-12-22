@@ -384,11 +384,59 @@ class TestIndexPePreviewAndDashboard:
         bad_trade = client.post("/api/collect/trade", json={
             "sources": ["risk_premium"], "series_codes": ["nope"]})
         assert bad_trade.status_code == 400
+        # 未知来源必须 400，不能过滤后变空而回退为全部来源
+        bad_src = client.post("/api/collect/interface", json={
+            "category": "trade", "codes": ["not_a_source"],
+            "start": "2026-11-22", "end": "2026-11-22"})
+        assert bad_src.status_code == 400
+        bad_src2 = client.post("/api/collect/trade", json={
+            "sources": ["not_a_source"]})
+        assert bad_src2.status_code == 400
+        # index_pe 仅为数据预览展示别名，不是独立采集来源：接口 400 拒绝，
+        # 不回退为全部交易来源（防止误采权益溢价/交易所等其他指标）
+        bad_alias = client.post("/api/collect/interface", json={
+            "category": "trade", "codes": ["index_pe"],
+            "start": "2026-11-22", "end": "2026-11-22"})
+        assert bad_alias.status_code == 400
+        assert "权益溢价与指数估值" in bad_alias.json()["detail"]
+        assert "仅用于数据预览展示" in bad_alias.json()["detail"]
+        bad_alias_trade = client.post("/api/collect/trade", json={
+            "sources": ["index_pe"], "start": "2026-11-22", "end": "2026-11-22"})
+        assert bad_alias_trade.status_code == 400
+        mixed_alias = client.post("/api/collect/interface", json={
+            "category": "trade", "codes": ["index_pe", "risk_premium"],
+            "start": "2026-11-22", "end": "2026-11-22"})
+        assert mixed_alias.status_code == 400
+        with pytest.raises(ValueError, match="仅用于数据预览展示"):
+            tasks.normalize_trade_collect_request(["index_pe"])
+
+        pe_codes = ["pe_kc50", "pe_cyb", "pe_kczz", "pe_csi500",
+                    "pe_csi1000", "pe_csi2000", "pe_ndx", "pe_spx"]
+        src, series = tasks.normalize_trade_collect_request(
+            ["risk_premium"], pe_codes)
+        assert src == ["risk_premium"] and series == pe_codes
 
         # 捕获提交参数：不实际发网络请求
         captured = {}
         monkeypatch.setattr(tasks, "_submit", lambda kind, fn, **kw: captured.update(
             {"kind": kind, "name": kw.get("name"), "params": kw.get("params")}) or "job1")
+        # 权益溢价与指数估值下只勾选 8 个指数 PE：只采这 8 项，不触发其他指标
+        ok_pe = client.post("/api/collect/interface", json={
+            "category": "trade", "codes": ["risk_premium"],
+            "series_codes": pe_codes,
+            "start": "2026-11-22", "end": "2026-11-22"})
+        assert ok_pe.status_code == 200
+        assert captured["kind"] == "collect_trade"
+        assert "权益溢价与指数估值" in captured["name"] and "8 项" in captured["name"]
+        assert captured["params"]["sources"] == ["risk_premium"]
+        assert captured["params"]["series_codes"] == pe_codes
+        ok_pe2 = client.post("/api/collect/trade", json={
+            "sources": ["risk_premium"], "series_codes": pe_codes,
+            "start": "2026-11-22", "end": "2026-11-22"})
+        assert ok_pe2.status_code == 200
+        assert captured["params"]["sources"] == ["risk_premium"]
+        assert captured["params"]["series_codes"] == pe_codes
+
         ok = client.post("/api/collect/interface", json={
             "category": "trade", "codes": ["risk_premium"],
             "series_codes": ["pe_kc50", "csi_dividend"],
@@ -398,6 +446,18 @@ class TestIndexPePreviewAndDashboard:
         assert "2 项" in captured["name"]
         assert captured["params"]["sources"] == ["risk_premium"]
         assert captured["params"]["series_codes"] == ["pe_kc50", "csi_dividend"]
+
+        # 任务执行体同样拒绝 index_pe，不再静默回退为全部来源
+        raw_capture = {}
+        monkeypatch.setattr(
+            tasks._pipeline, "collect_trade_raw",
+            lambda *a, **kw: raw_capture.update(kw) or {"risk_premium": pd.DataFrame()})
+        monkeypatch.setattr(
+            tasks._pipeline, "_finish_trade", lambda *a, **kw: {"risk_premium": 0})
+        with pytest.raises(ValueError, match="仅用于数据预览展示"):
+            tasks._do_collect_trade(sources=["index_pe"], start="2026-11-22",
+                                    end="2026-11-22", trigger="测试")
+        assert raw_capture == {}
 
         # 精确采集只选派生项 + 一个 PE：不请求接口（mock 返回空），本地派生 csi_dividend 并重算所选百分位
         monkeypatch.setattr(

@@ -467,7 +467,7 @@ def collect_trade_raw(config: dict, monitor: Monitor, *, start_date=None, end_da
 
     默认不读取持久化的 trade.start_date/end_date，始终按最近已结束交易日采集；
     精确采集表单临时传入的日期仍然最高优先。
-    risk_premium_codes：权益溢价与指数PE 来源可选子集（15 项指标代码），
+    risk_premium_codes：权益溢价与指数估值 来源可选子集（15 项指标代码），
     省略/为空=该来源全部 14 个采集序列；仅对 risk_premium 来源生效。
     """
     fetch_cfg = config.get("fetch", {})
@@ -512,7 +512,7 @@ def _finish_trade(monitor: Monitor, raw: dict[str, pd.DataFrame], config: dict,
     # 完成度口径 = 当日接口是否成功执行，而非是否有新行：两融/快照等源在回溯日
     # 数据已存在时返回 0 行（幂等未新增），但接口执行成功，仍应计入"已采集"，
     # 否则周末总览会因为"成功但 0 行"误报未完成。
-    # 权益溢价与指数PE：全量/定时要求全部 14 个采集序列成功；精确采集按本次所选
+    # 权益溢价与指数估值：全量/定时要求全部 14 个采集序列成功；精确采集按本次所选
     # 采集序列（risk_premium_codes 去掉派生项 csi_dividend）判定完成度。
     selected_rp = (tuple(spec["code"] for spec in COLLECTED_RISK_PREMIUM_SERIES)
                    if risk_premium_codes is None else

@@ -2238,9 +2238,16 @@ function previewCodeOptions(kind){
   if(kind==='trade') return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','权益溢价（7 指标）'],['index_pe','估值（指数PE）'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差']].map(([v,l])=>({v,l}));
   return [];
 }
+/* 精确采集代码下拉项：交易类别补充采集专用标签（预览 Tab 仍用 previewCodeOptions） */
+function precCodeOptions(kind){
+  if(kind==='trade'){
+    return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','权益溢价与指数估值（15 项可选）'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差']].map(([v,l])=>({v,l}));
+  }
+  return previewCodeOptions(kind);
+}
 /* 精确采集代码下拉：首项“全部”，其后为具体指标/标的（value=代码） */
 function precCodeOptionsHtml(kind){
-  const opts = previewCodeOptions(kind);
+  const opts = precCodeOptions(kind);
   return `<option value="">全部（该类别全部）</option>` +
     opts.map(o=>`<option value="${esc(o.v)}">${esc(o.l)}</option>`).join('');
 }
@@ -2253,43 +2260,59 @@ function tradeTableTabs(current){
     `<button class="em-tab ${o.v===cur?'active':''}" data-act="trade-tab" data-table="${esc(o.v)}">${esc(o.l)}</button>`
   ).join('') + `</div>`;
 }
-/* 权益溢价与指数PE（15 项）精确采集选择清单：与后端 premium_series.RISK_PREMIUM_SERIES 一致。
+/* 权益溢价与指数估值（15 项）精确采集选择清单：与后端 premium_series.RISK_PREMIUM_SERIES 一致。
    支持任意勾选/单项采集；派生项 csi_dividend 勾选后只重算派生值，不请求外部接口。 */
 const PREMIUM_PICK_SERIES = [
-  {code:'hs300_fed', name:'沪深300风险溢价', group:'权益溢价', type:'采集', unit:'%'},
-  {code:'wind_a_fed', name:'万得全A风险溢价', group:'权益溢价', type:'采集', unit:'%'},
-  {code:'hs300_dividend', name:'沪深300股息溢价', group:'权益溢价', type:'采集', unit:'%'},
-  {code:'wind_a_dividend', name:'万得全A股息溢价', group:'权益溢价', type:'采集', unit:'%'},
-  {code:'csi_dividend_fed', name:'中证红利风险溢价', group:'权益溢价', type:'采集', unit:'%'},
-  {code:'csi_dividend_yield', name:'中证红利股息率', group:'权益溢价', type:'采集', unit:'%'},
-  {code:'csi_dividend', name:'中证红利股息溢价', group:'权益溢价', type:'派生', unit:'%'},
-  {code:'pe_kc50', name:'科创50PE', group:'指数PE', type:'采集', unit:'倍'},
-  {code:'pe_cyb', name:'创业板指PE', group:'指数PE', type:'采集', unit:'倍'},
-  {code:'pe_kczz', name:'科创综指PE', group:'指数PE', type:'采集', unit:'倍'},
-  {code:'pe_csi500', name:'中证500PE', group:'指数PE', type:'采集', unit:'倍'},
-  {code:'pe_csi1000', name:'中证1000PE', group:'指数PE', type:'采集', unit:'倍'},
-  {code:'pe_csi2000', name:'中证2000PE', group:'指数PE', type:'采集', unit:'倍'},
-  {code:'pe_ndx', name:'纳斯达克100PE', group:'指数PE', type:'采集', unit:'倍'},
-  {code:'pe_spx', name:'标普500PE', group:'指数PE', type:'采集', unit:'倍'},
+  {code:'hs300_fed', name:'沪深300风险溢价', group:'权益溢价', type:'采集', unit:'%', src:'韭圈儿·股债性价比(equity-bond)'},
+  {code:'wind_a_fed', name:'万得全A风险溢价', group:'权益溢价', type:'采集', unit:'%', src:'韭圈儿·股债性价比(equity-bond)'},
+  {code:'hs300_dividend', name:'沪深300股息溢价', group:'权益溢价', type:'采集', unit:'%', src:'韭圈儿·股债性价比(equity-bond)'},
+  {code:'wind_a_dividend', name:'万得全A股息溢价', group:'权益溢价', type:'采集', unit:'%', src:'韭圈儿·股债性价比(equity-bond)'},
+  {code:'csi_dividend_fed', name:'中证红利风险溢价', group:'权益溢价', type:'采集', unit:'%', src:'韭圈儿·指数估值(premium_diff)'},
+  {code:'csi_dividend_yield', name:'中证红利股息率', group:'权益溢价', type:'采集', unit:'%', src:'韭圈儿·指数估值(xilv)'},
+  {code:'csi_dividend', name:'中证红利股息溢价', group:'权益溢价', type:'派生', unit:'%', src:'本地派生：当日股息率 − 当日 cn_10y'},
+  {code:'pe_kc50', name:'科创50PE', group:'指数PE', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pe·000688.SH)'},
+  {code:'pe_cyb', name:'创业板指PE', group:'指数PE', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pe·399006.SZ)'},
+  {code:'pe_kczz', name:'科创综指PE', group:'指数PE', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pe·000680.SH)'},
+  {code:'pe_csi500', name:'中证500PE', group:'指数PE', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pe·000905.SH)'},
+  {code:'pe_csi1000', name:'中证1000PE', group:'指数PE', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pe·000852.SH)'},
+  {code:'pe_csi2000', name:'中证2000PE', group:'指数PE', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pe·932000.CSI)'},
+  {code:'pe_ndx', name:'纳斯达克100PE', group:'指数PE', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pe·NDX.GI)'},
+  {code:'pe_spx', name:'标普500PE', group:'指数PE', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pe·SPX.GI)'},
 ];
 function precSeriesPanelHtml(){
   const item = x=>`<div class="prec-series-item">
-      <label title="${esc(x.code)} · ${esc(x.group)} · ${esc(x.type)}"><input type="checkbox" data-prec-series value="${esc(x.code)}" checked> <span>${esc(x.name)}</span></label>
+      <label title="${esc(x.code)}｜${esc(x.src)}｜单位 ${esc(x.unit)}｜${esc(x.type)}${x.type==='派生'?'（不请求外部接口）':''}"><input type="checkbox" data-prec-series value="${esc(x.code)}" checked> <span>${esc(x.name)}</span></label>
       <button type="button" class="prec-series-one" data-act="prec-one" data-code="${esc(x.code)}" title="仅采集${esc(x.name)}">采</button>
     </div>`;
   const grp = (name, title)=>`<div class="prec-series-group"><div class="prec-series-grp-title">${esc(title)}</div>
       <div class="prec-series-items">${PREMIUM_PICK_SERIES.filter(x=>x.group===name).map(item).join('')}</div></div>`;
   return `<div class="prec-series-panel" data-prec-series-panel hidden>
     <div class="prec-series-head">
-      <b>权益溢价与指数PE（15 项）</b>
+      <b>权益溢价与指数估值（15 项）</b>
       <span class="hint">可任意勾选单独采集；派生项仅本地重算，不请求外部接口</span>
       <label class="prec-series-all"><input type="checkbox" data-prec-series-all checked> 全选</label>
       <span class="hint" data-prec-series-count>已选 15 / 15 项</span>
     </div>
     <div class="prec-series-groups">
       ${grp('权益溢价','权益溢价（7 项：6 采集 + 1 派生）')}
-      ${grp('指数PE','指数 PE（8 项：科技 / 中小盘 / 海外）')}
+      ${grp('指数PE','指数估值 · PE（8 项：科技 / 中小盘 / 海外）')}
     </div>
+    <details class="prec-series-note">
+      <summary>采集项说明（点击展开）</summary>
+      <div class="prec-note-grid">
+        <div>
+          <b>权益溢价（7 项，单位 %）</b>
+          <p><code>hs300_fed / wind_a_fed</code> 为沪深300、万得全A 的 FED 差值风险溢价率 = 1 ÷ 指数 PE(TTM) − 10 年期国债收益率；<code>hs300_dividend / wind_a_dividend</code> 为股息溢价率 = 指数股息率 − 10 年期国债收益率，均来自韭圈儿「股债性价比」接口。</p>
+          <p><code>csi_dividend_fed</code>（风险溢价率，<code>metric=premium_diff</code>）与 <code>csi_dividend_yield</code>（股息率，<code>metric=xilv</code>）来自韭圈儿「指数估值」接口，标的 000922.CSI，源历史约 2016-12-21 起。<code>csi_dividend</code>（中证红利股息溢价率）为<b>派生项</b> = 当日股息率 − 当日 cn_10y，勾选后仅按所选区间本地重算，不请求外部接口。</p>
+        </div>
+        <div>
+          <b>指数估值 · PE（8 项，单位 倍）</b>
+          <p>均来自韭圈儿「指数估值」接口 <code>metric=pe</code>、<code>years2=10</code>，PE(TTM) = 指数总市值 ÷ 最近四个季度归母净利润之和；落库时 <code>risk_premium</code> 存 PE 倍数、<code>close</code> 存对应指数收盘、<code>ratio</code> 留空。</p>
+          <p>科技：<code>pe_kc50</code> 科创50（000688.SH，源自 2019-12-31）、<code>pe_cyb</code> 创业板指（399006.SZ）、<code>pe_kczz</code> 科创综指（000680.SH，源自 2025-01-20）；中小盘：<code>pe_csi500</code>（000905.SH）、<code>pe_csi1000</code>（000852.SH）、<code>pe_csi2000</code>（932000.CSI，源自 2023-08-11）；海外：<code>pe_ndx</code> 纳斯达克100（NDX.GI）、<code>pe_spx</code> 标普500（SPX.GI）。</p>
+        </div>
+      </div>
+      <div class="prec-note-foot">操作：勾选任意项后点「采集所选」只采勾选项；行尾「采」只采该 1 项。采集完成后仅重算所选序列的 6 窗口百分位；全选/默认不传 <code>series_codes</code> 时仍采集全部 14 个采集序列。</div>
+    </details>
   </div>`;
 }
 function precRowPanel(row){
@@ -3257,7 +3280,7 @@ const VIEWS = {
   tradecalc:()=>`<div class="trigger-grid">
     <div class="trigger-card"><div class="tc-head"><h3>🔁 手动重算 <small>兜底</small></h3><span class="badge bg-blue-lt">已就绪</span></div><div class="tc-body">
       <div class="tc-row"><button class="btn btn-primary btn-sm" data-act="trade-recalc-all">重新计算全部</button><label class="prec-field">按交易日 <input class="prec-input" type="date" value="${State.LAST}" style="width:130px" data-trade-recalc-date></label><button class="btn btn-sm" data-act="trade-recalc-date">重算该日</button></div>
-      <div class="tc-note"><b>计算范围</b>：读取 8 类交易原始表（exchange / margin / snapshot / breadth / congestion / risk_premium / bond_yield / index_futures），重算 11 项交易指标写入 trade_observation，并派生中证红利股息溢价率、计算权益溢价与指数PE 15 指标 × 6 窗口百分位写入 trade_risk_premium_percentile。<br>「重新计算全部」：覆盖全部有原始数据的交易日，整表替换；「重算该日」：仅覆盖所选交易日。「交易指标最新值」与「权益溢价百分位」即上述计算结果；原始表只读不改、永不清理，差分/占比分母始终基于原始值计算。</div></div></div>
+      <div class="tc-note"><b>计算范围</b>：读取 8 类交易原始表（exchange / margin / snapshot / breadth / congestion / risk_premium / bond_yield / index_futures），重算 11 项交易指标写入 trade_observation，并派生中证红利股息溢价率、计算权益溢价与指数估值 15 指标 × 6 窗口百分位写入 trade_risk_premium_percentile。<br>「重新计算全部」：覆盖全部有原始数据的交易日，整表替换；「重算该日」：仅覆盖所选交易日。「交易指标最新值」与「权益溢价百分位」即上述计算结果；原始表只读不改、永不清理，差分/占比分母始终基于原始值计算。</div></div></div>
     <div class="trigger-card"><div class="tc-head"><h3>📊 原始数据覆盖</h3></div><div class="tc-body">
       <div class="tc-row"><span class="hint">交易所概况 / 两融账户 / 全A个股快照 · 共 ${fmt(State.S.trade_rows)} 交易日</span></div>
       <div class="tc-note">快照仅当日不可回溯，已由独立定时任务每日 18:00 采集，不纳入全量采集；集中度与涨跌家数自采集日起累计。八类原始表：exchange / margin / snapshot / breadth / congestion / risk_premium / bond_yield / index_futures（股指期货持仓与基差，IF/IH/IC/IM，2024-01-01 起）；其中 risk_premium 长表同时存放权益溢价 7 项与指数 PE 8 项（PE 序号 pe_*）。</div></div></div></div>
@@ -3266,7 +3289,7 @@ const VIEWS = {
       <div class="ctl-params" data-preview-filter data-kind="tradepct" style="margin-bottom:10px">
         <select class="form-select" data-filter-variety title="按指标筛选" style="width:170px">
           <option value="">指标 · 全部</option>
-          ${PREMIUM_PICK_SERIES.map(x=>`<option value="${x.code}" ${x.code===(State.PREVIEW_STATE.tradepct?.variety||'')?'selected':''}>${x.group==='指数PE'?'指数PE · ':''}${x.name}（${x.unit}）</option>`).join('')}
+          ${PREMIUM_PICK_SERIES.map(x=>`<option value="${x.code}" ${x.code===(State.PREVIEW_STATE.tradepct?.variety||'')?'selected':''}>${x.group==='指数PE'?'指数估值 · ':''}${x.name}（${x.unit}）</option>`).join('')}
         </select>
         <label class="prec-field">开始 <input class="prec-input" type="date" style="width:130px" data-filter-start value="${esc(State.PREVIEW_STATE.tradepct?.start||'')}"></label>
         <span class="hint">~</span>
@@ -5490,8 +5513,8 @@ function handleAction(act, btn, e){
       if(cat==='trade' && code==='risk_premium'){
         const panel = precRowPanel(row);
         const picked = precSelectedCodes(panel);
-        if(panel && !picked.length){ toast('请至少勾选 1 项权益溢价/指数PE指标','warn'); break; }
-        if(picked.length){ payload.series_codes = picked; label = `精确采集(交易·权益溢价与指数PE·${picked.length}项)`; }
+        if(panel && !picked.length){ toast('请至少勾选 1 项权益溢价/指数估值指标','warn'); break; }
+        if(picked.length){ payload.series_codes = picked; label = `精确采集(交易·权益溢价与指数估值·${picked.length}项)`; }
       }
       submitJob('/api/collect/interface', payload, label);
       break;
@@ -6329,7 +6352,7 @@ function bindEvents(){
       const sel = row?.querySelector('[data-prec-code]');
       if(sel) sel.innerHTML = precCodeOptionsHtml(t.value);
       syncPrecSeriesPanel(row);
-      const n = previewCodeOptions(t.value).length;
+      const n = precCodeOptions(t.value).length;
       toast(`类别已切换为「${t.selectedOptions[0]?.text}」，可选「全部」或单个（共 ${n} 项）`,'info');
       return;
     }

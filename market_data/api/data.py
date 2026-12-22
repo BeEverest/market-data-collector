@@ -798,38 +798,21 @@ def api_collect_trade(payload: dict | None = None):
     """精确采集交易原始数据（Web 后台任务）。
 
     body 可选 {sources:[], series_codes:[], start, end}；series_codes 仅适用于
-    权益溢价与指数 PE 来源（15 项指标任意子集，省略/为空=全部 14 个采集序列）。
+    「权益溢价与指数估值」（risk_premium）来源（15 项指标任意子集，省略/为空=全部 14 个采集序列）；
+    未知来源（含仅用于预览展示的 index_pe）直接 400，不回退为全部来源。
     """
     payload = payload or {}
-    sources = payload.get("sources") or None
-    if isinstance(sources, str):
-        sources = [s.strip() for s in sources.split(",") if s.strip()]
-    if sources:
-        sources = [s for s in sources if s in state.TRADE_RAW_TABLES]
-    series_codes = payload.get("series_codes")
-    if isinstance(series_codes, str):
-        series_codes = [c.strip() for c in series_codes.split(",")]
-    if series_codes is not None:
-        series_codes = [str(c).strip() for c in series_codes if str(c).strip()] or None
-    if series_codes is not None:
-        unknown = [c for c in series_codes if c not in RISK_PREMIUM_BY_CODE]
-        if unknown:
-            raise HTTPException(
-                status_code=400,
-                detail="series_codes 含未知指标：" + ", ".join(unknown)
-                + "；可选：" + "/".join(s["code"] for s in RISK_PREMIUM_SERIES))
-        if not sources:
-            sources = ["risk_premium"]
-        elif "risk_premium" not in sources:
-            raise HTTPException(status_code=400,
-                                detail="series_codes 仅适用于 risk_premium 来源")
-        series_codes = list(dict.fromkeys(series_codes))
+    try:
+        sources, series_codes = tasks.normalize_trade_collect_request(
+            payload.get("sources"), payload.get("series_codes"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     start = (payload.get("start") or "").strip() or None
     end = (payload.get("end") or "").strip() or None
     job_id = tasks._submit(
         "collect_trade",
         lambda: tasks._do_collect_trade(sources, start, end, series_codes=series_codes),
-        name=("交易数据采集（权益溢价与指数PE · %d 项）" % len(series_codes)
+        name=("交易数据采集（权益溢价与指数估值 · %d 项）" % len(series_codes)
               if series_codes else "交易数据采集"),
         params={"sources": sources or [], "start": start, "end": end,
                 "series_codes": series_codes or []})

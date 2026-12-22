@@ -21,13 +21,21 @@ from market_data.task_center import TaskCancelled, TaskSpec
 from ..processors import trade as trade_calc
 from market_data.monitoring import Monitor, format_failure_detail
 from ..collectors.trade_calendar import last_completed_trade_day_n
-from ..premium_series import CSI_DIVIDEND_PREMIUM_CODE, RISK_PREMIUM_BY_CODE
+from ..premium_series import (
+    CSI_DIVIDEND_PREMIUM_CODE,
+    RISK_PREMIUM_BY_CODE,
+)
 from ..processors.derived import compute_derived
 
 router = APIRouter()
 
-from . import dataio, runtime  # 模块级引用：调用时才取属性，测试打桩才能穿透
-from .state import FLOW_STAGES, ON_ERROR_VALUES, PIPELINE_PRESETS, logger  # 导入期使用（装饰器等），必须直接绑定
+from . import dataio, runtime, state  # 模块级引用：调用时才取属性，测试打桩才能穿透
+from .state import (  # 导入期使用（装饰器等），必须直接绑定
+    FLOW_STAGES,
+    ON_ERROR_VALUES,
+    PIPELINE_PRESETS,
+    logger,
+)
 
 # 本模块的系统别名：模块内部互调写 ``_svc.xxx(...)``，与外部 ``tasks.xxx(...)`` 等价；
 # 让"内部调用必须可被打桩"这条约定在代码里看得见。
@@ -248,21 +256,52 @@ def _do_collect(macro_only: bool = False, etf_only: bool = False,
                 logger.warning("%s交易采集/计算失败：%s", tag, exc)
     return summary
 
-def _normalize_series_codes(series_codes: list[str] | str | None) -> list[str] | None:
-    """规范化权益溢价与指数 PE 的所选指标代码；空/None = 该来源全部采集序列。"""
-    if series_codes is None:
+def _split_code_list(value: list[str] | tuple[str, ...] | str | None) -> list[str] | None:
+    """把逗号字符串/列表规范化为非空去空白的字符串列表；全空返回 None。"""
+    if value is None:
         return None
-    if isinstance(series_codes, str):
-        series_codes = [c.strip() for c in series_codes.split(",")]
-    codes = [str(c).strip() for c in series_codes if str(c).strip()]
-    if not codes:
-        return None
-    unknown = [c for c in codes if c not in RISK_PREMIUM_BY_CODE]
-    if unknown:
+    items = value.split(",") if isinstance(value, str) else list(value)
+    codes = [str(c).strip() for c in items if str(c).strip()]
+    return codes or None
+
+
+def normalize_trade_collect_request(
+    sources: list[str] | tuple[str, ...] | str | None,
+    series_codes: list[str] | tuple[str, ...] | str | None = None,
+) -> tuple[list[str] | None, list[str] | None]:
+    """规范化交易精确采集的 sources 与 series_codes，返回 (sources, series_codes)。
+
+    - sources 省略/空 = 全部 8 类交易来源（TRADE_RAW_TABLES）；
+    - ``index_pe`` 仅为数据预览展示别名，不是独立采集来源：显式拒绝并提示改用
+      「权益溢价与指数估值」（risk_premium）+ series_codes 勾选 8 个指数 PE；
+    - 未知来源/未知指标一律报错，禁止过滤后变空回退为“全部来源”（避免误采其他指标）；
+    - ``series_codes`` 仅适用于 ``risk_premium`` 来源，省略/空 = 全部 14 个采集序列。
+    """
+    src = _split_code_list(sources)
+    sc = _split_code_list(series_codes)
+    if src and "index_pe" in src:
         raise ValueError(
-            "series_codes 含未知指标：" + ", ".join(unknown)
-            + "；可选：" + "/".join(RISK_PREMIUM_BY_CODE))
-    return list(dict.fromkeys(codes))
+            "估值指数PE 仅用于数据预览展示，不是独立采集来源；"
+            "请选择「权益溢价与指数估值」并勾选所需指数 PE 指标")
+    if src:
+        unknown = [s for s in src if s not in state.TRADE_RAW_TABLES]
+        if unknown:
+            raise ValueError(
+                "未知交易来源：" + ", ".join(unknown)
+                + "；可选：" + "/".join(state.TRADE_RAW_TABLES))
+        src = list(dict.fromkeys(src))
+    if sc is not None:
+        unknown = [c for c in sc if c not in RISK_PREMIUM_BY_CODE]
+        if unknown:
+            raise ValueError(
+                "series_codes 含未知指标：" + ", ".join(unknown)
+                + "；可选：" + "/".join(RISK_PREMIUM_BY_CODE))
+        if src is None:
+            src = ["risk_premium"]
+        elif "risk_premium" not in src:
+            raise ValueError("series_codes 仅适用于 risk_premium 来源")
+        sc = list(dict.fromkeys(sc))
+    return src, sc
 
 
 def _do_collect_trade(sources: list[str] | None = None, start: str | None = None,
@@ -271,18 +310,18 @@ def _do_collect_trade(sources: list[str] | None = None, start: str | None = None
                       series_codes: list[str] | str | None = None) -> str:
     """采集交易原始数据（只落库），供 Web 后台任务与定时编排调用。
 
-    series_codes 仅对「权益溢价与指数PE」来源生效：可选 15 项中任意指标子集。
+    series_codes 仅对「权益溢价与指数估值」来源生效：可选 15 项中任意指标子集。
     - 采集序列：仅请求所选序列并落库（省略/为空=全部 14 个采集序列）；
     - 派生项 csi_dividend：不请求外部接口，按所选区间用本地股息率与国债收益率重算派生行；
     - 随后只重算所选序列的 6 窗口百分位（其余原始表与计算表不动）。
     """
-    selected_codes = _normalize_series_codes(series_codes)
+    sources, selected_codes = _svc.normalize_trade_collect_request(sources, series_codes)
     config = runtime._cfg()
     db_path = runtime._db_path(config)
     monitor = Monitor(_pipeline.BASE_DIR, run_type=run_type, history_path=runtime._history_path(config),
                       db_path=db_path)
     tag = f"【{trigger}】"
-    logger.info("%s交易原始采集开始：源=%s | 区间=%s~%s | 权益溢价/指数PE所选=%s", tag,
+    logger.info("%s交易原始采集开始：源=%s | 区间=%s~%s | 权益溢价/指数估值所选=%s", tag,
                 sources or "全部", start or "默认", end or "默认",
                 selected_codes or "全部")
     raw = _pipeline.collect_trade_raw(config, monitor, start_date=start, end_date=end,
@@ -304,10 +343,10 @@ def _do_collect_trade(sources: list[str] | None = None, start: str | None = None
     failed = sum(1 for r in monitor.records if r["status"] == "failed")
     selected_note = ""
     if rp_selected:
-        selected_note = (f"；权益溢价与指数PE 精确采集所选 {len(selected_codes or [])} 项"
+        selected_note = (f"；权益溢价与指数估值 精确采集所选 {len(selected_codes or [])} 项"
                          f"（派生 csi_dividend {derived_n} 行 / 百分位重算 {pct_n} 行）")
     if series_codes is not None and selected_codes is None and rp_selected:
-        selected_note = f"；权益溢价与指数PE 精确采集全部采集序列（百分位重算 {pct_n} 行）"
+        selected_note = f"；权益溢价与指数估值 精确采集全部采集序列（百分位重算 {pct_n} 行）"
     summary = (f"交易原始落库：交易所 {written.get('exchange', 0)} / 两融 {written.get('margin', 0)} / "
                f"快照 {written.get('snapshot', 0)} / 涨跌家数 {written.get('breadth', 0)} / "
                f"成交集中度 {written.get('congestion', 0)} / 风险溢价与指数PE {written.get('risk_premium', 0)} / "

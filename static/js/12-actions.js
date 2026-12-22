@@ -216,7 +216,7 @@ function bindEvents(){
       const sel = row?.querySelector('[data-prec-code]');
       if(sel) sel.innerHTML = precCodeOptionsHtml(t.value);
       syncPrecSeriesPanel(row);
-      const n = previewCodeOptions(t.value).length;
+      const n = precCodeOptions(t.value).length;
       toast(`类别已切换为「${t.selectedOptions[0]?.text}」，可选「全部」或单个（共 ${n} 项）`,'info');
       return;
     }

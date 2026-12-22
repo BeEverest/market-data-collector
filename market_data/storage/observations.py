@@ -11,6 +11,7 @@ from pathlib import Path
 import pandas as pd
 
 from .core import ETF_COLUMNS, ETF_FALLBACK_MARK, ETF_VERSION_KEY, INDEX_COLUMNS, MACRO_COLUMNS, _bumps_etf_version, _bumps_version, _clean, _date_order_sql, connect, derived_biz_key, etf_biz_key, index_biz_key, init_schema, macro_biz_key
+from ..premium_series import shift_months
 
 @_bumps_version
 def upsert_macro(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
@@ -280,8 +281,9 @@ def read_index(path: str | Path, code: str | None = None,
                 "SELECT MAX(trade_date) FROM index_observation"
             ).fetchone()[0]
         if last:
+            # 日频指数按最新交易日滚动 N 个自然月（含端点），与看板 _date_window 同口径
             clauses.append("trade_date>=?")
-            args.append(f"{_month_back(str(last)[:7], -(months - 1))}-01")
+            args.append(shift_months(str(last)[:10], -months))
     where = " WHERE " + " AND ".join(clauses) if clauses else ""
     with connect(path) as conn:
         total = conn.execute(f"SELECT COUNT(*) AS n FROM index_observation{where}", args).fetchone()["n"]
@@ -359,7 +361,7 @@ def read_etf_with_changes(
     日期窗口下推到 SQL，不必把全表读进内存再 shift。DWS 缺失或落后于源数据时，
     回退到原来的 pandas 全量计算（结果一致，只是慢一些）。
 
-    window_months：仅看最近 N 个月（基于库中最大交易日回推），0/None 表示全部。
+    window_months：仅看最近 N 个自然月（基于库中最大交易日往前滚动，含端点），0/None 表示全部。
     与看板 `_etf_window` 的月份口径一致，用于减少传输与聚合量。
     """
     from market_data.processors.etf_change import ETF_CHANGE_COLUMNS, compute_etf_changes
@@ -387,10 +389,9 @@ def read_etf_with_changes(
                     "SELECT MAX(trade_date) FROM dws_etf_code_daily"
                 ).fetchone()[0]
                 if last:
-                    cutoff = _month_back(str(last)[:7], -(months - 1))
-                    # 与 pandas 侧 `trade_date[:7] >= cutoff` 等价
+                    # 与 pandas 侧 `trade_date[:10] >= cutoff` 等价：按最新交易日滚动 N 个自然月
                     clauses.append("trade_date>=?")
-                    args.append(f"{cutoff}-01")
+                    args.append(shift_months(str(last)[:10], -months))
             where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
             total = int(conn.execute(
                 f"SELECT COUNT(*) FROM dws_etf_code_daily{where}", args
@@ -440,8 +441,8 @@ def read_etf_with_changes(
     if end:
         df = df[df["交易日期"] <= str(end)[:10]]
     if months > 0 and not start and not end and not df.empty:
-        cutoff = _month_back(str(df["交易日期"].max())[:7], -(months - 1))
-        df = df[df["交易日期"].astype(str).str[:7] >= cutoff]
+        cutoff = shift_months(str(df["交易日期"].max())[:10], -months)
+        df = df[df["交易日期"].astype(str).str[:10] >= cutoff]
     total = len(df)
     df = df.sort_values(
         ["基金代码", "交易日期"],
@@ -527,7 +528,7 @@ def read_etf_period(
     - week/month：读 dws_etf_period 聚合表；DWS 未构建时回退到 pandas 聚合，
       保证冷库/未重建时也能正常出图。
 
-    window_months 基于库中最大「周期起始日」回推，与日表口径一致。
+    window_months 基于库中最大「周期起始日」往前滚动 N 个自然月，与日表口径一致。
     """
     from market_data.processors.etf_change import ETF_CHANGE_COLUMNS
 
@@ -554,8 +555,8 @@ def read_etf_period(
             df = df[df["交易日期"] <= str(end)[:10]]
         months = int(window_months or 0)
         if months > 0 and not start and not end and not df.empty:
-            cutoff = _month_back(str(df["交易日期"].max())[:7], -(months - 1))
-            df = df[df["交易日期"].astype(str).str[:7] >= cutoff]
+            cutoff = shift_months(str(df["交易日期"].max())[:10], -months)
+            df = df[df["交易日期"].astype(str).str[:10] >= cutoff]
         total = len(df)
         df = df.sort_values(
             ["基金代码", "交易日期"],
@@ -582,9 +583,8 @@ def read_etf_period(
                 "SELECT MAX(period_start) FROM dws_etf_period WHERE period_type=?", (period,)
             ).fetchone()[0]
             if last:
-                cutoff = _month_back(str(last)[:7], -(months - 1))
                 clauses.append("period_start>=?")
-                args.append(f"{cutoff}-01")
+                args.append(shift_months(str(last)[:10], -months))
         where = " WHERE " + " AND ".join(clauses)
         total = int(conn.execute(
             f"SELECT COUNT(*) FROM dws_etf_period{where}", args).fetchone()[0])

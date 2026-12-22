@@ -134,6 +134,69 @@ class TestValuationWindowStats:
         assert st2["p90"] == pytest.approx(4.8)
         assert st2["cur_pct"] == pytest.approx(83.33)
 
+    def test_dim_meta_validation_and_custom_slice(self, client, db_path):
+        """估值接口按 Tab(dim) 只返回当前图 + meta 实际/可用范围 + 非法入参 400。"""
+        self._seed_with_old(db_path)
+        self._build_book(db_path)
+
+        # 近1年 + 万得全A Tab：只返回 2 张图，附带 meta
+        near = client.get("/api/dashboard/valuation",
+                          params={"months": 12, "dim": "wind_a"})
+        assert near.status_code == 200
+        assert near.headers.get("x-dash-cache") == "snapshot"
+        d = near.json()
+        assert [c["id"] for c in d["charts"]] == ["val_wind_fed", "val_wind_dividend"]
+        assert d["meta"]["dim"] == "wind_a"
+        assert d["meta"]["actual"] == {
+            "start": "2026-11-18", "end": "2026-11-22", "days": 5}
+        assert d["meta"]["available"] == {
+            "start": "2024-01-15", "end": "2026-11-22", "days": 6}
+
+        # 科技 Tab：只返回 3 张指数 PE 图（即使序列未入库也保留空图骨架）
+        tech = client.get("/api/dashboard/valuation",
+                          params={"months": 12, "dim": "tech"}).json()
+        assert [c["id"] for c in tech["charts"]] == [
+            "val_pe_kc50", "val_pe_cyb", "val_pe_kczz"]
+
+        # 自定义区间 + dim：从该 Tab 的全量快照切片，stats 与 meta.actual 同步重算
+        custom = client.get("/api/dashboard/valuation", params={
+            "months": 12, "dim": "wind_a",
+            "start": "2026-11-20", "end": "2026-11-21",
+        }).json()
+        assert [c["id"] for c in custom["charts"]] == ["val_wind_fed", "val_wind_dividend"]
+        st = custom["charts"][0]["stats"]
+        assert st["n"] == 2 and st["mean"] == pytest.approx(4.5)
+        assert custom["meta"]["actual"] == {
+            "start": "2026-11-20", "end": "2026-11-21", "days": 2}
+        assert custom["meta"]["requested"]["start"] == "2026-11-20"
+        # 同一自定义区间再次请求命中切片缓存（仍返回完整切片结果）
+        again = client.get("/api/dashboard/valuation", params={
+            "months": 12, "dim": "wind_a",
+            "start": "2026-11-20", "end": "2026-11-21",
+        }).json()
+        assert again["charts"] == custom["charts"]
+        assert again["meta"]["actual"] == custom["meta"]["actual"]
+
+        # 合法但无数据的区间：200 + 空序列 + meta.actual.days=0
+        empty = client.get("/api/dashboard/valuation", params={
+            "months": 12, "dim": "wind_a",
+            "start": "2026-11-01", "end": "2026-11-02",
+        }).json()
+        assert all(len(s["data"]) == 0 for c in empty["charts"] for s in c["series"])
+        assert all(c["stats"]["n"] == 0 for c in empty["charts"])
+        assert empty["meta"]["actual"]["days"] == 0
+
+        # 非法入参统一 400：未知 Tab / 缺一端 / 格式错 / 起止颠倒
+        for params in (
+            {"dim": "bad"},
+            {"start": "2026-11-20"},
+            {"start": "2026-13-01", "end": "2026-11-21"},
+            {"start": "2026/11/20", "end": "2026-11-21"},
+            {"start": "2026-11-22", "end": "2026-11-20"},
+        ):
+            res = client.get("/api/dashboard/valuation", params=params)
+            assert res.status_code == 400, params
+
 
 class TestPremiumPercentileApi:
     def test_recompute_then_preview_latest_and_dashboard(self, client, db_path):

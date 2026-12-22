@@ -658,7 +658,7 @@ body,.app-shell,.layout,.main,#views{background:var(--bg)!important;color:var(--
 .pct-val{border-bottom:1px dotted rgba(155,176,204,.55);cursor:help}
 
 /* 估值页：每图 KPI 卡片（关键数字居中；日期右下角；当前百分位高亮） */
-.val-kpis{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px;padding:4px 6px 2px;margin-bottom:4px}
+.val-kpis{display:grid;grid-template-columns:1.1fr 1fr 2.4fr 2.2fr;gap:8px;padding:4px 6px 2px;margin-bottom:4px}
 .val-kpi{background:rgba(9,26,46,.6);border:1px solid rgba(155,176,204,.16);border-radius:9px;padding:8px 10px;text-align:center;position:relative}
 .val-kpi .k{font-size:11px;color:var(--muted);margin-bottom:3px;display:flex;align-items:center;justify-content:center;gap:5px}
 .val-kpi .k i{width:6px;height:6px;border-radius:50%;display:inline-block}
@@ -667,14 +667,23 @@ body,.app-shell,.layout,.main,#views{background:var(--bg)!important;color:var(--
 .val-kpi .foot{display:flex;justify-content:center;align-items:center;gap:6px;margin-top:4px;font-size:10.5px;color:var(--muted)}
 .val-kpi .foot .pct-line{text-align:center;white-space:nowrap}
 .val-kpi .foot .pct{color:var(--warn);font-weight:700}
+/* 估值 KPI：分位与区间指标各合并为一张卡，四张卡同一行平铺 */
+.val-kpi.wide{display:flex;flex-direction:column;align-items:center;justify-content:center}
+.val-quantile-row,.val-metric-row{display:flex;gap:10px;flex-wrap:nowrap;align-items:flex-end;justify-content:center;width:100%}
+.val-metric-row{gap:18px}
+.val-quantile-row>div,.val-metric-row>div{display:flex;flex-direction:column;gap:2px;min-width:64px}
+.val-metric-row>div{min-width:96px}
+.val-quantile-k,.val-metric-k{font-size:10px;color:var(--muted);white-space:nowrap}
+.val-quantile-row b,.val-metric-row b{font-size:14px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+.val-pct-up{color:#ff5b52}.val-pct-down{color:#35c98b}
 .chart-box.val-chart{height:360px}
 .val-notes{margin-top:12px}
 .val-notes-body{font-size:11.5px;color:var(--muted);line-height:1.85}
 .val-notes-body>div{margin-bottom:4px}
 .val-notes-body b{color:var(--ink);font-weight:600}
 .val-notes-body code{color:var(--warn);font-family:inherit}
-@media (max-width:1280px){.val-kpis{grid-template-columns:repeat(4,minmax(0,1fr))}}
-@media (max-width:900px){.val-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:1280px){.val-kpis{grid-template-columns:1.1fr 1fr}.val-kpi.wide{grid-column:1 / -1}}
+@media (max-width:900px){.val-kpis{grid-template-columns:1fr}.val-kpi.wide{grid-column:auto}}
 
 
 /* 采集控制台：权益溢价与指数PE（15 项）精确采集指标选择面板 */

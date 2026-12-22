@@ -2233,14 +2233,48 @@ class TestDashboardNewViews:
         assert [c.locator("h3").inner_text() for c in
                 view.locator('[data-chart-card="val_wind_fed"], [data-chart-card="val_wind_dividend"]').all()] == [
             "图1：万得全A风险溢价率", "图2：万得全A股息溢价率"]
-        # 每图 7 张 KPI 卡（指标+当前百分位、均值、10/20/50/80/90 分位）
+        # 后端按 Tab(dim) 只返回当前图的切片数据，并回传 meta.actual / meta.available；
+        # 日期框保留用户/快捷选择的区间，不再被改写成数据首末交易日
+        info = page.evaluate("""() => {
+          const dates = (State.DB.valuation?.charts||[]).flatMap(c => (c.series||[]).flatMap(s => (s.data||[]).map(p=>p[0])))
+            .filter(d => /^\\d{4}-\\d{2}-\\d{2}$/.test(d));
+          const v = document.querySelector('.view.active');
+          const meta = State.DB.valuation?.meta || {};
+          return {min:dates.reduce((a,b)=>a<b?a:b), max:dates.reduce((a,b)=>a>b?a:b),
+                  start:v.querySelector('[data-range-start]').value,
+                  end:v.querySelector('[data-range-end]').value,
+                  stateLast:State.LAST,
+                  ids:(State.DB.valuation?.charts||[]).map(c=>c.id),
+                  meta:meta,
+                  head:v.querySelector('[data-dash-meta]').textContent};
+        }""")
+        assert info["ids"] == ["val_wind_fed", "val_wind_dividend"]
+        assert info["meta"]["dim"] == "wind_a"
+        assert info["meta"]["actual"] == {"start": info["min"], "end": info["max"], "days": 6}
+        assert info["meta"]["available"]["start"] == info["min"]
+        assert info["meta"]["available"]["end"] == info["max"]
+        assert info["end"] == info["stateLast"]  # 快捷/默认请求的区间原样保留，不被改写
+        assert info["head"] == f"实际数据 {info['min']} ~ {info['max']} · 6 个交易日"
+        # 快捷区间按数据最新日滚动自然月（与后端同口径），月末对齐
+        shifted = page.evaluate("""() => ({
+          y1: shiftMonthDate('2026-12-21', -12),
+          half: shiftMonthDate('2026-08-31', -6),
+          mon: shiftMonthDate('2026-11', -12),
+          span: dataSpanFromCharts([{series:[{data:[['2025-12-22',1],['2026-12-21',2]]}]}], true),
+        })""")
+        assert shifted == {"y1": "2025-12-21", "half": "2026-02-28",
+                           "mon": "2025-11", "span": {"start": "2025-12-22", "end": "2026-12-21"}}
+        # 每图 4 张 KPI 卡：指标+当前百分位、历史均值、区间分位参考、指数区间表现
         for chart_id in ("val_wind_fed", "val_wind_dividend"):
             card = view.locator(f'[data-chart-card="{chart_id}"]')
-            assert card.locator(".val-kpi").count() == 7
+            assert card.locator(".val-kpi").count() == 4
             text = card.inner_text()
-            for label in ("当前百分位", "10 分位值", "20 分位值",
-                          "50 分位值", "80 分位值", "90 分位值"):
+            for label in ("当前百分位", "历史均值", "区间分位参考", "指数区间表现",
+                          "10 分位", "20 分位", "50 分位", "80 分位", "90 分位",
+                          "区间涨幅", "最大回撤", "最大涨幅"):
                 assert label in text, label
+            assert card.locator(".val-kpi").evaluate_all(
+                "els => new Set(els.map(e => Math.round(e.getBoundingClientRect().top))).size") == 1
         # 切到沪深300 Tab：2 张图（图1/图2），万得全A 图不再显示
         tabs.nth(1).click()
         page.wait_for_timeout(300)
@@ -2294,6 +2328,65 @@ class TestDashboardNewViews:
         assert "中证红利" in notes_text and "股息率" in notes_text
         assert page._js_errors == []
 
+    def test_valuation_custom_range_validation_and_empty_state(self, page):
+        """估值自定义区间：前端拦截非法日期并提示；合法区间原样回显，无数据区间显示空态。"""
+        _switch(page, "dashval")
+        view = page.locator("#v-dashval")
+        page.wait_for_selector('#v-dashval [data-chart-card="val_wind_fed"]')
+        hint = view.locator("[data-range-hint]")
+
+        # 结束日期晚于最新数据日：拦截提示且不发请求（meta 仍为上次有效结果）
+        view.locator("[data-range-end]").fill("2026-12-31")
+        view.locator("[data-range-end]").dispatch_event("change")
+        page.wait_for_timeout(150)
+        assert "结束日期不能晚于最新数据日 2026-10-26" in hint.inner_text()
+        assert page.evaluate("State.DB.valuation.meta.actual.end") == "2026-10-26"
+
+        # 先改结束日再改开始日 → 精确区间 2026-10-21 ~ 2026-10-23
+        view.locator("[data-range-end]").fill("2026-10-23")
+        view.locator("[data-range-end]").dispatch_event("change")
+        page.wait_for_function(
+            "() => State.DB.valuation?.meta?.actual?.end === '2026-10-23'", timeout=15000)
+        view.locator("[data-range-start]").fill("2026-10-21")
+        view.locator("[data-range-start]").dispatch_event("change")
+        page.wait_for_function(
+            "() => (State.DB.valuation?.meta?.actual?.start || '') === '2026-10-21'", timeout=15000)
+        res = page.evaluate("""() => ({
+            start: document.querySelector('#v-dashval [data-range-start]').value,
+            end: document.querySelector('#v-dashval [data-range-end]').value,
+            meta: State.DB.valuation.meta,
+            hint: document.querySelector('#v-dashval [data-range-hint]').textContent,
+            head: document.querySelector('#v-dashval [data-dash-meta]').textContent,
+        })""")
+        assert res["start"] == "2026-10-21" and res["end"] == "2026-10-23"
+        assert res["meta"]["actual"] == {
+            "start": "2026-10-21", "end": "2026-10-23", "days": 3}
+        assert res["meta"]["requested"]["start"] == "2026-10-21"
+        assert res["hint"] == "已进入自定义日期范围"
+        assert "实际数据 2026-10-21 ~ 2026-10-23" in res["head"]
+
+        # 开始日期晚于结束日期：拦截提示，不覆盖上次有效 meta
+        view.locator("[data-range-start]").fill("2026-10-27")
+        view.locator("[data-range-start]").dispatch_event("change")
+        page.wait_for_timeout(150)
+        assert "开始日期不能晚于结束日期" in hint.inner_text()
+        assert page.evaluate("State.DB.valuation.meta.actual.end") == "2026-10-23"
+
+        # 无数据区间（周末 2026-10-24 ~ 2026-10-25）：空态 + 日期框保留用户所选
+        view.locator("[data-range-end]").fill("2026-10-25")
+        view.locator("[data-range-end]").dispatch_event("change")
+        page.wait_for_timeout(100)
+        view.locator("[data-range-start]").fill("2026-10-24")
+        view.locator("[data-range-start]").dispatch_event("change")
+        page.wait_for_function(
+            "() => State.DB.valuation?.meta?.actual?.days === 0", timeout=15000)
+        page.wait_for_selector("#v-dashval [data-val-empty]")
+        assert "该区间无数据" in view.locator("[data-val-empty]").inner_text()
+        assert view.locator("[data-range-start]").input_value() == "2026-10-24"
+        assert view.locator("[data-range-end]").input_value() == "2026-10-25"
+        assert "所选区间无数据" in view.locator("[data-dash-meta]").inner_text()
+        assert page._js_errors == []
+
     def test_valuation_stats_chart_series_and_tooltip(self, page):
         """估值图：指标 + 均值 + 10/20/50/80/90 分位参考线 + 右轴黄线指数；tooltip 区分 % 与 点。"""
         out = page.evaluate("""() => {
@@ -2340,6 +2433,55 @@ class TestDashboardNewViews:
         assert ["沪深300", 1, "#ffe066"] in out["series"]
         assert "8 %" in out["tip"]
         assert "4,105 点" in out["tip"] or "4105 点" in out["tip"]
+        assert page._js_errors == []
+
+    def test_valuation_event_marks_and_index_extremes(self, page):
+        """估值图：924/1127 竖线仅在区间包含日期时出现；最高/最低点位以 graphic 标注。"""
+        out = page.evaluate("""() => {
+          const mkNode = () => {
+            const node = document.createElement('div');
+            node.style.cssText = 'width:700px;height:360px;position:absolute;left:-9999px;top:0';
+            document.body.appendChild(node);
+            return node;
+          };
+          const base = {
+            id:'val_wind_fed', layout:'valuation_stats', metric_label:'风险溢价率',
+            index_name:'万得全A', metric_unit:'%',
+            stats:{date:'2026-12-01', n:5, value:4.0, mean:3.5, p10:2.5, p20:2.8,
+                   p50:3.5, p80:4.2, p90:4.6, cur_pct:70.0,
+                   index_return:{pct:10.0,
+                     high:{date:'2024-09-24', value:7200},
+                     low:{date:'2026-11-27', value:3800}}},
+            series:[
+              {name:'风险溢价率',type:'line',y_axis_index:0,
+               data:[['2024-09-23',4.2],['2024-09-24',4.0],['2026-11-26',3.6],
+                     ['2026-11-27',3.4],['2026-12-01',4.0]]},
+              {name:'万得全A',type:'line',y_axis_index:1,
+               data:[['2024-09-23',7000],['2024-09-24',7200],['2026-11-26',3900],
+                     ['2026-11-27',3800],['2026-12-01',4000]]},
+            ],
+          };
+          const node = mkNode();
+          const ins = renderValuationStatsNode(node, base, 0);
+          const opt = ins.getOption();
+          const marks = ((opt.series[0]||{}).markLine||{}).data || [];
+          const walk = nodes => (nodes||[]).flatMap(n => n.elements ? walk(n.elements) : (n.children ? [n, ...walk(n.children)] : [n]));
+          const texts = walk(opt.graphic).filter(n => n.type === 'text').map(n => n.style.text);
+          node.remove();
+          // 区间不含 924/1127：不画竖线；极值点日期不在区间内也不画标注
+          const node2 = mkNode();
+          const narrow = {...base, series:base.series.map(s => ({...s,
+            data:s.data.filter(p => !['2024-09-24','2026-11-27'].includes(p[0]))}))};
+          const ins2 = renderValuationStatsNode(node2, narrow, 0);
+          const marks2 = ((ins2.getOption().series[0]||{}).markLine||{}).data || [];
+          const g2 = ins2.getOption().graphic || [];
+          node2.remove();
+          return {marks:marks.map(d => d.label.formatter), texts, marks2:marks2.length, g2:g2.length};
+        }""")
+        assert out["marks"] == ["924", "1127"]
+        assert any("最高 7,200" in t for t in out["texts"]), out["texts"]
+        assert any("最低 3,800" in t for t in out["texts"]), out["texts"]
+        assert out["marks2"] == 0 and out["g2"] == 0
         assert page._js_errors == []
 
     def test_valuation_pe_chart_unit_and_tooltip(self, page):
@@ -5034,3 +5176,4 @@ class TestPremiumSeriesPreciseCollectWebUI:
                        ("hs300_fed", "wind_a_fed", "csi_dividend"))
         assert "权益溢价与指数估值" in calls[0]["label"] and "8项" in calls[0]["label"]
         assert page._js_errors == []
+

@@ -127,7 +127,8 @@ function bindEvents(){
       }else syncFuturesModeBtns(host);
       return;
     }
-    // 估值顶部指数标签：万得全A / 沪深300 / 中证红利 / 科技 / 中小盘 / 海外，前端按 Tab 过滤已加载图表，不重新请求
+    // 估值顶部指数标签：万得全A / 沪深300 / 中证红利 / 科技 / 中小盘 / 海外。
+    // 接口只返回当前 Tab 的图（带 dim 请求），切换 Tab 需按当前区间重新取数。
     const valTab = e.target.closest('.val-dim-tab');
     if(valTab){
       const next = valTab.dataset.valDim;
@@ -135,7 +136,7 @@ function bindEvents(){
       if(next && VAL_DIMS.some(x=>x[0]===next) && next!==State.valDim){
         State.valDim = next;
         syncValDimTabs(host);
-        renderDash();
+        loadDashboard();
       }else syncValDimTabs(host);
       return;
     }
@@ -275,7 +276,21 @@ function bindEvents(){
     if(t.matches('[data-range-start],[data-range-end]')){
       const view=activeView();
       $$('.seg-btn[data-months]',view).forEach(x=>x.classList.remove('active'));
-      const hint=view?.querySelector('[data-range-hint]'); if(hint) hint.textContent='已进入自定义日期范围';
+      const hint=view?.querySelector('[data-range-hint]');
+      if(State.curView==='dashval'){
+        // 估值自定义区间：前端先校验，非法不发请求并提示；合法按区间重新取当前 Tab 的切片
+        const s=view?.querySelector('[data-range-start]')?.value||'';
+        const e=view?.querySelector('[data-range-end]')?.value||'';
+        const err=validateValuationRange(s,e,State.DB.valuation?.meta?.available);
+        if(err){
+          if(hint){ hint.textContent=err; hint.style.color='#ff5b52'; }
+          return;
+        }
+        if(hint){ hint.textContent='已进入自定义日期范围'; hint.style.color=''; }
+        loadDashboard();
+        return;
+      }
+      if(hint) hint.textContent='已进入自定义日期范围';
       if(State.curView.startsWith('dash')) loadDashboard();
       if(State.curView==='etfcalc') loadEtfCalc();
     }

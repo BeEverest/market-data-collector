@@ -263,6 +263,54 @@ function chartRange(view){
   return { start:s, end:e };
 }
 /* 判断某个数据点日期是否落在区间内（兼容 YYYY-MM 与 YYYY-MM-DD） */
+/* 从已加载的图数据取实际首末日期：日期框与快捷区间必须以数据的真实区间为准，
+ * 不能只看系统交易日历的 State.LAST（数据未采到最新交易日时会与图形不一致）。
+ * fullDateOnly=true 时只认 YYYY-MM-DD（日频图），否则兼容月频的 YYYY-MM。 */
+function dataSpanFromCharts(charts, fullDateOnly){
+  let lo = '', hi = '';
+  const re = fullDateOnly ? /^\d{4}-\d{2}-\d{2}$/ : /^\d{4}-\d{2}(?:-\d{2})?$/;
+  for(const c of charts || []){
+    for(const s of c?.series || []){
+      for(const p of s?.data || []){
+        const d = String(p?.[0] || '');
+        if(!re.test(d)) continue;
+        if(!lo || d < lo) lo = d;
+        if(!hi || d > hi) hi = d;
+      }
+    }
+  }
+  return lo ? {start:lo, end:hi} : null;
+}
+function valuationDataSpan(charts){
+  return dataSpanFromCharts(charts, true);
+}
+/* 估值页自定义区间前端校验：返回错误文案，空串表示合法。
+ * 规则与后端 /api/dashboard/valuation 400 兜底一致：两端齐全、YYYY-MM-DD、开始≤结束、
+ * 结束不得晚于数据最新日（available.end，缺失时回落系统最新交易日）。
+ * 开始早于数据最早日允许（由后端切片自然截取/空区间提示），避免顺序改两个日期时被误拦截。 */
+function validateValuationRange(start, end, available){
+  const okDate = v => /^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(new Date(v+'T00:00:00').getTime());
+  const s = String(start||'').trim(), e = String(end||'').trim();
+  if(!s || !e) return '请选择完整的开始和结束日期';
+  if(!okDate(s) || !okDate(e)) return '日期格式应为 YYYY-MM-DD';
+  if(s > e) return '开始日期不能晚于结束日期';
+  const hi = available && available.end ? available.end : (State.LAST||'');
+  if(hi && e > hi) return `结束日期不能晚于最新数据日 ${hi}`;
+  return '';
+}
+/* 日期/月份按自然月平移（月末对齐：2026-08-31 减 6 月 → 2026-02-28）。
+ * 与后端 premium_series.shift_months 同口径，快捷区间「近 N 个月」即往前提 N 个月（含端点）。 */
+function shiftMonthDate(s, months){
+  const m = /^(\d{4})-(\d{2})(?:-(\d{2}))?$/.exec(String(s||''));
+  if(!m) return '';
+  const total = Number(m[1])*12 + (Number(m[2])-1) + Number(months||0);
+  const ny = Math.floor(total/12), nm = total - ny*12 + 1;
+  const ymd = `${String(ny).padStart(4,'0')}-${String(nm).padStart(2,'0')}`;
+  if(!m[3]) return ymd;
+  const last = new Date(Date.UTC(ny, nm, 0)).getUTCDate();
+  const nd = Math.min(Number(m[3]), last);
+  return `${ymd}-${String(nd).padStart(2,'0')}`;
+}
 function inChartRange(date, range){
   if(!range || (!range.start && !range.end)) return true;
   const raw = String(date||'');
@@ -907,26 +955,33 @@ const VAL_CLR = {
 };
 function valuationKpiHtml(chart){
   const st = chart.stats || {};
+  const ir = st.index_return || {};
   const metricLabel = chart.metric_label || '指标';
   const unit = chart.metric_unit || '%';
   const unitSuffix = unit === '%' ? ' %' : (' ' + unit);
   const n = st.n==null ? 0 : st.n;
   const num = v => v==null ? '—' : (Number(v).toFixed(2) + unitSuffix);
   const pct = st.cur_pct==null ? '—' : (Number(st.cur_pct).toFixed(2) + '%');
-  const cards = [
-    ['历史均值', VAL_CLR.mean, num(st.mean), `区间样本均值 · ${fmt(n)} 天`],
-    ['10 分位值', VAL_CLR.p10, num(st.p10), '区间极低位参考'],
-    ['20 分位值', VAL_CLR.p20, num(st.p20), '区间低位参考'],
-    ['50 分位值', VAL_CLR.p50, num(st.p50), '区间中位数'],
-    ['80 分位值', VAL_CLR.p80, num(st.p80), '区间高位参考'],
-    ['90 分位值', VAL_CLR.p90, num(st.p90), '区间极高位参考'],
-  ];
+  const pctText = v => v==null ? '—' : ((v>=0?'+':'') + Number(v).toFixed(2) + '%');
+  const pctCls = v => v==null ? '' : (v>=0 ? 'val-pct-up' : 'val-pct-down');
+  const ptText = v => v==null ? '—' : Number(v).toLocaleString('zh-CN',{maximumFractionDigits:2});
   const main = `<div class="val-kpi val-kpi-main"><div class="k"><i style="background:${VAL_CLR.metric}"></i>${esc(metricLabel)}</div>`
     + `<div class="v">${num(st.value)}</div>`
-    + `<div class="foot"><span class="pct-line">当前百分位 <b class="pct">${pct}</b></span></div></div>`;
-  return `<div class="val-kpis">${main}` + cards.map(([k,color,v,d])=>
-    `<div class="val-kpi"><div class="k"><i style="background:${color}"></i>${k}</div>`
-    + `<div class="v">${v}</div><div class="d">${d}</div></div>`).join('') + '</div>';
+    + `<div class="foot"><span class="pct-line">当前百分位 <b class="pct" style="color:var(--ink)">${pct}</b></span></div></div>`;
+  const mean = `<div class="val-kpi"><div class="k"><i style="background:${VAL_CLR.mean}"></i>历史均值</div>`
+    + `<div class="v">${num(st.mean)}</div><div class="d">区间样本均值 · ${fmt(n)} 天</div></div>`;
+  const qItem = (k,color,v)=>`<div><span class="val-quantile-k">${k}</span><b style="color:${color}">${num(v)}</b></div>`;
+  const quant = `<div class="val-kpi wide"><div class="k"><i style="background:${VAL_CLR.p10}"></i>区间分位参考</div>`
+    + `<div class="val-quantile-row">`
+    + qItem('10 分位', VAL_CLR.p10, st.p10) + qItem('20 分位', VAL_CLR.p20, st.p20)
+    + qItem('50 分位', VAL_CLR.p50, st.p50) + qItem('80 分位', VAL_CLR.p80, st.p80)
+    + qItem('90 分位', VAL_CLR.p90, st.p90) + `</div></div>`;
+  const mItem = (k,v)=>`<div><span class="val-metric-k">${k}</span><b class="${pctCls(v)}">${pctText(v)}</b></div>`;
+  const metrics = `<div class="val-kpi wide"><div class="k"><i style="background:${VAL_CLR.metric}"></i>指数区间表现</div>`
+    + `<div class="val-metric-row">`
+    + mItem('区间涨幅', ir.pct) + mItem('最大回撤', ir.max_drawdown?.pct) + mItem('最大涨幅', ir.max_gain?.pct)
+    + `</div></div>`;
+  return `<div class="val-kpis">${main}${mean}${quant}${metrics}</div>`;
 }
 function renderValuationStatsNode(node, chart, months){
   if(!node) return null;
@@ -948,8 +1003,20 @@ function renderValuationStatsNode(node, chart, months){
     lineStyle:{width:opt.width||1.6, color, type:opt.type||'solid', opacity:opt.opacity==null?1:opt.opacity},
     itemStyle:{color},
   });
+  // 924 / 1127 事件竖线：只有所选区间包含该交易日时才画，避免区间外标记误导
+  const EVENT_MARKS = [
+    {date:'2024-09-24', label:'924', color:'#f5b85c'},
+    {date:'2026-11-27', label:'1127', color:'#22d3ee'},
+  ].filter(m => categories.includes(m.date)).map(m => ({
+    xAxis:m.date,
+    label:{formatter:m.label, color:m.color, position:'insideEndTop', rotate:0, distance:[0,6],
+      fontSize:12, fontWeight:700, backgroundColor:'rgba(7,22,40,.85)', padding:[2,5], borderRadius:3},
+    lineStyle:{color:m.color, type:'dashed', width:1.8},
+  }));
+  const metricLine = line(metricName, metricData, VAL_CLR.metric, {width:2.6});
+  if(EVENT_MARKS.length) metricLine.markLine = {silent:true, symbol:['none','none'], data:EVENT_MARKS};
   const series = [
-    line(metricName, metricData, VAL_CLR.metric, {width:2.6}),
+    metricLine,
     line('历史均值', flat(st.mean), VAL_CLR.mean, {type:'dashed', width:1.6}),
     line('10分位值', flat(st.p10), VAL_CLR.p10, {type:'dotted', width:1.6}),
     line('20分位值', flat(st.p20), VAL_CLR.p20, {type:'dotted', width:1.6}),
@@ -993,6 +1060,31 @@ function renderValuationStatsNode(node, chart, months){
     dataZoom:[{type:'inside'},{type:'slider',height:16,bottom:6,brushSelect:false}],
     series,
   },{notMerge:true});
+  // 区间最高/最低点位：后端 stats.index_return 给出日期与点位，按右轴坐标叠加标注；
+  // 用 graphic 而非 markPoint，避免右轴系列 markPoint 在部分 ECharts 版本下不渲染。
+  const ir = st.index_return || {};
+  const hi = ir.high || {}, lo = ir.low || {};
+  const ptText = v => v==null ? '—' : Number(v).toLocaleString('zh-CN',{maximumFractionDigits:2});
+  const pixelOf = p => {
+    if(!p || !p.date || p.value==null || !categories.includes(p.date)) return null;
+    const xy = ins.convertToPixel({xAxisIndex:0, yAxisIndex:1}, [p.date, p.value]);
+    return (Array.isArray(xy) && xy.every(v=>Number.isFinite(v))) ? xy : null;
+  };
+  const graphics = [];
+  const hp = pixelOf(hi), lp = pixelOf(lo);
+  if(hp){
+    graphics.push(
+      {type:'circle', shape:{cx:hp[0], cy:hp[1], r:5}, style:{fill:'#ff5b52', stroke:'#fff', lineWidth:1}, silent:true, z:100},
+      {type:'text', style:{text:'最高 '+ptText(hi.value), x:hp[0]-44, y:hp[1]-30, fill:'#ffd7d4', fontSize:11, fontWeight:700,
+        backgroundColor:'rgba(7,22,40,.9)', padding:[3,5], borderRadius:3}, silent:true, z:101});
+  }
+  if(lp){
+    graphics.push(
+      {type:'circle', shape:{cx:lp[0], cy:lp[1], r:5}, style:{fill:'#35c98b', stroke:'#fff', lineWidth:1}, silent:true, z:100},
+      {type:'text', style:{text:'最低 '+ptText(lo.value), x:lp[0]-44, y:lp[1]+14, fill:'#b7f0d5', fontSize:11, fontWeight:700,
+        backgroundColor:'rgba(7,22,40,.9)', padding:[3,5], borderRadius:3}, silent:true, z:101});
+  }
+  if(graphics.length) ins.setOption({graphic:graphics});
   return ins;
 }
 /* ==========================================================================

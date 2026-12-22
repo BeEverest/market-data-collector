@@ -1233,6 +1233,11 @@ function dashGroupParams(group){
     q.set('overlay_index', overlay); q.set('dim', dim);
   }else{
     q.set('months', String(months));
+    if(group==='valuation'){
+      // 估值接口只返回当前 Tab 的图，切 Tab 需带 dim 重新请求
+      const dim = VAL_DIMS.some(x=>x[0]===State.valDim) ? State.valDim : 'wind_a';
+      q.set('dim', dim);
+    }
     if(group==='trade' && view?.querySelector('[data-days]')) q.set('days', view.querySelector('[data-days]').value);
   }
   if(range.start) q.set('start', range.start);
@@ -1262,7 +1267,7 @@ async function _loadDashboardGroupOnce(group, key, force){
     const data = group==='bond'
       ? {charts:res.charts||[], terms:res.terms||[], default_terms:res.default_terms||[]}
       : group==='valuation'
-        ? {charts:res.charts||[], summary:res.summary||{}}
+        ? {charts:res.charts||[], summary:res.summary||{}, meta:res.meta||{}}
         : {charts:res.charts||[]};
     State.DB[group] = data;
     State.DASH_GROUP_KEYS[group] = key;

@@ -36,6 +36,7 @@ import time
 from typing import Callable, Iterable
 
 from .dash_cache import CachedResponse
+from .premium_series import shift_months
 
 logger = logging.getLogger(__name__)
 
@@ -135,11 +136,17 @@ def slice_payload(payload: dict, start: str = "", end: str = "") -> dict:
 
 
 def slice_window(payload: dict, months: int) -> dict:
-    """按「最近 N 个月」裁剪；months<=0 表示全部，原样返回。"""
+    """按「最近 N 个月」裁剪；months<=0 表示全部，原样返回。
+
+    日频数据（YYYY-MM-DD）按「最新数据日往前滚动 N 个自然月（含端点）」裁剪，
+    例如最新日 2026-12-21 的近 1 年覆盖 2025-12-21 起，而不是对齐到 2026-01-01；
+    月频数据（YYYY-MM）没有日粒度，仍按「含最新月在内的 N 个自然月」裁剪。
+    """
     if not months or months <= 0:
         return payload
     charts = payload.get("charts") or []
     last = ""
+    last_month = ""
     for chart in charts:
         for s in (chart.get("series") or []) if isinstance(chart, dict) else []:
             for point in (s.get("data") or [])[-3:]:
@@ -148,11 +155,16 @@ def slice_window(payload: dict, months: int) -> dict:
                 if not isinstance(point, (list, tuple)) or not point:
                     continue
                 head = str(point[0])
-                if len(head) >= 7 and head[:4].isdigit() and head[4] == "-":
-                    last = max(last, head[:7])
-    if not last:
+                if len(head) >= 10 and head[:4].isdigit() and head[4] == "-" and head[7] == "-":
+                    last = max(last, head[:10])
+                elif len(head) >= 7 and head[:4].isdigit() and head[4] == "-":
+                    last_month = max(last_month, head[:7])
+    if last:
+        start = shift_months(last, -int(months))
+    elif last_month:
+        start = f"{_month_back(last_month, -(int(months) - 1))}-01"
+    else:
         return payload
-    start = f"{_month_back(last, -(int(months) - 1))}-01"
     return slice_payload(payload, start=start, end="")
 
 
@@ -330,8 +342,8 @@ def pick_window(months: int, start: str | None, end: str | None,
     `end=最后交易日`）。若不归一，每天算出的 start/end 都不同，键永远对不上，
     预生成的窗口条目全部失效——这正是改造前「每天第一次打开必 miss」的根因。
 
-    判定用「起点为月初 + 终点贴近最新日」两个条件，而不是逐日精确比对：
-    各分组的最新日不同（指数比 ETF 多一天），精确比对会让 etf 组永远 miss。
+    判定用「终点贴近最新数据日（±容差）+ 起点贴近滚动 N 月起点（±12 天）」，
+    而不是逐日精确比对：各分组的最新日不同（指数比 ETF 多一天），精确比对会让 etf 组永远 miss。
     """
     s = str(start or "").strip()[:10]
     e = str(end or "").strip()[:10]
@@ -345,24 +357,22 @@ def pick_window(months: int, start: str | None, end: str | None,
     # 缓存永远命中不了，同一份数据被反复现算（实测 300–1200ms/次）。因此缺 last_date
     # 时改用「请求终点」作为参照：跨度校验仍然有效，自定义区间照样能识别出来。
     last = str(last_date or e)[:10]
-    # 终点必须贴近最新日（10 天容差）：早于它的就是用户自己选的区间
     try:
         from datetime import date as _date
         y, mo, d = (int(x) for x in last.split("-"))
         lag = (_date(y, mo, d) - _date(*[int(x) for x in e.split("-")])).days
-    except (ValueError, TypeError):
-        lag = 99
-    if lag < 0 or lag > 10:
-        return (0, s, e)
-    # 起点到最新日的跨度与「N 个月」的差在 12 天内，就认作快捷范围。
-    # 用实际跨度而不是「月份是否对齐月初」：前端把近一年算成「去年同日」，
-    # 起点并不是月初（实测 2025-12-07 ~ 2026-12-07），按月初判定会永远 miss。
-    try:
-        y2, m2, d2 = (int(x) for x in s.split("-"))
-        span = (_date(y, mo, d) - _date(y2, m2, d2)).days
+        # 起点应与「最新数据日往前滚动 N 个自然月」一致（前端按系统日历可能晚 1-2 天）
+        expected = shift_months(last, -m)
+        ty, tmo, td = (int(x) for x in expected.split("-"))
+        off = (_date(*[int(x) for x in s.split("-")]) - _date(ty, tmo, td)).days
     except (ValueError, TypeError):
         return (0, s, e)
-    if span > 0 and abs(span - m * 30.44) <= 12:
+    # 终点必须贴近最新日：前端可能按系统交易日历略晚于数据最新日（最多 2 天），
+    # 早于最新日超过 10 天则判定为用户自选的早期区间
+    if lag < -2 or lag > 10:
+        return (0, s, e)
+    # 起点偏离滚动起点 12 天以内视为快捷范围（同一天经月末截断/闰年误差）
+    if abs(off) <= 12:
         return (m, "", "")
     return (0, s, e)
 

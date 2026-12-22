@@ -427,8 +427,9 @@ class TestEtfDashboard:
         assert detail["total_cap_change"] == 20.0
         assert detail["total_share_change"] == 16.0
         assert detail["series"][0]["data"] == [["510050", 16.0], ["510300", 4.0]]  # 降序
-        # 点击柱子展开每日明细所需的元数据：代码/简称与柱子同序，起始月与图表同口径
-        assert detail["detail_start"] == "2026-11"
+        # 点击柱子展开每日明细所需的元数据：代码/简称与柱子同序，起始日与图表同口径
+        # （近1月 = 最新日 2026-11-20 往前滚动 1 个自然月 → 2026-10-20 起）
+        assert detail["detail_start"] == "2026-10-20"
         assert detail["rank_meta"] == [
             {"code": "510050", "name": "510050"}, {"code": "510300", "name": "510300"}]
         gold = charts[2]
@@ -624,9 +625,11 @@ class TestEtfDashboard:
         assert charts[1].get("layout") == "etf_rank"
         assert charts[2].get("layout") is None
 
-        # 月份模式：low 为 YYYY-MM，指数按月份截取
+        # 月份模式：low 为滚动起始日（最新数据日 2026-11-18 往前 1 个自然月 = 2026-10-18），
+        # 指数按同一滚动起点截取，10-30 也在近1月区间内
         charts_m = build_etf_charts(df, tag_map, months=1, index_df=idx)
-        assert [d for d, _ in charts_m[0]["index_data"]] == ["2026-11-18", "2026-11-20"]
+        assert [d for d, _ in charts_m[0]["index_data"]] == [
+            "2026-10-30", "2026-11-18", "2026-11-20"]
 
         # 无指数数据：退化为普通单图（兼容既有行为）
         assert build_etf_charts(df, tag_map, months=1)[0].get("layout") is None
@@ -1208,6 +1211,52 @@ class TestValuationDashboard:
         assert [d for d, _ in line["data"]] == ["2026-11-20", "2026-11-21", "2026-11-22"]
         assert [d for d, _ in narrow["charts"][0]["series"][1]["data"]] == [
             "2026-11-20", "2026-11-21", "2026-11-22"]
+
+    def test_months_window_rolls_from_latest_trade_date(self):
+        """近 N 个月从最新交易日往前滚动（含端点），不再对齐到月初。"""
+        dates = ["2025-12-19", "2025-12-22", "2026-12-21"]
+        rows = []
+        for code, close in (("hs300_fed", 3900.0), ("wind_a_fed", 5000.0),
+                            ("hs300_dividend", 3900.0), ("wind_a_dividend", 5000.0),
+                            ("csi_dividend_fed", 5500.0), ("csi_dividend_yield", 5500.0),
+                            ("csi_dividend", 5500.0)):
+            for i, d in enumerate(dates):
+                rows.append({
+                    "trade_date": d, "series_code": code, "risk_premium": 4.0 + i,
+                    "avg": 5.0, "upper1std": 6.0, "lower1std": 4.0,
+                    "upper2std": 7.0, "lower2std": 3.0, "ratio": 3.0, "close": close,
+                })
+        df = pd.DataFrame(rows)
+        ch = build_valuation_charts(df, months=12)["charts"][0]
+        got = [p[0] for p in ch["series"][0]["data"]]
+        # 2025-12-21 为周日：滚动 12 个月的起点，2025-12-19 应被排除
+        assert got == ["2025-12-22", "2026-12-21"]
+        # 自定义精确区间仍以 start/end 为准
+        exact = build_valuation_charts(df, start="2025-12-19", end="2025-12-19")["charts"][0]
+        assert [p[0] for p in exact["series"][0]["data"]] == ["2025-12-19"]
+
+    def test_index_range_return_stats(self):
+        """指数区间统计：区间涨幅、最大回撤、最大涨幅、最高/最低点按所选区间计算。"""
+        df = self.df.copy()
+        dates = ["2026-11-%02d" % d for d in range(18, 23)]
+        df.loc[df["series_code"] == "hs300_fed", "close"] = [100.0, 120.0, 80.0, 150.0, 110.0]
+        data = build_valuation_charts(df, months=12)
+        ir = data["charts"][0]["stats"]["index_return"]
+        assert ir["start"] == dates[0] and ir["end"] == dates[-1]
+        assert ir["pct"] == pytest.approx(10.0)
+        mdd = ir["max_drawdown"]
+        assert mdd["pct"] == pytest.approx(-33.33)
+        assert (mdd["peak_date"], mdd["peak"]) == (dates[1], 120.0)
+        assert (mdd["trough_date"], mdd["trough"]) == (dates[2], 80.0)
+        mg = ir["max_gain"]
+        assert mg["pct"] == pytest.approx(87.5)
+        assert (mg["trough_date"], mg["trough"]) == (dates[2], 80.0)
+        assert (mg["peak_date"], mg["peak"]) == (dates[3], 150.0)
+        assert ir["high"] == {"date": dates[3], "value": 150.0}
+        assert ir["low"] == {"date": dates[2], "value": 80.0}
+        # 单一收盘价不足 2 个有效点时返回空结构（前端显示「—」）
+        one = build_valuation_charts(df, start=dates[2], end=dates[2])
+        assert one["charts"][0]["stats"]["index_return"]["pct"] is None
 
     def test_summary_latest_and_premium_matrix(self):
         data = build_valuation_charts(self.df, months=12)
@@ -1857,9 +1906,10 @@ class TestFuturesDashboard:
         df, contracts = self._df(), self._contracts()
         recent = build_index_futures_charts(df, contracts, months=1)
         assert recent[0]["mode"] == "current"
-        assert recent[0]["series"][4]["data"][0][0] == "2026-12-01"
+        # 近1月从最新日 2026-12-01 往前滚动 1 个自然月（含端点）→ 11-01 起，首个数据日为 11-10
+        assert recent[0]["series"][4]["data"][0][0] == "2026-11-10"
         assert recent[4]["mode"] == "rolling"
-        assert recent[4]["series"][4]["data"][0][0] == "2026-12-01"
+        assert recent[4]["series"][4]["data"][0][0] == "2026-11-10"
         ranged = build_index_futures_charts(
             df, contracts, months=12, start="2026-11-11", end="2026-11-11")
         for c in ranged:

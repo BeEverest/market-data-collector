@@ -405,6 +405,18 @@ class TestIndexStorage:
         assert list(all_df.columns) == storage.INDEX_COLUMNS
         assert "涨跌幅(%)" in all_df.columns
 
+    def test_read_index_window_months_rolls_from_latest_date(self, db_path, index_df):
+        """window_months 以最新交易日滚动 N 个自然月（含端点），不是对齐月初。"""
+        extra = index_df.iloc[[0, 0]].copy()
+        extra["交易日期"] = ["2025-11-20", "2025-11-19"]
+        storage.upsert_index(db_path, extra, "run1")
+        storage.upsert_index(db_path, index_df, "run1")
+        total, df = storage.read_index(db_path, code="000001", window_months=12)
+        days = sorted(df["交易日期"].astype(str).tolist())
+        # 2026-11-20 往前滚 12 个月 = 2025-11-20（含端点）：11-20 保留、11-19 排除
+        assert days == ["2025-11-20", "2026-11-19", "2026-11-20"]
+        assert total == 3
+
     def test_index_stats(self, db_path, index_df):
         storage.upsert_index(db_path, index_df, "run1")
         stats = storage.index_stats(db_path)

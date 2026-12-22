@@ -8,6 +8,8 @@
 """
 from __future__ import annotations
 
+import pytest
+
 from market_data import dash_snapshot
 
 
@@ -70,6 +72,10 @@ def test_slice_payload_recomputes_valuation_stats():
     assert st["p10"] == 6.2 and st["p20"] == 6.4 and st["p50"] == 7.0
     assert st["p80"] == 7.6 and st["p90"] == 7.8
     assert st["cur_pct"] == 75.0
+    ir = st["index_return"]
+    assert ir["pct"] == pytest.approx(2.5)
+    assert ir["high"] == {"date": "2026-12-01", "value": 4100.0}
+    assert ir["low"] == {"date": "2026-11-30", "value": 4000.0}
     # 原 payload 不被修改
     assert payload["charts"][0]["stats"]["n"] == 4
 
@@ -205,3 +211,42 @@ class TestSharedDashLoader:
             t.join()
         assert calls == [1], f"同一 key 被重复读取 {len(calls)} 次"
         assert got == [42] * 8
+
+
+def test_slice_window_daily_rolls_months_from_latest_date():
+    """日频窗口以最新数据日为终点往前滚动自然月，不再对齐到月初。"""
+    payload = {"charts": [{"id": "c", "series": [{"data": [
+        ["2025-12-19", 1.0], ["2025-12-22", 2.0], ["2026-12-21", 3.0],
+    ]}]}]}
+    win = dash_snapshot.slice_window(payload, 12)
+    assert [p[0] for p in win["charts"][0]["series"][0]["data"]] == [
+        "2025-12-22", "2026-12-21"]
+    # 自定义月数同样滚动：近半年从 2026-06-21 起
+    half = dash_snapshot.slice_window({"charts": [{"id": "c", "series": [{"data": [
+        ["2026-06-19", 1.0], ["2026-06-22", 2.0], ["2026-12-21", 3.0],
+    ]}]}]}, 6)
+    assert [p[0] for p in half["charts"][0]["series"][0]["data"]] == [
+        "2026-06-22", "2026-12-21"]
+
+
+def test_slice_window_monthly_series_keeps_calendar_months():
+    """月频序列（YYYY-MM）没有日粒度，仍按含最新月的 N 个自然月裁剪。"""
+    payload = {"charts": [{"id": "m", "series": [{"data": [
+        ["2025-11", 1.0], ["2025-12", 2.0], ["2026-11", 3.0],
+    ]}]}]}
+    win = dash_snapshot.slice_window(payload, 12)
+    assert [p[0] for p in win["charts"][0]["series"][0]["data"]] == [
+        "2025-12", "2026-11"]
+
+
+def test_pick_window_rolling_boundaries():
+    """滚动起点匹配：±12 天内归一为窗口；月初截断的旧口径起点不再误判成整年。"""
+    assert dash_snapshot.pick_window(12, "2025-12-21", "2026-12-21", "2026-12-21") == (
+        12, "", "")
+    assert dash_snapshot.pick_window(12, "2025-12-22", "2026-12-21", "2026-12-21") == (
+        12, "", "")
+    assert dash_snapshot.pick_window(12, "2025-12-01", "2026-12-21", "2026-12-21") == (
+        0, "2025-12-01", "2026-12-21")
+    # 前端按系统日历比数据最新日晚 1 天仍可归一（终点容差 -2 天）
+    assert dash_snapshot.pick_window(12, "2025-12-22", "2026-12-22", "2026-12-21") == (
+        12, "", "")

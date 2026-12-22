@@ -889,7 +889,7 @@ function dashShell(grp){
     : `${overlay}${grp==='bond'?bondTermPicker():''}${grp==='fund'?fundTypePicker():''}
        <label class="prec-field">开始 <input class="prec-input" type="date" data-range-start value="" style="width:125px"></label>
        <label class="prec-field">结束 <input class="prec-input" type="date" data-range-end value="${State.LAST}" style="width:125px"></label>
-       ${rangeQuick('dash-'+grp, (grp==='valuation'||grp==='macro'||grp==='macro_us'||grp==='fund')?36:12)}${hintText?`<span class="hint">${hintText}</span>`:''}`;
+       ${rangeQuick('dash-'+grp, (grp==='valuation'||grp==='macro'||grp==='macro_us'||grp==='fund')?36:12)}${hintText?`<span class="hint">${hintText}</span>`:(grp==='valuation'?'<span class="hint" data-range-hint></span>':'')}`;
   const title=DASH_TITLE[grp]||'数据看板';
   return `<div class="card"><div class="card-header"><h3><i class="ti ti-chart-line" style="color:var(--blue)"></i> ${title}</h3>
       <div style="flex:1"></div><button class="btn btn-sm" data-act="dash-refresh"><i class="ti ti-refresh"></i> 刷新图表</button><span class="hint" data-dash-meta></span></div>

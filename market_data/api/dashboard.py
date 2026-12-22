@@ -5,8 +5,10 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
-from datetime import datetime
+from collections import OrderedDict
+from datetime import date, datetime
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
@@ -17,10 +19,10 @@ import market_data.dash_cache as dash_cache
 import market_data.dash_snapshot as dash_snapshot
 from ..processors.dashboard import (
     BOND_TERMS, DEFAULT_BOND_TERMS, ETF_BROAD_SUBDIMS, ETF_DAILY_DIM_TAGS,
-    build_bond_charts, build_etf_charts, build_etf_daily_detail,
+    VALUATION_DIM_KEYS, build_bond_charts, build_etf_charts, build_etf_daily_detail,
     build_fund_charts, build_index_futures_charts, build_macro_charts,
     build_overview_flow_windows, build_trade_charts, build_us_macro_charts,
-    build_valuation_charts,
+    build_valuation_charts, valuation_payload_for_dim,
 )
 from ..processors.financing import build_financing_charts
 
@@ -257,9 +259,27 @@ def _dash_group_bond(loader, p, db, cfg):
     }
 
 def _dash_group_valuation(loader, p, db, cfg):
-    return build_valuation_charts(loader.risk_premium(), loader.premium_percentile(),
-                                  months=p["months"],
-                                  start=p.get("start"), end=p.get("end"))
+    rp_df = loader.risk_premium()
+    payload = build_valuation_charts(rp_df, loader.premium_percentile(),
+                                     months=p["months"],
+                                     start=p.get("start"), end=p.get("end"))
+    # 全历史可用范围：从完整原始表统计（不随当前窗口/区间裁剪变化），
+    # 供估值页校验自定义区间上界与快捷区间锚点；启动预热期的现算路径也能拿到全量范围。
+    dates: set[str] = set()
+    if rp_df is not None and not getattr(rp_df, "empty", True) and "trade_date" in rp_df.columns:
+        valid = rp_df
+        if "risk_premium" in rp_df.columns:
+            valid = rp_df[rp_df["risk_premium"].notna()]
+        for raw_day in valid["trade_date"]:
+            day = str(raw_day)[:10]
+            if len(day) == 10 and day[4] == "-" and day[7] == "-":
+                dates.add(day)
+    if dates:
+        payload["available"] = {"start": min(dates), "end": max(dates), "days": len(dates)}
+    else:
+        payload["available"] = {"start": "", "end": "", "days": 0}
+    # 现算兜底路径（快照预热期 / 非常用参数）也必须遵守当前 Tab 过滤
+    return valuation_payload_for_dim(payload, str(p.get("dim") or ""))
 
 def _dash_group_financing(loader, p, db, cfg):
     """融资回报 5 图：年度序列，不参与日期窗口切片。"""
@@ -303,10 +323,17 @@ def _normalize_dash_group_params(group: str, params: dict) -> dict:
         if p["period"] not in ("day", "week", "month"):
             p["period"] = "day"
     if "dim" in p:
-        p["dim"] = str(p["dim"] or "all").strip().lower()
-        if p["dim"] not in state.CRT_DIM_OPTIONS:
-            raise HTTPException(status_code=400,
-                                detail="dim 仅支持 " + " / ".join(state.CRT_DIM_OPTIONS))
+        if group == "valuation":
+            # 估值 dim = 顶部指数 Tab；空串表示全部 15 图（兼容旧调用）
+            p["dim"] = str(p["dim"] or "").strip().lower()
+            if p["dim"] and p["dim"] not in VALUATION_DIM_KEYS:
+                raise HTTPException(status_code=400,
+                                    detail="dim 仅支持 " + " / ".join(VALUATION_DIM_KEYS))
+        else:
+            p["dim"] = str(p["dim"] or "all").strip().lower()
+            if p["dim"] not in state.CRT_DIM_OPTIONS:
+                raise HTTPException(status_code=400,
+                                    detail="dim 仅支持 " + " / ".join(state.CRT_DIM_OPTIONS))
     if "overlay_index" in p:
         p["overlay_index"] = str(p["overlay_index"] or "000001").strip().zfill(6)
     if "view" in p:
@@ -339,9 +366,15 @@ ETF_BOOK_DIMS = ("huijin", "gold", "broad") + tuple(
 # 可按窗口切片的组：图内没有「区间合计」这类与窗口强耦合的字段
 _SLICEABLE_GROUPS = {"macro", "macro_us", "fund", "trade", "futures", "bond", "valuation", "etf"}
 
+# 估值自定义区间切片缓存：按 (版本, dim, start, end) 存已压缩响应，避免来回切区间重复切片序列化
+_VAL_SLICE_CACHE: "OrderedDict[tuple, dash_cache.CachedResponse]" = OrderedDict()
+_VAL_SLICE_CACHE_MAX = 32
+
+
 def invalidate_book() -> None:
     """丢弃快照（写操作 / 测试用）；下一次请求会重建。"""
     _BOOK.invalidate()
+    _VAL_SLICE_CACHE.clear()
 
 def book_stats() -> dict:
     """运维可读的快照状态：版本、条目数、构建耗时、失败次数。"""
@@ -349,7 +382,9 @@ def book_stats() -> dict:
 
 def _params_for(group: str, dim: str, period: str, overlay: str, window: int) -> dict:
     """快照内回显的 params：与前端请求语义一致（前端会带 months/dim/period/overlay）。"""
-    if group in ("macro", "macro_us", "fund", "trade", "futures", "bond", "valuation"):
+    if group == "valuation":
+        return {"months": window, "start": None, "end": None, "dim": dim}
+    if group in ("macro", "macro_us", "fund", "trade", "futures", "bond"):
         return {"months": window, "start": None, "end": None}
     if group == "etf":
         return {"months": window, "start": None, "end": None, "period": period or "day",
@@ -360,10 +395,38 @@ def _params_for(group: str, dim: str, period: str, overlay: str, window: int) ->
         return {"dim": dim, "months": window}
     return {}
 
+def _valuation_meta(payload: dict, params: dict) -> dict:
+    """估值响应元信息：当前 Tab、实际数据覆盖、全历史可用范围（不随切片变化）。"""
+    dates: set[str] = set()
+    for chart in payload.get("charts") or []:
+        if not isinstance(chart, dict):
+            continue
+        for series in chart.get("series") or []:
+            for point in series.get("data") or []:
+                if isinstance(point, (list, tuple)) and point:
+                    day = str(point[0])[:10]
+                    if len(day) == 10 and day[4] == "-" and day[7] == "-":
+                        dates.add(day)
+    actual = ({"start": min(dates), "end": max(dates), "days": len(dates)}
+              if dates else {"start": "", "end": "", "days": 0})
+    return {
+        "dim": str(params.get("dim") or ""),
+        "requested": {
+            "months": params.get("months"),
+            "start": params.get("start"),
+            "end": params.get("end"),
+        },
+        "actual": actual,
+        "available": payload.get("available") or {"start": "", "end": "", "days": 0},
+    }
+
+
 def _with_meta(payload: dict, group: str, params: dict, version: int) -> dict:
     """补齐分组响应契约字段（group / data_version / cached / params）。"""
     out = dict(payload)
     out.update({"group": group, "data_version": version, "cached": False, "params": params})
+    if group == "valuation":
+        out["meta"] = _valuation_meta(out, params)
     return out
 
 def _ensure_book(db, cfg) -> None:
@@ -391,7 +454,11 @@ def _build_book(db, cfg):
     put("trade", _dash_group_trade(loader, {"months": 0, "days": None}, db, cfg))
     put("futures", _dash_group_futures(loader, {"months": 0}, db, cfg))
     put("bond", _dash_group_bond(loader, {"months": 0}, db, cfg))
-    put("valuation", _dash_group_valuation(loader, {"months": 0}, db, cfg))
+    # 估值：全量 15 图按顶部指数 Tab 拆成多份（dim="" 保留全量兼容旧调用），
+    # 前端带 dim 请求时只下发当前 Tab 的 2–3 图
+    val_full = _dash_group_valuation(loader, {"months": 0}, db, cfg)
+    for val_dim in ("", *VALUATION_DIM_KEYS):
+        put("valuation", valuation_payload_for_dim(val_full, val_dim), dim=val_dim)
     put("financing", _dash_group_financing(loader, {"months": 0}, db, cfg))
 
     for period in ("day", "week", "month"):
@@ -501,7 +568,10 @@ def _fallback_payload(group: str, params: dict, db, cfg, win, start, end,
     即便现算也是旧路径的 1 次构建，不再有并发放大（快照册不持锁）。
     """
     raw_full = _BOOK.extra("raw") or {}
-    raw = (raw_full.get(dash_snapshot.raw_key(group, dim, period, "000001"))
+    # 估值等按 dim 存放全量快照的组优先取同 dim 原始数据，避免丢 Tab 过滤或退回全量
+    raw = (raw_full.get(dash_snapshot.raw_key(group, dim, period, overlay))
+           or raw_full.get(dash_snapshot.raw_key(group, dim, period, "000001"))
+           or raw_full.get(dash_snapshot.raw_key(group, dim, "", ""))
            or raw_full.get(dash_snapshot.raw_key(group, "", "", "000001"))
            or raw_full.get(dash_snapshot.raw_key(group)))
 
@@ -539,8 +609,22 @@ def _serve_group(group: str, params: dict, request: Request, response: Response)
     cached = _BOOK.get(key)
     if cached is not None and not start and not end:
         return _dash_respond(request, response, cached, "snapshot")
+    val_key = None
+    if group == "valuation" and (start or end):
+        val_key = (_BOOK.version, dim, start or "", end or "")
+        hit = _VAL_SLICE_CACHE.get(val_key)
+        if hit is not None:
+            _VAL_SLICE_CACHE.move_to_end(val_key)
+            return _dash_respond(request, response, hit, "slice")
     payload, status = _fallback_payload(group, params, db, cfg, win, start, end,
                                         dim, period, overlay)
+    if val_key is not None and status == "slice":
+        resp = dash_cache.CachedResponse(payload)
+        _VAL_SLICE_CACHE[val_key] = resp
+        _VAL_SLICE_CACHE.move_to_end(val_key)
+        while len(_VAL_SLICE_CACHE) > _VAL_SLICE_CACHE_MAX:
+            _VAL_SLICE_CACHE.popitem(last=False)
+        return _dash_respond(request, response, resp, status)
     # 窗口命中但条目缺失（如非常用窗口）时把结果写回快照册：同一参数下次零计算
     cached = (_BOOK.put(key, payload) if win is not None and not start and not end
               else dash_cache.CachedResponse(payload))
@@ -608,11 +692,40 @@ def api_dash_bond(request: Request, response: Response,
     return _serve_group("bond", {"months": months, "start": start, "end": end},
                                 request, response)
 
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _valuation_range_param(value: str | None, label: str) -> str | None:
+    """校验估值区间端点：仅接受 YYYY-MM-DD 的真实日期，非法直接 400。"""
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    if not _DATE_RE.match(raw):
+        raise HTTPException(status_code=400, detail=f"{label}格式应为 YYYY-MM-DD")
+    try:
+        date.fromisoformat(raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"{label}不是有效日期") from exc
+    return raw
+
+
 @router.get("/api/dashboard/valuation")
 def api_dash_valuation(request: Request, response: Response,
-                       months: int = 36, start: str | None = None, end: str | None = None):
-    return _serve_group("valuation", {"months": months, "start": start, "end": end},
-                                request, response)
+                       months: int = 36, start: str | None = None, end: str | None = None,
+                       dim: str = ""):
+    dim_val = str(dim or "").strip()
+    if dim_val and dim_val not in VALUATION_DIM_KEYS:
+        raise HTTPException(status_code=400,
+                            detail="dim 仅支持 " + " / ".join(VALUATION_DIM_KEYS))
+    start_val = _valuation_range_param(start, "开始日期")
+    end_val = _valuation_range_param(end, "结束日期")
+    if bool(start_val) != bool(end_val):
+        raise HTTPException(status_code=400, detail="开始日期与结束日期必须同时提供或同时留空")
+    if start_val and end_val and start_val > end_val:
+        raise HTTPException(status_code=400, detail="开始日期不能晚于结束日期")
+    return _serve_group("valuation", {"months": months, "start": start_val,
+                                       "end": end_val, "dim": dim_val},
+                        request, response)
 
 @router.get("/api/dashboard/financing")
 def api_dash_financing(request: Request, response: Response):

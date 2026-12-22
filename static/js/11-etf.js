@@ -400,6 +400,8 @@ function renderDash(){
     if(picked.length || allCharts.some(c=>valChartDim(c))) allCharts = picked;
     allCharts = allCharts.map((c,i)=>({...c,
       title:String(c.title||'').replace(/^图\d+：/, `图${i+1}：`)}));
+    // 日期框保留用户/快捷选择的区间，不再被改写成数据首末交易日：
+    // 实际覆盖范围由响应 meta.actual 显示在图卡头部说明里。
   }
   // 股指期货双口径：默认当前主力单合约（current），可切滚动主力（rolling）；
   // 两口径同批返回，切换只重渲染本地图表，不重新请求/不丢日期筛选。
@@ -418,9 +420,15 @@ function renderDash(){
   // 基金行业图2：后端一次给全 7 类 × 净值/份额，前端按 fund_type 只保留勾选类型（副本）
   if(grp==='fund') allCharts = allCharts.map(c=> c.id==='amac_fund_class' ? {...c,
     series:(c.series||[]).filter(s=>!s.fund_type || State.fundTypes.includes(s.fund_type))} : c);
-  const list = allCharts.map(c=>hasRange ? rangeChart(c, range, months) : c);
+  // 估值页的后端响应已按当前区间切好 series 与 stats，前端不再二次 rangeChart/filteredData，
+  // 避免图形与 KPI 来自两套筛选；其它看板保持原有前端过滤逻辑。
+  const list = (grp==='valuation' || !hasRange)
+    ? allCharts
+    : allCharts.map(c=>rangeChart(c, range, months));
   // 有绝对区间时不再让渲染函数按 months 二次裁剪；融资回报年度序列始终全量展示
-  const renderMonths = (hasRange || grp==='financing') ? null : months;
+  const renderMonths = (hasRange || grp==='financing' || grp==='valuation') ? null : months;
+  const valEmpty = grp==='valuation' &&
+    !list.some(c=>(c.series||[]).some(s=>(s.data||[]).length));
   // 用户显式选定时间区间（快捷范围写入/手填日期框）时，债券图横轴默认铺满整个区间，
   // 不再被「近 250 交易日」窗口截断；区间为空时才回落到近一年窗口。
   const explicitRange = !!(range.start || (range.end && range.end !== State.LAST));
@@ -442,13 +450,19 @@ function renderDash(){
     }
   });
   if(openPair) cardsHtml += '</div>';
-  box.innerHTML = cardsHtml;
+  box.innerHTML = valEmpty
+    ? '<div class="val-empty" data-val-empty style="padding:42px 12px;text-align:center;color:var(--muted);font-size:13px">该区间无数据，请调整日期范围</div>'
+    : cardsHtml;
   const meta = view.querySelector('[data-dash-meta]');
   const dimLabel = ETF_DIMS.find(x=>x[0]===State.etfDim)?.[1]||'';
   const periodLabel = ETF_PERIODS.find(x=>x[0]===State.etfPeriod)?.[1]||'日';
-  if(meta) meta.textContent = grp==='financing'
-    ? ''
-    : grp==='valuation'
+  if(grp==='valuation' && meta){
+    const m = State.DB.valuation?.meta || {};
+    const a = m.actual || {};
+    meta.textContent = a.days
+      ? `实际数据 ${a.start} ~ ${a.end} · ${a.days} 个交易日`
+      : '所选区间无数据';
+  }else if(meta) meta.textContent = grp==='financing'
     ? ''
     : grp==='etf' ? `当前维度：${dimLabel} · 时间维度：${periodLabel} · 已渲染 ${list.length} 图`
     : grp==='bond' ? `已选 ${State.bondTerms.length} 项期限（${bondTermLabel()}）· 中美各 1 图 · ${list.reduce((n,c)=>n+(c.series?.length||0),0)} 条曲线`
@@ -462,6 +476,7 @@ function renderDash(){
   if(grp==='trade'||grp==='futures') syncTradeDimTabs(view);
   if(grp==='futures') syncFuturesModeBtns(view);
   setTimeout(()=>{
+    if(valEmpty) return;
     // ETF 一屏图多：交给视口调度；其余维度只有 2–3 张，直接画
     if(grp==='etf'){
       scheduleChartPaint(box, list, renderMonths);
@@ -551,16 +566,20 @@ function applyQuickRange(btn){
   const view = activeView(); if(!view) return;
   const months = Number(btn.dataset.months||12);
   $$('.seg-btn[data-months]',view).forEach(x=>x.classList.toggle('active',x===btn));
-  const end = new Date(State.LAST);
-  const start = new Date(State.LAST);
-  if(months>=999) start.setFullYear(start.getFullYear()-20); else start.setMonth(start.getMonth()-months);
-  const lo = start.toISOString().slice(0,10);
+  // 快捷区间以当前看板已加载数据的实际末日为基准（而非系统交易日历 State.LAST），
+  // 与后端「最新数据日往前滚动 N 个自然月」同口径；无日频数据时回落到 State.LAST
+  const group = DASH_GROUP_BY_VIEW[State.curView];
+  const span = group ? dataSpanFromCharts(State.DB[group]?.charts || [], true) : null;
+  // 估值响应带全历史可用末日（不受当前自定义区间截断影响），优先作为快捷区间终点
+  const availEnd = group==='valuation' ? (State.DB.valuation?.meta?.available?.end || '') : '';
+  const hi = availEnd || span?.end || State.LAST;
+  const lo = shiftMonthDate(hi, months>=999 ? -240 : -months);
   // 看板视图：data-range-start/end，直接重绘
   const s = view.querySelector('[data-range-start]'), e = view.querySelector('[data-range-end]');
   if(s && e){
-    s.value = lo; e.value = State.LAST;
+    s.value = lo; e.value = hi;
     const hint = view.querySelector('[data-range-hint]');
-    if(hint) hint.textContent = `已回显 ${lo} ~ ${State.LAST}（快捷范围）`;
+    if(hint) hint.textContent = `已回显 ${lo} ~ ${hi}（快捷范围）`;
     // 看板与 ETF 计算都需要按新范围重新请求后端，否则只能拿到默认近一年数据
     if(State.curView.startsWith('dash')) loadDashboard();
     if(State.curView==='etfcalc') loadEtfCalc();
@@ -571,13 +590,13 @@ function applyQuickRange(btn){
   const fs = view.querySelector('[data-filter-start]'), fe = view.querySelector('[data-filter-end]');
   const bar = view.querySelector('[data-preview-filter]');
   if(fs && fe && bar){
-    fs.value = lo; fe.value = State.LAST;
+    fs.value = lo; fe.value = hi;
     const kind = bar.dataset.kind||State.curView.replace('prev-','');
     const st = State.PREVIEW_STATE[kind]; if(!st) return;
-    st.start = lo; st.end = State.LAST; st.page = 1;
+    st.start = lo; st.end = hi; st.page = 1;
     loadPreview(kind,{page:st.page,page_size:st.size,code:st.code,start:st.start,end:st.end,order:st.order,variety:st.variety})
       .then(()=>{ renderPreviewTable(kind); renderPreviewPager(kind); });
-    toast(`已切换范围：${btn.textContent.trim()}（${lo} ~ ${State.LAST}）`, 'info');
+    toast(`已切换范围：${btn.textContent.trim()}（${lo} ~ ${hi}）`, 'info');
     return;
   }
   toast(`已切换范围：${btn.textContent.trim()}`, 'info');

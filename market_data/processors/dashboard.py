@@ -34,6 +34,7 @@ from ..premium_series import (
     RISK_PREMIUM_BY_CODE,
     RISK_PREMIUM_SERIES,
     compute_premium_percentile_rows,
+    shift_months,
 )
 
 ETF_DASHBOARD_TAGS = ["汇金", "黄金", "宽基"]
@@ -86,13 +87,24 @@ VALUATION_STAT_CHARTS: tuple[tuple[str, str, str], ...] = (
 )
 
 
+# 估值导航顶部指数 Tab（与前端 VAL_DIMS 一致）：接口按 dim 只返回当前 Tab 的图
+VALUATION_DIM_KEYS: tuple[str, ...] = (
+    "wind_a", "hs300", "csi_dividend", "tech", "mid", "overseas")
+_VALUATION_DIM_BY_INDEX: dict[str, str] = {
+    "沪深300": "hs300",
+    "万得全A": "wind_a",
+    "中证红利": "csi_dividend",
+}
+
+
 def _valuation_specs() -> list[dict[str, Any]]:
     specs: list[dict[str, Any]] = []
     for idx, (chart_id, series_code, metric_label) in enumerate(VALUATION_STAT_CHARTS, start=1):
         meta = RISK_PREMIUM_BY_CODE.get(series_code, {})
         index_name = meta.get("index_name", "沪深300")
         unit = meta.get("unit", "%")
-        dim = meta.get("dim", "")
+        # 权益溢价序列源数据没有 dim 字段，按指数名归入 Tab；指数 PE 源数据已带 dim
+        dim = meta.get("dim", "") or _VALUATION_DIM_BY_INDEX.get(index_name, "")
         note = (f"{metric_label}按所选时间区间内有效交易日样本计算历史均值与 20/50/80 分位参考线；"
                 f"右轴叠加{index_name}收盘点位（黄线），可与{metric_label}走势对照")
         specs.append({
@@ -393,11 +405,13 @@ def _date_window(df, months: int, start: str | None, end: str | None,
     """按精确日期区间(start/end)或近 N 个月截取时间序列数据（ETF/交易共用）。
 
     - start/end 为 YYYY-MM-DD，任一给出则按精确区间过滤，优先于 months。
-    - 否则按近 months 个月（基于数据最大交易日回推，0=全部）。
+    - 否则按近 months 个自然月滚动截取：以数据最大交易日为终点，往前回推
+      months 个自然月（含端点，如 2026-12-21 的近 1 年从 2025-12-21 起；0=全部）。
     - date_col 指定日期列名：ETF 为「交易日期」，交易宽表为 trade_date。
 
-    返回 (过滤后df, 范围描述, low, high)：low/high 为精确起止日（精确模式），
-    月份模式下 low 为起始月 YYYY-MM、high 为空。供细分图每日明细沿用同口径。
+    返回 (过滤后df, 范围描述, low, high)：low/high 为起始边界，精确模式为
+    YYYY-MM-DD、月份模式 low 为滚动起始日 YYYY-MM-DD、high 为空。
+    供细分图每日明细与叠加指数沿用同口径。
     """
     start = str(start).strip()[:10] if start else ""
     end = str(end).strip()[:10] if end else ""
@@ -418,9 +432,9 @@ def _date_window(df, months: int, start: str | None, end: str | None,
     if months:
         valid = sorted(d for d in df[date_col].astype(str).str[:10] if d >= "2000-01-01")
         if valid:
-            cutoff = _shift_month(valid[-1][:7], -(int(months) - 1))
+            cutoff = shift_months(valid[-1], -int(months))
     if cutoff:
-        df = df[df[date_col].astype(str).str[:7] >= cutoff]
+        df = df[df[date_col].astype(str).str[:10] >= cutoff]
     return df, default_scope, cutoff, ""
 
 
@@ -1621,6 +1635,84 @@ def _linear_quantile(sorted_vals: list[float], q: float) -> float | None:
     return round(sorted_vals[base] + rest * (nxt - sorted_vals[base]), 4)
 
 
+def _empty_index_return() -> dict[str, Any]:
+    """估值图指数区间统计的空值结构（无指数序列或有效点不足 2 个时返回）。"""
+    return {
+        "pct": None, "start": "", "end": "", "start_close": None, "end_close": None,
+        "max_drawdown": {"pct": None, "peak_date": "", "peak": None,
+                         "trough_date": "", "trough": None},
+        "max_gain": {"pct": None, "trough_date": "", "trough": None,
+                     "peak_date": "", "peak": None},
+        "high": {"date": "", "value": None},
+        "low": {"date": "", "value": None},
+    }
+
+
+def _index_range_return(idx_data: list[Any] | None) -> dict[str, Any]:
+    """按所选区间内的指数收盘序列计算区间涨幅、最大回撤、最大涨幅与最高/最低点。
+
+    - 区间涨幅 = 最后有效收盘 / 首个有效收盘 − 1；
+    - 最大回撤 = 从左至右扫描，某峰值到其后谷值的最大跌幅（负数，如 -29.66）；
+    - 最大涨幅 = 从左至右扫描，某谷值到其后峰值的最大涨幅（正数，如 92.83）；
+    - 最高/最低点取区间内指数收盘的首次极值点。
+    有效点不足 2 个或期初收盘为 0 时返回空结构，前端统一显示「—」。
+    """
+    out = _empty_index_return()
+    valid: list[tuple[str, float]] = []
+    for point in idx_data or []:
+        if not isinstance(point, (list, tuple)) or len(point) < 2:
+            continue
+        day = str(point[0])[:10]
+        val = _clean_number(point[1])
+        if day and val is not None:
+            valid.append((day, val))
+    if len(valid) < 2:
+        return out
+    start, end = valid[0], valid[-1]
+    if start[1] == 0:
+        return out
+    out["start"], out["end"] = start[0], end[0]
+    out["start_close"] = round(start[1], 4)
+    out["end_close"] = round(end[1], 4)
+    out["pct"] = round((end[1] / start[1] - 1) * 100, 2)
+
+    peak = start
+    trough = start
+    mdd_pct = 0.0
+    mdd_peak, mdd_trough = start, start
+    mg_pct = 0.0
+    mg_trough, mg_peak = start, start
+    high, low = start, start
+    for day, val in valid:
+        if val > peak[1]:
+            peak = (day, val)
+        dd = (val - peak[1]) / peak[1] * 100
+        if dd < mdd_pct:
+            mdd_pct, mdd_peak, mdd_trough = dd, peak, (day, val)
+        if val < trough[1]:
+            trough = (day, val)
+        gain = (val - trough[1]) / trough[1] * 100
+        if gain > mg_pct:
+            mg_pct, mg_trough, mg_peak = gain, trough, (day, val)
+        if val > high[1]:
+            high = (day, val)
+        if val < low[1]:
+            low = (day, val)
+    out["max_drawdown"] = {
+        "pct": round(mdd_pct, 2), "peak_date": mdd_peak[0],
+        "peak": round(mdd_peak[1], 4), "trough_date": mdd_trough[0],
+        "trough": round(mdd_trough[1], 4),
+    }
+    out["max_gain"] = {
+        "pct": round(mg_pct, 2), "trough_date": mg_trough[0],
+        "trough": round(mg_trough[1], 4), "peak_date": mg_peak[0],
+        "peak": round(mg_peak[1], 4),
+    }
+    out["high"] = {"date": high[0], "value": round(high[1], 4)}
+    out["low"] = {"date": low[0], "value": round(low[1], 4)}
+    return out
+
+
 def _window_stats(values: list[float], latest_date: str,
                   latest_val: float | None) -> dict[str, Any]:
     """所选时间区间内的均值 / 10-20-50-80-90 分位 / 当前百分位（中位秩口径）。"""
@@ -1630,6 +1722,7 @@ def _window_stats(values: list[float], latest_date: str,
         "date": latest_date, "n": n, "value": _clean_number(latest_val),
         "mean": None, "p10": None, "p20": None, "p50": None, "p80": None,
         "p90": None, "cur_pct": None,
+        "index_return": _empty_index_return(),
     }
     if not n:
         return stats
@@ -1666,12 +1759,19 @@ def valuation_stats_from_series(series: list[dict] | None) -> dict[str, Any]:
     样本 = 序列中有效点，最新值取最后一个有效点，分位线性插值、当前百分位中位秩。
     """
     metric = None
+    index = None
     for s in series or []:
-        if isinstance(s, dict) and (s.get("y_axis_index") or 0) == 0:
+        if not isinstance(s, dict):
+            continue
+        if (s.get("y_axis_index") or 0) == 0 and metric is None:
             metric = s
-            break
+        elif (s.get("y_axis_index") or 0) == 1 and index is None:
+            index = s
+    idx_data = (index.get("data") or []) if index else []
     if metric is None:
-        return _window_stats([], "", None)
+        stats = _window_stats([], "", None)
+        stats["index_return"] = _index_range_return(idx_data)
+        return stats
     valid: list[tuple[str, float]] = []
     for point in metric.get("data") or []:
         if not isinstance(point, (list, tuple)) or len(point) < 2:
@@ -1681,9 +1781,25 @@ def valuation_stats_from_series(series: list[dict] | None) -> dict[str, Any]:
             continue
         valid.append((str(point[0])[:10], val))
     if not valid:
-        return _window_stats([], "", None)
+        stats = _window_stats([], "", None)
+        stats["index_return"] = _index_range_return(idx_data)
+        return stats
     latest_date, latest_val = valid[-1]
-    return _window_stats([v for _, v in valid], latest_date, latest_val)
+    stats = _window_stats([v for _, v in valid], latest_date, latest_val)
+    stats["index_return"] = _index_range_return(idx_data)
+    return stats
+
+
+def valuation_payload_for_dim(payload: dict[str, Any], dim: str) -> dict[str, Any]:
+    """只保留指定估值 Tab 的图；dim 为空表示全部 15 图（兼容旧调用）。"""
+    key = str(dim or "").strip()
+    if not key:
+        return payload
+    out = dict(payload)
+    out["charts"] = [c for c in payload.get("charts") or []
+                     if isinstance(c, dict) and c.get("dim") == key]
+    out["dim"] = key
+    return out
 
 
 def build_valuation_charts(rp_df: pd.DataFrame, pct_df: pd.DataFrame | None = None,
@@ -1701,7 +1817,8 @@ def build_valuation_charts(rp_df: pd.DataFrame, pct_df: pd.DataFrame | None = No
       股息率/股息溢价率）+ 8 张指数 PE（科创50/创业板指/科创综指/中证500/中证1000/中证2000/
       纳斯达克100/标普500）；
     - 每图返回指标曲线 + 对应指数收盘（右轴，前端画黄线），以及 stats
-      （date / n / value / mean / p10 / p20 / p50 / p80 / p90 / cur_pct）；
+      （date / n / value / mean / p10 / p20 / p50 / p80 / p90 / cur_pct / index_return）；
+      index_return 含区间涨幅、最大回撤、最大涨幅、最高/最低点位；
     - 均值与 10/20/50/80/90 分位、当前百分位均按所选时间区间内有效样本计算
       （分位线性插值；当前百分位为中位秩），切换区间即重算；
     - 原 4 张多窗口百分位图已移除。
@@ -1766,6 +1883,7 @@ def build_valuation_charts(rp_df: pd.DataFrame, pct_df: pd.DataFrame | None = No
             "y_axis_index": 0, "type": "line",
         }]
         idx_data = [[d, v] for d, v in zip(dates, close_vals) if v is not None]
+        stats["index_return"] = _index_range_return(idx_data)
         if idx_data:
             series.append({"name": index_name, "data": idx_data, "y_axis_index": 1, "type": "line"})
         charts.append(_valuation_chart(spec, series, stats))
@@ -2074,7 +2192,7 @@ def build_index_futures_charts(df: pd.DataFrame, contracts_df: pd.DataFrame | No
                 mask &= dates <= win_end
             return frame[mask]
         if win_start:
-            return frame[dates.str[:7] >= win_start]
+            return frame[dates.str[:10] >= win_start]
         return frame
 
     def _series(sub: pd.DataFrame, name: str, col: str, axis: int) -> dict:

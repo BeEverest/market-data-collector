@@ -61,6 +61,18 @@ def _macro_rows() -> pd.DataFrame:
             "环比(%)": None, "数据源": "PBC", "采集时间": "test", "run_id": "test",
         })
         rows.append({
+            "指标代码": "RMB_LOAN", "指标名称": "人民币贷款余额", "日期": date,
+            "数值": 2_000_000.0 + i * 10_000.0, "单位": "亿元", "同比(%)": None,
+            "环比(%)": None, "数据源": "PBC", "采集时间": "test", "run_id": "test",
+        })
+        # 去年同月余额，供 _macro_yoy_from_value 计算同比（3.0%~4.0% 区间）
+        prev_date = f"2025-{date[5:7]}"
+        rows.append({
+            "指标代码": "RMB_LOAN", "指标名称": "人民币贷款余额", "日期": prev_date,
+            "数值": 1_923_076.9 + i * 9_615.4, "单位": "亿元", "同比(%)": None,
+            "环比(%)": None, "数据源": "PBC", "采集时间": "test", "run_id": "test",
+        })
+        rows.append({
             "指标代码": "EXPORT", "指标名称": "出口额", "日期": date,
             "数值": 3_000.0 + i, "单位": "亿美元", "同比(%)": 5.0,
             "环比(%)": None, "数据源": "海关总署", "采集时间": "test", "run_id": "test",
@@ -135,7 +147,7 @@ class TestMacroDashboard:
         assert deposit["adaptive_axis"] == [1]
         # 增量柱状图均带正负着色标记；图3 CPI-PPI 剪刀差、图5 M1-M2 剪刀差为柱状
         by_id = {c["id"]: c for c in self.charts}
-        assert by_id["credit"]["series"][1]["color_by_sign"] is True
+        assert by_id["credit"]["series"][2]["color_by_sign"] is True
         assert by_id["hh_deposit"]["series"][0]["color_by_sign"] is True
         assert by_id["gold"]["series"][0]["color_by_sign"] is True
         assert deposit["series"][0]["color_by_sign"] is True
@@ -165,11 +177,16 @@ class TestMacroDashboard:
         assert gdp["series"][0]["data"][-1] == ["2026-10", 0.01]
         assert [s["name"] for s in by_id["price"]["series"]] == [
             "社零同比", "CPI同比", "PPI同比", "CPI-PPI剪刀差"]
-        # 图4：社融及人民币贷款，仅左轴自适应、右轴贷款柱保持 0 起点
+        # 图4：社融及人民币贷款，社融同比 + 贷款当月新增同比（均左轴）+ 贷款当月新增柱（右轴）
         credit = by_id["credit"]
         assert len(credit["y_axes"]) == 2
-        assert credit["series"][1]["y_axis_index"] == 1
-        assert credit["series"][1]["type"] == "bar"
+        assert [x["name"] for x in credit["series"]] == [
+            "社融存量同比", "人民币贷款当月新增同比", "人民币贷款当月新增"]
+        assert credit["series"][1]["type"] == "line"
+        assert credit["series"][1]["y_axis_index"] == 0
+        assert [x[0] for x in credit["series"][1]["data"]] == ["2026-08", "2026-09", "2026-10"]
+        assert credit["series"][2]["y_axis_index"] == 1
+        assert credit["series"][2]["type"] == "bar"
         assert credit["adaptive_axis"] == [0]
         # 图5：M1/M2 左轴、M1-M2 剪刀差次轴柱；仅主坐标轴自适应
         money_gap = by_id["money_gap"]
@@ -1093,11 +1110,14 @@ class TestTradeAmountMa20:
 
 
 class TestValuationDashboard:
-    """估值页：七指标（沪深300/万得全A 溢价率 + 中证红利 风险溢价率/股息率/股息溢价率）各一图 + 区间均值与 10/20/50/80/90 分位。"""
+    """估值页：15 指标（权益溢价 7 + 指数 PE 8）各一图 + 区间均值与 10/20/50/80/90 分位。"""
 
     SPEC_IDS = [
         "val_hs300_fed", "val_hs300_dividend", "val_wind_fed", "val_wind_dividend",
         "val_csi_dividend_fed", "val_csi_dividend_yield", "val_csi_dividend",
+        "val_pe_kc50", "val_pe_cyb", "val_pe_kczz",
+        "val_pe_csi500", "val_pe_csi1000", "val_pe_csi2000",
+        "val_pe_ndx", "val_pe_spx",
     ]
 
     def setup_method(self):
@@ -1219,6 +1239,38 @@ class TestValuationDashboard:
         assert st["p50"] == pytest.approx(6.0)
         assert st["n"] == 5
         assert data["charts"][0]["series"][0]["name"] == "风险溢价率"
+
+    def test_index_pe_charts_unit_and_dim(self):
+        """指数 PE 8 图：单位倍、分组 dim、标题与统计口径与权益溢价一致。"""
+        pe_rows = []
+        pe_vals = {
+            "pe_kc50": 42.0, "pe_cyb": 30.0, "pe_kczz": 52.0,
+            "pe_csi500": 22.0, "pe_csi1000": 36.0, "pe_csi2000": 105.0,
+            "pe_ndx": 26.0, "pe_spx": 23.0,
+        }
+        for code, base in pe_vals.items():
+            for i, d in enumerate(["2026-11-18", "2026-11-19", "2026-11-20",
+                                   "2026-11-21", "2026-11-22"]):
+                pe_rows.append({
+                    "trade_date": d, "series_code": code,
+                    "risk_premium": base + i, "ratio": None, "close": 1000.0 + i,
+                })
+        data = build_valuation_charts(pd.DataFrame(pe_rows), months=12)
+        charts = {c["id"]: c for c in data["charts"]}
+        assert charts["val_pe_kc50"]["title"] == "图8：科创50PE"
+        assert charts["val_pe_csi2000"]["title"] == "图13：中证2000PE"
+        assert charts["val_pe_spx"]["title"] == "图15：标普500PE"
+        kc = charts["val_pe_kc50"]
+        assert kc["metric_unit"] == "倍" and kc["dim"] == "tech"
+        assert kc["y_axes"][0]["name"] == "PE (倍)"
+        assert kc["stats"]["mean"] == pytest.approx(44.0)
+        assert kc["stats"]["value"] == pytest.approx(46.0)
+        assert kc["stats"]["cur_pct"] == pytest.approx(90.0)
+        assert [s["name"] for s in kc["series"]] == ["PE", "科创50"]
+        assert charts["val_pe_csi500"]["dim"] == "mid"
+        assert charts["val_pe_ndx"]["dim"] == "overseas"
+        # 原 7 图单位仍为 %
+        assert charts["val_hs300_fed"]["metric_unit"] == "%"
 
     def test_empty_input(self):
         data = build_valuation_charts(pd.DataFrame(), months=12)

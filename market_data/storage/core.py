@@ -486,10 +486,9 @@ def _init_schema_impl(path: str | Path) -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_tcongestion_date ON trade_congestion_raw(trade_date DESC);
 
-            -- 权益溢价与中证红利（7 序列）：沪深300/万得全A 4 序列 + 中证红利风险溢价率/
-            -- 股息率（采集）+ 中证红利股息溢价率（派生，由数据处理阶段幂等写入本表）。
-            -- 一行 = 一个交易日 × 一个序列（series_code：hs300_fed / wind_a_fed /
-            -- hs300_dividend / wind_a_dividend）；数据源已算好指标，采集层原样落库。
+            -- 权益溢价与指数PE（15 序列）：原有权益溢价 7 序列（6 采集 + 派生 csi_dividend）
+            -- + 指数 PE 8 序列（pe_*，metric=pe，risk_premium 存 PE 倍数、close 存指数收盘）。
+            -- 一行 = 一个交易日 × 一个序列；数据源已算好指标，采集层原样落库。
             CREATE TABLE IF NOT EXISTS trade_risk_premium_raw (
                 biz_key TEXT PRIMARY KEY,
                 trade_date TEXT NOT NULL,

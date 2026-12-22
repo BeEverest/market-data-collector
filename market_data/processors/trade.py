@@ -367,7 +367,7 @@ def recompute_trade_premium_percentiles(db_path: str | Path, run_id: str = "",
     """数据处理阶段派生中证红利股息溢价率，并计算权益溢价 6 窗口百分位。
 
     - 先用「中证红利股息率 − 当日 cn_10y」派生 csi_dividend，幂等写回现有原始长表；
-      再按全部序列（4 原有 + 中证红利 3 序列 = 7 序列）计算 6 窗口百分位。
+      再按全部序列（原有 7 序列 + 指数 PE 8 序列 = 15 序列）计算 6 窗口百分位。
     - full=True 或未给 run_id：按原始长表全量重算并整表替换；
     - run_id 给定（定时增量）：只刷新本次采集写入的交易日（按 biz_key upsert）；
     - dates 指定（手动按日重算）：只刷新指定交易日。
@@ -433,6 +433,60 @@ def recompute_trade_premium_percentiles(db_path: str | Path, run_id: str = "",
     return n
 
 
+def derive_csi_dividend_premium(db_path: str | Path, *, start: str | None = None,
+                                end: str | None = None, run_id: str = "") -> int:
+    """按区间重算并幂等写入派生序列 csi_dividend（中证红利股息溢价率）。
+
+    精确采集单独勾选派生项 csi_dividend 时调用：只请求外部接口之外的本地依赖
+    （当日 csi_dividend_yield 与 cn_10y），缺任一则跳过该日；不请求网络。
+    """
+    raw = storage.read_trade_raw(db_path, "risk_premium")
+    if raw.empty:
+        return 0
+    raw = raw.copy()
+    raw["trade_date"] = raw["trade_date"].astype(str).str[:10]
+    bond = storage.read_trade_raw(db_path, "bond_yield")
+    bond_rows = bond.to_dict("records") if not bond.empty else []
+    computed_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    rows = compute_csi_dividend_premium_rows(
+        raw.to_dict("records"), bond_rows, collected_at=computed_at, run_id=run_id)
+    lo = str(start)[:10] if start else None
+    hi = str(end)[:10] if end else None
+    if lo:
+        rows = [r for r in rows if str(r["trade_date"])[:10] >= lo]
+    if hi:
+        rows = [r for r in rows if str(r["trade_date"])[:10] <= hi]
+    if not rows:
+        return 0
+    return storage.upsert_trade_risk_premium(db_path, pd.DataFrame(rows), run_id)
+
+
+def recompute_premium_percentiles_for_series(db_path: str | Path,
+                                             series_codes: list[str] | tuple[str, ...],
+                                             run_id: str = "") -> int:
+    """精确采集后只重算所选序列的 6 窗口百分位（按 biz_key 幂等 upsert）。
+
+    单序列新采集/回补的历史数据会改变其后续日期的滚动窗口样本，因此对该序列
+    全部历史重算后 upsert，不删除其它序列的百分位行。
+    """
+    wanted = {str(c) for c in (series_codes or []) if str(c)}
+    if not wanted:
+        return 0
+    raw = storage.read_trade_raw(db_path, "risk_premium")
+    if raw.empty:
+        return 0
+    raw = raw.copy()
+    raw["trade_date"] = raw["trade_date"].astype(str).str[:10]
+    computed = compute_premium_percentile_rows(raw.to_dict("records"))
+    rows = [r for r in computed if r.get("series_code") in wanted]
+    if not rows:
+        return 0
+    df = pd.DataFrame(rows)
+    df["computed_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    df["run_id"] = run_id
+    return storage.upsert_trade_risk_premium_percentile(db_path, df, run_id)
+
+
 def _finite(value):
     import math
     try:
@@ -443,7 +497,7 @@ def _finite(value):
 
 
 def latest_percentile_snapshot(db_path: str | Path) -> dict:
-    """最新交易日全部序列（含中证红利 3 序列）× 6 窗口百分位（含各窗口样本数），供交易计算页。"""
+    """最新交易日全部序列（15 序列：权益溢价 7 + 指数 PE 8）× 6 窗口百分位（含样本数），供交易计算页。"""
     df = storage.read_trade_premium_percentile(db_path)
     empty = {"date": "", "windows": [{"key": k, "label": PERCENTILE_WINDOW_LABELS[k]}
                                      for k, _, _, _ in PERCENTILE_WINDOWS],
@@ -465,6 +519,7 @@ def latest_percentile_snapshot(db_path: str | Path) -> dict:
             "series_code": code,
             "series_name": meta.get("short") or meta.get("name") or rec.get("series_name") or code,
             "value": _finite(rec.get("value")),
+            "unit": meta.get("unit", "%"),
         }
         for key, _label, _kind, _amount in PERCENTILE_WINDOWS:
             row[f"pct_{key}"] = _finite(rec.get(f"pct_{key}"))

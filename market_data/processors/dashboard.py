@@ -4,7 +4,7 @@
   1 GDP（万亿元）+ GDP同比
   2 进口额、出口额 + 进出口同比（双轴）
   3 生产及消费：社零/CPI/PPI同比 + CPI-PPI剪刀差（柱）
-  4 社融及人民币贷款：社融存量同比 + 人民币贷款当月新增（双轴，左轴自适应）
+  4 社融及人民币贷款：社融存量同比 + 人民币贷款当月新增同比（余额同比）+ 人民币贷款当月新增（双轴，左轴自适应）
   5 货币增速：M1/M2同比（左轴自适应）+ M1-M2剪刀差（次轴柱，按正负红/绿）
   6 人民币存款：当月新增（柱）+ 同比（右轴自适应）
   7 居民存款：同比多增（柱）+ 居民存款余额（右轴自适应）
@@ -59,10 +59,12 @@ BROAD_INDEX_SPECS = [
     ("中证1000", "a1000", "000852"),
 ]
 
-# 估值页：七指标各一张图（图1~图7）——沪深300/万得全A × 风险溢价率/股息溢价率，
-# 以及中证红利 × 风险溢价率/股息率/股息溢价率。
+# 估值页 15 张图：原有 7 张（沪深300/万得全A × 风险溢价率/股息溢价率；
+# 中证红利 × 风险溢价率/股息率/股息溢价率）+ 指数 PE 8 张（科创50/创业板指/科创综指；
+# 中证500/中证1000/中证2000；纳斯达克100/标普500）。
 # 每图显示指标曲线、历史均值、10/20/50/80/90 分位参考线与对应指数收盘（右轴黄线）；
 # 均值与分位按所选时间区间内全部有效交易日样本计算（线性插值），切换区间即重算。
+# unit：指标单位（权益溢价为 %，指数 PE 为 倍）；dim：新增指数 PE 的看板 Tab 分组。
 VALUATION_STAT_CHARTS: tuple[tuple[str, str, str], ...] = (
     # (图表 id, 序列代码, 指标量名)
     ("val_hs300_fed", "hs300_fed", "风险溢价率"),
@@ -72,23 +74,38 @@ VALUATION_STAT_CHARTS: tuple[tuple[str, str, str], ...] = (
     ("val_csi_dividend_fed", "csi_dividend_fed", "风险溢价率"),
     ("val_csi_dividend_yield", "csi_dividend_yield", "股息率"),
     ("val_csi_dividend", "csi_dividend", "股息溢价率"),
+    # ---- 指数 PE（8 张，新增）----
+    ("val_pe_kc50", "pe_kc50", "PE"),
+    ("val_pe_cyb", "pe_cyb", "PE"),
+    ("val_pe_kczz", "pe_kczz", "PE"),
+    ("val_pe_csi500", "pe_csi500", "PE"),
+    ("val_pe_csi1000", "pe_csi1000", "PE"),
+    ("val_pe_csi2000", "pe_csi2000", "PE"),
+    ("val_pe_ndx", "pe_ndx", "PE"),
+    ("val_pe_spx", "pe_spx", "PE"),
 )
 
 
 def _valuation_specs() -> list[dict[str, Any]]:
     specs: list[dict[str, Any]] = []
     for idx, (chart_id, series_code, metric_label) in enumerate(VALUATION_STAT_CHARTS, start=1):
-        index_name = RISK_PREMIUM_BY_CODE.get(series_code, {}).get("index_name", "沪深300")
+        meta = RISK_PREMIUM_BY_CODE.get(series_code, {})
+        index_name = meta.get("index_name", "沪深300")
+        unit = meta.get("unit", "%")
+        dim = meta.get("dim", "")
+        note = (f"{metric_label}按所选时间区间内有效交易日样本计算历史均值与 20/50/80 分位参考线；"
+                f"右轴叠加{index_name}收盘点位（黄线），可与{metric_label}走势对照")
         specs.append({
             "id": chart_id,
             "title": f"图{idx}：{index_name}{metric_label}",
-            "note": f"{metric_label}按所选时间区间内有效交易日样本计算历史均值与 20/50/80 分位参考线；"
-                    f"右轴叠加{index_name}收盘点位（黄线），可与溢价率反向对照",
+            "note": note,
             "layout": "valuation_stats",
             "metric_label": metric_label,
+            "metric_unit": unit,
             "index_name": index_name,
+            "dim": dim,
             "y_axes": [
-                {"name": f"{metric_label} (%)", "position": "left"},
+                {"name": f"{metric_label} ({unit})", "position": "left"},
                 {"name": f"{index_name} (点)", "position": "right"},
             ],
         })
@@ -151,7 +168,7 @@ MACRO_CHART_SPECS: list[dict[str, Any]] = [
     },
     {
         "id": "credit", "title": "图4：社融及人民币贷款",
-        "note": "左轴为社融存量官方同比(%)，右轴为贷款余额差分(亿元)；左轴非0起点自适应，最小值与横轴留白",
+        "note": "左轴为社融存量官方同比(%)与人民币贷款余额同比(%)，右轴为贷款余额差分(亿元)；左轴非0起点自适应，最小值与横轴留白",
         "y_axes": [
             {"name": "同比 (%)", "position": "left"},
             {"name": "当月新增 (亿元)", "position": "right"},
@@ -321,6 +338,22 @@ def _macro_yoy(df: pd.DataFrame, code: str) -> list[list]:
     return _pairs(df, "日期", "同比(%)", code=code, code_col="指标代码")
 
 
+def _macro_yoy_from_value(df: pd.DataFrame, code: str) -> list[list]:
+    """从原始余额序列按「去年同月」计算同比(%)。
+
+    用于数据源同比字段缺失或被长周期重建覆盖的指标（如 RMB_LOAN 的余额同比）；
+    口径与图6「人民币存款当月新增同比」一致：余额同比%，与社融存量同比共左轴。
+    """
+    by_month = {d[:7]: v for d, v in _macro_value(df, code)}
+    out: list[list] = []
+    for month in sorted(by_month):
+        year, mon = int(month[:4]), int(month[5:7])
+        prev = f"{year - 1:04d}-{mon:02d}"
+        if prev in by_month and by_month[prev]:
+            out.append([month, _clean_number((by_month[month] / by_month[prev] - 1) * 100)])
+    return out
+
+
 def _index_monthly(df: pd.DataFrame, code: str = "000001") -> list[list]:
     """指数日频 -> 月末收盘；取每月最后一个交易日的收盘价。"""
     pairs = _pairs(df, "交易日期", "收盘价", code=code, code_col="指数代码")
@@ -463,6 +496,7 @@ def build_macro_charts(derived_df: pd.DataFrame, macro_df: pd.DataFrame,
         "cpi_ppi": _derived_pairs(derived_df, "CPI_PPI_GAP"),
         "sfr": _derived_pairs(derived_df, "SFR_STOCK_YOY"),
         "loan_new": _derived_pairs(derived_df, "RMB_LOAN_NEW"),
+        "loan_yoy": _macro_yoy_from_value(macro_df, "RMB_LOAN"),
         "m1": _derived_pairs(derived_df, "M1_YOY"),
         "m2": _derived_pairs(derived_df, "M2_YOY"),
         "m1_m2": _derived_pairs(derived_df, "M1_M2_GAP"),
@@ -491,7 +525,7 @@ def build_macro_charts(derived_df: pd.DataFrame, macro_df: pd.DataFrame,
         "gdp_trade": [s("GDP", "gdp", 0, "bar"), s("GDP同比", "gdp_yoy", 1)],
         "price": [s("社零同比", "retail"), s("CPI同比", "cpi"), s("PPI同比", "ppi"),
                   s("CPI-PPI剪刀差", "cpi_ppi", 0, "bar", sign_color=True)],
-        "credit": [s("社融存量同比", "sfr"),
+        "credit": [s("社融存量同比", "sfr"), s("人民币贷款当月新增同比", "loan_yoy"),
                    s("人民币贷款当月新增", "loan_new", 1, "bar", sign_color=True)],
         "money_gap": [s("M1同比增速", "m1"), s("M2同比增速", "m2"),
                       s("M1-M2剪刀差", "m1_m2", 1, "bar", sign_color=True)],
@@ -1616,7 +1650,9 @@ def _valuation_chart(spec: dict[str, Any], series: list[dict],
                      stats: dict[str, Any]) -> dict:
     chart = _chart(spec, series)
     chart["metric_label"] = spec.get("metric_label", "")
+    chart["metric_unit"] = spec.get("metric_unit", "%")
     chart["index_name"] = spec.get("index_name", "")
+    chart["dim"] = spec.get("dim", "")
     chart["stats"] = stats
     return chart
 
@@ -1653,16 +1689,17 @@ def valuation_stats_from_series(series: list[dict] | None) -> dict[str, Any]:
 def build_valuation_charts(rp_df: pd.DataFrame, pct_df: pd.DataFrame | None = None,
                            months: int = 12, start: str | None = None,
                            end: str | None = None) -> dict:
-    """估值页：七指标（沪深300/万得全A 溢价率 + 中证红利 风险溢价率/股息率/股息溢价率）各一张图 + 摘要。
+    """估值页：15 指标（权益溢价 7 + 指数 PE 8）各一张图 + 摘要。
 
-    rp_df 来自 trade_risk_premium_raw（权益溢价与中证红利 7 序列长表，含派生 csi_dividend），含
+    rp_df 来自 trade_risk_premium_raw（权益溢价 7 序列 + 指数 PE 8 序列 = 15 序列长表），含
     trade_date / series_code / risk_premium / avg / upper1std / lower1std /
     upper2std / lower2std / ratio / close。
     pct_df 来自 trade_risk_premium_percentile（自行计算的 6 窗口百分位）；
     未传或为空时按 rp_df 现场同口径计算（纯函数兜底，供摘要使用）。
 
-    - 七张图依次为：沪深300风险溢价率 / 沪深300股息溢价率 / 万得全A风险溢价率 / 万得全A股息溢价率 /
-      中证红利风险溢价率 / 中证红利股息率 / 中证红利股息溢价率；
+    - 15 张图依次为：原有 7 张（沪深300/万得全A 风险溢价率与股息溢价率、中证红利风险溢价率/
+      股息率/股息溢价率）+ 8 张指数 PE（科创50/创业板指/科创综指/中证500/中证1000/中证2000/
+      纳斯达克100/标普500）；
     - 每图返回指标曲线 + 对应指数收盘（右轴，前端画黄线），以及 stats
       （date / n / value / mean / p10 / p20 / p50 / p80 / p90 / cur_pct）；
     - 均值与 10/20/50/80/90 分位、当前百分位均按所选时间区间内有效样本计算
@@ -1704,7 +1741,7 @@ def build_valuation_charts(rp_df: pd.DataFrame, pct_df: pd.DataFrame | None = No
         pct = pct.sort_values(["series_code", "trade_date"])
         pct = pct.drop_duplicates(["series_code", "trade_date"], keep="last").reset_index(drop=True)
 
-    # ---------------- 七指标图：指标 + 指数收盘 + 区间统计 ----------------
+    # ---------------- 15 指标图：指标 + 指数收盘 + 区间统计 ----------------
     charts: list[dict[str, Any]] = []
     for chart_id, series_code, metric_label in VALUATION_STAT_CHARTS:
         spec = specs[chart_id]
@@ -1781,6 +1818,7 @@ def build_valuation_charts(rp_df: pd.DataFrame, pct_df: pd.DataFrame | None = No
             premiums.append({
                 "series_code": code,
                 "series_name": meta["short"],
+                "unit": meta.get("unit", "%"),
                 "date": str(last.get("trade_date"))[:10],
                 "value": _clean_number(last.get("value")),
                 "windows": {k: _clean_number(last.get(f"pct_{k}"))

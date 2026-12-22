@@ -801,7 +801,29 @@ function handleAction(act, btn, e){
       const codes = code ? [code] : [];
       const start = row?.querySelector('[data-prec-start]')?.value||'';
       const end = row?.querySelector('[data-prec-end]')?.value||'';
-      submitJob('/api/collect/interface', {category:cat,codes,start,end}, `精确采集(${cat}${code?'·'+code:'·全部'})`);
+      const payload = {category:cat,codes,start,end};
+      let label = `精确采集(${cat}${code?'·'+code:'·全部'})`;
+      if(cat==='trade' && code==='risk_premium'){
+        const panel = precRowPanel(row);
+        const picked = precSelectedCodes(panel);
+        if(panel && !picked.length){ toast('请至少勾选 1 项权益溢价/指数PE指标','warn'); break; }
+        if(picked.length){ payload.series_codes = picked; label = `精确采集(交易·权益溢价与指数PE·${picked.length}项)`; }
+      }
+      submitJob('/api/collect/interface', payload, label);
+      break;
+    }
+    case 'prec-one': {
+      const panel = btn.closest('[data-prec-series-panel]');
+      const row = panel?.previousElementSibling;
+      const code = btn.dataset.code || '';
+      if(!code || !row) break;
+      panel.querySelectorAll('[data-prec-series]').forEach(x=>{ x.checked = (x.value===code); });
+      syncPrecSeriesPanel(row);
+      const start = row?.querySelector('[data-prec-start]')?.value||'';
+      const end = row?.querySelector('[data-prec-end]')?.value||'';
+      const meta = PREMIUM_PICK_SERIES.find(x=>x.code===code);
+      submitJob('/api/collect/interface', {category:'trade',codes:['risk_premium'],series_codes:[code],start,end},
+        `精确采集(交易·${meta?.name||code}单采)`);
       break;
     }
     case 'date-default': {

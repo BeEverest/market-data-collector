@@ -160,7 +160,7 @@ function previewCodeOptions(kind){
   }
   if(kind==='etf') return (State.ETF_CFG.items||[]).map(x=>({v:x.code, l:`${x.code} ${x.name||''}`.trim()}));
   if(kind==='index') return (State.INDEX_CFG.items||[]).map(x=>({v:x.code, l:`${x.code} ${x.name||''}`.trim()}));
-  if(kind==='trade') return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','权益溢价（7 指标）'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差']].map(([v,l])=>({v,l}));
+  if(kind==='trade') return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','权益溢价（7 指标）'],['index_pe','估值（指数PE）'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差']].map(([v,l])=>({v,l}));
   return [];
 }
 /* 精确采集代码下拉：首项“全部”，其后为具体指标/标的（value=代码） */
@@ -177,6 +177,69 @@ function tradeTableTabs(current){
   return `<div class="em-tabs" data-trade-tabs>` + previewCodeOptions('trade').map(o=>
     `<button class="em-tab ${o.v===cur?'active':''}" data-act="trade-tab" data-table="${esc(o.v)}">${esc(o.l)}</button>`
   ).join('') + `</div>`;
+}
+/* 权益溢价与指数PE（15 项）精确采集选择清单：与后端 premium_series.RISK_PREMIUM_SERIES 一致。
+   支持任意勾选/单项采集；派生项 csi_dividend 勾选后只重算派生值，不请求外部接口。 */
+const PREMIUM_PICK_SERIES = [
+  {code:'hs300_fed', name:'沪深300风险溢价', group:'权益溢价', type:'采集', unit:'%'},
+  {code:'wind_a_fed', name:'万得全A风险溢价', group:'权益溢价', type:'采集', unit:'%'},
+  {code:'hs300_dividend', name:'沪深300股息溢价', group:'权益溢价', type:'采集', unit:'%'},
+  {code:'wind_a_dividend', name:'万得全A股息溢价', group:'权益溢价', type:'采集', unit:'%'},
+  {code:'csi_dividend_fed', name:'中证红利风险溢价', group:'权益溢价', type:'采集', unit:'%'},
+  {code:'csi_dividend_yield', name:'中证红利股息率', group:'权益溢价', type:'采集', unit:'%'},
+  {code:'csi_dividend', name:'中证红利股息溢价', group:'权益溢价', type:'派生', unit:'%'},
+  {code:'pe_kc50', name:'科创50PE', group:'指数PE', type:'采集', unit:'倍'},
+  {code:'pe_cyb', name:'创业板指PE', group:'指数PE', type:'采集', unit:'倍'},
+  {code:'pe_kczz', name:'科创综指PE', group:'指数PE', type:'采集', unit:'倍'},
+  {code:'pe_csi500', name:'中证500PE', group:'指数PE', type:'采集', unit:'倍'},
+  {code:'pe_csi1000', name:'中证1000PE', group:'指数PE', type:'采集', unit:'倍'},
+  {code:'pe_csi2000', name:'中证2000PE', group:'指数PE', type:'采集', unit:'倍'},
+  {code:'pe_ndx', name:'纳斯达克100PE', group:'指数PE', type:'采集', unit:'倍'},
+  {code:'pe_spx', name:'标普500PE', group:'指数PE', type:'采集', unit:'倍'},
+];
+function precSeriesPanelHtml(){
+  const item = x=>`<div class="prec-series-item">
+      <label title="${esc(x.code)} · ${esc(x.group)} · ${esc(x.type)}"><input type="checkbox" data-prec-series value="${esc(x.code)}" checked> <span>${esc(x.name)}</span></label>
+      <button type="button" class="prec-series-one" data-act="prec-one" data-code="${esc(x.code)}" title="仅采集${esc(x.name)}">采</button>
+    </div>`;
+  const grp = (name, title)=>`<div class="prec-series-group"><div class="prec-series-grp-title">${esc(title)}</div>
+      <div class="prec-series-items">${PREMIUM_PICK_SERIES.filter(x=>x.group===name).map(item).join('')}</div></div>`;
+  return `<div class="prec-series-panel" data-prec-series-panel hidden>
+    <div class="prec-series-head">
+      <b>权益溢价与指数PE（15 项）</b>
+      <span class="hint">可任意勾选单独采集；派生项仅本地重算，不请求外部接口</span>
+      <label class="prec-series-all"><input type="checkbox" data-prec-series-all checked> 全选</label>
+      <span class="hint" data-prec-series-count>已选 15 / 15 项</span>
+    </div>
+    <div class="prec-series-groups">
+      ${grp('权益溢价','权益溢价（7 项：6 采集 + 1 派生）')}
+      ${grp('指数PE','指数 PE（8 项：科技 / 中小盘 / 海外）')}
+    </div>
+  </div>`;
+}
+function precRowPanel(row){
+  const next = row?.nextElementSibling;
+  return next && next.matches && next.matches('[data-prec-series-panel]') ? next : null;
+}
+function precSelectedCodes(panel){
+  return Array.from(panel?.querySelectorAll('[data-prec-series]:checked') || []).map(x=>x.value);
+}
+function syncPrecSeriesPanel(row){
+  if(!row) return;
+  const panel = precRowPanel(row); if(!panel) return;
+  const cat = row.querySelector('[data-act="prec-cat"]')?.value || '';
+  const code = row.querySelector('[data-prec-code]')?.value || '';
+  const show = cat==='trade' && code==='risk_premium';
+  panel.hidden = !show;
+  const btn = row.querySelector('[data-act="collect-prec"]');
+  if(!show){ if(btn) btn.textContent = '采集所选'; return; }
+  const boxes = Array.from(panel.querySelectorAll('[data-prec-series]'));
+  const picked = boxes.filter(b=>b.checked);
+  const all = panel.querySelector('[data-prec-series-all]');
+  if(all){ all.checked = picked.length===boxes.length; all.indeterminate = picked.length>0 && picked.length<boxes.length; }
+  const cnt = panel.querySelector('[data-prec-series-count]');
+  if(cnt) cnt.textContent = `已选 ${picked.length} / ${boxes.length} 项`;
+  if(btn) btn.textContent = `采集所选（${picked.length} 项）`;
 }
 const filterBar = (kind='macro') => {
   const st = State.PREVIEW_STATE[kind] || {code:'',start:'',end:'',size:25,total:0};
@@ -672,18 +735,26 @@ const ETF_DIMS = [['huijin','汇金'],['gold','黄金'],['broad','宽基']];
 // ETF 看板时间维度：日=逐交易日；周/月=该周期内各交易日环比合计（读 DWS 聚合表）
 const ETF_PERIODS = [['day','日'],['week','周'],['month','月']];
 const MACRO_DIMS = [['macro','中国'],['macro_us','美国'],['fund','基金行业']];
-// 估值顶部指数 Tab：万得全A / 沪深300 / 中证红利（对应图表归入各自 Tab）
-const VAL_DIMS = [['wind_a','万得全A'],['hs300','沪深300'],['csi_dividend','中证红利']];
-// 图归属 Tab：优先按 index_name，缺失时按图表 id 前缀兜底
+// 估值顶部指数 Tab：万得全A / 沪深300 / 中证红利 / 科技 / 中小盘 / 海外（对应图表归入各自 Tab）
+const VAL_DIMS = [['wind_a','万得全A'],['hs300','沪深300'],['csi_dividend','中证红利'],['tech','科技'],['mid','中小盘'],['overseas','海外']];
+// 图归属 Tab：优先按后端 dim（指数 PE 分组），其次按 index_name，缺失时按图表 id 前缀兜底
 function valChartDim(c){
+  const dim = String(c?.dim||'');
+  if(dim === 'tech' || dim === 'mid' || dim === 'overseas') return dim;
   const nm = String(c?.index_name||'');
   if(nm === '沪深300') return 'hs300';
   if(nm === '万得全A') return 'wind_a';
   if(nm === '中证红利') return 'csi_dividend';
+  if(['科创50','创业板指','科创综指'].includes(nm)) return 'tech';
+  if(['中证500','中证1000','中证2000'].includes(nm)) return 'mid';
+  if(['纳斯达克100','标普500'].includes(nm)) return 'overseas';
   const id = String(c?.id||'');
   if(id.startsWith('val_hs300')) return 'hs300';
   if(id.startsWith('val_wind')) return 'wind_a';
   if(id.startsWith('val_csi')) return 'csi_dividend';
+  if(id.startsWith('val_pe_kc') || id.startsWith('val_pe_cyb')) return 'tech';
+  if(id.startsWith('val_pe_csi500') || id.startsWith('val_pe_csi1000') || id.startsWith('val_pe_csi2000')) return 'mid';
+  if(id.startsWith('val_pe_ndx') || id.startsWith('val_pe_spx')) return 'overseas';
   return '';
 }
 // 日交易维度顶部标签：市场成交与两融 / 股指期货（与宏观/ETF 顶部标签同形式）
@@ -778,7 +849,8 @@ function dashShell(grp){
       <div><b>历史均值</b>：当前所选时间区间内全部有效交易日样本的算术平均，画为水平参考线。</div>
       <div><b>10 / 20 / 50 / 80 / 90 分位值</b>：把所选时间区间内的样本从小到大排序后，处于 10% / 20% / 50%（中位）/ 80% / 90% 位置的数值（线性插值，与 numpy.percentile 默认一致）；10 / 90 分位刻画区间两端极端水平。</div>
       <div><b>百分位含义</b>：对风险溢价率与股息溢价率而言，数值越高代表股票相对债券越便宜，当前值高于 80（或 90）分位即处于区间偏高（性价比优于区间内多数时间）位置，低于 20（或 10）分位则处于区间偏低位置；当前百分位按中位秩口径自算。</div>
-      <div><b>指数收盘线（黄线，右轴）</b>：图1/图2 为沪深300收盘点位，图3/图4 为万得全A收盘点位，图5/图6/图7 为中证红利收盘点位，用于与溢价率/股息率对照。数据来源韭圈儿股债性价比与指数估值；中证红利历史自 2016-12-21 起，10年/全部窗口样本少于其余两个指数；均值与分位按所选时间区间重算，切换区间即刷新。</div>
+      <div><b>指数 PE（TTM，倍）</b>：指数整体滚动市盈率 = 指数总市值 ÷ 最近四个季度归母净利润之和（韭圈儿指数估值接口 <code>metric=pe</code>），数值越高估值越贵。顶部「科技」Tab 含科创50 / 创业板指 / 科创综指，「中小盘」Tab 含中证500 / 中证1000 / 中证2000，「海外」Tab 含纳斯达克100 / 标普500；当前百分位越高代表 PE 处于历史偏贵位置，越低代表相对历史越便宜。</div>
+      <div><b>指数收盘线（黄线，右轴）</b>：各图为对应指数收盘点位，用于与指标走势对照（各 Tab 内图号按该 Tab 顺序重编）。数据来源韭圈儿股债性价比与指数估值；历史长度因指数而异：创业板指 / 中证500 / 中证1000 / 纳斯达克100 / 标普500 自 2016-12-22 起，科创50 自 2019-12-31 起，中证2000 自 2023-08-11 起，科创综指自 2025-01-20 起；窗口历史不足按已有样本计算，均值与分位按所选时间区间重算，切换区间即刷新。</div>
     </div></div>` : '';
   // ETF 维度：四窗口资金流卡片（汇金/黄金/宽基各自取数，数据到达后由 renderDash 填充）
   const flowCards = grp==='etf' ? `<div class="etf-flow-cards" data-etf-flow-cards hidden></div>` : '';

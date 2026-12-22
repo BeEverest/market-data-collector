@@ -461,11 +461,14 @@ def _collect_stat_records(monitor: Monitor, macro_df: pd.DataFrame,
 
 
 def collect_trade_raw(config: dict, monitor: Monitor, *, start_date=None, end_date=None,
-                      sources: list[str] | None = None) -> dict[str, pd.DataFrame]:
+                      sources: list[str] | None = None,
+                      risk_premium_codes: list[str] | None = None) -> dict[str, pd.DataFrame]:
     """采集交易原始数据（只落库、不计算）。返回八类原始源 DataFrame。
 
     默认不读取持久化的 trade.start_date/end_date，始终按最近已结束交易日采集；
     精确采集表单临时传入的日期仍然最高优先。
+    risk_premium_codes：权益溢价与指数PE 来源可选子集（15 项指标代码），
+    省略/为空=该来源全部 14 个采集序列；仅对 risk_premium 来源生效。
     """
     fetch_cfg = config.get("fetch", {})
     trade_cfg = config.get("trade", {})
@@ -477,11 +480,13 @@ def collect_trade_raw(config: dict, monitor: Monitor, *, start_date=None, end_da
         retries=fetch_cfg.get("retry", 3),
         retry_interval=fetch_cfg.get("retry_interval_sec", 2),
         db_path=_db_path(config),
+        risk_premium_codes=risk_premium_codes,
     )
     return raw
 
 
-def _finish_trade(monitor: Monitor, raw: dict[str, pd.DataFrame], config: dict) -> dict[str, int]:
+def _finish_trade(monitor: Monitor, raw: dict[str, pd.DataFrame], config: dict,
+                  risk_premium_codes: list[str] | None = None) -> dict[str, int]:
     """把交易原始数据写入 8 张原始表（幂等 upsert），并记录采集统计。返回各表写入行数。"""
     db_path = _db_path(config)
     if not db_path:
@@ -507,15 +512,19 @@ def _finish_trade(monitor: Monitor, raw: dict[str, pd.DataFrame], config: dict) 
     # 完成度口径 = 当日接口是否成功执行，而非是否有新行：两融/快照等源在回溯日
     # 数据已存在时返回 0 行（幂等未新增），但接口执行成功，仍应计入"已采集"，
     # 否则周末总览会因为"成功但 0 行"误报未完成。
+    # 权益溢价与指数PE：全量/定时要求全部 14 个采集序列成功；精确采集按本次所选
+    # 采集序列（risk_premium_codes 去掉派生项 csi_dividend）判定完成度。
+    selected_rp = (tuple(spec["code"] for spec in COLLECTED_RISK_PREMIUM_SERIES)
+                   if risk_premium_codes is None else
+                   tuple(c for c in risk_premium_codes
+                         if c in {spec["code"] for spec in COLLECTED_RISK_PREMIUM_SERIES}))
     source_iface = {
         "exchange": ("trade.sse_deal_daily", "trade.szse_summary"),
         "margin": ("trade.margin_account",),
         "snapshot": ("trade.stock_snapshot",),
         "breadth": ("trade.market_breadth",),
         "congestion": ("trade.congestion",),
-        # 权益溢价/中证红利 6 个采集序列各记一条成功；完成度要求全部成功（见下方 all_required）
-        "risk_premium": tuple(f"trade.risk_premium.{spec['code']}"
-                              for spec in COLLECTED_RISK_PREMIUM_SERIES),
+        "risk_premium": tuple(f"trade.risk_premium.{code}" for code in selected_rp),
         "bond_yield": ("trade.bond_yield",),
         # 四品种各记一条成功；完成度要求 4 个全部成功（见下方 all_required）
         "index_futures": tuple(f"trade.index_futures.{h}" for h in ("IF", "IH", "IC", "IM")),
@@ -530,8 +539,11 @@ def _finish_trade(monitor: Monitor, raw: dict[str, pd.DataFrame], config: dict) 
         if df is None:
             continue
         # 该源任一接口成功即视为已采集；若监控无记录（极端兼容）则按有数据兜底；
-        # all_required 里的源要求全部接口成功
+        # all_required 里的源要求全部接口成功。权益溢价只选派生项时无可采集序列，
+        # 不写采集统计（派生行由任务单独重算）。
         iface_keys = source_iface.get(source, ())
+        if source == "risk_premium" and not iface_keys:
+            continue
         if iface_keys:
             ok = (all(k in succeeded for k in iface_keys) if source in all_required
                   else any(k in succeeded for k in iface_keys))
@@ -823,6 +835,7 @@ def collect_interface(
     codes: list[str],
     start: str | None = None,
     end: str | None = None,
+    risk_premium_codes: list[str] | None = None,
 ) -> str:
     """精确采集：按类别 + 指标/基金代码 + 时间范围采集，合并进最新数据。
 
@@ -853,8 +866,9 @@ def collect_interface(
         # 交易为原始数据层：直接采原始表，不走 DataFrame 合并基底
         monitor.db_path = db_path
         raw = collect_trade_raw(config, monitor, start_date=start, end_date=end,
-                                sources=codes or None)
-        written = _finish_trade(monitor, raw, config)
+                                sources=codes or None,
+                                risk_premium_codes=risk_premium_codes)
+        written = _finish_trade(monitor, raw, config, risk_premium_codes=risk_premium_codes)
         failed = sum(1 for r in monitor.records if r["status"] == "failed")
         summary = (f"交易原始采集完成（{scope}）：交易所 {written.get('exchange', 0)} 行 / "
                    f"两融 {written.get('margin', 0)} 行 / 快照 {written.get('snapshot', 0)} 行 / "

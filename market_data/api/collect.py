@@ -18,6 +18,7 @@ from market_data.monitoring import Monitor
 from ..collectors.index import catalog as index_catalog
 from ..collectors.index import resolve_meta as resolve_index_meta
 from ..collectors.macro import catalog as macro_catalog
+from ..premium_series import RISK_PREMIUM_BY_CODE, RISK_PREMIUM_SERIES
 
 router = APIRouter()
 
@@ -278,11 +279,38 @@ def api_collect_interface(payload: dict):
         if isinstance(sources, str):
             sources = [s.strip() for s in sources.split(",") if s.strip()]
         sources = [s for s in sources if s in state.TRADE_RAW_TABLES]
+        raw_series = payload.get("series_codes")
+        series_codes: list[str] | None = None
+        if raw_series is not None:
+            if isinstance(raw_series, str):
+                raw_series = [c.strip() for c in raw_series.split(",")]
+            series_codes = [str(c).strip() for c in raw_series if str(c).strip()]
+            if not series_codes:
+                series_codes = None
+        if series_codes is not None:
+            unknown = [c for c in series_codes if c not in RISK_PREMIUM_BY_CODE]
+            if unknown:
+                raise HTTPException(
+                    status_code=400,
+                    detail="series_codes 含未知指标：" + ", ".join(unknown)
+                    + "；可选：" + "/".join(s["code"] for s in RISK_PREMIUM_SERIES))
+            if not sources:
+                sources = ["risk_premium"]
+            elif "risk_premium" not in sources:
+                raise HTTPException(status_code=400,
+                                    detail="series_codes 仅适用于 risk_premium 来源")
+            series_codes = list(dict.fromkeys(series_codes))
         start = (payload.get("start") or "").strip() or None
         end = (payload.get("end") or "").strip() or None
-        job_id = tasks._submit("collect_trade", lambda: tasks._do_collect_trade(sources or None, start, end),
-                         name="交易数据采集",
-                         params={"sources": sources or [], "start": start, "end": end})
+        job_name = ("交易数据采集（权益溢价与指数PE · %d 项）" % len(series_codes)
+                    if series_codes else "交易数据采集")
+        job_id = tasks._submit(
+            "collect_trade",
+            lambda: tasks._do_collect_trade(sources or None, start, end,
+                                            series_codes=series_codes),
+            name=job_name,
+            params={"sources": sources or [], "start": start, "end": end,
+                    "series_codes": series_codes or []})
         return {"job_id": job_id}
     if category not in ("macro", "etf", "index"):
         raise HTTPException(status_code=400, detail="category 应为 macro、etf、index 或 trade")

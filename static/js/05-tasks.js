@@ -1138,11 +1138,12 @@ async function loadPreview(kind, opts={}){
         order:opts.order||State.PREVIEW_STATE[kind].order, variety:opts.variety||'',
       });
       const wins = pr.windows || [];
-      const cols = pr.columns || ['交易日期','指标','当日溢价率(%)',
+      const cols = pr.columns || ['交易日期','指标','当日值',
         '近半年','近1年','近3年','近5年','近10年','全部'];
       const picked = (pr.rows||[]).map(r=>{
+        const unit = r.unit === '倍' ? ' 倍' : (r.unit || '%');
         const out = [esc(r.trade_date), esc(r.series_name||r.series_code),
-          r.value==null ? '—' : fmtNum(r.value)+'%'];
+          r.value==null ? '—' : fmtNum(r.value)+unit];
         wins.forEach(w=>out.push(premiumPctCell(r[w.pct_col], r[w.n_col])));
         return out;
       });
@@ -1177,6 +1178,7 @@ async function loadPreview(kind, opts={}){
       breadth:['交易日期','上涨家数','下跌家数','平盘家数','数据来源','采集时间'],
       congestion:['交易日期','收盘价','前5%成交额(万亿)','全A成交额(万亿)','成交集中度前5%(%)','数据来源','采集时间'],
       risk_premium:['交易日期','万得全A风险溢价(%)','万得全A股息溢价(%)','沪深300风险溢价(%)','沪深300股息溢价(%)','中证红利风险溢价(%)','中证红利股息率(%)','中证红利股息溢价(%)','万得全A收盘','沪深300收盘','中证红利收盘','数据来源','采集时间'],
+      index_pe:['交易日期','科创50PE(倍)','创业板指PE(倍)','科创综指PE(倍)','中证500PE(倍)','中证1000PE(倍)','中证2000PE(倍)','纳斯达克100PE(倍)','标普500PE(倍)','数据来源','采集时间'],
       bond_yield:['交易日期','中国国债收益率1年(%)','中国国债收益率5年(%)','中国国债收益率10年(%)','中国国债收益率30年(%)','美国国债收益率1年(%)','美国国债收益率5年(%)','美国国债收益率10年(%)','美国国债收益率30年(%)','数据来源','采集时间'],
       index_futures:['交易日期','品种','品种名称','基准指数代码','主力合约','多单量(手)','多单增减(手)','空单量(手)','空单增减(手)','净仓位(手)','期指结算价(点)','基准指数(点)','指数涨跌(点)','基差(点)','数据来源','采集时间'],
     };

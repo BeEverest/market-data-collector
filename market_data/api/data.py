@@ -18,6 +18,7 @@ from ..processors import trade as trade_calc
 from ..processors.etf_change import compute_etf_changes
 from ..premium_series import (
     DEFAULT_SERIES_CODE,
+    INDEX_PE_SERIES,
     PERCENTILE_WINDOWS,
     RISK_PREMIUM_BY_CODE,
     RISK_PREMIUM_SERIES,
@@ -148,8 +149,17 @@ PREMIUM_WIDE_COLUMNS = (
     ["交易日期"] + [label for _, label in PREMIUM_WIDE_SERIES]
     + ["万得全A收盘", "沪深300收盘", "中证红利收盘", "数据来源", "采集时间"]
 )
+# 数据预览 · 日交易「估值（指数PE）」宽表：一行 = 交易日，8 列 PE（倍）+ 来源/时间。
+# 底层与权益溢价共用 trade_risk_premium_raw 长表（series_code 为 8 个 pe_*），无新增表/列。
+INDEX_PE_WIDE_SERIES = tuple(
+    (s["code"], f"{s['short']}({s.get('unit', '倍')})") for s in INDEX_PE_SERIES
+)
+INDEX_PE_WIDE_COLUMNS = (
+    ["交易日期"] + [label for _, label in INDEX_PE_WIDE_SERIES]
+    + ["数据来源", "采集时间"]
+)
 PREMIUM_PCT_COLUMNS = (
-    ["交易日期", "指标", "当日溢价率(%)"]
+    ["交易日期", "指标", "当日值"]
     + [label for _, label, _, _ in PERCENTILE_WINDOWS]
 )
 PREMIUM_PCT_WINDOWS = [
@@ -228,6 +238,66 @@ def _risk_premium_wide_preview(df: pd.DataFrame, start: str | None, end: str | N
             "columns": list(PREMIUM_WIDE_COLUMNS), "rows": rows}
 
 
+def _index_pe_wide_preview(df: pd.DataFrame, start: str | None, end: str | None,
+                           page: int, page_size: int, date_order: str) -> dict:
+    """指数 PE 长表按交易日透视为宽表（8 个指数 PE，单位倍），供数据预览「估值」页签。"""
+    empty = {"total": 0, "pages": 1, "page": page, "page_size": page_size,
+             "columns": list(INDEX_PE_WIDE_COLUMNS), "rows": []}
+    if df is None or df.empty or "trade_date" not in df.columns:
+        return empty
+    pe_codes = {code for code, _label in INDEX_PE_WIDE_SERIES}
+    work = df.copy()
+    work["trade_date"] = work["trade_date"].astype(str).str[:10]
+    if "series_code" in work.columns:
+        work = work[work["series_code"].astype(str).isin(pe_codes)]
+    if start:
+        work = work[work["trade_date"] >= str(start)[:10]]
+    if end:
+        work = work[work["trade_date"] <= str(end)[:10]]
+    if work.empty:
+        return empty
+    by_day: dict[str, dict[str, dict]] = {}
+    for rec in work.to_dict("records"):
+        day = str(rec.get("trade_date") or "")[:10]
+        code = str(rec.get("series_code") or "")
+        if not day or code not in pe_codes:
+            continue
+        slot = by_day.setdefault(day, {})
+        prev = slot.get(code)
+        # 同日同序列重复行：保留采集时间较新的一条
+        if prev is None or str(rec.get("collected_at") or "") >= str(prev.get("collected_at") or ""):
+            slot[code] = rec
+    if not by_day:
+        return empty
+    days = sorted(by_day, reverse=(date_order != "asc"))
+    total = len(days)
+    pages = max(1, (total + page_size - 1) // page_size)
+    if page > pages:
+        page = pages
+    chunk = days[(page - 1) * page_size: page * page_size]
+    rows = []
+    for day in chunk:
+        slot = by_day[day]
+        item: dict[str, object] = {"交易日期": day}
+        for code, label in INDEX_PE_WIDE_SERIES:
+            rec = slot.get(code)
+            item[label] = None if rec is None else _num_or_none(rec.get("risk_premium"))
+        sources: list[str] = []
+        collected: list[str] = []
+        for rec in slot.values():
+            src = str(rec.get("source") or "").strip()
+            if src and src not in sources:
+                sources.append(src)
+            ts = str(rec.get("collected_at") or "").strip()
+            if ts:
+                collected.append(ts)
+        item["数据来源"] = " / ".join(sources) if sources else "—"
+        item["采集时间"] = max(collected) if collected else "—"
+        rows.append(item)
+    return {"total": total, "pages": pages, "page": page, "page_size": page_size,
+            "columns": list(INDEX_PE_WIDE_COLUMNS), "rows": rows}
+
+
 def _premium_percentile_payload(db_path, series: str | None, start: str | None,
                                 end: str | None, page: int, page_size: int,
                                 date_order: str) -> dict:
@@ -238,7 +308,8 @@ def _premium_percentile_payload(db_path, series: str | None, start: str | None,
                             detail="series 应为 " + "/".join(s["code"] for s in RISK_PREMIUM_SERIES))
     empty = {"total": 0, "pages": 1, "page": page, "page_size": page_size,
              "columns": list(PREMIUM_PCT_COLUMNS), "windows": PREMIUM_PCT_WINDOWS,
-             "series": [{"code": s["code"], "name": s["short"]} for s in RISK_PREMIUM_SERIES],
+             "series": [{"code": s["code"], "name": s["short"], "unit": s.get("unit", "%")}
+                        for s in RISK_PREMIUM_SERIES],
              "rows": []}
     if not db_path:
         return empty
@@ -268,6 +339,7 @@ def _premium_percentile_payload(db_path, series: str | None, start: str | None,
             "series_code": code,
             "series_name": meta.get("short") or rec.get("series_name") or code,
             "value": _num_or_none(rec.get("value")),
+            "unit": meta.get("unit", "%"),
         }
         for win in PREMIUM_PCT_WINDOWS:
             key = win["key"]
@@ -277,7 +349,8 @@ def _premium_percentile_payload(db_path, series: str | None, start: str | None,
         rows.append(row)
     return {"total": total, "pages": pages, "page": page, "page_size": page_size,
             "columns": list(PREMIUM_PCT_COLUMNS), "windows": PREMIUM_PCT_WINDOWS,
-            "series": [{"code": s["code"], "name": s["short"]} for s in RISK_PREMIUM_SERIES],
+            "series": [{"code": s["code"], "name": s["short"], "unit": s.get("unit", "%")}
+                       for s in RISK_PREMIUM_SERIES],
             "rows": rows}
 
 
@@ -285,7 +358,7 @@ def _premium_percentile_payload(db_path, series: str | None, start: str | None,
 def api_data_premium_percentile(series: str | None = None, start: str | None = None,
                                 end: str | None = None, page: int = 1,
                                 page_size: int = 25, order: str = "desc"):
-    """采集数据·日交易「权益溢价百分位」页签：分页查看 7 指标 × 6 窗口百分位。"""
+    """采集数据·日交易「权益溢价百分位」页签：分页查看 15 指标 × 6 窗口百分位。"""
     page = max(1, page)
     page_size = min(max(1, page_size), 100)
     date_order = "asc" if str(order).lower() == "asc" else "desc"
@@ -306,13 +379,14 @@ def api_data_trade(code: str | None = None, start: str | None = None,
     （见 state.TRADE_MARGIN_COLUMNS_CN）。
     股指期货表 `index_futures` 支持 `variety` 按品种（IF/IH/IC/IM）筛选，缺省/空=全部。
     `risk_premium` 把多序列长表按日透视为权益溢价宽表（7 指标 + 3 收盘）；
+    `index_pe` 把同一长表按日透视为指数 PE 宽表（8 个指数 PE，倍），供「估值」页签；
     `premium_percentile` 读派生表（与 `/api/data/premium-percentile` 同口径）。
     """
     page = max(1, page)
     page_size = min(max(1, page_size), 100)
     date_order = "asc" if str(order).lower() == "asc" else "desc"
     table = (code or "exchange").strip().lower()
-    preview_tables = tuple(state.TRADE_RAW_TABLES) + ("premium_percentile",)
+    preview_tables = tuple(state.TRADE_RAW_TABLES) + ("premium_percentile", "index_pe")
     if table not in preview_tables:
         table = "exchange"
     db_path = runtime._db_path(runtime._cfg())
@@ -321,6 +395,9 @@ def api_data_trade(code: str | None = None, start: str | None = None,
             db_path, series or (variety or None), start, end, page, page_size, date_order)
     if not db_path:
         return {"total": 0, "pages": 1, "page": page, "page_size": page_size, "rows": []}
+    if table == "index_pe":
+        df = storage.read_trade_raw(db_path, "risk_premium")
+        return _index_pe_wide_preview(df, start, end, page, page_size, date_order)
     df = storage.read_trade_raw(db_path, table)
     if table == "risk_premium":
         return _risk_premium_wide_preview(df, start, end, page, page_size, date_order)
@@ -718,15 +795,42 @@ def api_trade_recompute(payload: dict | None = None):
 
 @router.post("/api/collect/trade")
 def api_collect_trade(payload: dict | None = None):
-    """精确采集交易原始数据（Web 后台任务）。body 可选 {sources:[], start, end}。"""
+    """精确采集交易原始数据（Web 后台任务）。
+
+    body 可选 {sources:[], series_codes:[], start, end}；series_codes 仅适用于
+    权益溢价与指数 PE 来源（15 项指标任意子集，省略/为空=全部 14 个采集序列）。
+    """
     payload = payload or {}
     sources = payload.get("sources") or None
     if isinstance(sources, str):
         sources = [s.strip() for s in sources.split(",") if s.strip()]
     if sources:
         sources = [s for s in sources if s in state.TRADE_RAW_TABLES]
+    series_codes = payload.get("series_codes")
+    if isinstance(series_codes, str):
+        series_codes = [c.strip() for c in series_codes.split(",")]
+    if series_codes is not None:
+        series_codes = [str(c).strip() for c in series_codes if str(c).strip()] or None
+    if series_codes is not None:
+        unknown = [c for c in series_codes if c not in RISK_PREMIUM_BY_CODE]
+        if unknown:
+            raise HTTPException(
+                status_code=400,
+                detail="series_codes 含未知指标：" + ", ".join(unknown)
+                + "；可选：" + "/".join(s["code"] for s in RISK_PREMIUM_SERIES))
+        if not sources:
+            sources = ["risk_premium"]
+        elif "risk_premium" not in sources:
+            raise HTTPException(status_code=400,
+                                detail="series_codes 仅适用于 risk_premium 来源")
+        series_codes = list(dict.fromkeys(series_codes))
     start = (payload.get("start") or "").strip() or None
     end = (payload.get("end") or "").strip() or None
-    job_id = tasks._submit("collect_trade", lambda: tasks._do_collect_trade(sources, start, end),
-                     name="交易数据采集", params={"sources": sources or [], "start": start, "end": end})
+    job_id = tasks._submit(
+        "collect_trade",
+        lambda: tasks._do_collect_trade(sources, start, end, series_codes=series_codes),
+        name=("交易数据采集（权益溢价与指数PE · %d 项）" % len(series_codes)
+              if series_codes else "交易数据采集"),
+        params={"sources": sources or [], "start": start, "end": end,
+                "series_codes": series_codes or []})
     return {"job_id": job_id}

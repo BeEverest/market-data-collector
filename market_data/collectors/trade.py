@@ -37,7 +37,10 @@ from ._shared import fetch_with_retry, report
 from .snapshot import SOURCE_SNAPSHOT, collect_snapshot, sina_snapshot_trade_date
 from .trade_calendar import last_completed_trade_day
 from market_data.monitoring import describe_failure
-from market_data.premium_series import RISK_PREMIUM_SERIES
+from market_data.premium_series import (
+    COLLECTED_RISK_PREMIUM_SERIES,
+    RISK_PREMIUM_BY_CODE,
+)
 
 _BACKFILL_DIR = Path(__file__).resolve().parents[2] / "scripts" / "backfill"
 
@@ -58,7 +61,7 @@ SOURCE_EXCHANGE = "上交所/深交所每日概况（akshare 封装）"
 SOURCE_MARGIN = "中国证券金融两融账户（akshare stock_margin_account_info）"
 SOURCE_BREADTH_SINA = "新浪财经全A快照（MCP失败降级派生）"
 SOURCE_RISK_PREMIUM = "韭圈儿·股债性价比(FED/股息溢价)"
-SOURCE_INDEX_VALUATION = "韭圈儿·指数估值(风险溢价/股息率)"
+SOURCE_INDEX_VALUATION = "韭圈儿·指数估值(PE/风险溢价/股息率)"
 SOURCE_BOND_YIELD = "中债国债收益率曲线 + 中美国债收益率（akshare）"
 FUNDDB_EQUITY_BOND_API = "https://ai2.jiucaishuo.com/api/equity-bond"
 FUNDDB_INDEX_VALUATION_API = "https://ai2.jiucaishuo.com/api/index-valuation/history"
@@ -108,13 +111,16 @@ def catalog() -> list[dict]:
         {"code": "congestion", "name": "成交集中度（前5%）", "iface": "legulegu api/stockdata/ashares-congestion",
          "unit": "%", "granularity": "交易日", "source": "乐咕乐股·大盘拥挤度",
          "fields": "前5%成交额/全部A股成交额/集中度（支持精确采集与历史补数）"},
-        {"code": "risk_premium", "name": "权益溢价与中证红利（7 指标）",
+        {"code": "risk_premium", "name": "权益溢价与指数PE（15 指标）",
          "iface": "funddb api/equity-bond + api/index-valuation/history",
-         "unit": "%", "granularity": "交易日", "source": SOURCE_RISK_PREMIUM + " / " + SOURCE_INDEX_VALUATION,
-         "fields": "沪深300/万得全A 风险溢价率与股息溢价率（equity-bond）；"
+         "unit": "% / 倍", "granularity": "交易日",
+         "source": SOURCE_RISK_PREMIUM + " / " + SOURCE_INDEX_VALUATION,
+         "fields": "权益溢价 7 项（6 采集 + 1 派生）：沪深300/万得全A 风险溢价率与股息溢价率（equity-bond）；"
                    "中证红利风险溢价率(metric=premium_diff)/股息率(metric=xilv)（index-valuation）；"
                    "中证红利股息溢价率由数据处理阶段派生（股息率−10年期国债收益率）；"
-                   "value/ratio/close/ma70/滚动均值与±1σ±2σ通道（中证红利指数源仅约 2016-12 起）"},
+                   "指数 PE 8 项（metric=pe，code=标的指数代码）：科创50/创业板指/科创综指/中证500/"
+                   "中证1000/中证2000/纳斯达克100/标普500，risk_premium 存 PE 倍数、close 存指数收盘；"
+                   "支持按任意指标单独采集（精确采集 series_codes）"},
         {"code": "bond_yield", "name": "国债收益率（中美各 1/5/10/30 年）", "iface": "bond_china_yield+bond_zh_us_yield_em+bond_gb_us_sina",
          "unit": "%", "granularity": "交易日", "source": SOURCE_BOND_YIELD,
          "fields": "中国1/5/10/30年期（中债国债收益率曲线）、美国5/10/30年期（bond_zh_us_yield_em）、美国1年期（新浪，2023-01 起）"},
@@ -411,21 +417,29 @@ def _premium_request_years(start_date: str) -> str:
 
 def _collect_risk_premium(start_date: str, end_date: str, *, monitor,
                           collected_at: str, retries: int = 3,
-                          retry_interval: float = 2.0) -> pd.DataFrame:
-    """直接采集权益溢价/中证红利 6 个采集序列（韭圈儿/投研工作台）。
+                          retry_interval: float = 2.0,
+                          series_codes: list[str] | None = None) -> pd.DataFrame:
+    """直接采集权益溢价与指数 PE 采集序列（韭圈儿/投研工作台），可按 series_codes 单独采集。
 
-    6 个采集序列分属两个接口：
-      - equity-bond（原 4 序列）：`tab/code` 区分
+    14 个采集序列分属两个接口（series_codes 省略/为空 = 全部采集）：
+      - equity-bond（4 序列）：`tab/code` 区分
         hs300_fed(tab=fed, code=000300.SH) / wind_a_fed(tab=fed, code=881001.WI)
         hs300_dividend(tab=dividend, code=000300.SH) / wind_a_dividend(tab=dividend, code=881001.WI)
-      - index-valuation/history（中证红利 2 序列）：`code/metric` 区分
-        csi_dividend_fed(metric=premium_diff) / csi_dividend_yield(metric=xilv)，
-        code=000922.CSI；源历史约 2016-12-21 起。
+      - index-valuation/history（中证红利 2 序列 + 指数 PE 8 序列）：`code/metric` 区分
+        csi_dividend_fed(metric=premium_diff) / csi_dividend_yield(metric=xilv)，code=000922.CSI；
+        指数 PE 8 序列 metric=pe（科创50/创业板指/科创综指/中证500/中证1000/中证2000/
+        纳斯达克100/标普500），years2=10。
     派生序列 csi_dividend（中证红利股息溢价率）不在采集层生成，由数据处理阶段按
     股息率 − 当日 cn_10y 计算并写入现有原始长表。
     每序列独立重试与监控（`trade.risk_premium.{series_code}`），单个序列失败不影响其余
-    序列落库，但 6 个采集序列全部成功才算该源采集完成（见 pipeline `all_required`）。
+    序列落库；只采集所选序列，完成度按本次所选采集序列判定（见 pipeline `all_required`）。
     """
+    wanted = None
+    if series_codes:
+        wanted = {str(c).strip() for c in series_codes if str(c).strip()}
+        unknown = wanted - set(RISK_PREMIUM_BY_CODE)
+        if unknown:
+            raise ValueError(f"未知权益溢价/指数PE序列：{', '.join(sorted(unknown))}")
     import requests
 
     base_headers = {
@@ -437,8 +451,8 @@ def _collect_risk_premium(start_date: str, end_date: str, *, monitor,
     frames: list[pd.DataFrame] = []
     failures: list[str] = []
 
-    for spec in RISK_PREMIUM_SERIES:
-        if spec.get("origin", "collect") != "collect":
+    for spec in COLLECTED_RISK_PREMIUM_SERIES:
+        if wanted is not None and spec["code"] not in wanted:
             continue
         code, name = spec["code"], spec["name"]
         api = spec.get("api", "equity-bond")
@@ -518,7 +532,7 @@ def _collect_risk_premium(start_date: str, end_date: str, *, monitor,
 
     if not frames:
         if failures:
-            logger.warning("[交易·权益溢价] 6 序列全部失败：%s", "；".join(failures))
+            logger.warning("[交易·权益溢价] 本次所选序列全部失败：%s", "；".join(failures))
         return pd.DataFrame()
     return pd.concat(frames, ignore_index=True, sort=False)
 
@@ -1123,7 +1137,8 @@ def _default_range() -> tuple[str, str]:
 def collect_trade(codes: list[str] | None = None, start_date: str | None = None,
                   end_date: str | None = None, *, monitor=None, retries: int = 3,
                   retry_interval: float = 2.0, sources: list[str] | None = None,
-                  db_path=None) -> dict[str, pd.DataFrame]:
+                  db_path=None,
+                  risk_premium_codes: list[str] | None = None) -> dict[str, pd.DataFrame]:
     """采集交易原始数据，返回 {exchange/margin/snapshot/breadth/congestion/risk_premium/bond_yield/index_futures: DataFrame}。
 
     codes    : 兼容接口，实际以 sources 选择原始数据源
@@ -1167,6 +1182,7 @@ def collect_trade(codes: list[str] | None = None, start_date: str | None = None,
         result["risk_premium"] = _collect_risk_premium(
             start_date, end_date, monitor=monitor, collected_at=collected_at,
             retries=retries, retry_interval=retry_interval,
+            series_codes=risk_premium_codes,
         )
     if "bond_yield" in selected:
         result["bond_yield"] = _collect_bond_yield(

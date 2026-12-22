@@ -908,8 +908,10 @@ const VAL_CLR = {
 function valuationKpiHtml(chart){
   const st = chart.stats || {};
   const metricLabel = chart.metric_label || '指标';
+  const unit = chart.metric_unit || '%';
+  const unitSuffix = unit === '%' ? ' %' : (' ' + unit);
   const n = st.n==null ? 0 : st.n;
-  const num = v => v==null ? '—' : (Number(v).toFixed(2) + ' %');
+  const num = v => v==null ? '—' : (Number(v).toFixed(2) + unitSuffix);
   const pct = st.cur_pct==null ? '—' : (Number(st.cur_pct).toFixed(2) + '%');
   const cards = [
     ['历史均值', VAL_CLR.mean, num(st.mean), `区间样本均值 · ${fmt(n)} 天`],
@@ -934,6 +936,7 @@ function renderValuationStatsNode(node, chart, months){
   const metricSeries = srcSeries.find(s=>s.y_axis_index!==1) || null;
   const idxSeries = srcSeries.find(s=>s.y_axis_index===1) || null;
   const metricName = chart.metric_label || metricSeries?.name || '指标';
+  const metricUnit = chart.metric_unit || '%';
   const idxName = chart.index_name || idxSeries?.name || '指数';
   const dataOf = s=>{ const m=new Map(s.data||[]); return categories.map(c=>m.has(c)?m.get(c):null); };
   const metricData = dataOf(metricSeries || {data:[]});
@@ -971,7 +974,7 @@ function renderValuationStatsNode(node, chart, months){
           const raw = p.value;
           const val = (raw==null||raw==='') ? '—'
             : isIdx ? Number(raw).toLocaleString('zh-CN',{maximumFractionDigits:0}) + ' 点'
-                    : fmtNum(raw) + ' %';
+                    : fmtNum(raw) + ' ' + metricUnit;
           return `<div style="display:flex;justify-content:space-between;gap:18px;align-items:center;margin-top:3px">`
             + `<span style="display:inline-flex;align-items:center;gap:5px">${p.marker||''}${nm}</span>`
             + `<b style="color:#fff;margin-left:auto">${val}</b></div>`;
@@ -982,8 +985,8 @@ function renderValuationStatsNode(node, chart, months){
     grid:{left:58,right:(idxSeries && (idxSeries.data||[]).length)?64:38,top:42,bottom:56},
     xAxis:{type:'category',data:categories,axisLabel:{fontSize:9,hideOverlap:true,rotate:categories.length>18?30:0},axisLine:{lineStyle:{color:'#e3e9f2'}}},
     yAxis:[
-      {type:'value',scale:true,name:`${metricName} (%)`,nameTextStyle:{fontSize:9,color:'#8a97ac'},
-        axisLabel:{fontSize:9,color:'#8a97ac',formatter:v=>Number(v).toFixed(1)+'%'},splitLine:{lineStyle:{color:'#edf1f7'}}},
+      {type:'value',scale:true,name:`${metricName} (${metricUnit})`,nameTextStyle:{fontSize:9,color:'#8a97ac'},
+        axisLabel:{fontSize:9,color:'#8a97ac',formatter:v=>Number(v).toFixed(1)+metricUnit},splitLine:{lineStyle:{color:'#edf1f7'}}},
       {type:'value',scale:true,name:`${idxName} (点)`,position:'right',nameTextStyle:{fontSize:9,color:'#8a97ac'},
         axisLabel:{fontSize:9,color:'#8a97ac',formatter:v=>Number(v).toFixed(0)},splitLine:{show:false}},
     ],

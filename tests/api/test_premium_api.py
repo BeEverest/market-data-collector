@@ -1,4 +1,4 @@
-"""权益溢价与中证红利 7 序列：派生、百分位重算、接口预览与估值看板联动。"""
+"""权益溢价与指数 PE（15 序列）：派生、百分位重算、接口预览与估值看板联动。"""
 from __future__ import annotations
 
 import pandas as pd
@@ -141,7 +141,8 @@ class TestPremiumPercentileApi:
         # 未重算前百分位表为空
         before = client.get("/api/data/premium-percentile").json()
         assert before["total"] == 0 and before["rows"] == []
-        assert len(before["series"]) == 7
+        assert len(before["series"]) == 15
+        assert before["series"][-1] == {"code": "pe_spx", "name": "标普500PE", "unit": "倍"}
 
         # 全量重算同时生成权益溢价百分位
         recalc = client.post("/api/trade/recompute", json={"full": True})
@@ -150,7 +151,7 @@ class TestPremiumPercentileApi:
         # 百分位预览：一行 = 交易日 × 指标，日期倒序，7×5=35 行
         data = client.get("/api/data/premium-percentile").json()
         assert data["total"] == 35
-        assert data["columns"] == ["交易日期", "指标", "当日溢价率(%)",
+        assert data["columns"] == ["交易日期", "指标", "当日值",
                                    "近半年", "近1年", "近3年", "近5年", "近10年", "全部"]
         assert [w["label"] for w in data["windows"]] == [
             "近半年", "近1年", "近3年", "近5年", "近10年", "全部"]
@@ -159,6 +160,7 @@ class TestPremiumPercentileApi:
         assert first["series_code"] == "hs300_fed"
         assert first["series_name"] == "沪深300风险溢价"
         assert first["value"] == pytest.approx(8.0)
+        assert first["unit"] == "%"
         assert first["pct_all"] == pytest.approx(90.0)
         assert first["n_all"] == 5 and first["n_10y"] == 5
         assert {r["series_code"] for r in data["rows"]} == {
@@ -219,11 +221,15 @@ class TestPremiumPercentileApi:
         assert pct["rows"][0]["pct_6m"] == pytest.approx(90.0)
         assert pct["rows"][0]["n_6m"] == 5
 
-        # 估值看板：7 图，每图带区间均值/10-20-50-80-90 分位/当前百分位；摘要仍带 7 指标矩阵
+        # 估值看板：15 图（原 7 + 指数 PE 8），每图带区间均值/10-20-50-80-90 分位/当前百分位；
+        # 未入库的 PE 序列返回空图，摘要仍只含已有数据的 7 指标
         dash = client.get("/api/dashboard/valuation").json()
         assert [c["id"] for c in dash["charts"]] == [
             "val_hs300_fed", "val_hs300_dividend", "val_wind_fed", "val_wind_dividend",
-            "val_csi_dividend_fed", "val_csi_dividend_yield", "val_csi_dividend"]
+            "val_csi_dividend_fed", "val_csi_dividend_yield", "val_csi_dividend",
+            "val_pe_kc50", "val_pe_cyb", "val_pe_kczz",
+            "val_pe_csi500", "val_pe_csi1000", "val_pe_csi2000",
+            "val_pe_ndx", "val_pe_spx"]
         prem = dash["summary"]["premiums"]
         assert len(prem) == 7
         assert prem[0]["series_code"] == "hs300_fed"
@@ -265,3 +271,150 @@ class TestPremiumPercentileApi:
         df = storage.read_trade(db_path)
         row = df[df["trade_date"] == "2026-11-22"].iloc[0]
         assert row["risk_premium"] == pytest.approx(8.0)
+
+
+def _seed_pe(db_path) -> None:
+    """写入 8 个指数 PE 序列（5 个交易日），供估值看板 / 数据预览 / 百分位验证。"""
+    pe_values = {
+        "pe_kc50": ([40.0, 41.0, 42.0, 43.0, 44.0], 1300.0),
+        "pe_cyb": ([30.0, 31.0, 32.0, 33.0, 34.0], 2200.0),
+        "pe_kczz": ([50.0, 51.0, 52.0, 53.0, 54.0], 4500.0),
+        "pe_csi500": ([20.0, 21.0, 22.0, 23.0, 24.0], 6000.0),
+        "pe_csi1000": ([35.0, 36.0, 37.0, 38.0, 39.0], 6500.0),
+        "pe_csi2000": ([100.0, 105.0, 110.0, 115.0, 120.0], 3000.0),
+        "pe_ndx": ([25.0, 26.0, 27.0, 28.0, 29.0], 20000.0),
+        "pe_spx": ([22.0, 23.0, 24.0, 25.0, 26.0], 6000.0),
+    }
+    rows = []
+    for code, (vals, close) in pe_values.items():
+        for day, v in zip(DATES, vals):
+            rows.append({
+                "trade_date": day, "series_code": code,
+                "risk_premium": v, "ratio": None, "close": close,
+                "avg": None, "upper1std": None, "lower1std": None,
+                "upper2std": None, "lower2std": None,
+                "source": "韭圈儿·指数估值(PE/风险溢价/股息率)",
+                "collected_at": "2026-11-23 08:00:00",
+            })
+    storage.upsert_trade_risk_premium(db_path, pd.DataFrame(rows), "seed")
+
+
+class TestIndexPePreviewAndDashboard:
+    def test_index_pe_wide_preview_and_risk_premium_isolation(self, client, db_path):
+        _seed_premium(db_path)
+        _seed_pe(db_path)
+        pe = client.get("/api/data/trade?code=index_pe").json()
+        assert pe["total"] == 5
+        assert pe["columns"] == [
+            "交易日期", "科创50PE(倍)", "创业板指PE(倍)", "科创综指PE(倍)",
+            "中证500PE(倍)", "中证1000PE(倍)", "中证2000PE(倍)",
+            "纳斯达克100PE(倍)", "标普500PE(倍)", "数据来源", "采集时间"]
+        row = pe["rows"][0]
+        assert row["交易日期"] == "2026-11-22"
+        assert row["科创50PE(倍)"] == pytest.approx(44.0)
+        assert row["标普500PE(倍)"] == pytest.approx(26.0)
+        assert "指数估值" in row["数据来源"]
+        assert row["采集时间"].startswith("2026-")
+        # 日期区间 / 分页
+        sub = client.get("/api/data/trade?code=index_pe&start=2026-11-20&end=2026-11-22&order=asc").json()
+        assert sub["total"] == 3
+        assert [r["交易日期"] for r in sub["rows"]] == [
+            "2026-11-20", "2026-11-21", "2026-11-22"]
+        page2 = client.get("/api/data/trade?code=index_pe&page=2&page_size=2&order=asc").json()
+        assert page2["total"] == 5 and page2["pages"] == 3
+        assert [r["交易日期"] for r in page2["rows"]] == ["2026-11-20", "2026-11-21"]
+
+        # 权益溢价宽表保持 7 指标 + 3 收盘，不混入 8 列 PE
+        rp = client.get("/api/data/trade?code=risk_premium").json()
+        assert len(rp["columns"]) == 13
+        assert not any("PE" in c for c in rp["columns"])
+
+    def test_percentile_includes_pe_with_unit_and_dashboard_charts(self, client, db_path):
+        _seed_premium(db_path)
+        _seed_pe(db_path)
+        client.post("/api/trade/recompute", json={"full": True})
+        data = client.get("/api/data/premium-percentile?page_size=100").json()
+        assert data["total"] == 75  # 15 指标 × 5 交易日
+        pe_rows = [r for r in data["rows"] if r["series_code"] == "pe_kc50"]
+        assert len(pe_rows) == 5
+        latest = next(r for r in pe_rows if r["trade_date"] == "2026-11-22")
+        assert latest["value"] == pytest.approx(44.0)
+        assert latest["unit"] == "倍"
+        assert latest["pct_all"] == pytest.approx(90.0)
+        old_row = next(r for r in data["rows"]
+                       if r["series_code"] == "hs300_fed" and r["trade_date"] == "2026-11-22")
+        assert old_row["unit"] == "%"
+
+        dash = client.get("/api/dashboard/valuation?months=12").json()
+        pe_chart = next(c for c in dash["charts"] if c["id"] == "val_pe_kc50")
+        assert pe_chart["title"] == "图8：科创50PE"
+        assert pe_chart["metric_label"] == "PE"
+        assert pe_chart["metric_unit"] == "倍"
+        assert pe_chart["index_name"] == "科创50"
+        assert pe_chart["dim"] == "tech"
+        assert [a["name"] for a in pe_chart["y_axes"]] == ["PE (倍)", "科创50 (点)"]
+        assert [s["name"] for s in pe_chart["series"]] == ["PE", "科创50"]
+        st = pe_chart["stats"]
+        assert st["n"] == 5 and st["value"] == pytest.approx(44.0)
+        assert st["mean"] == pytest.approx(42.0)
+        assert st["cur_pct"] == pytest.approx(90.0)
+        assert pe_chart["series"][1]["y_axis_index"] == 1
+        assert len(dash["summary"]["premiums"]) == 15
+        assert any(p["series_code"] == "pe_spx" and p["unit"] == "倍"
+                   for p in dash["summary"]["premiums"])
+
+        # 交易计算页最新值矩阵同时含 15 序列与单位
+        latest_snap = client.get("/api/trade/latest").json()["percentiles"]
+        assert len(latest_snap["rows"]) == 15
+        pe_snap = next(r for r in latest_snap["rows"] if r["series_code"] == "pe_kc50")
+        assert pe_snap["unit"] == "倍"
+
+    def test_precise_collect_series_codes_validation_and_task_result(self, client, db_path, monkeypatch):
+        from market_data.api import tasks
+        _seed_premium(db_path)
+        _seed_pe(db_path)
+        bad = client.post("/api/collect/interface", json={
+            "category": "trade", "codes": ["risk_premium"],
+            "series_codes": ["pe_bad"], "start": "2026-11-22", "end": "2026-11-22"})
+        assert bad.status_code == 400
+        not_rp = client.post("/api/collect/interface", json={
+            "category": "trade", "codes": ["exchange"],
+            "series_codes": ["pe_kc50"], "start": "2026-11-22", "end": "2026-11-22"})
+        assert not_rp.status_code == 400
+        bad_trade = client.post("/api/collect/trade", json={
+            "sources": ["risk_premium"], "series_codes": ["nope"]})
+        assert bad_trade.status_code == 400
+
+        # 捕获提交参数：不实际发网络请求
+        captured = {}
+        monkeypatch.setattr(tasks, "_submit", lambda kind, fn, **kw: captured.update(
+            {"kind": kind, "name": kw.get("name"), "params": kw.get("params")}) or "job1")
+        ok = client.post("/api/collect/interface", json={
+            "category": "trade", "codes": ["risk_premium"],
+            "series_codes": ["pe_kc50", "csi_dividend"],
+            "start": "2026-11-22", "end": "2026-11-22"})
+        assert ok.status_code == 200 and ok.json()["job_id"] == "job1"
+        assert captured["kind"] == "collect_trade"
+        assert "2 项" in captured["name"]
+        assert captured["params"]["sources"] == ["risk_premium"]
+        assert captured["params"]["series_codes"] == ["pe_kc50", "csi_dividend"]
+
+        # 精确采集只选派生项 + 一个 PE：不请求接口（mock 返回空），本地派生 csi_dividend 并重算所选百分位
+        monkeypatch.setattr(
+            tasks._pipeline, "collect_trade_raw",
+            lambda *a, **kw: {"risk_premium": pd.DataFrame()})
+        monkeypatch.setattr(
+            tasks._pipeline, "_finish_trade", lambda *a, **kw: {"risk_premium": 0})
+        with storage.connect(db_path) as conn:
+            conn.execute("DELETE FROM trade_risk_premium_raw WHERE series_code='csi_dividend'")
+        out = tasks._do_collect_trade(
+            sources=["risk_premium"], start="2026-11-22", end="2026-11-22",
+            trigger="测试", series_codes=["pe_kc50", "csi_dividend"])
+        assert "派生 csi_dividend 1 行" in out
+        raw = storage.read_trade_raw(db_path, "risk_premium")
+        derived = raw[(raw["series_code"] == "csi_dividend")
+                      & (raw["trade_date"] == "2026-11-22")]
+        assert len(derived) == 1
+        pct = storage.read_trade_premium_percentile(db_path)
+        assert "pe_kc50" in set(pct["series_code"])
+        assert "csi_dividend" in set(pct["series_code"])

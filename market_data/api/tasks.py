@@ -21,6 +21,7 @@ from market_data.task_center import TaskCancelled, TaskSpec
 from ..processors import trade as trade_calc
 from market_data.monitoring import Monitor, format_failure_detail
 from ..collectors.trade_calendar import last_completed_trade_day_n
+from ..premium_series import CSI_DIVIDEND_PREMIUM_CODE, RISK_PREMIUM_BY_CODE
 from ..processors.derived import compute_derived
 
 router = APIRouter()
@@ -247,26 +248,72 @@ def _do_collect(macro_only: bool = False, etf_only: bool = False,
                 logger.warning("%s交易采集/计算失败：%s", tag, exc)
     return summary
 
+def _normalize_series_codes(series_codes: list[str] | str | None) -> list[str] | None:
+    """规范化权益溢价与指数 PE 的所选指标代码；空/None = 该来源全部采集序列。"""
+    if series_codes is None:
+        return None
+    if isinstance(series_codes, str):
+        series_codes = [c.strip() for c in series_codes.split(",")]
+    codes = [str(c).strip() for c in series_codes if str(c).strip()]
+    if not codes:
+        return None
+    unknown = [c for c in codes if c not in RISK_PREMIUM_BY_CODE]
+    if unknown:
+        raise ValueError(
+            "series_codes 含未知指标：" + ", ".join(unknown)
+            + "；可选：" + "/".join(RISK_PREMIUM_BY_CODE))
+    return list(dict.fromkeys(codes))
+
+
 def _do_collect_trade(sources: list[str] | None = None, start: str | None = None,
                       end: str | None = None, trigger: str = "Web",
-                      run_type: str = "interface") -> str:
-    """采集交易原始数据（只落库），供 Web 后台任务与定时编排调用。"""
+                      run_type: str = "interface",
+                      series_codes: list[str] | str | None = None) -> str:
+    """采集交易原始数据（只落库），供 Web 后台任务与定时编排调用。
+
+    series_codes 仅对「权益溢价与指数PE」来源生效：可选 15 项中任意指标子集。
+    - 采集序列：仅请求所选序列并落库（省略/为空=全部 14 个采集序列）；
+    - 派生项 csi_dividend：不请求外部接口，按所选区间用本地股息率与国债收益率重算派生行；
+    - 随后只重算所选序列的 6 窗口百分位（其余原始表与计算表不动）。
+    """
+    selected_codes = _normalize_series_codes(series_codes)
     config = runtime._cfg()
     db_path = runtime._db_path(config)
     monitor = Monitor(_pipeline.BASE_DIR, run_type=run_type, history_path=runtime._history_path(config),
                       db_path=db_path)
     tag = f"【{trigger}】"
-    logger.info("%s交易原始采集开始：源=%s | 区间=%s~%s", tag,
-                sources or "全部", start or "默认", end or "默认")
-    raw = _pipeline.collect_trade_raw(config, monitor, start_date=start, end_date=end, sources=sources)
-    written = _pipeline._finish_trade(monitor, raw, config)
+    logger.info("%s交易原始采集开始：源=%s | 区间=%s~%s | 权益溢价/指数PE所选=%s", tag,
+                sources or "全部", start or "默认", end or "默认",
+                selected_codes or "全部")
+    raw = _pipeline.collect_trade_raw(config, monitor, start_date=start, end_date=end,
+                                      sources=sources,
+                                      risk_premium_codes=selected_codes)
+    written = _pipeline._finish_trade(monitor, raw, config,
+                                      risk_premium_codes=selected_codes)
+    derived_n = 0
+    pct_n = 0
+    rp_selected = False
+    if selected_codes is not None and (sources is None or "risk_premium" in sources):
+        rp_selected = True
+        if db_path:
+            if CSI_DIVIDEND_PREMIUM_CODE in selected_codes:
+                derived_n = trade_calc.derive_csi_dividend_premium(
+                    db_path, start=start, end=end, run_id=monitor.run_id)
+            pct_n = trade_calc.recompute_premium_percentiles_for_series(
+                db_path, selected_codes, run_id=monitor.run_id)
     failed = sum(1 for r in monitor.records if r["status"] == "failed")
+    selected_note = ""
+    if rp_selected:
+        selected_note = (f"；权益溢价与指数PE 精确采集所选 {len(selected_codes or [])} 项"
+                         f"（派生 csi_dividend {derived_n} 行 / 百分位重算 {pct_n} 行）")
+    if series_codes is not None and selected_codes is None and rp_selected:
+        selected_note = f"；权益溢价与指数PE 精确采集全部采集序列（百分位重算 {pct_n} 行）"
     summary = (f"交易原始落库：交易所 {written.get('exchange', 0)} / 两融 {written.get('margin', 0)} / "
                f"快照 {written.get('snapshot', 0)} / 涨跌家数 {written.get('breadth', 0)} / "
-               f"成交集中度 {written.get('congestion', 0)} / 风险溢价 {written.get('risk_premium', 0)} / "
+               f"成交集中度 {written.get('congestion', 0)} / 风险溢价与指数PE {written.get('risk_premium', 0)} / "
                f"国债 {written.get('bond_yield', 0)} / 股指期货持仓与基差 {written.get('index_futures', 0)} 行 / "
                f"股指期货全合约 {written.get('index_futures_contracts', 0)} 行，"
-               f"接口失败 {failed} 次。请到数据处理·交易 Tab 计算。")
+               f"接口失败 {failed} 次{selected_note}。请到数据处理·交易 Tab 计算。")
     logger.info("%s交易采集完成：%s", tag, summary)
     return summary
 
@@ -498,7 +545,12 @@ def _do_retry_task(task_id: str) -> str:
     return "单条重跑完成" if code == 0 else "单条重跑后仍有失败接口"
 
 def _do_collect_interface(category: str, codes: list[str],
-                          start: str | None, end: str | None) -> str:
+                          start: str | None, end: str | None,
+                          series_codes: list[str] | str | None = None) -> str:
+    if category == "trade":
+        return _do_collect_trade(codes or None, start, end,
+                                 trigger="精确采集",
+                                 series_codes=series_codes)
     config = runtime._cfg()
     return _pipeline.collect_interface(config, category, codes, start, end)
 
@@ -527,7 +579,8 @@ def _build_task_runner(kind: str, params: dict):
     def _collect_trade(handle=None):
         return _svc._do_collect_trade(params.get("sources") or None,
                                  params.get("start") or None,
-                                 params.get("end") or None, trigger="任务中心")
+                                 params.get("end") or None, trigger="任务中心",
+                                 series_codes=params.get("series_codes") or None)
 
     def _collect_partial(handle=None):
         category = str(params.get("category") or "")
@@ -536,7 +589,8 @@ def _build_task_runner(kind: str, params: dict):
             raise ValueError("精确采集需要 category 与 codes")
         return _do_collect_interface(category, list(codes),
                                      params.get("start") or None,
-                                     params.get("end") or None)
+                                     params.get("end") or None,
+                                     series_codes=params.get("series_codes") or None)
 
     def _derived(handle=None):
         n = _svc._recompute_derived(runtime._cfg(), trigger="任务中心",

@@ -123,6 +123,19 @@ class TestCollectDateOverride:
         assert captured["start_date"] == "2024-01-01"
         assert captured["end_date"] == "2024-01-02"
 
+    def test_risk_premium_codes_pass_through_to_collector(self, monkeypatch, range_config):
+        """精确采集 series_codes 必须贯穿 pipeline → collect_trade，且只对交易源生效。"""
+        captured = {}
+        monkeypatch.setattr(
+            main, "collect_trade",
+            lambda **kw: captured.update(kw) or {"risk_premium": pd.DataFrame()},
+        )
+        main.collect_trade_raw(
+            range_config, Mock(), start_date="2026-11-25", end_date="2026-11-25",
+            sources=["risk_premium"], risk_premium_codes=["pe_kc50", "csi_dividend"])
+        assert captured["sources"] == ["risk_premium"]
+        assert captured["risk_premium_codes"] == ["pe_kc50", "csi_dividend"]
+
     def test_precise_snapshot_backfill_passes_failed_date(self, monkeypatch, range_config):
         """精确采集 category=trade + codes=['snapshot'] 补失败日期，日期必须贯穿到采集层。
 

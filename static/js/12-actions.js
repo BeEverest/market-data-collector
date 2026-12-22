@@ -127,7 +127,7 @@ function bindEvents(){
       }else syncFuturesModeBtns(host);
       return;
     }
-    // 估值顶部指数标签：万得全A / 沪深300 / 中证红利，前端按 Tab 过滤已加载的 7 图，不重新请求
+    // 估值顶部指数标签：万得全A / 沪深300 / 中证红利 / 科技 / 中小盘 / 海外，前端按 Tab 过滤已加载图表，不重新请求
     const valTab = e.target.closest('.val-dim-tab');
     if(valTab){
       const next = valTab.dataset.valDim;
@@ -212,10 +212,28 @@ function bindEvents(){
       return;
     }
     if(t.matches('[data-act="prec-cat"]')){
-      const sel = t.closest('.ctl-row')?.querySelector('[data-prec-code]');
+      const row = t.closest('.ctl-row');
+      const sel = row?.querySelector('[data-prec-code]');
       if(sel) sel.innerHTML = precCodeOptionsHtml(t.value);
+      syncPrecSeriesPanel(row);
       const n = previewCodeOptions(t.value).length;
       toast(`类别已切换为「${t.selectedOptions[0]?.text}」，可选「全部」或单个（共 ${n} 项）`,'info');
+      return;
+    }
+    if(t.matches('[data-prec-code]')){
+      syncPrecSeriesPanel(t.closest('.ctl-row'));
+      return;
+    }
+    if(t.matches('[data-prec-series-all]')){
+      const panel = t.closest('[data-prec-series-panel]');
+      panel?.querySelectorAll('[data-prec-series]').forEach(b=>{ b.checked = t.checked; });
+      syncPrecSeriesPanel(panel?.previousElementSibling);
+      return;
+    }
+    if(t.matches('[data-prec-series]')){
+      const panel = t.closest('[data-prec-series-panel]');
+      syncPrecSeriesPanel(panel?.previousElementSibling);
+      return;
     }
     if(t.matches('[data-filter-variety]')){
       // 股指期货预览：品种下拉选择后立即按当前已应用的区间/排序筛选（默认全部）

@@ -181,7 +181,7 @@ const VIEWS = {
       <div class="tc-note"><b>计算范围</b>：读取 8 类交易原始表（exchange / margin / snapshot / breadth / congestion / risk_premium / bond_yield / index_futures），重算 11 项交易指标写入 trade_observation，并派生中证红利股息溢价率、计算权益溢价与指数估值 15 指标 × 6 窗口百分位写入 trade_risk_premium_percentile。<br>「重新计算全部」：覆盖全部有原始数据的交易日，整表替换；「重算该日」：仅覆盖所选交易日。「交易指标最新值」与「权益溢价百分位」即上述计算结果；原始表只读不改、永不清理，差分/占比分母始终基于原始值计算。</div></div></div>
     <div class="trigger-card"><div class="tc-head"><h3>📊 原始数据覆盖</h3></div><div class="tc-body">
       <div class="tc-row"><span class="hint">交易所概况 / 两融账户 / 全A个股快照 · 共 ${fmt(State.S.trade_rows)} 交易日</span></div>
-      <div class="tc-note">快照仅当日不可回溯，已由独立定时任务每日 18:00 采集，不纳入全量采集；集中度与涨跌家数自采集日起累计。八类原始表：exchange / margin / snapshot / breadth / congestion / risk_premium / bond_yield / index_futures（股指期货持仓与基差，IF/IH/IC/IM，2024-01-01 起）；其中 risk_premium 长表同时存放权益溢价 7 项与指数 PE 8 项（PE 序号 pe_*）。</div></div></div></div>
+      <div class="tc-note">全A个股快照与股指期货持仓与基差由独立定时任务每日采集当天（快照 18:00 实时、股指期货 17:00 中金所收盘后发布），不纳入主调度；快照历史交易日可用「精确采集」指定日期走历史行情补数（新浪历史行情主源 + 东财兜底，逐股补数，需库内已有快照代码清单）；集中度与涨跌家数自采集日起累计。八类原始表：exchange / margin / snapshot / breadth / congestion / risk_premium / bond_yield / index_futures（股指期货持仓与基差，IF/IH/IC/IM，2024-01-01 起）；其中 risk_premium 长表同时存放权益溢价 7 项与指数 PE 8 项（PE 序号 pe_*）。</div></div></div></div>
     <div class="card"><div class="card-header"><h3><i class="ti ti-list-check" style="color:var(--blue)"></i> 交易指标最新值</h3><span class="sub">${State.LAST}</span></div><div class="card-body">${tbl(['指标代码','指标名称','最新值','单位','数据来源'],State.TRADE_LATEST)}</div></div>
     <div class="card" data-trade-pct-card><div class="card-header"><h3><i class="ti ti-chart-line" style="color:var(--green)"></i> 权益溢价百分位</h3><span class="sub">15 指标 × 6 窗口 · 逐日历史 · 悬浮查看样本天数</span></div><div class="card-body">
       <div class="ctl-params" data-preview-filter data-kind="tradepct" style="margin-bottom:10px">
@@ -290,14 +290,23 @@ const VIEWS = {
     const rp = Number(State.S.scheduler?.repeat_minutes ?? 0);
     const win = (a,b)=> (a||'—') + ' ~ ' + (b||'—');
     // 各指标/类别采集时间窗口：来自后端 /api/schedule-windows（按真实配置计算，前端不硬编码）
+    const mainTime = esc(State.S.scheduler?.time || '—');
+    const tradeTask = src => (State.SCHED_TASKS.tasks||[]).find(
+      t => t.kind==='collect_trade' && t.enabled && (t.params?.sources||[]).includes(src));
+    const fmtTask = t => t ? `${esc(t.time)}（${esc(t.window_desc||'默认')}）` : '未启用';
     const timeRows = [
-      ['宏观指标（全部）', `月度 · 次月发布`, win(mw.start,mw.end), `当前月往前 ${lb} 个月（共 ${lb+1} 期），幂等 upsert；覆盖刚发布的上月数据`],
-      ['ETF 基金（全部）', `日频 · 每交易日`, win(W.etf?.start,W.etf?.end), `按 etf.default_trade_days=${W.etf?.days??'—'}，最近已结束交易日`],
+      ['宏观指标（全部）', `月度 · 次月发布`, win(mw.start,mw.end), `主调度 ${mainTime} 按滚动窗口采当前月往前 ${lb} 个月（共 ${lb+1} 期），幂等 upsert；覆盖刚发布的上月数据`],
+      ['ETF 基金（全部）', `日频 · 每交易日`, win(W.etf?.start,W.etf?.end), `主调度 ${mainTime}，按 etf.default_trade_days=${W.etf?.days??'—'} 采最近已结束交易日`],
       ['指数日线（全部）', `日频 · 每交易日`, win(W.index?.start,W.index?.end), `最近一个已结束交易日（start=end）`],
-      ['交易原始数据（6 类）', `日频 · 每交易日`, win(W.trade?.start,W.trade?.end), `交易所 / 两融 / 涨跌家数 / 集中度 / 风险溢价 / 国债收益率；快照由独立定时任务 18:00 采集（仅当日可采）`],
+      ['交易原始数据（8 类）', `日频 · 每交易日`, win(W.trade?.start,W.trade?.end), `主调度 ${mainTime} 默认采 T-1（${W.trade?.start||'—'}）的 6 类：交易所概况 / 两融 / 涨跌家数 / 集中度 / 权益溢价与指数估值 / 国债收益率；股指期货与快照由下方独立任务采当天`],
+      ['　└ 交易所概况 / 涨跌家数 / 集中度 / 权益溢价与指数估值 / 国债收益率', `日频 · T-1`, win(W.trade?.start,W.trade?.end), `随主调度 ${mainTime} 按最近已结束交易日采集（T-1，收盘后发布）`],
+      ['　└ 股指期货持仓与基差（IF/IH/IC/IM）', `日频 · 当天`, `当天`, `独立定时任务「股指期货持仓与基差采集」${fmtTask(tradeTask('index_futures'))}（中金所当日收盘后发布，采当天单日，不再随主调度）`],
+      ['　└ 两融账户', `日频 · T-1 发布偏晚`, win(W.trade?.start,W.trade?.end), `独立定时任务「两融账户采集」${fmtTask(tradeTask('margin'))}（发布偏晚，独立于主调度）`],
+      ['　└ 全A个股快照', `日频 · 每交易日`, `当日 / 历史可补采`, `独立定时任务「交易数据-个股快照」${fmtTask(tradeTask('snapshot'))}采当日实时（收盘后落库）；历史日期可用「精确采集」指定 start / end 走历史行情补数（新浪主源 + 东财兜底，逐股补数，需库内已有快照代码清单），派生集中度与涨跌家数兜底`],
     ];
     (State.CATALOG.macro||[]).slice(0,12).forEach(x=>timeRows.push([
-      `　└ ${esc(x.name)}`, esc(x.code), esc(x.granularity||'月度'), win(mw.start,mw.end),
+      `　└ ${esc(x.name)}`, `${esc(x.code)} · ${esc(x.granularity||'月度')}`, win(mw.start,mw.end),
+      `月度 · 次月发布，随主调度 ${mainTime} 幂等 upsert`,
     ]));
     // 下拉框枚举含义：采集范围 + 任务编排预设，均用后端真实数据生成说明
     const rangeNotes = [
@@ -341,7 +350,7 @@ const VIEWS = {
       <li><b>宏观滚动窗口</b>：定时调度宏观采集 <code>${mw.start} ~ ${mw.end}</code>（当前月 + 前 ${lb} 月，可通过上方「宏观回溯月数」调整）。宏观月度数据多在次月发布，只采当月会漏掉刚发布的上月数据；窗口内按业务键幂等 upsert，重复采集不产生冗余。</li>
       <li><b>看板联动</b>：数据看板各图直接读取派生表，重算完成后自动生效。</li>
     </ol></div></div>
-    <div class="card"><div class="card-header"><h3><i class="ti ti-clock" style="color:var(--blue)"></i> 各指标默认采集时间</h3><span class="sub">定时调度下每类数据的采集口径与窗口</span></div><div class="card-body">${tbl(['数据类别 / 指标','代码 / 频率','默认采集窗口','说明'], timeRows)}</div></div>`;
+    <div class="card"><div class="card-header"><h3><i class="ti ti-clock" style="color:var(--blue)"></i> 各指标默认采集时间</h3><span class="sub">定时调度下每类数据的采集口径、窗口与发布时点</span></div><div class="card-body">${tbl(['数据类别 / 指标','代码 / 频率','默认采集窗口','说明'], timeRows, {wrap:true})}<div class="tc-note">默认口径为 <b>T-1（最近一个已结束交易日，${W.last_trade_date||'—'}）</b>：主调度在 ${mainTime} 触发，此时当日交易尚未收盘或两融当日数据尚未发布，故交易原始数据按 T-1 采。股指期货持仓与基差由独立定时任务 ${fmtTask(tradeTask('index_futures'))} 采当天（中金所收盘后发布）；快照当日实时数据由独立定时任务 ${fmtTask(tradeTask('snapshot'))} 采集（收盘后落库），指定历史日期时自动改走历史行情补数（新浪主源 + 东财兜底）。手动精确采集可覆盖任意日期区间。</div></div></div>`;
   },
 };
 

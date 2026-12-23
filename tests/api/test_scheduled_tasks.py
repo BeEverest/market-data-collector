@@ -19,7 +19,7 @@ def client(base, config_file, monkeypatch):
 
 class TestScheduledTaskStorage:
     def test_seed_is_idempotent_and_keeps_user_edits(self, db_path):
-        assert storage.seed_scheduled_tasks(db_path) == 2
+        assert storage.seed_scheduled_tasks(db_path) == 3
         assert storage.seed_scheduled_tasks(db_path) == 0
         seed = storage.get_scheduled_task(db_path, "margin_daily")
         assert seed["name"] == "两融账户采集"
@@ -28,6 +28,12 @@ class TestScheduledTaskStorage:
         cleanup = storage.get_scheduled_task(db_path, "api_timing_cleanup")
         assert cleanup["params"] == {"keep_days": 3}
         assert cleanup["time"] == "03:30" and cleanup["enabled"] is True
+        # 股指期货独立于主调度：每日 17:00 采当天（window=today）
+        ifut = storage.get_scheduled_task(db_path, "index_futures_daily")
+        assert ifut["name"] == "股指期货持仓与基差采集"
+        assert ifut["kind"] == "collect_trade"
+        assert ifut["params"] == {"sources": ["index_futures"], "window": "today"}
+        assert ifut["time"] == "17:00" and ifut["enabled"] is True
 
         storage.update_scheduled_task(db_path, "margin_daily",
                                       {"enabled": True, "time": "11:30"})
@@ -103,7 +109,7 @@ class TestScheduledTaskWindow:
         assert got["window"] == "t2"
 
     def test_resolve_today_to_current_date(self):
-        """window=today/t0 都解析为当天单日区间；快照只能当日采，tN 取不到当天。"""
+        """window=today/t0 都解析为当天单日区间（当日实时快照 / 股指期货用），tN 取不到当天。"""
         today = tasks.datetime.now().date().isoformat()
         got = tasks._resolve_task_window({"sources": ["snapshot"], "window": "today"})
         assert got["start"] == got["end"] == today
@@ -126,6 +132,9 @@ class TestScheduledTaskWindow:
         data = client.get("/api/scheduled-tasks").json()
         margin = next(t for t in data["tasks"] if t["id"] == "margin_daily")
         assert margin["window_desc"] == "T-2 交易日"
+        ifut = next(t for t in data["tasks"] if t["id"] == "index_futures_daily")
+        assert ifut["window_desc"] == "当天"
+        assert ifut["time"] == "17:00"
 
     def test_invalid_window_rejected_by_api(self, client):
         r = client.post("/api/scheduled-tasks", json={
@@ -272,6 +281,21 @@ class TestScheduledTaskTrigger:
         sched._tick_scheduled_tasks(datetime(2026, 12, 3, 11, 5))
         sched._tick_scheduled_tasks(datetime(2026, 12, 3, 11, 12))
         assert len(calls) == 2
+
+    def test_index_futures_daily_triggers_at_17_today(self, base, config_file, monkeypatch, db_path):
+        """股指期货独立任务：每日 17:00 到期触发，只采 index_futures 当天。"""
+        monkeypatch.setattr(state, "CONFIG_PATH", config_file)
+        monkeypatch.setattr(state, "BASE_DIR", base)
+        calls = self._prepare(monkeypatch, db_path)
+        sched = runtime.Scheduler()
+        sched._tick_scheduled_tasks(datetime(2026, 12, 3, 16, 59))
+        assert calls == []
+        sched._tick_scheduled_tasks(datetime(2026, 12, 3, 17, 0))
+        assert len(calls) == 1
+        assert calls[0]["name"] == "股指期货持仓与基差采集"
+        assert calls[0]["trigger"] == "schedule"
+        assert calls[0]["params"]["sources"] == ["index_futures"]
+        assert calls[0]["params"]["window"] == "today"
 
     def test_disabled_task_not_triggered(self, base, config_file, monkeypatch, db_path):
         monkeypatch.setattr(state, "CONFIG_PATH", config_file)

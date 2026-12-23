@@ -690,7 +690,7 @@ def _build_task_runner(kind: str, params: dict):
 SCHED_TASK_KINDS: dict[str, dict] = {
     "collect_trade": {
         "name": "交易数据采集", "category": "collect",
-        "params_hint": "sources: 交易源代码数组，如 ['margin']；为空采全部；window: today/t1/t2/custom（today=当天，快照专用；t2=最近第2个交易日=T-2），custom 需配 start/end",
+        "params_hint": "sources: 交易源代码数组，如 ['margin']；为空采全部；window: today/t1/t2/custom（today=当天，当日实时快照/股指期货用；t2=最近第2个交易日=T-2），custom 需配 start/end",
         "default_params": {"sources": []},
     },
     "collect_full": {
@@ -732,8 +732,9 @@ def _resolve_task_window(params: dict) -> dict:
 
     window:
       - 缺省 / 'default'：沿用采集层默认（最近一个已结束交易日，即 T-1）；
-      - 'today' / 't0'：解析为当天单日区间（start=end=今天）。快照只能当日采，
-        收盘后的定时任务必须用它，tN 是"严格早于今天"，t1 取不到当天；
+      - 'today' / 't0'：解析为当天单日区间（start=end=今天）。当日实时快照与
+        中金所股指期货只能在当天采（收盘后发布），定时任务用 today；历史日期
+        改走精确采集补数/重采，tN 是"严格早于今天"，t1 取不到当天；
       - 't1' / 't2' / 't3'…：解析为对应已结束交易日的单日区间，t2 = T-2；
       - 'custom'：使用 params 中显式填写的 start / end（YYYY-MM-DD）。
     """

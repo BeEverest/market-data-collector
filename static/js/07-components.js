@@ -127,9 +127,10 @@ const tbl = (cols, rows, opts={}) => {
   }
   const b = rows.map((r,i)=>{
     const lead = opts.expand ? `<td><button class="btn btn-sm" data-act="row-expand" data-i="${i}">▸</button></td>` : '';
+    const clipCls = opts.wrap ? 'cell-wrap' : 'cell-clip';
     const cells = r.map((v,ci)=>{
       const deltaCls = (useFutGroup && futDeltaCols.has(cols[ci])) ? ' fut-delta' : '';
-      return `<td class="${deltaCls.trim()}"><div class="cell-clip">${v}</div></td>`;
+      return `<td class="${deltaCls.trim()}"><div class="${clipCls}">${v}</div></td>`;
     }).join('');
     const tail = opts.action ? `<td><button class="btn btn-sm" data-act="${esc(opts.action)}" data-i="${i}">${esc(opts.actionLabel||'操作')}</button></td>` : '';
     return `<tr${opts.fail&&String(r[opts.fail]).includes('失败')?' class="row-fail"':''}>${lead}${cells}${tail}</tr>`;

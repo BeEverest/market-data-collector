@@ -4927,6 +4927,48 @@ class TestSchedulerOrchestrationPage:
         assert sched < idx["最近调度记录"] < idx["触发逻辑说明"] < idx["各指标默认采集时间"]
         assert page._js_errors == []
 
+    def test_default_collection_time_notes(self, page, live_server):
+        """「各指标默认采集时间」：交易 8 类、股指期货 T-1/收盘后发布、两融与快照独立时刻。"""
+        import market_data.storage as _storage
+        import json as _json
+        cfg = _json.loads(api_state.CONFIG_PATH.read_text(encoding="utf-8"))
+        _storage.seed_scheduled_tasks(_storage.db_path(cfg, api_state.BASE_DIR))
+        _switch(page, "tasksched")
+        page.wait_for_function(
+            "() => typeof State.SCHED_WINDOWS !== 'undefined' && State.SCHED_WINDOWS.trade",
+            timeout=10000)
+        page.evaluate("async () => { await loadScheduledTasks(); rerenderView('tasksched'); }")
+        card = page.locator("#v-tasksched .card").filter(has_text="各指标默认采集时间")
+        text = card.inner_text()
+        assert "交易原始数据（8 类）" in text
+        assert "股指期货持仓与基差" in text
+        assert "独立定时任务" in text and "当天" in text
+        # 两融 / 快照 / 股指期货独立任务时刻来自 State.SCHED_TASKS（种子与线上配置可能不同）
+        def _task_time(src):
+            return page.evaluate("""(src) => {
+                const t = (State.SCHED_TASKS.tasks||[]).find(
+                  x => x.kind==='collect_trade' && (x.params?.sources||[]).includes(src));
+                return t ? t.time : '';
+            }""", src)
+        margin_t = _task_time("margin")
+        snap_t = _task_time("snapshot")
+        fut_t = _task_time("index_futures")
+        assert "两融账户" in text and margin_t and margin_t in text
+        assert "全A个股快照" in text and "历史行情补数" in text and "精确采集" in text
+        assert "不可回溯" not in text and "仅当日" not in text
+        if snap_t:
+            assert snap_t in text
+        assert fut_t and fut_t in text and "收盘后发布" in text
+        assert "T-1" in text
+        # 说明列允许换行完整展示（cell-wrap），不再用单行省略截断（cell-clip）
+        assert page.evaluate("""() => {
+            const cell = document.querySelector('#v-tasksched .cell-wrap');
+            if (!cell) return false;
+            const st = getComputedStyle(cell);
+            return st.whiteSpace === 'normal' && st.overflow !== 'hidden' && st.textOverflow !== 'ellipsis';
+        }""")
+        assert page._js_errors == []
+
 
 class TestOverviewFlowCards:
     """总览近一周两张图表卡：每日申赎净流入（左轴汇金/宽基、右轴黄金）与每日市场成交/两融净增。"""

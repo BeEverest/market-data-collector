@@ -41,6 +41,18 @@ DEFAULT_SCHEDULED_TASKS: list[dict] = [
         "catch_up_minutes": 180,
         "repeat_minutes": 0,
     },
+    {
+        "id": "index_futures_daily",
+        "name": "股指期货持仓与基差采集",
+        "kind": "collect_trade",
+        # 中金所当日会员持仓排名与日行情于收盘后发布，独立于主调度，
+        # 每日 17:00 用 window=today 采当天单日区间（不再随主调度按 T-1 采）。
+        "params": {"sources": ["index_futures"], "window": "today"},
+        "enabled": 1,
+        "time": "17:00",
+        "catch_up_minutes": 180,
+        "repeat_minutes": 0,
+    },
 ]
 
 _SCHEDULED_FIELDS = ("name", "kind", "params", "enabled", "time",

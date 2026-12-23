@@ -169,6 +169,7 @@ body{background:var(--bg);font-family:-apple-system,"Segoe UI",Roboto,"Microsoft
 .th-sort{border:0;background:none;color:inherit;font-size:inherit;font-weight:inherit;cursor:pointer;padding:0}
 .sort-arrow{color:var(--blue);font-size:9px}
 .cell-clip{max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cell-wrap{white-space:normal;overflow-wrap:anywhere;line-height:1.55}
 .row-fail{background:#fff8f8}
 .ov-detail-table{width:100%;font-size:10.5px;border-collapse:collapse;margin-top:6px}
 .ov-detail-table th,.ov-detail-table td{border:1px solid #e8edf5;padding:5px 8px;text-align:left}

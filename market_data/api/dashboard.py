@@ -19,10 +19,10 @@ import market_data.dash_cache as dash_cache
 import market_data.dash_snapshot as dash_snapshot
 from ..processors.dashboard import (
     BOND_TERMS, DEFAULT_BOND_TERMS, ETF_BROAD_SUBDIMS, ETF_DAILY_DIM_TAGS,
-    VALUATION_DIM_KEYS, build_bond_charts, build_etf_charts, build_etf_daily_detail,
-    build_fund_charts, build_index_futures_charts, build_macro_charts,
-    build_overview_flow_windows, build_trade_charts, build_us_macro_charts,
-    build_valuation_charts, valuation_payload_for_dim,
+    VALUATION_DIM_KEYS, _etf_window, build_bond_charts, build_etf_charts,
+    build_etf_daily_detail, build_fund_charts, build_index_futures_charts,
+    build_macro_charts, build_overview_flow_windows, build_trade_charts,
+    build_us_macro_charts, build_valuation_charts, valuation_payload_for_dim,
 )
 from ..processors.financing import build_financing_charts
 
@@ -92,6 +92,8 @@ class DashDataLoader:
         self.db, self.cfg, self.version = db, cfg, version
         self._cache: dict[tuple, object] = {}
         self._lock = threading.Lock()
+        # 指数序列/名称缓存（跨维度、跨窗口复用，避免反复扫描全量指数表）
+        self.index_cache: dict = {}
 
     def _get(self, key: tuple, fn):
         with self._lock:
@@ -118,6 +120,11 @@ class DashDataLoader:
 
     def name_map(self):
         return self._get(("name_map",), lambda: runtime._fund_name_map())
+
+    def index_options(self):
+        # 先取 index_df 再进缓存锁：_get 持有非重入锁，不能在 lambda 内再调 self.index
+        index_df = self.index(0)
+        return self._get(("index_opts",), lambda: _dashboard_index_options(index_df))
 
     def trade(self):
         return self._get(("trade",), lambda: storage.read_trade(self.db))
@@ -180,16 +187,34 @@ def _dash_group_fund(loader, p, db, cfg):
     return {"charts": build_fund_charts(loader.macro(), p["months"],
                                         p.get("start"), p.get("end"))}
 
-def _dash_group_etf(loader, p, db, cfg):
-    months, period = p["months"], p["period"]
-    index_df = loader.index(months)
+def _etf_group_payload(loader, db, cfg, *, period: str, dim: str, months: int,
+                       start: str | None = None, end: str | None = None,
+                       overlay: str = "000001", presliced: tuple | None = None) -> dict:
+    """构建 ETF 分组响应。
+
+    ETF 数据统一从全量历史读取，再交给 build_etf_charts 按 months/start/end 截取：
+    「各 ETF 净流入细分」「宽基 Top5」「累计份额/累计净流入」都是区间聚合图，
+    若先用 months 把原始表截断，自定义区间早于该窗口时会取不到数据，
+    也无法按所选区间重新聚合；loader 按 (period, 0) 缓存，同版本只读一次。
+    presliced 供快照册按窗口复用已切好的 ETF 表。
+    """
+    index_df = loader.index(0)
+    etf_df = presliced[0] if presliced is not None else loader.etf_period(period, 0)
     charts = build_etf_charts(
-        loader.etf_period(period, months), loader.etf_config().get("tags", {}),
-        months, p.get("start"), p.get("end"), index_df, p["overlay_index"],
+        etf_df, loader.etf_config().get("tags", {}),
+        months, start, end, index_df, overlay,
         period=period, name_map=loader.name_map(),
-        dim=None if p["dim"] == "all" else p["dim"],
+        dim=None if dim == "all" else dim, presliced=presliced,
+        index_cache=loader.index_cache,
     )
-    return {"charts": charts, "index_options": _dashboard_index_options(index_df)}
+    return {"charts": charts, "index_options": loader.index_options()}
+
+
+def _dash_group_etf(loader, p, db, cfg):
+    return _etf_group_payload(
+        loader, db, cfg, period=p["period"], dim=p["dim"], months=p["months"],
+        start=p.get("start"), end=p.get("end"), overlay=p["overlay_index"],
+    )
 
 def _dash_group_etf_flow(loader, p, db, cfg):
     """ETF 资金流四窗口卡片：后端按维度聚合，前端不再下载全量逐日明细。
@@ -363,8 +388,9 @@ _BOOK = dash_snapshot.SnapshotBook()
 ETF_BOOK_DIMS = ("huijin", "gold", "broad") + tuple(
     f"broad-{slug}" for slug in ETF_BROAD_SUBDIMS)
 
-# 可按窗口切片的组：图内没有「区间合计」这类与窗口强耦合的字段
-_SLICEABLE_GROUPS = {"macro", "macro_us", "fund", "trade", "futures", "bond", "valuation", "etf"}
+# 可按窗口切片的组：图内没有「区间合计」这类与窗口强耦合的字段。
+# ETF 不在此列：细分排名与累计曲线必须按窗口/区间重新聚合，不能只裁剪全量快照。
+_SLICEABLE_GROUPS = {"macro", "macro_us", "fund", "trade", "futures", "bond", "valuation"}
 
 # 估值自定义区间切片缓存：按 (版本, dim, start, end) 存已压缩响应，避免来回切区间重复切片序列化
 _VAL_SLICE_CACHE: "OrderedDict[tuple, dash_cache.CachedResponse]" = OrderedDict()
@@ -462,10 +488,14 @@ def _build_book(db, cfg):
     put("financing", _dash_group_financing(loader, {"months": 0}, db, cfg))
 
     for period in ("day", "week", "month"):
+        full_df = loader.etf_period(period, 0)
+        win_df, scope, low, high = _etf_window(full_df, 0, None, None)
+        pre_full = (win_df, scope, low, high)
         for dim in ETF_BOOK_DIMS:
-            put("etf", _dash_group_etf(loader, {
-                "months": 0, "period": period, "dim": dim, "overlay_index": "000001",
-            }, db, cfg), dim=dim, period=period, overlay="000001")
+            put("etf", _etf_group_payload(
+                loader, db, cfg, period=period, dim=dim, months=0,
+                overlay="000001", presliced=pre_full,
+            ), dim=dim, period=period, overlay="000001")
 
     for dim in ETF_DAILY_DIM_TAGS:
         for view in ("change", "total"):
@@ -476,22 +506,10 @@ def _build_book(db, cfg):
         put("etf_flow", _dash_group_etf_flow(loader, {"dim": dim, "months": 6}, db, cfg),
             dim=dim)
 
-    # 叠加指数池：非默认叠加指数（下拉切换）不重算整图，只换 index_data 后重新序列化
+    # 最新交易日（pick_window 归一化用）：叠加指数切换已由 ETF 分组现算处理，不再单独维护指数池
     index_df = loader.index(0)
-    pool: dict[str, list] = {}
-    names: dict[str, str] = {}
     last_date = ""
     if not index_df.empty:
-        for code, grp in index_df.groupby("指数代码", sort=False):
-            code = str(code).strip().zfill(6)
-            series = []
-            for day, close in zip(grp["交易日期"], grp["收盘价"]):
-                if close is None or close != close:  # 跳过 NaN
-                    continue
-                series.append([str(day), float(close)])
-            pool[code] = series
-            name = grp["指数名称"].iloc[0] if "指数名称" in grp.columns else code
-            names[code] = str(name or code)
         last_date = str(index_df["交易日期"].max())[:10]
 
     # 全量表（months=0 语义）：叠加指数切换 / 自定义区间从这里切片，不再读库
@@ -502,7 +520,29 @@ def _build_book(db, cfg):
 
     # 窗口副本：日常请求（近半年/1年/3年/5年/全部）直接命中字节
     payloads: dict[str, dict] = {}
+    etf_win_cache: dict[tuple[str, int], tuple] = {}
     for (group, dim, period, overlay), payload in raw.items():
+        if group == "etf":
+            # ETF 每个窗口都用窗口参数重新构建：全量快照直接裁剪会保留全区间排名、
+            # 累计曲线也不从窗口起点清零（与「区间内累计」口径不一致）。
+            # 同一 (时间维度, 窗口) 的切片表只算一次，8 个维度复用。
+            period_k = period or "day"
+            for win in dash_snapshot.WINDOWS:
+                if not win:
+                    body = payload
+                else:
+                    pre = etf_win_cache.get((period_k, win))
+                    if pre is None:
+                        full_df = loader.etf_period(period_k, 0)
+                        win_df, scope, low, high = _etf_window(full_df, win, None, None)
+                        pre = etf_win_cache[(period_k, win)] = (win_df, scope, low, high)
+                    body = _etf_group_payload(
+                        loader, db, cfg, period=period_k, dim=dim, months=win,
+                        overlay=overlay or "000001", presliced=pre)
+                key = dash_snapshot.snapshot_key(group, dim, period, overlay, win)
+                payloads[key] = _with_meta(body, group,
+                                           _params_for(group, dim, period, overlay, win), version)
+            continue
         windows = dash_snapshot.WINDOWS if group in _SLICEABLE_GROUPS else (
             (dash_snapshot.DEFAULT_WINDOW,) if group == "etf_daily" else
             (6,) if group == "etf_flow" else (0,))
@@ -512,27 +552,7 @@ def _build_book(db, cfg):
             payloads[key] = _with_meta(body, group,
                                        _params_for(group, dim, period, overlay, win), version)
 
-    return version, payloads, {"index_pool": pool, "index_names": names,
-                               "last_date": last_date, "raw": raw_full}
-
-def _override_overlay(payload: dict, code: str, pool: dict, names: dict) -> dict:
-    """把主图的叠加指数换成请求指定的代码（只换 index_data / index_name，不动其余图）。"""
-    if not code or code not in pool:
-        return payload
-    series = pool[code]
-    label = f"{names.get(code, code)} (点)"
-    charts = []
-    for chart in payload.get("charts") or []:
-        if not isinstance(chart, dict) or "index_data" not in chart:
-            charts.append(chart)
-            continue
-        item = dict(chart)
-        item["index_data"] = series
-        item["index_name"] = label
-        charts.append(item)
-    out = dict(payload)
-    out["charts"] = charts
-    return out
+    return version, payloads, {"last_date": last_date, "raw": raw_full}
 
 def _resolve_group(group: str, params: dict):
     """请求参数 → (window|None, start, end, dim, period, overlay)。
@@ -567,6 +587,18 @@ def _fallback_payload(group: str, params: dict, db, cfg, win, start, end,
     命中率极高，这里只在「自定义日期区间 / 非默认叠加指数 / 非默认窗口」时走到；
     即便现算也是旧路径的 1 次构建，不再有并发放大（快照册不持锁）。
     """
+    # ETF：包含按区间聚合的细分排名、Top5 排名与累计曲线，不能直接裁剪全量快照
+    # （裁剪后排名仍停在全区间合计、累计曲线也不从所选区间起点重算），
+    # 统一按归一后的月份窗口或自定义 start/end 重新构建。
+    if group == "etf":
+        loader = _shared_loader(db, cfg, _BOOK.version)
+        payload = _etf_group_payload(
+            loader, db, cfg, period=period or "day", dim=dim or "all",
+            months=int(win or 0), start=start or None, end=end or None,
+            overlay=overlay or "000001",
+        )
+        return _with_meta(payload, "etf", params, _BOOK.version), "compute"
+
     raw_full = _BOOK.extra("raw") or {}
     # 估值等按 dim 存放全量快照的组优先取同 dim 原始数据，避免丢 Tab 过滤或退回全量
     raw = (raw_full.get(dash_snapshot.raw_key(group, dim, period, overlay))
@@ -575,19 +607,7 @@ def _fallback_payload(group: str, params: dict, db, cfg, win, start, end,
            or raw_full.get(dash_snapshot.raw_key(group, "", "", "000001"))
            or raw_full.get(dash_snapshot.raw_key(group)))
 
-    # 1) 叠加指数切换：换 index_data 后重新序列化（3–5ms）
-    if group == "etf" and overlay and overlay != "000001":
-        base = raw
-        if base is not None:
-            body = _override_overlay(base, overlay, _BOOK.extra("index_pool") or {},
-                                     _BOOK.extra("index_names") or {})
-            if win:
-                body = dash_snapshot.slice_window(body, win)
-            if start or end:
-                body = dash_snapshot.slice_payload(body, start, end)
-            return _with_meta(body, group, params, _BOOK.version), "overlay"
-
-    # 2) 自定义日期区间：从全量快照切片（图内无区间合计，切片与原算等价）
+    # 1) 自定义日期区间：从全量快照切片（图内无区间合计，切片与原算等价）
     if raw is not None and group in _SLICEABLE_GROUPS:
         body = dash_snapshot.slice_payload(raw, start, end)
         return _with_meta(body, group, params, _BOOK.version), "slice"

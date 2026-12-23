@@ -377,7 +377,8 @@ def _index_monthly(df: pd.DataFrame, code: str = "000001") -> list[list]:
     return [[m, monthly[m]] for m in sorted(monthly)]
 
 
-def _index_daily_window(index_df, low: str, high: str, code: str = "000001") -> list[list]:
+def _index_daily_window(index_df, low: str, high: str, code: str = "000001",
+                       cache: dict | None = None) -> list[list]:
     """指数日频收盘 [[YYYY-MM-DD, 点位], ...]，按 ETF 图展示窗口截取。
 
     low/high 来自 _etf_window：精确模式为 YYYY-MM-DD，月份模式 low 为 YYYY-MM、high 为空。
@@ -385,8 +386,17 @@ def _index_daily_window(index_df, low: str, high: str, code: str = "000001") -> 
     990001 COMEX黄金（外盘期货 GC，价格在 index_observation 中与指数同表存储），
     无该标的时返回空列表。
     """
-    pairs = _pairs(index_df, "交易日期", "收盘价", code=str(code).strip().zfill(6),
-                   code_col="指数代码")
+    if index_df is None or getattr(index_df, "empty", True):
+        return []
+    key = str(code).strip().zfill(6)
+    pairs_cache = cache.get("pairs") if isinstance(cache, dict) else None
+    if pairs_cache is None and isinstance(cache, dict):
+        pairs_cache = cache.setdefault("pairs", {})
+    pairs = pairs_cache.get(key) if pairs_cache is not None else None
+    if pairs is None:
+        pairs = _pairs(index_df, "交易日期", "收盘价", code=key, code_col="指数代码")
+        if pairs_cache is not None:
+            pairs_cache[key] = pairs
     if not pairs:
         return []
     out = []
@@ -657,7 +667,9 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
                      end: str | None = None, index_df: pd.DataFrame | None = None,
                      index_code: str = "000001", period: str = "day",
                      name_map: dict | None = None,
-                     dim: str | None = None) -> list[dict]:
+                     dim: str | None = None,
+                     presliced: tuple | None = None,
+                     index_cache: dict | None = None) -> list[dict]:
     """按标签汇总 ETF 较上一交易日的份额变化/申赎净流入；months 控制展示最近 N 个月（0 为全部）。
 
     与宏观图保持一致的「近一年/近6个月/近3年/近5年/全部」口径。变化值已在
@@ -677,6 +689,8 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
       同构图（Top5 排名 + 合计流通份额 / 申赎净流入，叠自身指数），每组两图由前端并作一排。
     dim 为可选维度过滤（huijin/gold/broad）：按维度拆分接口时在构建前跳过其它 tag，
     同时省掉 groupby 计算与传输体积；None/未知值保持全量兼容。
+    presliced 为快照册按窗口预切片后的 (df, scope, low, high)，传入时不再重复
+    对全量表做日期截取，避免 8 个维度 × 5 个窗口反复扫描同一张大表。
     """
     tag_map = tag_map or {}
     months = max(0, int(months or 0))
@@ -693,8 +707,24 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
         sub = dim_raw.split("-", 1)[1]
         if sub in ETF_BROAD_SUBDIMS:
             only_tag, broad_only = "宽基", sub
-    etf_df, scope, low, high = _etf_window(etf_df, months, start, end)
+    if presliced is not None:
+        etf_df, scope, low, high = presliced
+    else:
+        etf_df, scope, low, high = _etf_window(etf_df, months, start, end)
     charts: list[dict] = []
+
+    def _index_name(code: str) -> str:
+        """代码 → 指数名称；快照册构建时同一份全量指数表会被反复复用，缓存到 index_cache。"""
+        names_map = index_cache.get("names") if isinstance(index_cache, dict) else None
+        if names_map is None:
+            names_map = {}
+            if index_df is not None and not index_df.empty and "指数名称" in index_df.columns:
+                codes_s = index_df["指数代码"].astype(str).str.zfill(6)
+                for c, n in zip(codes_s, index_df["指数名称"].astype(str)):
+                    names_map.setdefault(c, n)
+            if isinstance(index_cache, dict):
+                index_cache["names"] = names_map
+        return names_map.get(str(code).strip().zfill(6), "")
 
     def _overlay_item(code: str, unit: str) -> dict | None:
         """构造单条叠加线（无数据返回 None）。
@@ -702,15 +732,10 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
         unit 为该曲线量纲后缀：A 股指数为「点」，COMEX 黄金为「美元/盎司」，
         美元指数为「点」；都在 index_observation 同表存储，但绝不能都按「点」展示。
         """
-        idx_data = _index_daily_window(index_df, low, high, code=code)
+        idx_data = _index_daily_window(index_df, low, high, code=code, cache=index_cache)
         if not idx_data:
             return None
-        idx_name = "指数"
-        if index_df is not None and not index_df.empty and "指数名称" in index_df.columns:
-            names = index_df[index_df["指数代码"].astype(str).str.zfill(6)
-                             == str(code).strip().zfill(6)]["指数名称"]
-            if not names.empty:
-                idx_name = str(names.iloc[0])
+        idx_name = _index_name(code) or "指数"
         return {"code": str(code).strip().zfill(6), "label": idx_name,
                 "name": f"{idx_name} ({unit})", "unit": unit, "data": idx_data}
 
@@ -875,8 +900,8 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
                 "id": "etf_gold_cumulative",
                 "dim": "gold",
                 "wide": True,
-                "title": "黄金维度 · 流通累计份额变化 / 累计申赎净流入 / 总份额",
-                "note": f"累计变化从所选区间起始日逐日累加（末值为区间净变化），总份额为逐交易日存量；{scope}",
+                "title": "黄金维度 · 区间累计份额变化及资金流入",
+                "note": f"累计变化从所选区间起始日逐日累加（末值为区间净变化），总份额为逐交易日存量（柱状）；{scope}",
                 "etf_count": len(codes),
                 "codes": sorted(codes),
                 "y_axes": [
@@ -890,7 +915,7 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
                     {"name": "累计申赎净流入", "data": cum_flow,
                      "y_axis_index": 1, "type": "line"},
                     {"name": "总份额", "data": [[d, v] for d, v in sorted(total_share.items())],
-                     "y_axis_index": 2, "type": "line"},
+                     "y_axis_index": 2, "type": "bar"},
                 ],
             })
 
@@ -930,7 +955,7 @@ def build_etf_charts(etf_df: pd.DataFrame, tag_map: dict | None,
                 "series": [
                     {"name": "每日总份额",
                      "data": [[d, v] for d, v in sorted(broad_total_share.items())],
-                     "y_axis_index": 0, "type": "line"},
+                     "y_axis_index": 0, "type": "bar"},
                     {"name": "累计申赎净流入", "data": broad_cum_flow,
                      "y_axis_index": 1, "type": "line"},
                 ],

@@ -4423,6 +4423,47 @@ class TestDashboardNewViews:
         assert view.locator('[data-chart-card="etf_gold_cumulative"]').count() == 1
         assert page._js_errors == []
 
+    def test_etf_cumulative_charts_title_and_bar_series(self, page):
+        """黄金累计图改标题且总份额为柱状；宽基累计图每日总份额为柱状、累计净流入仍折线。"""
+        _switch(page, "dashetf")
+        res = page.evaluate("""async () => {
+          const mk = () => {
+            const node = document.createElement('div');
+            node.style.cssText = 'width:900px;height:420px;position:fixed;left:-9999px;top:0';
+            document.body.appendChild(node); return node;
+          };
+          const out = {};
+          for (const [dim, cid] of [['gold','etf_gold_cumulative'],
+                                    ['broad','etf_broad_cumulative']]) {
+            const r = await fetch('/api/dashboard/etf?months=12&dim=' + dim);
+            const data = await r.json();
+            const chart = (data.charts || []).find(c => c.id === cid);
+            if (!chart) { out[dim] = {error: 'chart missing'}; continue; }
+            const node = mk();
+            const ins = renderEtfChartNode(node, chart, 12);
+            const opt = ins.getOption();
+            out[dim] = {
+              title: chart.title,
+              cfgTypes: (chart.series || []).map(s => s.type),
+              optTypes: (opt.series || []).map(s => s.type),
+              xBoundary: (opt.xAxis || []).map(a => a.boundaryGap),
+              axes: (opt.yAxis || []).map(a => a.name),
+            };
+            ins.dispose(); node.remove();
+          }
+          return out;
+        }""")
+        assert res["gold"].get("error") is None, res
+        assert res["gold"]["title"] == "黄金维度 · 区间累计份额变化及资金流入"
+        assert res["gold"]["cfgTypes"] == ["line", "line", "bar"]
+        assert res["gold"]["optTypes"] == ["line", "line", "bar"]
+        assert res["broad"]["title"] == "宽基维度 · 每日总份额/累计申赎净流入"
+        assert res["broad"]["cfgTypes"] == ["bar", "line"]
+        assert res["broad"]["optTypes"] == ["bar", "line"]
+        # 含柱状系列时类目轴必须保留 boundaryGap，否则首尾柱被裁半
+        assert all(b is True for b in res["broad"]["xBoundary"])
+        assert page._js_errors == []
+
     def test_broad_rank_detail_collapse_and_pagination(self, page):
         """宽基 Top5 柱状图明细：可收起，分页每页 10 行；六组共用同一实现。"""
         _switch(page, "dashetf")

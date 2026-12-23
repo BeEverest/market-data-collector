@@ -589,6 +589,8 @@ class TestEtfDashboard:
         assert detail["detail_start"] == "2026-11-10"
         assert detail["detail_end"] == "2026-11-18"
         assert detail["range_label"] == "2026-11-10 ~ 2026-11-18"
+        # 细分排名按所选区间重算：11-10(3)+11-18(5)=8，不含区间外的 10-15(10) 与 11-20(8)
+        assert detail["series"][0]["data"] == [["上证50ETF", 8.0]]
 
         # 单边：仅 start
         hj2 = build_etf_charts(df, tag_map, months=12, start="2026-11-18")[0]
@@ -834,6 +836,77 @@ class TestDashboardApi:
         cum = next(c for c in data["charts"] if c["id"] == "etf_gold_cumulative")
         assert all("2026-11-10" <= d <= "2026-11-20"
                    for s in cum["series"] for d, _ in s["data"])
+
+    def test_etf_range_recomputes_rank_and_cumulative(self, client, db_path, config):
+        """日期区间变化必须联动 ETF 聚合图：细分 / Top5 排名按区间重算，
+        累计曲线按区间起点重新累计；快照窗口（months）与全量快照也不能再用全区间合计。"""
+        runtime._invalidate_dash_cache()
+        storage.upsert_etf(db_path, pd.DataFrame([
+            {"基金代码": "510050", "基金简称": "50ETF", "交易市场": "SH",
+             "交易日期": "2024-12-30", "份额(亿份)": 80.0, "单位净值(元)": 3.0,
+             "规模(亿元)": 240.0, "数据源": "test", "采集时间": "test"},
+            {"基金代码": "510050", "基金简称": "50ETF", "交易市场": "SH",
+             "交易日期": "2025-01-02", "份额(亿份)": 90.0, "单位净值(元)": 3.0,
+             "规模(亿元)": 270.0, "数据源": "test", "采集时间": "test"},
+            {"基金代码": "510050", "基金简称": "50ETF", "交易市场": "SH",
+             "交易日期": "2026-11-18", "份额(亿份)": 100.0, "单位净值(元)": 3.0,
+             "规模(亿元)": 300.0, "数据源": "test", "采集时间": "test"},
+            {"基金代码": "510050", "基金简称": "50ETF", "交易市场": "SH",
+             "交易日期": "2026-11-20", "份额(亿份)": 104.0, "单位净值(元)": 3.1,
+             "规模(亿元)": 322.4, "数据源": "test", "采集时间": "test"},
+            {"基金代码": "510300", "基金简称": "300ETF", "交易市场": "SH",
+             "交易日期": "2026-11-18", "份额(亿份)": 50.0, "单位净值(元)": 4.0,
+             "规模(亿元)": 200.0, "数据源": "test", "采集时间": "test"},
+            {"基金代码": "510300", "基金简称": "300ETF", "交易市场": "SH",
+             "交易日期": "2026-11-19", "份额(亿份)": 52.0, "单位净值(元)": 4.0,
+             "规模(亿元)": 208.0, "数据源": "test", "采集时间": "test"},
+            {"基金代码": "510300", "基金简称": "300ETF", "交易市场": "SH",
+             "交易日期": "2026-11-20", "份额(亿份)": 54.0, "单位净值(元)": 4.0,
+             "规模(亿元)": 216.0, "数据源": "test", "采集时间": "test"},
+        ]), "test_range")
+        etf_cfg = dict(config["etf"])
+        etf_cfg["tags"] = {"510050": ["汇金", "宽基", "沪深300"],
+                           "510300": ["汇金", "宽基", "沪深300"]}
+        storage.save_etf_config(db_path, etf_cfg)
+
+        def fetch(query: str) -> dict:
+            return client.get(f"/api/dashboard/etf?{query}").json()
+
+        # 1) 预生成窗口快照（months=12）：近一年从 2025-11-20 起，应排除 2024/2025 早期行
+        snap_huijin = fetch("months=12&dim=huijin")
+        detail_snap = next(c for c in snap_huijin["charts"] if c["id"] == "etf_huijin_detail")
+        # 510050 = 10-19(+27.84) + 10-20(+7) + 11-20(+12.4)；300ETF = 11-19(+8) + 11-20(+8)
+        assert detail_snap["series"][0]["data"] == [["50ETF", 47.24], ["300ETF", 16.0]]
+
+        # 2) 全量快照（months=0）：包含 2025-01-02 的 30 亿净流入，合计更大
+        full_huijin = fetch("months=0&dim=huijin")
+        detail_full = next(c for c in full_huijin["charts"] if c["id"] == "etf_huijin_detail")
+        assert detail_full["series"][0]["data"][0] == ["50ETF", 77.24]
+
+        # 3) 自定义区间 2026-11-19 ~ 2026-11-20：Rank 只统计区间内（510300 仅 11-19/20），
+        #    黄金/宽基累计曲线从区间起点重新累计，不沿用全量快照的累计基数
+        custom = fetch("months=12&dim=huijin&start=2026-11-19&end=2026-11-20")
+        detail_custom = next(c for c in custom["charts"] if c["id"] == "etf_huijin_detail")
+        assert detail_custom["series"][0]["data"] == [["300ETF", 16.0], ["50ETF", 12.4]]
+        assert detail_custom["detail_start"] == "2026-11-19"
+        assert detail_custom["detail_end"] == "2026-11-20"
+
+        custom_broad = fetch("months=12&dim=broad&start=2026-11-19&end=2026-11-20")
+        cum_broad = next(c for c in custom_broad["charts"] if c["id"] == "etf_broad_cumulative")
+        assert [p[0] for p in cum_broad["series"][1]["data"]] == ["2026-11-19", "2026-11-20"]
+        # 累计净流入首值 = 区间首日净流入（300ETF 8.0），次日 = 8.0 + (12.4 + 8.0)
+        assert cum_broad["series"][1]["data"] == [
+            ["2026-11-19", 8.0], ["2026-11-20", 28.4]]
+
+        # 4) 自定义区间 Top5 同样按区间重算（宽基子维度）
+        custom_hs = fetch("months=12&dim=broad-hs300&start=2026-11-20&end=2026-11-20")
+        top5 = next(c for c in custom_hs["charts"] if c["id"] == "etf_hs300_top5")
+        assert top5["series"][1]["data"] == [["50ETF", 12.4], ["300ETF", 8.0]]
+
+        # 5) 宽基总累计图：每日总份额柱状、累计净流入折线
+        broad = fetch("months=12&dim=broad")
+        cum_snap = next(c for c in broad["charts"] if c["id"] == "etf_broad_cumulative")
+        assert [s["type"] for s in cum_snap["series"]] == ["bar", "line"]
 
     def test_etf_daily_endpoint_date_range(self, client):
         data = client.get(
@@ -1390,6 +1463,8 @@ class TestBroadEtfDashboard:
             "每日总份额 (亿份)", "累计申赎净流入 (亿元)"]
         assert cum["series"][0]["data"] == [
             ["2026-11-20", 15.0], ["2026-11-21", 18.0]]
+        assert cum["series"][0]["type"] == "bar"       # 每日总份额改柱状图
+        assert cum["series"][1]["type"] == "line"      # 累计申赎净流入保持折线
         assert cum["series"][1]["data"] == [
             ["2026-11-20", 1.0], ["2026-11-21", 4.0]]
 
@@ -1606,6 +1681,7 @@ class TestGoldCumulativeDashboard:
         charts = build_etf_charts(df, {"518880": ["黄金"]}, months=1)
         cum = next(c for c in charts if c["id"] == "etf_gold_cumulative")
         assert cum["wide"] is True and cum["dim"] == "gold"
+        assert cum["title"] == "黄金维度 · 区间累计份额变化及资金流入"
         assert [a["name"] for a in cum["y_axes"]] == [
             "累计份额变化 (亿份)", "累计申赎净流入 (亿元)", "总份额 (亿份)"]
         assert cum["series"][0]["data"] == [
@@ -1614,6 +1690,7 @@ class TestGoldCumulativeDashboard:
             ["2026-11-18", 1.5], ["2026-11-19", 4.0]]
         assert cum["series"][2]["data"] == [
             ["2026-11-18", 10.0], ["2026-11-19", 12.0]]
+        assert [s["type"] for s in cum["series"]] == ["line", "line", "bar"]  # 总份额改柱状图
         # 汇金累计图不再生成
         assert all(c["id"] != "etf_huijin_cumulative" for c in charts)
 

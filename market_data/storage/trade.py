@@ -358,7 +358,11 @@ def read_trade_premium_percentile(path: str | Path, series_code: str | None = No
 
 @_bumps_version
 def upsert_trade_bond_yield(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
-    """写入国债收益率原始表（按交易日 upsert，缺列留 NULL）。"""
+    """写入国债收益率原始表（按交易日 upsert，缺列留 NULL）。
+
+    更新时采用非空覆盖（COALESCE(excluded, 原值)）：单个数据源本次缺值 / 静默空返时
+    只保留原值，不把该列历史值覆盖成 NULL（防止中债长区间空返清空中国国债列）。
+    """
     if df is None or df.empty:
         return 0
     init_schema(path)
@@ -382,10 +386,14 @@ def upsert_trade_bond_yield(path: str | Path, df: pd.DataFrame, run_id: str = ""
                 us_1y, us_5y, us_10y, us_30y, source, collected_at, run_id
             ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(biz_key) DO UPDATE SET
-                cn_1y=excluded.cn_1y, cn_5y=excluded.cn_5y,
-                cn_10y=excluded.cn_10y, cn_30y=excluded.cn_30y,
-                us_1y=excluded.us_1y, us_5y=excluded.us_5y,
-                us_10y=excluded.us_10y, us_30y=excluded.us_30y,
+                cn_1y=COALESCE(excluded.cn_1y, cn_1y),
+                cn_5y=COALESCE(excluded.cn_5y, cn_5y),
+                cn_10y=COALESCE(excluded.cn_10y, cn_10y),
+                cn_30y=COALESCE(excluded.cn_30y, cn_30y),
+                us_1y=COALESCE(excluded.us_1y, us_1y),
+                us_5y=COALESCE(excluded.us_5y, us_5y),
+                us_10y=COALESCE(excluded.us_10y, us_10y),
+                us_30y=COALESCE(excluded.us_30y, us_30y),
                 source=excluded.source, collected_at=excluded.collected_at,
                 run_id=excluded.run_id""",
             records,

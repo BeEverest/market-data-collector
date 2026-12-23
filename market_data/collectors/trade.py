@@ -26,7 +26,7 @@ import importlib
 import logging
 import sys
 import time
-from datetime import date as _date, datetime
+from datetime import date as _date, datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
@@ -71,6 +71,11 @@ SOURCES_KEYS = RAW_KEYS + ("breadth", "congestion", "risk_premium", "bond_yield"
 
 # 国债收益率期限（年）→ 落库列前缀。中美各 4 个期限，共 8 列。
 BOND_YIELD_TERMS = (1, 5, 10, 30)
+
+# 中债曲线接口（ak.bond_china_yield）单次查询跨度超过约 1 年即静默返回 0 行（不抛异常），
+# 长区间直接调用会把「上游拒绝」误判成「无数据」，进而覆盖掉历史中国国债列；
+# 因此长区间按 ≤360 天分段请求后合并去重。
+BOND_CHINA_MAX_SPAN_DAYS = 360
 
 # 股指期货持仓与基差（中金所官方数据，经 akshare 封装）：
 # (品种, 品种名称, 基准指数代码)。每交易日取「主力合约」的前20名会员持仓汇总行
@@ -537,6 +542,52 @@ def _collect_risk_premium(start_date: str, end_date: str, *, monitor,
     return pd.concat(frames, ignore_index=True, sort=False)
 
 
+def _fetch_bond_china_yield(ak, start_date: str, end_date: str, *, retries: int,
+                            retry_interval: float) -> tuple[pd.DataFrame, list[str]]:
+    """分段调用 ak.bond_china_yield 并合并去重，返回 (DataFrame, 警告列表)。
+
+    上游单次查询跨度超过约 1 年即静默返回 0 行且不报错；这里按
+    BOND_CHINA_MAX_SPAN_DAYS 天分段调用，并把异常 / 长区间空返记入 warnings，
+    供监控作为部分错误显式上报（不再出现 success + partial_errors=None）。
+    """
+    start_d = _date.fromisoformat(start_date)
+    end_d = _date.fromisoformat(end_date)
+    if start_d > end_d:
+        return pd.DataFrame(), []
+    frames: list[pd.DataFrame] = []
+    warnings: list[str] = []
+    cursor = start_d
+    while cursor <= end_d:
+        chunk_end = min(cursor + timedelta(days=BOND_CHINA_MAX_SPAN_DAYS - 1), end_d)
+        s, e = cursor.strftime("%Y-%m-%d"), chunk_end.strftime("%Y-%m-%d")
+        try:
+            chunk = fetch_with_retry(
+                lambda s=s, e=e: ak.bond_china_yield(
+                    start_date=s.replace("-", ""), end_date=e.replace("-", "")),
+                retries=retries, retry_interval=retry_interval)
+            if chunk is not None and not chunk.empty:
+                frames.append(chunk)
+            elif (chunk_end - cursor).days >= 7:
+                # 单日 / 几天（节假日）空返属正常；跨周的整段空返大概率是上游限制或故障
+                warnings.append(f"中国国债收益率(bond_china_yield) {s}~{e} 返回空")
+        except Exception as exc:  # noqa: BLE001 - 单段失败不阻断其它分段
+            warnings.append(f"中国国债收益率(bond_china_yield) {s}~{e}：{describe_failure(exc)}")
+            logger.warning("[交易·国债] 中国国债收益率分段 %s~%s 失败：%s", s, e, exc)
+        cursor = chunk_end + timedelta(days=1)
+    if not frames:
+        return pd.DataFrame(), warnings
+    out = pd.concat(frames, ignore_index=True, sort=False)
+    if "日期" in out.columns:
+        out["日期"] = out["日期"].astype(str)
+        # 同一天会返回多条不同曲线（国债 / 国开债 / 地方债…），必须按「曲线 + 日期」去重，
+        # 只按日期去重会把国债曲线挤掉
+        keys = [c for c in ("曲线名称", "日期") if c in out.columns]
+        out = out.drop_duplicates(subset=keys, keep="last")
+    if len(warnings) > 6:
+        warnings = warnings[:5] + [f"…另有 {len(warnings) - 5} 段中国国债分段异常"]
+    return out, warnings
+
+
 def _collect_bond_yield(start_date: str, end_date: str, *, monitor,
                         collected_at: str, retries: int = 3,
                         retry_interval: float = 2.0) -> pd.DataFrame:
@@ -556,12 +607,11 @@ def _collect_bond_yield(start_date: str, end_date: str, *, monitor,
     frames: list[pd.DataFrame] = []
     errors: list[str] = []
 
-    # ① 中国 1/5/10/30 年（国债收益率曲线，含 1 年期）
+    # ① 中国 1/5/10/30 年（国债收益率曲线，含 1 年期）：上游单次跨度有限，长区间分段采集
     try:
-        cn = fetch_with_retry(
-            lambda: ak.bond_china_yield(start_date=start_date.replace("-", ""),
-                                        end_date=end_date.replace("-", "")),
-                              retries=retries, retry_interval=retry_interval)
+        cn, cn_warnings = _fetch_bond_china_yield(
+            ak, start_date, end_date, retries=retries, retry_interval=retry_interval)
+        errors.extend(cn_warnings)
         if not cn.empty and "曲线名称" in cn.columns:
             cn = cn[cn["曲线名称"].astype(str).str.contains("国债", na=False)].copy()
         if not cn.empty:
@@ -573,6 +623,10 @@ def _collect_bond_yield(start_date: str, end_date: str, *, monitor,
                 out[f"cn_{term}y"] = (pd.to_numeric(cn[col], errors="coerce")
                                       if col in cn.columns else pd.NA)
             frames.append(out)
+        elif not cn_warnings:
+            # 中国源空返必须显式记为部分错误，避免「success + partial_errors=None」掩盖缺数
+            errors.append(f"中国国债收益率(bond_china_yield)：区间 {start_date}~{end_date} 返回空")
+            logger.warning("[交易·国债] 中国国债收益率返回空（%s ~ %s）", start_date, end_date)
     except Exception as exc:  # noqa: BLE001 - 单源失败不影响其它期限
         errors.append(f"中国国债收益率(bond_china_yield)：{describe_failure(exc)}")
         logger.warning("[交易·国债] 中国国债收益率失败：%s", exc)
@@ -629,6 +683,12 @@ def _collect_bond_yield(start_date: str, end_date: str, *, monitor,
         merged = merged.merge(f, on="trade_date", how="outer")
     merged = merged[(merged["trade_date"] >= start_date)
                     & (merged["trade_date"] <= end_date)]
+    # 某个源整段缺数时仍补齐对应列为 NaN，保持 8 列结构一致（缺值落库为 NULL）
+    for term in BOND_YIELD_TERMS:
+        for prefix in ("cn", "us"):
+            col = f"{prefix}_{term}y"
+            if col not in merged.columns:
+                merged[col] = float("nan")
     merged = merged.sort_values("trade_date").reset_index(drop=True)
     merged["source"] = SOURCE_BOND_YIELD
     merged["collected_at"] = collected_at

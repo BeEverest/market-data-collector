@@ -813,6 +813,121 @@ class TestBondYield:
     def test_bond_yield_is_immutable_raw_table(self):
         assert "trade_bond_yield_raw" in storage.IMMUTABLE_RAW_TABLES
 
+    def test_upsert_bond_yield_keeps_existing_when_new_value_null(self, db_path):
+        """单源本次缺值（NULL）不得覆盖已有历史值；有新值时才覆盖。"""
+        storage.upsert_trade_bond_yield(db_path, pd.DataFrame([
+            {"trade_date": "2026-12-01", "cn_1y": 1.17, "cn_5y": 1.31,
+             "cn_10y": 1.56, "cn_30y": 2.05, "us_1y": 4.70, "us_5y": 4.89,
+             "us_10y": 5.06, "us_30y": 5.41},
+        ]), "r1")
+        # 模拟中债长区间静默空返：cn 四列全 None，美债有值
+        storage.upsert_trade_bond_yield(db_path, pd.DataFrame([
+            {"trade_date": "2026-12-01", "cn_1y": None, "cn_5y": None,
+             "cn_10y": None, "cn_30y": None, "us_1y": 4.72, "us_5y": 4.90,
+             "us_10y": 5.08, "us_30y": 5.43},
+        ]), "r2")
+        row = storage.read_trade_raw(db_path, "bond_yield", "2026-12-01", "2026-12-01").iloc[0]
+        assert row["cn_1y"] == pytest.approx(1.17)
+        assert row["cn_5y"] == pytest.approx(1.31)
+        assert row["cn_10y"] == pytest.approx(1.56)
+        assert row["cn_30y"] == pytest.approx(2.05)
+        assert row["us_10y"] == pytest.approx(5.08)
+        assert row["run_id"] == "r2"
+        # 有新值时正常覆盖
+        storage.upsert_trade_bond_yield(db_path, pd.DataFrame([
+            {"trade_date": "2026-12-01", "cn_1y": 1.20, "cn_5y": 1.35,
+             "cn_10y": 1.60, "cn_30y": 2.10, "us_1y": None, "us_5y": None,
+             "us_10y": None, "us_30y": None},
+        ]), "r3")
+        row = storage.read_trade_raw(db_path, "bond_yield", "2026-12-01", "2026-12-01").iloc[0]
+        assert row["cn_10y"] == pytest.approx(1.60)
+        assert row["us_10y"] == pytest.approx(5.08)
+
+    @staticmethod
+    def _fake_ak(monkeypatch, *, china_empty=False, max_span=365):
+        """构造假 akshare：中债跨度超过 max_span 天即静默返回空，模拟上游真实行为。"""
+        import types
+        from datetime import date, timedelta
+        calls = []
+
+        def _days(s, e):
+            d = date(int(s[:4]), int(s[4:6]), int(s[6:8]))
+            end = date(int(e[:4]), int(e[4:6]), int(e[6:8]))
+            while d <= end:
+                if d.weekday() < 5:
+                    yield d
+                d += timedelta(days=1)
+
+        def bond_china_yield(start_date, end_date):
+            calls.append((start_date, end_date))
+            s = date(int(start_date[:4]), int(start_date[4:6]), int(start_date[6:8]))
+            e = date(int(end_date[:4]), int(end_date[4:6]), int(end_date[6:8]))
+            if china_empty or (e - s).days > max_span:
+                return pd.DataFrame()
+            rows = []
+            for d in _days(start_date, end_date):
+                day = d.strftime("%Y-%m-%d")
+                # 真实接口同一天返回多条曲线（国开债排在国债之后）：去重必须按「曲线 + 日期」
+                rows.append({"曲线名称": "中债国债收益率曲线", "日期": day,
+                             "1年": 1.1, "5年": 1.3, "10年": 1.5, "30年": 2.0})
+                rows.append({"曲线名称": "中债国开债收益率曲线", "日期": day,
+                             "1年": 1.4, "5年": 1.7, "10年": 1.9, "30年": 2.3})
+            return pd.DataFrame(rows)
+
+        def bond_zh_us_yield_em(start_date):
+            start = "2023-01-01"
+            rows = [{"日期": d.strftime("%Y-%m-%d"),
+                     "美国国债收益率5年": 4.1, "美国国债收益率10年": 4.3,
+                     "美国国债收益率30年": 4.5}
+                    for d in _days(start.replace("-", ""), "20261222")]
+            return pd.DataFrame(rows)
+
+        def bond_gb_us_sina(symbol):
+            rows = [{"date": d.strftime("%Y-%m-%d"), "close": 4.0}
+                    for d in _days("20230101", "20261222")]
+            return pd.DataFrame(rows)
+
+        fake = types.SimpleNamespace(
+            bond_china_yield=bond_china_yield,
+            bond_zh_us_yield_em=bond_zh_us_yield_em,
+            bond_gb_us_sina=bond_gb_us_sina,
+        )
+        monkeypatch.setitem(sys.modules, "akshare", fake)
+        return calls
+
+    def test_collect_bond_china_long_range_is_chunked(self, monkeypatch):
+        """长区间（>1 年）按 ≤360 天分段采集中债，避免上游静默返回空。"""
+        calls = self._fake_ak(monkeypatch)
+        out = trade_collector._collect_bond_yield(
+            "2023-01-03", "2026-12-22", monitor=None, collected_at="2026-12-22 18:00:00",
+            retries=1, retry_interval=0)
+        assert len(calls) >= 4
+        assert all(
+            (pd.Timestamp(e) - pd.Timestamp(s)).days < trade_collector.BOND_CHINA_MAX_SPAN_DAYS
+            for s, e in calls
+        ), calls
+        # 首尾均覆盖到，中国国债 10 年期逐年有值（不再被长区间空返清空）
+        assert out["trade_date"].min() == "2023-01-03"
+        assert out["trade_date"].max() == "2026-12-22"
+        assert out["cn_10y"].notna().sum() > 900
+        assert out["us_10y"].notna().sum() > 900
+        assert out.loc[out["trade_date"] == "2023-01-03", "cn_10y"].iloc[0] == pytest.approx(1.5)
+
+    def test_collect_bond_china_empty_is_reported_as_partial_error(self, monkeypatch):
+        """中国源空返时不再静默：监控 partial_errors / error 显式记录，美债数据仍正常。"""
+        self._fake_ak(monkeypatch, china_empty=True)
+        monitor = _FakeMonitor()
+        out = trade_collector._collect_bond_yield(
+            "2026-12-21", "2026-12-22", monitor=monitor, collected_at="2026-12-22 18:00:00",
+            retries=1, retry_interval=0)
+        assert not out.empty and out["us_10y"].notna().all()
+        assert out["cn_10y"].isna().all()
+        rec = monitor.records[0]
+        assert rec["status"] == "success"
+        assert rec["params"]["partial_errors"], rec["params"]
+        assert any("中国国债收益率" in e for e in rec["params"]["partial_errors"])
+        assert "中国国债收益率" in rec["error"]
+
     def test_bond_charts_china_us_separate_single_axis(self):
         df = pd.DataFrame([
             {"trade_date": "2026-11-30", "cn_1y": 1.17, "cn_5y": 1.31, "cn_10y": 1.58,

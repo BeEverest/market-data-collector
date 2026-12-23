@@ -321,9 +321,12 @@ def _do_collect_trade(sources: list[str] | None = None, start: str | None = None
     monitor = Monitor(_pipeline.BASE_DIR, run_type=run_type, history_path=runtime._history_path(config),
                       db_path=db_path)
     tag = f"【{trigger}】"
+    # 权益溢价/指数估值所选仅在该来源被选中时有意义；其它单一来源（如 bond_yield）
+    # 不要把 None 误打成「全部」
+    rp_active = sources is None or "risk_premium" in sources
+    rp_note = (selected_codes or "全部") if rp_active else "未选该来源"
     logger.info("%s交易原始采集开始：源=%s | 区间=%s~%s | 权益溢价/指数估值所选=%s", tag,
-                sources or "全部", start or "默认", end or "默认",
-                selected_codes or "全部")
+                sources or "全部", start or "默认", end or "默认", rp_note)
     raw = _pipeline.collect_trade_raw(config, monitor, start_date=start, end_date=end,
                                       sources=sources,
                                       risk_premium_codes=selected_codes)

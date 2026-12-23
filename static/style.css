@@ -419,6 +419,12 @@ body,.app-shell,.layout,.main,#views{background:var(--bg)!important;color:var(--
 .ov-val-head{font-size:10px;color:var(--muted);padding:0 2px 6px;border-bottom:1px solid rgba(148,163,184,.16)}
 .ov-val-name{font-weight:650;font-size:12px;display:flex;align-items:center;gap:5px;white-space:nowrap}
 .ov-val-name .code{font-size:9px;color:var(--muted);font-weight:400;letter-spacing:.1px}
+.ov-val-star{color:var(--warn);font-size:11px;line-height:1;margin-right:-2px}
+/* 重要指数整行淡蓝填充 + 突出亮蓝字体（无小竖条/内阴影） */
+.ov-val-row.ov-val-important{background:rgba(91,155,255,.20)}
+.ov-val-row.ov-val-important .ov-val-name{color:#8cc0ff;font-weight:700}
+.ov-val-row.ov-val-important .ov-val-name .code{color:#8cc0ff;opacity:.75}
+.ov-val-row.ov-val-important .num,.ov-val-row.ov-val-important .ov-val-metric b{color:#a8d1ff}
 .ov-val-row .num{text-align:right;font-variant-numeric:tabular-nums;font-size:12.5px;font-weight:650;white-space:nowrap}
 .ov-val-metric{text-align:right;white-space:nowrap;font-size:12.5px}
 .ov-val-metric .m-label{font-size:9.5px;color:var(--muted);margin-right:3px}

@@ -744,7 +744,8 @@ function ovRenderValTable(val){
   const head = `<div class="ov-val-row ov-val-head"><div>指数</div><div class="num">点位</div><div class="num">最新涨幅</div><div class="num">估值指标</div><div></div></div>`;
   if(!items.length) return head + '<div class="hint" style="padding:24px 0;text-align:center">暂无数据</div>';
   const rows = items.map(it=>{
-    const color = OV_VAL_COLORS[it.metric] || '#5b9bff';
+    const important = !!it.important;
+    const color = important ? '#8cc0ff' : (OV_VAL_COLORS[it.metric] || '#5b9bff');
     const pct = it.pct_5y;
     const hasPct = pct!=null && Number.isFinite(Number(pct));
     const w = hasPct ? Math.max(0, Math.min(100, Number(pct))) : 0;
@@ -757,8 +758,8 @@ function ovRenderValTable(val){
     const value = it.value==null ? '—' : Number(it.value).toFixed(2);
     const unit = it.unit ? `<small>${esc(it.unit)}</small>` : '';
     const title = ovValTitle(it);
-    return `<div class="ov-val-row" data-ov-val-row="${esc(it.key)}"${title ? ` title="${esc(title)}"` : ''}>
-      <div class="ov-val-name">${esc(it.name)}<span class="code">${esc(it.code)}</span></div>
+    return `<div class="ov-val-row${important ? ' ov-val-important' : ''}" data-ov-val-row="${esc(it.key)}"${title ? ` title="${esc(title)}"` : ''}>
+      <div class="ov-val-name">${important ? '<span class="ov-val-star">★</span>' : ''}${esc(it.name)}<span class="code">${esc(it.code)}</span></div>
       <div class="num">${point}</div>
       <div class="num ov-val-chg ${chgCls}" data-ov-val-chg>${chgTxt}</div>
       <div class="ov-val-metric"><span class="m-label">${esc(it.metric_label||'')}</span><b>${value}${unit}</b></div>

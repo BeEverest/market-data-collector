@@ -5036,14 +5036,24 @@ class TestOverviewFlowCards:
         # 表头不再出现「估值百分位（近 5 年）」字样
         assert "估值百分位" not in txt
 
-        # 估值表 7 行，中证红利紧跟沪深300；指标类型 / 单位由后端返回
+        # 估值表 10 行，中证红利紧跟沪深300、中证500/1000/2000 紧跟创业板指
         keys = view.locator("[data-ov-val-row]").evaluate_all(
             "els => els.map(e => e.dataset.ovValRow)")
-        assert keys == ["all_a", "hs300", "csi_dividend", "kc50", "cyb", "ndx", "spx"]
+        assert keys == ["all_a", "hs300", "csi_dividend", "kc50", "cyb",
+                        "csi500", "csi1000", "csi2000", "ndx", "spx"]
         payload = page.evaluate(
             "async () => await fetch('/api/overview/market-watch').then(r => r.json())")
         assert [it["name"] for it in payload["valuation"]["items"]] == [
-            "全A", "沪深300", "中证红利", "科创50", "创业板指", "纳斯达克100", "标普500"]
+            "全A", "沪深300", "中证红利", "科创50", "创业板指",
+            "中证500", "中证1000", "中证2000", "纳斯达克100", "标普500"]
+        # 4 个重要指数：整行淡蓝填充 + ★ 星标 + 亮蓝字体
+        important = [it["key"] for it in payload["valuation"]["items"] if it["important"]]
+        assert important == ["kc50", "cyb", "ndx", "spx"]
+        marked = view.locator("[data-ov-val-row]").evaluate_all(
+            "els => els.filter(e => e.classList.contains('ov-val-important'))"
+            ".map(e => e.dataset.ovValRow)")
+        assert marked == important
+        assert view.locator(".ov-val-star").count() == 4
         div = payload["valuation"]["items"][2]
         div_row = view.locator('[data-ov-val-row="csi_dividend"]')
         assert f"{div['pct_5y']:.2f}%" in div_row.inner_text()
@@ -5053,7 +5063,7 @@ class TestOverviewFlowCards:
         assert div["change_pct"] == 0.0
         # 每行新增「最新涨幅」列（种子收盘价逐日持平 → 0.00%）
         chg = view.locator("[data-ov-val-chg]")
-        assert chg.count() == 7
+        assert chg.count() == 10
         assert chg.first.inner_text().strip() == "0.00%"
         assert payload["futures"]["summary"]["days"] == 2
 

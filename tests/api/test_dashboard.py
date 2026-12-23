@@ -2512,9 +2512,13 @@ class TestOverviewMarketWatch:
         val = build_overview_market_watch(
             None, pd.DataFrame(raw_rows), pd.DataFrame(pct_rows))["valuation"]
         assert val["as_of"] == "2026-12-21"
-        # 中证红利紧跟在沪深300之后，使用风险溢价率（%）
+        # 中证红利紧跟在沪深300之后，使用风险溢价率（%）；中证500/1000/2000 紧跟创业板指
         assert [it["name"] for it in val["items"]] == [
-            "全A", "沪深300", "中证红利", "科创50", "创业板指", "纳斯达克100", "标普500"]
+            "全A", "沪深300", "中证红利", "科创50", "创业板指",
+            "中证500", "中证1000", "中证2000", "纳斯达克100", "标普500"]
+        assert [it["key"] for it in val["items"] if it["important"]] == [
+            "kc50", "cyb", "ndx", "spx"]
+        assert len(val["items"]) == 10
         div = val["items"][2]
         assert div["key"] == "csi_dividend" and div["series_code"] == "csi_dividend_fed"
         assert div["metric"] == "risk_premium"
@@ -2533,7 +2537,7 @@ class TestOverviewMarketWatch:
         assert pe["metric"] == "pe" and pe["metric_label"] == "PE" and pe["unit"] == "倍"
         # 缺失序列保留行，值为 None
         empty = build_overview_market_watch(None, None, None)["valuation"]
-        assert len(empty["items"]) == 7 and empty["as_of"] == ""
+        assert len(empty["items"]) == 10 and empty["as_of"] == ""
         assert all(it["value"] is None and it["pct_5y"] is None for it in empty["items"])
         assert all(it["change_pct"] is None for it in empty["items"])
 

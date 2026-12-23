@@ -259,15 +259,21 @@ OVERVIEW_FUTURES_DAYS = 5
 # 主要指数估值固定行：key / 展示名 / 指数代码 / 库内序列 / 指标类型。
 # 中证红利紧跟在沪深300之后，使用风险溢价率（FED 差值）与现有序列，
 # 不再单独采集中证红利 PE；指标类型决定单位与前端配色。
+# 中证500 / 中证1000 / 中证2000 的 PE 紧跟创业板指，均已在现有序列中采集。
 OVERVIEW_VALUATION_DEFS = (
     ("all_a", "全A", "万得全A", "wind_a_fed", "risk_premium"),
     ("hs300", "沪深300", "000300.SH", "hs300_fed", "risk_premium"),
     ("csi_dividend", "中证红利", "000922.CSI", "csi_dividend_fed", "risk_premium"),
     ("kc50", "科创50", "000688.SH", "pe_kc50", "pe"),
     ("cyb", "创业板指", "399006.SZ", "pe_cyb", "pe"),
+    ("csi500", "中证500", "000905.SH", "pe_csi500", "pe"),
+    ("csi1000", "中证1000", "000852.SH", "pe_csi1000", "pe"),
+    ("csi2000", "中证2000", "932000.CSI", "pe_csi2000", "pe"),
     ("ndx", "纳斯达克100", "NDX.GI", "pe_ndx", "pe"),
     ("spx", "标普500", "SPX.GI", "pe_spx", "pe"),
 )
+# 重要指数（前端整行淡蓝填充 + 亮蓝字体 + ★ 星标，区别其它行）
+OVERVIEW_VALUATION_IMPORTANT_KEYS = frozenset({"kc50", "cyb", "ndx", "spx"})
 _METRIC_LABELS = {"risk_premium": "风险溢价率", "pe": "PE"}
 _METRIC_UNITS = {"risk_premium": "%", "pe": "倍"}
 
@@ -443,6 +449,7 @@ def _build_overview_valuation(risk_df, pct_df) -> dict:
             "key": key, "name": name, "code": code, "series_code": series_code,
             "metric": metric, "metric_label": _METRIC_LABELS.get(metric, metric),
             "unit": _METRIC_UNITS.get(metric, ""),
+            "important": key in OVERVIEW_VALUATION_IMPORTANT_KEYS,
             "date": day,
             "point": round(point, 2) if point is not None else None,
             "change_pct": change_pct,

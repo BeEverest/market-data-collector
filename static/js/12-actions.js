@@ -271,6 +271,15 @@ function bindEvents(){
       if(sub){ sub.innerHTML = subcodeOptionsHtml(t.value, ''); sub.disabled = !t.value; }
       const st = State.MONITOR_STATE.stats; if(st){ st.category = t.value; st.subcode = ''; st.page = 1; }
     }
+    if(t.matches('[data-calc-index-type]')){
+      // 宽基「指数类型」条件筛选：切换后按当前区间重新汇总
+      const next = t.value || 'all';
+      if(next!==State.etfCalcIndexType){
+        State.etfCalcIndexType = next;
+        if(State.curView==='etfcalc') loadEtfCalc();
+      }
+      return;
+    }
     if(t.matches('[data-act="overlay-index"]')) loadDashboard();
     if(t.matches('[data-derived-view-month]')) loadDerived(t.value);
     if(t.matches('[data-range-start],[data-range-end]')){

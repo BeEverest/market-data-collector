@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, Response
 # 业务层依赖（单向，不反向引用上层）
 import market_data.storage as storage
 from market_data.transfer.exporter import export_etf, export_full, export_index, export_macro, export_monitor
-from ..processors.dashboard import build_etf_daily_detail
+from ..processors.dashboard import ETF_BROAD_INDEX_SLUGS, build_etf_daily_detail
 
 router = APIRouter()
 
@@ -66,8 +66,9 @@ def api_export_etf():
 
 @router.get("/api/export/etfcalc")
 def api_export_etfcalc(dim: str = "huijin", months: int = 12,
-                       start: str | None = None, end: str | None = None):
-    """数据处理·ETF 计算：按当前维度与所选时间区间导出汇总 CSV（浏览器直接下载）。"""
+                       start: str | None = None, end: str | None = None,
+                       index_type: str | None = None):
+    """数据处理·ETF 计算：按当前维度、指数类型筛选与所选时间区间导出汇总 CSV。"""
     config = runtime._cfg()
     db_path = dataio._require_db(config)
     months = max(0, min(int(months or 0), 240))
@@ -76,9 +77,11 @@ def api_export_etfcalc(dim: str = "huijin", months: int = 12,
     _, etf_df = storage.read_etf_with_changes(db_path, limit=None, window_months=win)
     etf_cfg = storage.get_etf_config(db_path, config.get("etf", {}))
     res = build_etf_daily_detail(etf_df, etf_cfg.get("tags", {}), months,
-                                 start=start, end=end, view="total", dim=dim)
+                                 start=start, end=end, view="total", dim=dim,
+                                 index_type=index_type)
     dim = res.get("dim") or ("broad" if str(dim).lower() == "broad" else "huijin")
-    label = "宽基" if dim == "broad" else "汇金"
+    idx_type = res.get("index_type") or ""
+    label = idx_type if (dim == "broad" and idx_type) else ("宽基" if dim == "broad" else "汇金")
     cols = [
         ("交易日", "date"),
         (f"{label}总份额(亿份)", "shares"),
@@ -94,9 +97,12 @@ def api_export_etfcalc(dim: str = "huijin", months: int = 12,
     rows = [{title: r.get(key) for title, key in cols} for r in res.get("rows", [])]
     df = pd.DataFrame(rows, columns=[title for title, _ in cols])
     scope = f"{start or 'all'}_{end or 'all'}" if (start or end) else f"months{months}"
-    filename = f"etfcalc_{dim}_{scope}.csv"
+    # HTTP 头文件名必须是 ASCII：中文指数类型映射为短码（如 沪深300 → hs300）
+    type_slug = ETF_BROAD_INDEX_SLUGS.get(idx_type, "")
+    filename = f"etfcalc_{dim}{'_' + type_slug if type_slug else ''}_{scope}.csv"
     storage.log_export(db_path, "etfcalc", filename,
-                       {"dim": dim, "start": start, "end": end,
+                       {"dim": dim, "index_type": idx_type or None,
+                        "start": start, "end": end,
                         "months": months, "rows": len(df)})
     return Response(
         content=df.to_csv(index=False).encode("utf-8-sig"),

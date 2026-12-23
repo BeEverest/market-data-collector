@@ -1178,6 +1178,18 @@ async function loadDerived(month){
   } catch(e){ console.warn('loadDerived', e); }
 }
 const ETF_CALC_DIMS = [['huijin','汇金'],['broad','宽基']];
+// 宽基「指数类型」条件筛选：默认全部，按 ETF 标签二次过滤宽基成分后重新汇总
+const ETF_CALC_INDEX_TYPES = [['all','全部'],['上证50','上证50'],['沪深300','沪深300'],
+  ['中证500','中证500'],['中证1000','中证1000'],['科创50','科创50'],['创业板','创业板']];
+function etfCalcIndexType(){
+  const v = State.etfCalcIndexType || 'all';
+  return ETF_CALC_INDEX_TYPES.some(x=>x[0]===v) ? v : 'all';
+}
+function etfCalcScopeLabel(kind, indexType){
+  if(kind!=='broad') return '汇金';
+  const t = indexType || 'all';
+  return t==='all' ? '宽基' : (ETF_CALC_INDEX_TYPES.find(x=>x[0]===t)?.[1] || t);
+}
 const ETF_CALC_DETAIL_CFG = {
   huijin:{row:'etf-huijin-calc-row', detail:'etf-huijin-calc-detail-row', toggle:'etf-huijin-calc-toggle',
           close:'etf-huijin-detail-close', prev:'etf-huijin-detail-prev', next:'etf-huijin-detail-next', dim:'huijin', label:'汇金'},
@@ -1188,6 +1200,8 @@ function syncEtfCalcDimTabs(view){
   const root = view || activeView() || document;
   $$('[data-calc-dim]',root).forEach(b=>b.classList.toggle('active', b.dataset.calcDim===State.etfCalcDim));
   $$('[data-calc-pane]',root).forEach(p=>{ p.hidden = p.dataset.calcPane !== State.etfCalcDim; });
+  const typeSel = root.querySelector('[data-calc-index-type]');
+  if(typeSel) typeSel.value = etfCalcIndexType();
 }
 function etfCalcParams(view){
   const months = readQuickMonths(view, 12);
@@ -1331,8 +1345,8 @@ function syncEtfFlowCards(view, force){
   loadEtfFlowCards(box, force);
 }
 
-function etfCalcSummaryCfg(kind){
-  const c = ETF_CALC_DETAIL_CFG[kind], label = c.label;
+function etfCalcSummaryCfg(kind, indexType){
+  const c = ETF_CALC_DETAIL_CFG[kind], label = etfCalcScopeLabel(kind, indexType);
   const cols = ['交易日', `${label}总份额(亿份)`, `${label}总规模(亿元)`, '份额变化(亿份)',
                 '申赎净流入(亿元)', '累计份额变化(亿份)', '累计申赎净流入(亿元)'];
   if(kind==='huijin') cols.push('累计规模变化(亿元)');
@@ -1378,7 +1392,7 @@ function renderEtfCalcTable(kind){
   const slice = pg.slice;
   let cfg;
   if(kind==='huijin' || kind==='broad'){
-    cfg = etfCalcSummaryCfg(kind);
+    cfg = etfCalcSummaryCfg(kind, st.rangeParams?.index_type || 'all');
   }else{
     cfg = etfSharesTableCfg(!!st.calcMode);
   }
@@ -1400,10 +1414,13 @@ async function loadEtfCalc(){
   if(!view || State.curView!=='etfcalc') return;
   syncEtfCalcDimTabs(view);
   const p = etfCalcParams(view);
-  const rangeParams = {months:p.months, dim:State.etfCalcDim};
+  const kind = State.etfCalcDim;
+  const indexType = kind==='broad' ? etfCalcIndexType() : 'all';
+  const rangeParams = {months:p.months, dim:kind};
+  if(kind==='broad' && indexType!=='all') rangeParams.index_type = indexType;
   if(p.start) rangeParams.start = p.start;
   if(p.end) rangeParams.end = p.end;
-  const kind = State.etfCalcDim, label = kind==='broad' ? '宽基' : '汇金';
+  const label = etfCalcScopeLabel(kind, indexType);
   const tableSel = kind==='broad' ? '[data-etfcalc-broad-body]' : '[data-etfcalc-huijin-body]';
   const tableBox = view.querySelector(tableSel);
   if(!tableBox) return;
@@ -1417,7 +1434,8 @@ async function loadEtfCalc(){
     const count = cur.querySelector('[data-etfcalc-count]');
     const rows = res.rows||[], t = res.total||{};
     if(count) count.textContent = `共 ${fmtNum(rows.length)} 个交易日 · ${res.range||''}`;
-    if(sumBox) sumBox.innerHTML = `${label}合计最新总份额 <b>${fmtNum(t.shares)}</b> 亿份 · 总规模 <b>${fmtNum(t.cap)}</b> 亿元 · 区间累计份额变化 ${signed(t.cum_share??0,'亿份')} · 累计申赎净流入 ${signed(t.cum_net??0,'亿元')}${kind==='huijin'?` · 累计规模变化 ${signed(t.cum_cap??0,'亿元')}`:''}`;
+    const etfCount = kind==='broad' ? ` · 共 ${fmtNum(rows[0]?.count||0)} 只 ETF` : '';
+    if(sumBox) sumBox.innerHTML = `${label}合计最新总份额 <b>${fmtNum(t.shares)}</b> 亿份 · 总规模 <b>${fmtNum(t.cap)}</b> 亿元 · 区间累计份额变化 ${signed(t.cum_share??0,'亿份')} · 累计申赎净流入 ${signed(t.cum_net??0,'亿元')}${kind==='huijin'?` · 累计规模变化 ${signed(t.cum_cap??0,'亿元')}`:''}${etfCount}`;
     Object.assign(State.ETF_CALC_TABLES[kind],{rows,page:1,total:rows.length,rangeParams});
     State.ETF_CALC_DETAIL[kind].clear();
     renderEtfCalcTable(kind);
@@ -1429,12 +1447,14 @@ async function loadEtfCalc(){
 function downloadEtfCalcCsv(){
   const view = activeView() || byId('v-etfcalc'); if(!view) return;
   const p = etfCalcParams(view), kind = State.etfCalcDim;
+  const indexType = kind==='broad' ? etfCalcIndexType() : 'all';
   const qs = new URLSearchParams({dim:kind, months:p.months});
+  if(kind==='broad' && indexType!=='all') qs.set('index_type', indexType);
   if(p.start) qs.set('start',p.start);
   if(p.end) qs.set('end',p.end);
   const sharecode = new URLSearchParams(location.search).get('sharecode');
   if(sharecode) qs.set('sharecode',sharecode);
-  const label = kind==='broad'?'宽基':'汇金';
+  const label = etfCalcScopeLabel(kind, indexType);
   fetch('/api/export/etfcalc?'+qs.toString(), {cache:'no-store'})
     .then(r=>{
       if(!r.ok) throw new Error(`HTTP ${r.status}`);

@@ -165,6 +165,12 @@ const VIEWS = {
       <div data-etfcalc-huijin-body><div class="hint">加载中…</div></div><div data-etfcalc-pager="huijin"></div>
     </div>
     <div data-calc-pane="broad" ${State.etfCalcDim==='broad'?'':'hidden'}>
+      <div class="ctl-params" style="margin-bottom:10px">
+        <label class="prec-field">指数类型 <select class="form-select" style="width:132px" data-calc-index-type title="按 ETF 标签筛选宽基计算范围">
+          ${ETF_CALC_INDEX_TYPES.map(([k,l])=>`<option value="${esc(k)}" ${k===(State.etfCalcIndexType||'all')?'selected':''}>${esc(l)}</option>`).join('')}
+        </select></label>
+        <span class="hint">默认「全部」保持现有口径；切换后合计、表格、当日明细与导出同步按筛选结果重算</span>
+      </div>
       <div class="mini_tag" style="display:inline-block;margin-bottom:8px" data-etfcalc-broad-summary>宽基合计统计中…</div>
       <div data-etfcalc-broad-body><div class="hint">加载中…</div></div><div data-etfcalc-pager="broad"></div>
     </div></div></div>`,

@@ -46,6 +46,10 @@ ETF_DAILY_DIM_TAGS = {"huijin": "汇金", "gold": "黄金", "broad": "宽基"}
 # 宽基六大子维度短码：与 BROAD_INDEX_SPECS 的 slug 一致，供 dim=broad-<slug> 按需取数。
 ETF_BROAD_SUBDIMS = ("hs300", "kc50", "cyb", "sz50", "a500", "a1000")
 
+# 宽基「指数类型」条件筛选可选标签（与 ETF 标签一致；顺序与前端下拉一致）。
+# 仅 dim=broad 的 ETF 计算（数据处理页）生效，空串/None 表示全部宽基。
+ETF_BROAD_INDEX_TYPES = ("上证50", "沪深300", "中证500", "中证1000", "科创50", "创业板")
+
 # 宽基维度：六大宽基标签 → (图表ID短码, 对应指数代码)。
 # 每类生成一组同构图：Top5 ETF 份额/申赎净流入排名 + 合计流通份额/申赎净流入
 # （上格固定叠加该宽基指数自身日线；库中暂无该指数数据时退化为普通双轴图）。
@@ -59,6 +63,8 @@ BROAD_INDEX_SPECS = [
     ("中证500", "a500", "000905"),  # slug 沿用 a500，保持 etf_a500_* 图表 ID 不变
     ("中证1000", "a1000", "000852"),
 ]
+# 宽基「指数类型」标签 → 文件名安全短码（HTTP 头不能直接放中文文件名）
+ETF_BROAD_INDEX_SLUGS = {tag: slug for tag, slug, _code in BROAD_INDEX_SPECS}
 
 # 估值页 15 张图：原有 7 张（沪深300/万得全A × 风险溢价率/股息溢价率；
 # 中证红利 × 风险溢价率/股息率/股息溢价率）+ 指数 PE 8 张（科创50/创业板指/科创综指；
@@ -1100,7 +1106,8 @@ def build_etf_daily_detail(etf_df, tag_map, months: int = 12, date: str | None =
                            start: str | None = None, end: str | None = None,
                            view: str = "change", dim: str = "huijin",
                            page: int = 1, page_size: int = 0,
-                           name_map: dict | None = None) -> dict:
+                           name_map: dict | None = None,
+                           index_type: str | None = None) -> dict:
     """汇金 / 宽基维度按天明细。
 
     dim='huijin'（默认，兼容原口径）取「汇金」标签；dim='broad' 取「宽基」标签；
@@ -1116,6 +1123,9 @@ def build_etf_daily_detail(etf_df, tag_map, months: int = 12, date: str | None =
     口径与 build_etf_charts 一致：变化基准来自全量历史，此处仅按窗口截取。
     start/end 为 YYYY-MM-DD 精确日期区间，优先于 months（任一给出即生效）。
     name_map 为可选的「代码 → 完整中文名」映射，用于明细行展示，缺失时回退到场内简称。
+    index_type 为宽基「指数类型」条件筛选（上证50/沪深300/中证500/中证1000/科创50/创业板）：
+      仅 dim='broad' 生效，按 ETF 标签二次过滤后重新汇总（合计、明细、累计均基于筛选集合）；
+      空串/None/非法值表示「全部」宽基。
     """
     tag_map = tag_map or {}
     months = max(0, int(months or 0))
@@ -1123,18 +1133,26 @@ def build_etf_daily_detail(etf_df, tag_map, months: int = 12, date: str | None =
     if dim not in ETF_DAILY_DIM_TAGS:
         dim = "huijin"
     tag_name = ETF_DAILY_DIM_TAGS[dim]
-    codes = {str(c).zfill(6) for c, tags in tag_map.items() if tag_name in (tags or [])}
+    index_type = str(index_type or "").strip()
+    if dim != "broad" or index_type not in ETF_BROAD_INDEX_TYPES:
+        index_type = ""
+    codes = {str(c).zfill(6) for c, tags in tag_map.items()
+             if tag_name in (tags or [])
+             and (not index_type or index_type in (tags or []))}
     etf_df, scope, low, high = _etf_window(etf_df, months, start, end)
 
     if etf_df is None or etf_df.empty or not codes:
         if date:
-            return {"date": str(date)[:10], "rows": [], "range": scope}
+            return {"date": str(date)[:10], "rows": [], "range": scope,
+                    "dim": dim, "index_type": index_type}
         if view == "total":
             return {"rows": [], "total": {"shares": 0.0, "cap": None, "days": 0,
                                           "cum_share": 0.0, "cum_net": 0.0,
-                                          "cum_cap": 0.0}, "range": scope, "dim": dim}
+                                          "cum_cap": 0.0}, "range": scope, "dim": dim,
+                    "index_type": index_type}
         return {"rows": [], "total": {"share": 0.0, "cap": 0.0,
-                                       "net": 0.0, "days": 0}, "range": scope}
+                                       "net": 0.0, "days": 0}, "range": scope,
+                "dim": dim, "index_type": index_type}
 
     sub = etf_df[etf_df["基金代码"].astype(str).str.zfill(6).isin(codes)].copy()
 
@@ -1172,6 +1190,7 @@ def build_etf_daily_detail(etf_df, tag_map, months: int = 12, date: str | None =
                 cur = min(cur, pages)
                 rows = rows[(cur - 1) * size: cur * size]
             return {"date": target, "rows": rows, "range": scope, "dim": dim,
+                    "index_type": index_type,
                     "total_shares": total_shares, "total_cap": total_cap,
                     "total_net": total_net,
                     "page": cur, "page_size": size, "pages": pages,
@@ -1214,6 +1233,7 @@ def build_etf_daily_detail(etf_df, tag_map, months: int = 12, date: str | None =
                       "cum_cap": round(cum_cap, 4)},
             "range": scope,
             "dim": dim,
+            "index_type": index_type,
         }
 
     if date:
@@ -1237,7 +1257,8 @@ def build_etf_daily_detail(etf_df, tag_map, months: int = 12, date: str | None =
             })
         # 有净流入列时按申赎资金降序；旧数据无该列时回退到规模变化降序
         rows.sort(key=lambda x: -(x["net"] if x["net"] is not None else x["cap"]))
-        return {"date": target, "rows": rows, "range": scope, "dim": dim}
+        return {"date": target, "rows": rows, "range": scope, "dim": dim,
+                "index_type": index_type}
 
     rows = []
     for d, grp in sub.groupby("交易日期", sort=False):
@@ -1262,6 +1283,7 @@ def build_etf_daily_detail(etf_df, tag_map, months: int = 12, date: str | None =
         },
         "range": scope,
         "dim": dim,
+        "index_type": index_type,
     }
 
 

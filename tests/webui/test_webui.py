@@ -152,7 +152,7 @@ def _seed_data(root: Path) -> tuple[Path, dict]:
         "codes": ["510050", "159915", "510300"],
         "listing_dates": {"510050": "2004-12-30", "159915": "2011-09-20", "510300": "2012-05-28"},
         "start_date": "", "end_date": "", "default_trade_days": 20,
-        "tags": {"510050": ["汇金"], "159915": ["黄金"], "510300": ["宽基"]},
+        "tags": {"510050": ["汇金"], "159915": ["黄金"], "510300": ["宽基", "沪深300"]},
     })
     storage.save_index_config(db_path, cfg["index"])
     # 总览「每日采集情况」按 collection_stat 取数，种子里补两日真实采集记录
@@ -636,6 +636,67 @@ class TestWebPage:
             view.locator('[data-act="etfcalc-export"]').click()
         export_url = info.value.url
         assert "dim=broad" in export_url and "months=" in export_url
+        assert page._js_errors == []
+
+    def test_etf_calc_broad_index_type_filter(self, page):
+        """数据处理 · ETF 计算 · 宽基页签：指数类型筛选默认全部，切换后重算汇总/表头/明细/导出。"""
+        reqs: list[str] = []
+        page.on("request", lambda r: reqs.append(r.url)
+                if "/api/dashboard/etf-daily?" in r.url else None)
+        _switch(page, "etfcalc")
+        page.wait_for_selector("#v-etfcalc [data-etfcalc-huijin-body] thead th", timeout=10000)
+        view = page.locator("#v-etfcalc")
+        # 筛选控件只出现在宽基页签，汇金页签没有
+        assert view.locator('[data-calc-pane="huijin"] [data-calc-index-type]').count() == 0
+        view.locator('[data-calc-dim="broad"]').click()
+        page.wait_for_selector('#v-etfcalc [data-calc-pane="broad"] [data-calc-index-type]',
+                               timeout=10000)
+        sel = view.locator('[data-calc-index-type]')
+        assert sel.input_value() == "all"
+        opts = sel.locator("option").all_inner_texts()
+        assert opts == ["全部", "上证50", "沪深300", "中证500", "中证1000", "科创50", "创业板"]
+        page.wait_for_function(
+            "() => [...document.querySelectorAll('#v-etfcalc [data-etfcalc-broad-body] thead th')]"
+            ".map(x => x.textContent).join('|').includes('宽基总份额')", timeout=15000)
+
+        # 切换为「沪深300」：请求带 index_type，表头/合计条前缀同步变化，数据按筛选集合重算
+        with page.expect_request(lambda r: "/api/dashboard/etf-daily?" in r.url
+                                 and "index_type=" in r.url, timeout=15000):
+            sel.select_option("沪深300")
+        page.wait_for_function(
+            "() => [...document.querySelectorAll('#v-etfcalc [data-etfcalc-broad-body] thead th')]"
+            ".map(x => x.textContent).join('|').includes('沪深300总份额')", timeout=15000)
+        heads = view.locator("[data-etfcalc-broad-body] thead th").all_inner_texts()
+        assert heads[0] == "交易日" and heads[1] == "沪深300总份额(亿份)"
+        summary = view.locator("[data-etfcalc-broad-summary]").inner_text()
+        assert summary.startswith("沪深300合计") and "只 ETF" in summary
+        assert page.evaluate("State.etfCalcIndexType") == "沪深300"
+        assert any("index_type=" in u and "dim=broad" in u for u in reqs)
+
+        # 切换到无样本的「创业板」：空态但筛选口径回显，请求仍携带筛选参数
+        with page.expect_request(lambda r: "index_type=" in r.url
+                                 and "%E5%88%9B" in r.url, timeout=15000):
+            sel.select_option("创业板")
+        page.wait_for_function(
+            "() => (document.querySelector('#v-etfcalc [data-etfcalc-broad-summary]')"
+            "?.innerText || '').startsWith('创业板合计')", timeout=15000)
+        assert "暂无数据" in view.locator("[data-etfcalc-broad-body]").inner_text()
+
+        # 导出沿用当前筛选口径（中文指数类型按短码写入文件名）
+        with page.expect_request(
+                lambda r: "/api/export/etfcalc" in r.url, timeout=10000) as info:
+            view.locator('[data-act="etfcalc-export"]').click()
+        assert "index_type=" in info.value.url and "dim=broad" in info.value.url
+
+        # 切回「全部」：表头恢复「宽基总份额」
+        with page.expect_request(lambda r: "/api/dashboard/etf-daily?" in r.url
+                                 and "dim=broad" in r.url and "index_type=" not in r.url,
+                                 timeout=15000):
+            sel.select_option("all")
+        page.wait_for_function(
+            "() => [...document.querySelectorAll('#v-etfcalc [data-etfcalc-broad-body] thead th')]"
+            ".map(x => x.textContent).join('|').includes('宽基总份额')", timeout=15000)
+        assert sel.input_value() == "all"
         assert page._js_errors == []
 
     def test_etf_dash_flow_cards_four_windows(self, page):

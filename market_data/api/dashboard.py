@@ -18,8 +18,8 @@ import market_data.storage as storage
 import market_data.dash_cache as dash_cache
 import market_data.dash_snapshot as dash_snapshot
 from ..processors.dashboard import (
-    BOND_TERMS, DEFAULT_BOND_TERMS, ETF_BROAD_SUBDIMS, ETF_DAILY_DIM_TAGS,
-    VALUATION_DIM_KEYS, _etf_window, build_bond_charts, build_etf_charts,
+    BOND_TERMS, DEFAULT_BOND_TERMS, ETF_BROAD_INDEX_TYPES, ETF_BROAD_SUBDIMS,
+    ETF_DAILY_DIM_TAGS, VALUATION_DIM_KEYS, _etf_window, build_bond_charts, build_etf_charts,
     build_etf_daily_detail, build_fund_charts, build_index_futures_charts,
     build_macro_charts, build_overview_flow_windows, build_trade_charts,
     build_us_macro_charts, build_valuation_charts, valuation_payload_for_dim,
@@ -247,7 +247,7 @@ def _dash_group_etf_daily(loader, p, db, cfg):
     return build_etf_daily_detail(
         etf_df, loader.etf_config().get("tags", {}), months, None,
         p.get("start"), p.get("end"), view=p.get("view", "change"),
-        dim=p.get("dim", "huijin"))
+        dim=p.get("dim", "huijin"), index_type=p.get("index_type"))
 
 def _dash_group_etf_daily_day(loader, p, db, cfg):
     """单日各 ETF 明细（date 必填，支持 page/page_size 服务端分页）。
@@ -260,7 +260,7 @@ def _dash_group_etf_daily_day(loader, p, db, cfg):
     return build_etf_daily_detail(
         etf_df, loader.etf_config().get("tags", {}), months, p.get("date"),
         p.get("start"), p.get("end"), view=p.get("view", "change"),
-        dim=p.get("dim", "huijin"),
+        dim=p.get("dim", "huijin"), index_type=p.get("index_type"),
         page=p.get("page", 1), page_size=p.get("page_size", 0),
         name_map=loader.name_map())
 
@@ -361,6 +361,18 @@ def _normalize_dash_group_params(group: str, params: dict) -> dict:
                                     detail="dim 仅支持 " + " / ".join(state.CRT_DIM_OPTIONS))
     if "overlay_index" in p:
         p["overlay_index"] = str(p["overlay_index"] or "000001").strip().zfill(6)
+    if "index_type" in p:
+        # 宽基「指数类型」条件筛选：仅 dim=broad 生效；all/全部/空 统一归一为「全部」
+        raw_type = str(p["index_type"] or "").strip()
+        if raw_type in ("", "all", "全部"):
+            p["index_type"] = ""
+        elif raw_type not in ETF_BROAD_INDEX_TYPES:
+            raise HTTPException(status_code=400,
+                                detail="index_type 仅支持 " + " / ".join(ETF_BROAD_INDEX_TYPES))
+        else:
+            p["index_type"] = raw_type
+        if p.get("dim") != "broad":
+            p["index_type"] = ""
     if "view" in p:
         p["view"] = str(p["view"] or "change").strip().lower()
         if p["view"] not in ("change", "total"):
@@ -624,6 +636,12 @@ def _serve_group(group: str, params: dict, request: Request, response: Response)
     params = _normalize_dash_group_params(group, params)
     _ensure_book(db, cfg)
     win, start, end, dim, period, overlay = _resolve_group(group, params)
+    # 宽基「指数类型」条件筛选：快照册只预生成「全部宽基」口径，带 index_type 的请求
+    # 必须按筛选后的 ETF 集合现算，且不写回快照册，避免污染默认口径缓存。
+    if params.get("index_type"):
+        payload, status = _fallback_payload(group, params, db, cfg, win, start, end,
+                                            dim, period, overlay)
+        return _dash_respond(request, response, dash_cache.CachedResponse(payload), status)
     key = dash_snapshot.snapshot_key(group, dim, period, overlay,
                                      win if win is not None else 0)
     cached = _BOOK.get(key)
@@ -757,15 +775,19 @@ def api_dashboard_etf_daily(request: Request, response: Response,
                             months: int = 12, date: str | None = None,
                             start: str | None = None, end: str | None = None,
                             view: str = "change", dim: str = "huijin",
+                            index_type: str | None = None,
                             page: int = 1, page_size: int = 0):
     """维度按日汇总：不带 date 返回每日汇总+区间合计；带 date 转发到单日明细分组。
 
     dim=huijin（默认）/gold/broad；view=change 为份额变化/净流入口径，total 为存量与累计。
     start/end 为 YYYY-MM-DD 精确区间，优先于 months。
+    index_type 为宽基「指数类型」条件筛选（仅 dim=broad 生效），按 ETF 标签过滤后重新汇总。
     汇总与明细共用分组缓存与单飞：同参数并发只算一次，解决原先「无缓存 + 高并发」导致
     单请求退化到分钟级的问题。
     """
     base = {"months": months, "start": start, "end": end, "view": view, "dim": dim}
+    if index_type:
+        base["index_type"] = index_type
     day = str(date or "").strip()[:10]
     if day:
         base.update({"date": day, "page": page, "page_size": page_size})
@@ -777,15 +799,19 @@ def api_dashboard_etf_daily_day(request: Request, date: str, response: Response,
                                 months: int = 12,
                                 start: str | None = None, end: str | None = None,
                                 view: str = "change", dim: str = "huijin",
+                                index_type: str | None = None,
                                 page: int = 1, page_size: int = 0):
     """单日各 ETF 明细（按净流入/份额降序，支持服务端分页）。
 
     独立入口便于前端展开某一天时只取那一天，不必与汇总一起传输。
     """
-    return _serve_group("etf_daily_day", {
+    base = {
         "months": months, "start": start, "end": end, "view": view, "dim": dim,
         "date": date, "page": page, "page_size": page_size,
-    }, request, response)
+    }
+    if index_type:
+        base["index_type"] = index_type
+    return _serve_group("etf_daily_day", base, request, response)
 
 @router.get("/api/dashboard/bundle")
 def api_dash_bundle(request: Request, response: Response, parts: str = "",
@@ -843,6 +869,10 @@ def _snapshot_for(group: str, params: dict):
     cfg = runtime._cfg()
     params = _normalize_dash_group_params(group, params)
     win, start, end, dim, period, overlay = _resolve_group(group, params)
+    if params.get("index_type"):
+        payload, _status = _fallback_payload(group, params, db, cfg, win, start, end,
+                                             dim, period, overlay)
+        return dash_cache.CachedResponse(payload)
     key = dash_snapshot.snapshot_key(group, dim, period, overlay,
                                      win if win is not None else 0)
     cached = _BOOK.get(key)

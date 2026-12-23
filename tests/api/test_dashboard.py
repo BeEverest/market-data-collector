@@ -962,6 +962,73 @@ class TestDashboardApi:
         assert page["dim"] == "broad" and page["page_size"] == 1
         assert len(page["rows"]) <= 1 and page["total"] >= 1
 
+    def test_etf_daily_broad_index_type_filter(self, client, db_path, config):
+        """宽基「指数类型」条件筛选：按 ETF 标签二次过滤后重算合计 / 明细 / 累计。"""
+        etf_cfg = dict(config["etf"])
+        etf_cfg["tags"] = {
+            "510050": ["汇金", "宽基", "上证50"],
+            "159915": ["黄金", "宽基", "创业板"],
+        }
+        storage.save_etf_config(db_path, etf_cfg)
+        base = "/api/dashboard/etf-daily?months=12&view=total&dim=broad"
+
+        # 1) 默认全部：两只宽基 ETF 合计（10-20 份额 100 + 50 = 150）
+        all_broad = client.get(base).json()
+        assert all_broad["index_type"] == ""
+        latest = next(r for r in all_broad["rows"] if r["date"] == "2026-10-20")
+        assert latest["shares"] == pytest.approx(150.0)
+        assert latest["count"] == 2
+
+        # 2) 上证50：只保留 510050（10-20 份额 100；较 10-19 的 98 增加 2，净流入 2×3.5=7）
+        sz50 = client.get(base + "&index_type=上证50").json()
+        assert sz50["index_type"] == "上证50"
+        assert [r["date"] for r in sz50["rows"]] == ["2026-10-20", "2026-10-19"]
+        day20 = sz50["rows"][0]
+        assert day20["shares"] == pytest.approx(100.0)
+        assert day20["change"] == pytest.approx(2.0)
+        assert day20["net"] == pytest.approx(7.0)
+        assert day20["count"] == 1
+        assert sz50["total"]["shares"] == pytest.approx(100.0)
+        assert sz50["total"]["cum_net"] == pytest.approx(7.0)
+
+        # 3) 创业板：只保留 159915（仅 10-20 一天，份额 50）
+        cyb = client.get(base + "&index_type=创业板").json()
+        assert cyb["index_type"] == "创业板"
+        assert [r["date"] for r in cyb["rows"]] == ["2026-10-20"]
+        assert cyb["rows"][0]["shares"] == pytest.approx(50.0)
+        assert cyb["rows"][0]["count"] == 1
+
+        # 4) 无该类型 ETF：空结果但仍回显筛选口径
+        empty = client.get(base + "&index_type=沪深300").json()
+        assert empty["index_type"] == "沪深300" and empty["rows"] == []
+        assert empty["total"]["days"] == 0
+
+        # 5) 当日明细同步按筛选口径过滤
+        detail = client.get(
+            base + "&index_type=创业板&date=2026-10-20&page=1&page_size=10").json()
+        assert [r["code"] for r in detail["rows"]] == ["159915"]
+
+        # 6) 汇金维度不应用指数类型筛选（dim 非 broad 时忽略该参数）
+        huijin = client.get(
+            "/api/dashboard/etf-daily?months=12&view=total&dim=huijin"
+            "&index_type=创业板").json()
+        assert huijin["index_type"] == ""
+        assert any(r["date"] == "2026-10-20" for r in huijin["rows"])
+
+        # 7) 非法类型给出明确 400
+        bad = client.get(base + "&index_type=不存在")
+        assert bad.status_code == 400 and "index_type" in bad.text
+
+        # 8) 导出同样支持筛选：表头前缀与文件名带指数类型，数据只含筛选集合
+        exp = client.get(
+            "/api/export/etfcalc?dim=broad&months=12&index_type=创业板"
+            "&start=2026-10-19&end=2026-10-20")
+        assert exp.status_code == 200
+        assert "etfcalc_broad_cyb" in exp.headers["content-disposition"]
+        lines = exp.content.decode("utf-8-sig").strip().splitlines()
+        assert lines[0].startswith("交易日,创业板总份额(亿份),创业板总规模(亿元)")
+        assert len(lines) == 2 and lines[1].startswith("2026-10-20,50")
+
     def test_etf_daily_huijin_summary_has_cum_cap(self, client, db_path, config):
         """汇金汇总表补齐累计规模变化：从窗口起始日逐日累加，首日等于当日变化。"""
         etf_cfg = dict(config["etf"])

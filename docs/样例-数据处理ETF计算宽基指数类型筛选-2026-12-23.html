@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>数据处理 · ETF 计算 · 宽基增加「指数类型」筛选（样例预览）</title>
+<style>
+  :root{
+    --bg:#071628; --panel:#0b1d33; --card:#102742; --card-2:#132e4c; --card-3:#0d2138;
+    --line:#243a59; --muted:#9bb0cc; --ink:#e8f0fb; --blue:#5b9bff; --blue-d:#80b4ff;
+    --up:#ff3b30; --down:#00d47e; --warn:#f5b85c; --ok:#35c98b;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    padding:20px 24px 40px;-webkit-font-smoothing:antialiased}
+  .wrap{max-width:1280px;margin:0 auto}
+  .page-head{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+  .page-head h1{font-size:17px;margin:0;letter-spacing:.3px;font-weight:650}
+  .page-head .badge{font-size:10.5px;color:var(--warn);border:1px solid rgba(245,184,92,.45);
+    background:rgba(245,184,92,.1);border-radius:20px;padding:2px 9px}
+  .page-head .note{font-size:11px;color:var(--muted);margin-left:auto}
+  .card{background:linear-gradient(165deg,rgba(91,155,255,.06),rgba(16,39,66,0) 45%),var(--card);
+    border:1px solid var(--line);border-radius:12px;overflow:hidden;
+    box-shadow:0 2px 10px rgba(2,10,22,.35)}
+  .card-header{display:flex;align-items:center;gap:8px;padding:11px 15px 9px;
+    border-bottom:1px solid rgba(148,163,184,.12)}
+  .card-header h3{font-size:13px;margin:0;font-weight:650;letter-spacing:.2px;display:flex;align-items:center;gap:7px}
+  .card-header .sub{margin-left:auto;font-size:10.5px;color:var(--muted)}
+  .card-body{padding:13px 15px 15px}
+  .etf-dim-tabs{display:flex;gap:6px;margin-bottom:10px}
+  .etf-dim-tab{background:var(--card-2);color:var(--muted);border:1px solid var(--line);
+    border-radius:7px;padding:5px 14px;font-size:12px;cursor:pointer;font-family:inherit}
+  .etf-dim-tab.active{background:rgba(91,155,255,.18);color:var(--ink);border-color:rgba(91,155,255,.55);font-weight:600}
+  .formula-note{background:var(--card-3);border:1px solid var(--line);border-radius:8px;
+    padding:9px 13px;font-size:11px;color:#9fb3cf;line-height:1.9;margin-bottom:12px}
+  .formula-note b{color:var(--ink);font-weight:600}
+  .ctl-params{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+  .prec-field{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--muted)}
+  .prec-input{width:100%;border:1px solid var(--line);border-radius:6px;padding:6px 8px;
+    background:var(--card-3);color:var(--ink);font-size:12px;outline:none;font-family:inherit}
+  .form-select{background:var(--card-3);color:var(--ink);border:1px solid var(--line);
+    border-radius:6px;padding:6px 26px 6px 9px;font-size:12px;outline:none;font-family:inherit;
+    appearance:none;cursor:pointer;
+    background-image:url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3e%3cpath fill='none' stroke='%239bb0cc' stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='m2 5 6 6 6-6'/%3e%3c/svg%3e");
+    background-repeat:no-repeat;background-position:right 7px center;background-size:12px}
+  .quick{display:inline-flex;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+  .quick span{padding:5px 9px;font-size:10.5px;color:var(--muted);cursor:default;border-right:1px solid var(--line)}
+  .quick span:last-child{border-right:0}
+  .quick span.on{background:rgba(91,155,255,.22);color:var(--ink)}
+  .btn{background:var(--card-2);color:var(--ink);border:1px solid var(--line);border-radius:6px;
+    padding:5px 10px;font-size:11px;cursor:pointer;font-family:inherit}
+  .btn:hover{border-color:rgba(91,155,255,.5)}
+  .hint{font-size:11px;color:var(--muted)}
+  .insert-tag{display:flex;align-items:center;gap:8px;margin:14px 0 10px;
+    font-size:10.5px;color:var(--warn);letter-spacing:.4px}
+  .insert-tag:before,.insert-tag:after{content:'';height:1px;background:rgba(245,184,92,.32);flex:1}
+  .filter-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+    background:rgba(245,184,92,.06);border:1px dashed rgba(245,184,92,.42);
+    border-radius:9px;padding:9px 12px;margin-bottom:11px}
+  .filter-bar .flabel{font-size:11.5px;color:var(--ink);font-weight:600;display:inline-flex;align-items:center;gap:6px}
+  .filter-bar .flabel .new-dot{font-size:9px;color:var(--warn);border:1px solid rgba(245,184,92,.5);
+    border-radius:4px;padding:0 4px;font-weight:600}
+  .filter-bar .chip{font-size:10.5px;color:var(--blue-d);background:rgba(91,155,255,.12);
+    border:1px solid rgba(91,155,255,.28);border-radius:20px;padding:2px 9px;font-variant-numeric:tabular-nums}
+  .filter-bar .fhint{margin-left:auto;font-size:10.5px;color:#b8c7dd}
+  .mini_tag{display:inline-block;font-size:10.5px;padding:5px 10px;border-radius:6px;
+    background:rgba(91,155,255,.10);border:1px solid rgba(91,155,255,.22);
+    color:#cfe0f7;font-weight:500;margin-bottom:9px;line-height:1.6}
+  .mini_tag b{color:#fff;font-weight:700;font-variant-numeric:tabular-nums}
+  .table-wrap{max-height:430px;overflow:auto;border:1px solid rgba(148,163,184,.14);border-radius:8px}
+  table{width:100%;border-collapse:collapse;font-size:11.5px}
+  thead th{position:sticky;top:0;z-index:1;background:var(--card-2);color:#b8c7dd;font-weight:600;
+    text-align:right;padding:7px 9px;border-bottom:1px solid var(--line);white-space:nowrap}
+  thead th:first-child{text-align:left}
+  tbody td{padding:7px 9px;border-bottom:1px solid rgba(148,163,184,.09);text-align:right;
+    font-variant-numeric:tabular-nums;white-space:nowrap;color:#dbe7f8}
+  tbody td:first-child{text-align:left;color:var(--ink)}
+  tbody tr:hover{background:rgba(91,155,255,.06)}
+  td.num b{color:var(--ink);font-weight:650}
+  .up{color:var(--up)} .down{color:var(--down)} .flat{color:#9bb0cc}
+  .detail-row td{padding:0;background:rgba(7,22,40,.55);text-align:left}
+  .detail-box{padding:9px 12px 11px}
+  .detail-head{display:flex;align-items:center;gap:8px;margin-bottom:7px}
+  .detail-box table{font-size:11px}
+  .detail-box thead th{background:var(--card-3);top:auto;position:static;padding:5px 8px}
+  .detail-box tbody td{padding:5px 8px}
+  .toggle-btn{background:rgba(91,155,255,.12);border:1px solid rgba(91,155,255,.35);
+    color:var(--blue-d);border-radius:5px;padding:2px 8px;font-size:10.5px;cursor:pointer;font-family:inherit}
+  .pane[hidden]{display:none!important}
+  .placeholder{border:1px dashed rgba(148,163,184,.24);border-radius:8px;padding:26px 16px;
+    text-align:center;color:var(--muted);font-size:12px;line-height:1.8;background:rgba(19,46,76,.28)}
+  .notes{margin-top:14px;background:rgba(19,46,76,.45);border:1px solid rgba(148,163,184,.16);
+    border-radius:10px;padding:12px 16px 13px;font-size:11.5px;color:#c7d5ea;line-height:1.8}
+  .notes h4{margin:0 0 6px;font-size:11.5px;color:var(--ink);font-weight:650}
+  .notes ul{margin:0;padding-left:18px}
+  .notes li{margin:4px 0}
+  .notes b{color:var(--ink);font-weight:600}
+  .notes code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:10.5px;
+    color:#9ec5ff;background:rgba(91,155,255,.10);border:1px solid rgba(91,155,255,.18);
+    padding:0 4px;border-radius:3px}
+  .notes .warn{color:var(--warn)}
+  .legend-demo{display:flex;gap:14px;flex-wrap:wrap;margin-top:8px;font-size:10.5px;color:var(--muted)}
+  .legend-demo span{display:inline-flex;align-items:center;gap:5px}
+  .legend-demo i{width:8px;height:8px;border-radius:50%;display:inline-block}
+  @media(max-width:760px){
+    body{padding:14px 12px 30px}
+    .insert-tag{font-size:10px}
+    .filter-bar .fhint{margin-left:0;flex-basis:100%}
+    .page-head .note{margin-left:0;flex-basis:100%}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="page-head">
+    <h1>数据处理 · ETF 计算 · 宽基增加「指数类型」筛选</h1>
+    <span class="badge">样例预览 · 科创50、创业板已加入</span>
+    <span class="note">数据：本地库 dws_etf_code_daily · 预览截取 2026-12-16 ~ 2026-12-22（5 个交易日）</span>
+  </div>
+
+  <div class="card">
+    <div class="card-header">
+      <h3><span style="color:var(--blue)">▣</span> ETF 计算</h3>
+      <span class="sub">数据来自 etf_observation 全量历史 · 日期区间与 ETF 看板一致</span>
+    </div>
+    <div class="card-body">
+      <div class="etf-dim-tabs">
+        <button type="button" class="etf-dim-tab" data-tab="huijin">汇金</button>
+        <button type="button" class="etf-dim-tab active" data-tab="broad">宽基</button>
+      </div>
+
+      <div class="formula-note">
+        <div><b>流通份额变化</b> = 当日份额 − 上一交易日份额（亿份）</div>
+        <div><b>申赎净流入</b> = 份额变化 × 当日单位净值（亿元），剔除价格涨跌的市值波动；净值单日涨跌超 ±20% 视为份额折算，净流入置空</div>
+        <div><b>累计份额变化 / 累计申赎净流入 / 累计规模变化</b> = 从所选区间起始交易日逐日累加，末值即区间净变化 / 净流入 / 规模变化</div>
+      </div>
+
+      <div class="ctl-params" style="margin-bottom:12px">
+        <label class="prec-field">开始 <input class="prec-input" type="date" style="width:125px" value="2026-12-16"></label>
+        <span class="hint">~</span>
+        <label class="prec-field">结束 <input class="prec-input" type="date" style="width:125px" value="2026-12-22"></label>
+        <span class="quick" title="预览仅截取 5 个交易日做数据演示"><span>近半年</span><span>近1年</span><span>近3年</span><span>近5年</span><span>全部</span></span>
+        <button type="button" class="btn">刷新</button>
+        <button type="button" class="btn">导出 CSV（按区间）</button>
+        <span class="hint">共 5 个交易日 · 2026-12-16 ~ 2026-12-22</span>
+      </div>
+
+      <!-- 宽基页签 -->
+      <div class="pane" data-pane="broad">
+        <div class="insert-tag">新增：宽基页签内「指数类型」条件筛选（默认全部，单选下拉）</div>
+        <div class="filter-bar">
+          <span class="flabel">指数类型 <span class="new-dot">新增</span></span>
+          <select class="form-select" id="typeSelect" style="width:150px" title="按 ETF 标签筛选宽基计算范围">
+            <option value="全部" selected>全部</option>
+            <option value="上证50">上证50</option>
+            <option value="沪深300">沪深300</option>
+            <option value="中证500">中证500</option>
+            <option value="中证1000">中证1000</option>
+            <option value="科创50">科创50</option>
+            <option value="创业板">创业板</option>
+          </select>
+          <span class="chip" id="scopeChip">当前口径：全部 · 27 只 ETF</span>
+          <span class="fhint">默认「全部」保持现有口径；切换后合计统计、表格、当日明细与导出同步按筛选结果重算</span>
+        </div>
+
+        <div class="mini_tag" id="broadSummary">统计中…</div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr id="broadHead"></tr></thead>
+            <tbody id="broadBody"></tbody>
+          </table>
+        </div>
+        <div class="hint" id="broadFoot" style="margin-top:6px"></div>
+      </div>
+
+      <!-- 汇金页签占位 -->
+      <div class="pane" data-pane="huijin" hidden>
+        <div class="placeholder">
+          汇金计算页签（本需求不涉及，保持原样）<br>
+          <span style="font-size:11px">「指数类型」筛选仅宽基页签显示；切换回宽基可继续查看预览交互。</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="notes">
+    <h4>预览说明</h4>
+    <ul>
+      <li><b>放置位置</b>：宽基页签内，日期区间控件下方、合计统计条上方；仅宽基页签出现，汇金页签不显示。</li>
+      <li><b>控件与选项</b>：单选下拉「指数类型」，选项顺序为 <b>全部（默认）/ 上证50 / 沪深300 / 中证500 / 中证1000 / 科创50 / 创业板</b>。</li>
+      <li><b>筛选口径</b>：按 ETF 分组标签过滤宽基成分后重新汇总；合计条、表格、分页、当日明细、导出 CSV 均按筛选后的集合计算，日期切换与刷新保留当前筛选值。表头与合计条前缀随当前选择变化（如选「沪深300」时显示「沪深300总份额(亿份)」）。</li>
+      <li><b>真实数据示例（2026-12-16 ~ 2026-12-22）</b>：全部 27 只 → 累计份额变化 <b>+266.93 亿份</b>、累计申赎净流入 <b>+660.80 亿元</b>；沪深300 5 只 → <b>+75.47 亿份</b>、<b>+302.63 亿元</b>；上证50 4 只 → <b>+17.06 亿份</b>、<b>+48.48 亿元</b>；中证500 3 只 → <b>+27.00 亿份</b>、<b>+83.87 亿元</b>；中证1000 5 只 → <b>+15.30 亿份</b>、<b>+40.89 亿元</b>；科创50 5 只 → <b>+113.46 亿份</b>、<b>+153.48 亿元</b>；创业板 5 只 → <b>+18.64 亿份</b>、<b>+31.44 亿元</b>。</li>
+      <li>「宽基」标签下共 27 只 ETF，按指数类型分为 上证50（4）/ 沪深300（5）/ 中证500（3）/ 中证1000（5）/ 科创50（5）/ 创业板（5）；选择「全部」时六类合计。</li>
+    </ul>
+  </div>
+</div>
+
+<script>
+const RAW = [{"d":"2026-12-16","code":"159629","name":"中证1000ETF富国","tags":["汇金","中证1000","宽基"],"shares":10.81252663,"nav":2.6013,"cap":28.126625522619005,"chg":0.94,"net":2.4452220000000033},{"d":"2026-12-17","code":"159629","name":"中证1000ETF富国","tags":["汇金","中证1000","宽基"],"shares":10.85252663,"nav":2.6058,"cap":28.279513892454,"chg":0.04,"net":0.10423199999999777},{"d":"2026-12-18","code":"159629","name":"中证1000ETF富国","tags":["汇金","中证1000","宽基"],"shares":10.95252663,"nav":2.5752,"cap":28.204946577576,"chg":0.1,"net":0.2575199999999991},{"d":"2026-12-21","code":"159629","name":"中证1000ETF富国","tags":["汇金","中证1000","宽基"],"shares":12.65252663,"nav":2.6293,"cap":33.267288268259,"chg":1.7,"net":4.469810000000003},{"d":"2026-12-22","code":"159629","name":"中证1000ETF富国","tags":["汇金","中证1000","宽基"],"shares":12.01252663,"nav":2.5758,"cap":30.941866093554,"chg":-0.64,"net":-1.6485120000000015},{"d":"2026-12-16","code":"159633","name":"中证1000ETF易方达","tags":["中证1000","宽基"],"shares":14.98162658,"nav":2.6657,"cap":39.936521974306004,"chg":0.76,"net":2.0259319999999996},{"d":"2026-12-17","code":"159633","name":"中证1000ETF易方达","tags":["中证1000","宽基"],"shares":14.98162658,"nav":2.6706,"cap":40.009931944548,"chg":0.0,"net":0.0},{"d":"2026-12-18","code":"159633","name":"中证1000ETF易方达","tags":["中证1000","宽基"],"shares":14.74162658,"nav":2.6389,"cap":38.901678381962,"chg":-0.24,"net":-0.6333360000000006},{"d":"2026-12-21","code":"159633","name":"中证1000ETF易方达","tags":["中证1000","宽基"],"shares":15.52162658,"nav":2.6949,"cap":41.829231470442,"chg":0.78,"net":2.1020219999999985},{"d":"2026-12-22","code":"159633","name":"中证1000ETF易方达","tags":["中证1000","宽基"],"shares":14.20162658,"nav":2.64,"cap":37.4922941712,"chg":-1.32,"net":-3.484800000000001},{"d":"2026-12-16","code":"159845","name":"中证1000ETF华夏","tags":["汇金","中证1000","宽基"],"shares":31.74425606,"nav":2.5927,"cap":82.30333268676199,"chg":3.87,"net":10.033749000000002},{"d":"2026-12-17","code":"159845","name":"中证1000ETF华夏","tags":["汇金","中证1000","宽基"],"shares":31.86425606,"nav":2.5973,"cap":82.761032264638,"chg":0.12,"net":0.3116759999999934},{"d":"2026-12-18","code":"159845","name":"中证1000ETF华夏","tags":["汇金","中证1000","宽基"],"shares":30.54425606,"nav":2.5666,"cap":78.394887603596,"chg":-1.32,"net":-3.387912000000001},{"d":"2026-12-21","code":"159845","name":"中证1000ETF华夏","tags":["汇金","中证1000","宽基"],"shares":36.66425606,"nav":2.6208,"cap":96.089682282048,"chg":6.12,"net":16.039296000000004},{"d":"2026-12-22","code":"159845","name":"中证1000ETF华夏","tags":["汇金","中证1000","宽基"],"shares":30.15425606,"nav":2.5677,"cap":77.427083285262,"chg":-6.51,"net":-16.715726999999994},{"d":"2026-12-16","code":"159915","name":"创业板ETF易方达","tags":["汇金","创业板","宽基"],"shares":626.54454936,"nav":2.3759,"cap":1488.6071948244241,"chg":-1.3,"net":-3.088669999999892},{"d":"2026-12-17","code":"159915","name":"创业板ETF易方达","tags":["汇金","创业板","宽基"],"shares":626.89454936,"nav":2.3832,"cap":1494.0150900347521,"chg":0.35,"net":0.8341200000000542},{"d":"2026-12-18","code":"159915","name":"创业板ETF易方达","tags":["汇金","创业板","宽基"],"shares":632.74454936,"nav":2.3549,"cap":1490.050139287864,"chg":5.85,"net":13.776164999999787},{"d":"2026-12-21","code":"159915","name":"创业板ETF易方达","tags":["汇金","创业板","宽基"],"shares":629.80454936,"nav":2.382,"cap":1500.19443657552,"chg":-2.94,"net":-7.003079999999859},{"d":"2026-12-22","code":"159915","name":"创业板ETF易方达","tags":["汇金","创业板","宽基"],"shares":634.26454936,"nav":2.3009,"cap":1459.379301622424,"chg":4.46,"net":10.262014000000084},{"d":"2026-12-16","code":"159919","name":"沪深300ETF嘉实","tags":["汇金","沪深300","宽基"],"shares":213.35616676,"nav":4.249,"cap":906.5503525632399,"chg":0.432,"net":1.8355680000000694},{"d":"2026-12-17","code":"159919","name":"沪深300ETF嘉实","tags":["汇金","沪深300","宽基"],"shares":213.38316676,"nav":4.2462,"cap":906.067602696312,"chg":0.027,"net":0.114647399999944},{"d":"2026-12-18","code":"159919","name":"沪深300ETF嘉实","tags":["汇金","沪深300","宽基"],"shares":213.12216676,"nav":4.247,"cap":905.12984222972,"chg":-0.261,"net":-1.1084669999999817},{"d":"2026-12-21","code":"159919","name":"沪深300ETF嘉实","tags":["汇金","沪深300","宽基"],"shares":213.40116676,"nav":4.2438,"cap":905.631871496088,"chg":0.279,"net":1.1840201999999846},{"d":"2026-12-22","code":"159919","name":"沪深300ETF嘉实","tags":["汇金","沪深300","宽基"],"shares":213.23016676,"nav":4.2109,"cap":897.890909209684,"chg":-0.171,"net":-0.7200638999999673},{"d":"2026-12-16","code":"159922","name":"中证500ETF嘉实","tags":["汇金","中证500","宽基"],"shares":64.85676765,"nav":2.6801,"cap":173.82262297876497,"chg":8.88,"net":23.799287999999986},{"d":"2026-12-17","code":"159922","name":"中证500ETF嘉实","tags":["汇金","中证500","宽基"],"shares":64.86676765,"nav":2.6697,"cap":173.174809595205,"chg":0.01,"net":0.02669700000001366},{"d":"2026-12-18","code":"159922","name":"中证500ETF嘉实","tags":["汇金","中证500","宽基"],"shares":64.03676765,"nav":2.6458,"cap":169.42847984837,"chg":-0.83,"net":-2.1960139999999955},{"d":"2026-12-21","code":"159922","name":"中证500ETF嘉实","tags":["汇金","中证500","宽基"],"shares":65.21676765,"nav":2.6844,"cap":175.06789107966,"chg":1.18,"net":3.1675919999999804},{"d":"2026-12-22","code":"159922","name":"中证500ETF嘉实","tags":["汇金","中证500","宽基"],"shares":73.05676765,"nav":2.6489,"cap":193.52007182808498,"chg":7.84,"net":20.767376000000006},{"d":"2026-12-16","code":"159948","name":"创业板ETF南方","tags":["创业板","宽基"],"shares":17.1469772,"nav":2.6265,"cap":45.0365356158,"chg":-0.01,"net":-0.026265000000004108},{"d":"2026-12-17","code":"159948","name":"创业板ETF南方","tags":["创业板","宽基"],"shares":17.1369772,"nav":2.6346,"cap":45.14908013112,"chg":-0.01,"net":-0.026345999999994756},{"d":"2026-12-18","code":"159948","name":"创业板ETF南方","tags":["创业板","宽基"],"shares":17.1769772,"nav":2.6033,"cap":44.71682474476,"chg":0.04,"net":0.10413199999999778},{"d":"2026-12-21","code":"159948","name":"创业板ETF南方","tags":["创业板","宽基"],"shares":17.1369772,"nav":2.6333,"cap":45.126802060760006,"chg":-0.04,"net":-0.10533199999999776},{"d":"2026-12-22","code":"159948","name":"创业板ETF南方","tags":["创业板","宽基"],"shares":17.1769772,"nav":2.5437,"cap":43.69307690364,"chg":0.04,"net":0.10174799999999783},{"d":"2026-12-16","code":"159952","name":"创业板ETF广发","tags":["汇金","创业板","宽基"],"shares":167.63184929,"nav":1.4424,"cap":241.79217941589596,"chg":-1.445,"net":-2.084268000000031},{"d":"2026-12-17","code":"159952","name":"创业板ETF广发","tags":["汇金","创业板","宽基"],"shares":167.39384929,"nav":1.4468,"cap":242.185421152772,"chg":-0.238,"net":-0.3443383999999994},{"d":"2026-12-18","code":"159952","name":"创业板ETF广发","tags":["汇金","创业板","宽基"],"shares":171.59284929,"nav":1.4297,"cap":245.326296629913,"chg":4.199,"net":6.003310300000018},{"d":"2026-12-21","code":"159952","name":"创业板ETF广发","tags":["汇金","创业板","宽基"],"shares":169.38284929,"nav":1.4461,"cap":244.94453835826897,"chg":-2.21,"net":-3.1958810000000115},{"d":"2026-12-22","code":"159952","name":"创业板ETF广发","tags":["汇金","创业板","宽基"],"shares":177.83184929,"nav":1.3969,"cap":248.413310273201,"chg":8.449,"net":11.802408100000017},{"d":"2026-12-16","code":"159957","name":"创业板ETF华夏","tags":["创业板","宽基"],"shares":21.2078456,"nav":1.5576,"cap":33.03334030656,"chg":-0.16,"net":-0.24921600000000024},{"d":"2026-12-17","code":"159957","name":"创业板ETF华夏","tags":["创业板","宽基"],"shares":21.2078456,"nav":1.5624,"cap":33.135137965439995,"chg":0.0,"net":0.0},{"d":"2026-12-18","code":"159957","name":"创业板ETF华夏","tags":["创业板","宽基"],"shares":21.4778456,"nav":1.5438,"cap":33.15749803728,"chg":0.27,"net":0.41682599999999936},{"d":"2026-12-21","code":"159957","name":"创业板ETF华夏","tags":["创业板","宽基"],"shares":21.4578456,"nav":1.5616,"cap":33.508571688960004,"chg":-0.02,"net":-0.031231999999999337},{"d":"2026-12-22","code":"159957","name":"创业板ETF华夏","tags":["创业板","宽基"],"shares":22.2278456,"nav":1.5085,"cap":33.5307050876,"chg":0.77,"net":1.1615449999999994},{"d":"2026-12-16","code":"159977","name":"创业板ETF天弘","tags":["汇金","创业板","宽基"],"shares":69.7587282,"nav":1.2327,"cap":85.99158425213999,"chg":0.4,"net":0.49307999999998947},{"d":"2026-12-17","code":"159977","name":"创业板ETF天弘","tags":["汇金","创业板","宽基"],"shares":69.9787282,"nav":1.2365,"cap":86.5286974193,"chg":0.22,"net":0.27203000000001615},{"d":"2026-12-18","code":"159977","name":"创业板ETF天弘","tags":["汇金","创业板","宽基"],"shares":70.8787282,"nav":1.2218,"cap":86.59963011476,"chg":0.9,"net":1.0996199999999896},{"d":"2026-12-21","code":"159977","name":"创业板ETF天弘","tags":["汇金","创业板","宽基"],"shares":71.0387282,"nav":1.2359,"cap":87.79676418237999,"chg":0.16,"net":0.19774399999999578},{"d":"2026-12-22","code":"159977","name":"创业板ETF天弘","tags":["汇金","创业板","宽基"],"shares":71.9387282,"nav":1.1938,"cap":85.88045372516,"chg":0.9,"net":1.0744200000000068},{"d":"2026-12-16","code":"510050","name":"50ETF","tags":["汇金","上证50","宽基"],"shares":250.07166800000002,"nav":2.8483,"cap":712.2791319644001,"chg":0.009,"net":0.025634699999960497},{"d":"2026-12-17","code":"510050","name":"50ETF","tags":["汇金","上证50","宽基"],"shares":249.75666800000002,"nav":2.8429,"cap":710.0332314572001,"chg":-0.315,"net":-0.8955134999999936},{"d":"2026-12-18","code":"510050","name":"50ETF","tags":["汇金","上证50","宽基"],"shares":251.91666800000002,"nav":2.8584,"cap":720.0786038112001,"chg":2.16,"net":6.17414399999999},{"d":"2026-12-21","code":"510050","name":"上证50ETF华夏","tags":["汇金","上证50","宽基"],"shares":256.344668,"nav":2.842,"cap":728.531546456,"chg":4.428,"net":12.584375999999992},{"d":"2026-12-22","code":"510050","name":"50ETF","tags":["汇金","上证50","宽基"],"shares":267.08166800000004,"nav":2.8408,"cap":758.7256024544001,"chg":10.737,"net":30.501669600000067},{"d":"2026-12-16","code":"510100","name":"SZ50ETF","tags":["汇金","上证50","宽基"],"shares":8.960068,"nav":2.8597,"cap":25.6231064596,"chg":-0.027,"net":-0.07721189999999785},{"d":"2026-12-17","code":"510100","name":"SZ50ETF","tags":["汇金","上证50","宽基"],"shares":8.987067999999999,"nav":2.8543,"cap":25.651788192399994,"chg":0.027,"net":0.07706609999999785},{"d":"2026-12-18","code":"510100","name":"SZ50ETF","tags":["汇金","上证50","宽基"],"shares":8.978067999999999,"nav":2.8701,"cap":25.767952966799996,"chg":-0.009,"net":-0.02583090000000098},{"d":"2026-12-21","code":"510100","name":"上证50ETF易方达","tags":["汇金","上证50","宽基"],"shares":9.158068,"nav":2.8538,"cap":26.1352944584,"chg":0.18,"net":0.5136840000000042},{"d":"2026-12-22","code":"510100","name":"SZ50ETF","tags":["汇金","上证50","宽基"],"shares":9.077067999999999,"nav":2.8517,"cap":25.8850748156,"chg":-0.081,"net":-0.2309877000000037},{"d":"2026-12-16","code":"510180","name":"180ETF","tags":["汇金","上证50","宽基"],"shares":44.665577,"nav":3.6717,"cap":163.99859907089999,"chg":-0.005,"net":-0.01835850000000939},{"d":"2026-12-17","code":"510180","name":"180ETF","tags":["汇金","上证50","宽基"],"shares":44.660577,"nav":3.6628,"cap":163.5827614356,"chg":-0.005,"net":-0.018313999999983344},{"d":"2026-12-18","code":"510180","name":"180ETF","tags":["汇金","上证50","宽基"],"shares":44.655577,"nav":3.6737,"cap":164.0511932249,"chg":-0.005,"net":-0.018368500000009398},{"d":"2026-12-21","code":"510180","name":"上证180ETF华安","tags":["汇金","上证50","宽基"],"shares":44.635577000000005,"nav":3.6623,"cap":163.46887364710003,"chg":-0.02,"net":-0.07324599999998543},{"d":"2026-12-22","code":"510180","name":"180ETF","tags":["汇金","上证50","宽基"],"shares":44.625577,"nav":3.6553,"cap":163.1198716081,"chg":-0.01,"net":-0.0365530000000187},{"d":"2026-12-16","code":"510300","name":"300ETF","tags":["汇金","沪深300","宽基"],"shares":600.3678769999999,"nav":4.0711,"cap":2444.1576640547,"chg":1.044,"net":4.25022839999993},{"d":"2026-12-17","code":"510300","name":"300ETF","tags":["汇金","沪深300","宽基"],"shares":607.216877,"nav":4.0685,"cap":2470.4618640744998,"chg":6.849,"net":27.86515650000019},{"d":"2026-12-18","code":"510300","name":"300ETF","tags":["汇金","沪深300","宽基"],"shares":634.9008769999999,"nav":4.0694,"cap":2583.6656288637996,"chg":27.684,"net":112.65726959999988},{"d":"2026-12-21","code":"510300","name":"沪深300ETF华泰柏瑞","tags":["汇金","沪深300","宽基"],"shares":642.865877,"nav":4.0663,"cap":2614.0855156451,"chg":7.965,"net":32.38807950000013},{"d":"2026-12-22","code":"510300","name":"300ETF","tags":["汇金","沪深300","宽基"],"shares":673.339877,"nav":4.0348,"cap":2716.7917357195997,"chg":30.474,"net":122.95649520000018},{"d":"2026-12-16","code":"510310","name":"HS300ETF","tags":["汇金","沪深300","宽基"],"shares":337.12844,"nav":3.9565,"cap":1333.84867286,"chg":1.134,"net":4.486671000000058},{"d":"2026-12-17","code":"510310","name":"HS300ETF","tags":["汇金","沪深300","宽基"],"shares":337.02044,"nav":3.9537,"cap":1332.477713628,"chg":-0.108,"net":-0.4269996000000162},{"d":"2026-12-18","code":"510310","name":"HS300ETF","tags":["汇金","沪深300","宽基"],"shares":336.12944,"nav":3.9546,"cap":1329.257483424,"chg":-0.891,"net":-3.5235486000000775},{"d":"2026-12-21","code":"510310","name":"沪深300ETF易方达","tags":["汇金","沪深300","宽基"],"shares":336.96644,"nav":3.9519,"cap":1331.657674236,"chg":0.837,"net":3.3077402999999572},{"d":"2026-12-22","code":"510310","name":"HS300ETF","tags":["汇金","沪深300","宽基"],"shares":336.57944,"nav":3.9214,"cap":1319.862616016,"chg":-0.387,"net":-1.5175818000000019},{"d":"2026-12-16","code":"510330","name":"华夏300","tags":["汇金","沪深300","宽基"],"shares":234.551498,"nav":4.2456,"cap":995.8118399087999,"chg":-0.153,"net":-0.6495767999999642},{"d":"2026-12-17","code":"510330","name":"华夏300","tags":["汇金","沪深300","宽基"],"shares":234.443498,"nav":4.2427,"cap":994.6734289646,"chg":-0.108,"net":-0.45821160000001737},{"d":"2026-12-18","code":"510330","name":"华夏300","tags":["汇金","沪深300","宽基"],"shares":234.047498,"nav":4.2436,"cap":993.2039625127999,"chg":-0.396,"net":-1.6804656000000635},{"d":"2026-12-21","code":"510330","name":"沪深300ETF华夏","tags":["汇金","沪深300","宽基"],"shares":234.191498,"nav":4.2406,"cap":993.1124664188,"chg":0.144,"net":0.6106464000000231},{"d":"2026-12-22","code":"510330","name":"华夏300","tags":["汇金","沪深300","宽基"],"shares":234.128498,"nav":4.2079,"cap":985.1893067342002,"chg":-0.063,"net":-0.26509769999995025},{"d":"2026-12-16","code":"510500","name":"500ETF","tags":["汇金","中证500","宽基"],"shares":147.993686,"nav":6.6035,"cap":977.276305501,"chg":2.368,"net":15.637087999999968},{"d":"2026-12-17","code":"510500","name":"500ETF","tags":["汇金","中证500","宽基"],"shares":147.46968600000002,"nav":6.578,"cap":970.0555945080002,"chg":-0.524,"net":-3.446871999999819},{"d":"2026-12-18","code":"510500","name":"500ETF","tags":["汇金","中证500","宽基"],"shares":145.68968600000002,"nav":6.5185,"cap":949.6782181910002,"chg":-1.78,"net":-11.602930000000008},{"d":"2026-12-21","code":"510500","name":"中证500ETF南方","tags":["汇金","中证500","宽基"],"shares":151.06968600000002,"nav":6.615,"cap":999.3259728900001,"chg":5.38,"net":35.588699999999974},{"d":"2026-12-22","code":"510500","name":"500ETF","tags":["汇金","中证500","宽基"],"shares":145.949686,"nav":6.5277,"cap":952.7157653022001,"chg":-5.12,"net":-33.42182400000003},{"d":"2026-12-16","code":"512100","name":"1000ETF","tags":["汇金","中证1000","宽基"],"shares":333.37217599999997,"nav":2.5258,"cap":842.0314421407999,"chg":6.42,"net":16.21563600000004},{"d":"2026-12-17","code":"512100","name":"1000ETF","tags":["汇金","中证1000","宽基"],"shares":330.112176,"nav":2.5304,"cap":835.3158501504,"chg":-3.26,"net":-8.249103999999978},{"d":"2026-12-18","code":"512100","name":"1000ETF","tags":["汇金","中证1000","宽基"],"shares":325.69217599999996,"nav":2.5002,"cap":814.2955784351999,"chg":-4.42,"net":-11.050884000000039},{"d":"2026-12-21","code":"512100","name":"中证1000ETF南方","tags":["汇金","中证1000","宽基"],"shares":331.13217599999996,"nav":2.5534,"cap":845.5128981983999,"chg":5.44,"net":13.890495999999994},{"d":"2026-12-22","code":"512100","name":"1000ETF","tags":["汇金","中证1000","宽基"],"shares":323.492176,"nav":2.5018,"cap":809.3127259167999,"chg":-7.64,"net":-19.113751999999966},{"d":"2026-12-16","code":"512500","name":"中证500","tags":["汇金","中证500","宽基"],"shares":21.400088,"nav":3.7392,"cap":80.0192090496,"chg":0.76,"net":2.8417919999999923},{"d":"2026-12-17","code":"512500","name":"中证500","tags":["汇金","中证500","宽基"],"shares":22.920088,"nav":3.7246,"cap":85.3681597648,"chg":1.52,"net":5.661391999999998},{"d":"2026-12-18","code":"512500","name":"中证500","tags":["汇金","中证500","宽基"],"shares":30.432088,"nav":3.692,"cap":112.35526889600001,"chg":7.512,"net":27.734304},{"d":"2026-12-21","code":"512500","name":"中证500ETF华夏","tags":["汇金","中证500","宽基"],"shares":30.984088,"nav":3.7453,"cap":116.04470478639999,"chg":0.552,"net":2.0674055999999985},{"d":"2026-12-22","code":"512500","name":"中证500","tags":["汇金","中证500","宽基"],"shares":30.240088,"nav":3.6957,"cap":111.7582932216,"chg":-0.744,"net":-2.749600799999999},{"d":"2026-12-16","code":"515330","name":"天弘300","tags":["沪深300","宽基"],"shares":100.887095,"nav":1.1686,"cap":117.896659217,"chg":0.0,"net":0.0},{"d":"2026-12-17","code":"515330","name":"天弘300","tags":["沪深300","宽基"],"shares":100.887095,"nav":1.1678,"cap":117.815949541,"chg":0.0,"net":0.0},{"d":"2026-12-18","code":"515330","name":"天弘300","tags":["沪深300","宽基"],"shares":100.827095,"nav":1.168,"cap":117.76604696,"chg":-0.06,"net":-0.07008000000000265},{"d":"2026-12-21","code":"515330","name":"沪深300ETF天弘","tags":["沪深300","宽基"],"shares":100.827095,"nav":1.1671,"cap":117.67530257450001,"chg":0.0,"net":0.0},{"d":"2026-12-22","code":"515330","name":"天弘300","tags":["沪深300","宽基"],"shares":102.02709499999999,"nav":1.1579,"cap":118.13717330049998,"chg":1.2,"net":1.3894799999999867},{"d":"2026-12-16","code":"530000","name":"50ETF基","tags":["上证50","宽基"],"shares":9.210294000000001,"nav":1.3304,"cap":12.2533751376,"chg":0.0,"net":0.0},{"d":"2026-12-17","code":"530000","name":"50ETF基","tags":["上证50","宽基"],"shares":9.210294000000001,"nav":1.3278,"cap":12.229428373200003,"chg":0.0,"net":0.0},{"d":"2026-12-18","code":"530000","name":"50ETF基","tags":["上证50","宽基"],"shares":9.210294000000001,"nav":1.335,"cap":12.29574249,"chg":0.0,"net":0.0},{"d":"2026-12-21","code":"530000","name":"上证50ETF天弘","tags":["上证50","宽基"],"shares":9.210294000000001,"nav":1.3273,"cap":12.224823226200002,"chg":0.0,"net":0.0},{"d":"2026-12-22","code":"530000","name":"50ETF基","tags":["上证50","宽基"],"shares":9.210294000000001,"nav":1.3261,"cap":12.213770873400001,"chg":0.0,"net":0.0},{"d":"2026-12-16","code":"560010","name":"1000基金","tags":["汇金","中证1000","宽基"],"shares":75.84621700000001,"nav":2.5886,"cap":196.33551732620003,"chg":15.24,"net":39.450264000000026},{"d":"2026-12-17","code":"560010","name":"1000基金","tags":["汇金","中证1000","宽基"],"shares":76.246217,"nav":2.5932,"cap":197.7216899244,"chg":0.4,"net":1.0372799999999778},{"d":"2026-12-18","code":"560010","name":"1000基金","tags":["汇金","中证1000","宽基"],"shares":75.62621700000001,"nav":2.5624,"cap":193.78461844080002,"chg":-0.62,"net":-1.588687999999975},{"d":"2026-12-21","code":"560010","name":"中证1000ETF广发","tags":["汇金","中证1000","宽基"],"shares":77.026217,"nav":2.6165,"cap":201.5390967805,"chg":1.4,"net":3.6630999999999774},{"d":"2026-12-22","code":"560010","name":"1000基金","tags":["汇金","中证1000","宽基"],"shares":74.966217,"nav":2.5638,"cap":192.19838714460002,"chg":-2.06,"net":-5.281428000000006},{"d":"2026-12-16","code":"588000","name":"科创50","tags":["科创50","宽基"],"shares":1057.586682,"nav":1.4199,"cap":1501.6673297718,"chg":-0.3,"net":-0.4259699999999354},{"d":"2026-12-17","code":"588000","name":"科创50","tags":["科创50","宽基"],"shares":1060.3166820000001,"nav":1.4159,"cap":1501.3023900438002,"chg":2.73,"net":3.8654070000000256},{"d":"2026-12-18","code":"588000","name":"科创50","tags":["科创50","宽基"],"shares":1059.836682,"nav":1.4187,"cap":1503.5903007534002,"chg":-0.48,"net":-0.6809760000000259},{"d":"2026-12-21","code":"588000","name":"科创50ETF华夏","tags":["科创50","宽基"],"shares":1075.5566820000001,"nav":1.4058,"cap":1512.0175835556001,"chg":15.72,"net":22.09917600000004},{"d":"2026-12-22","code":"588000","name":"科创50","tags":["科创50","宽基"],"shares":1083.236682,"nav":1.3554,"cap":1468.2189987827999,"chg":7.68,"net":10.409471999999777},{"d":"2026-12-16","code":"588050","name":"科创ETF","tags":["汇金","科创50","宽基"],"shares":67.842413,"nav":1.3754,"cap":93.3104548402,"chg":-0.54,"net":-0.7427160000000086},{"d":"2026-12-17","code":"588050","name":"科创ETF","tags":["汇金","科创50","宽基"],"shares":67.962413,"nav":1.3716,"cap":93.2172456708,"chg":0.12,"net":0.16459200000000623},{"d":"2026-12-18","code":"588050","name":"科创ETF","tags":["汇金","科创50","宽基"],"shares":67.692413,"nav":1.3755,"cap":93.1109140815,"chg":-0.27,"net":-0.3713849999999945},{"d":"2026-12-21","code":"588050","name":"科创50ETF工银","tags":["汇金","科创50","宽基"],"shares":66.942413,"nav":1.3612,"cap":91.1220125756,"chg":-0.75,"net":-1.0209},{"d":"2026-12-22","code":"588050","name":"科创ETF","tags":["汇金","科创50","宽基"],"shares":67.062413,"nav":1.3106,"cap":87.8919984778,"chg":0.12,"net":0.15727200000000596},{"d":"2026-12-16","code":"588060","name":"上证科创","tags":["科创50","宽基"],"shares":112.3314,"nav":0.8529,"cap":95.80745106,"chg":0.3,"net":0.2558699999999976},{"d":"2026-12-17","code":"588060","name":"上证科创","tags":["科创50","宽基"],"shares":112.8714,"nav":0.8506,"cap":96.00841283999999,"chg":0.54,"net":0.45932399999999324},{"d":"2026-12-18","code":"588060","name":"上证科创","tags":["科创50","宽基"],"shares":112.5114,"nav":0.853,"cap":95.9722242,"chg":-0.36,"net":-0.3070799999999995},{"d":"2026-12-21","code":"588060","name":"科创50ETF广发","tags":["科创50","宽基"],"shares":114.2514,"nav":0.8442,"cap":96.45103188,"chg":1.74,"net":1.4689080000000077},{"d":"2026-12-22","code":"588060","name":"上证科创","tags":["科创50","宽基"],"shares":114.6114,"nav":0.8127,"cap":93.14468478,"chg":0.36,"net":0.29257199999999955},{"d":"2026-12-16","code":"588080","name":"科创板50","tags":["汇金","科创50","宽基"],"shares":723.346281,"nav":1.3741,"cap":993.9501247221,"chg":25.17,"net":34.5860970000001},{"d":"2026-12-17","code":"588080","name":"科创板50","tags":["汇金","科创50","宽基"],"shares":747.556281,"nav":1.3704,"cap":1024.4511274824001,"chg":24.21,"net":33.17738400000005},{"d":"2026-12-18","code":"588080","name":"科创板50","tags":["汇金","科创50","宽基"],"shares":758.836281,"nav":1.3742,"cap":1042.7928173502,"chg":11.28,"net":15.500975999999964},{"d":"2026-12-21","code":"588080","name":"科创50ETF易方达","tags":["汇金","科创50","宽基"],"shares":764.446281,"nav":1.36,"cap":1039.64694216,"chg":5.61,"net":7.6296000000000195},{"d":"2026-12-22","code":"588080","name":"科创板50","tags":["汇金","科创50","宽基"],"shares":784.186281,"nav":1.3093,"cap":1026.7350977132999,"chg":19.74,"net":25.84558200000001},{"d":"2026-12-16","code":"588090","name":"科创板","tags":["科创50","宽基"],"shares":27.270728000000002,"nav":1.3824,"cap":37.69905438720001,"chg":-0.18,"net":-0.2488319999999996},{"d":"2026-12-17","code":"588090","name":"科创板","tags":["科创50","宽基"],"shares":27.540728,"nav":1.3786,"cap":37.9676476208,"chg":0.27,"net":0.37222199999999944},{"d":"2026-12-18","code":"588090","name":"科创板","tags":["科创50","宽基"],"shares":27.390728000000003,"nav":1.3823,"cap":37.862203314400006,"chg":-0.15,"net":-0.20734499999999806},{"d":"2026-12-21","code":"588090","name":"科创50ETF华泰柏瑞","tags":["科创50","宽基"],"shares":27.750728000000002,"nav":1.3682,"cap":37.96854604960001,"chg":0.36,"net":0.49255199999999927},{"d":"2026-12-22","code":"588090","name":"科创板","tags":["科创50","宽基"],"shares":28.290728,"nav":1.3175,"cap":37.27303414,"chg":0.54,"net":0.7114499999999988}];
+const TYPES = ['全部','上证50','沪深300','中证500','中证1000','科创50','创业板'];
+const DATES = ['2026-12-16','2026-12-17','2026-12-18','2026-12-21','2026-12-22'];
+const state = { type: '全部', open: new Set() };
+
+const fmt = (v, d=2) => (v==null || Number.isNaN(Number(v))) ? '—' : Number(v).toLocaleString('zh-CN',{minimumFractionDigits:d, maximumFractionDigits:d});
+const signed = (v, unit='') => {
+  if (v==null || Number.isNaN(Number(v))) return '<span class="flat">—</span>';
+  const n = Number(v);
+  const cls = Math.abs(n) < 5e-7 ? 'flat' : (n > 0 ? 'up' : 'down');
+  const txt = (n > 0 ? '+' : '') + fmt(n);
+  return `<span class="${cls}">${txt}${unit ? ' '+unit : ''}</span>`;
+};
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+function inScope(row, type){
+  if (!row.tags.includes('宽基')) return false;
+  return type === '全部' ? true : row.tags.includes(type);
+}
+function aggregate(type){
+  const out = [];
+  let cumShare = 0, cumNet = 0;
+  for (const d of DATES){
+    const rows = RAW.filter(r => r.d === d && inScope(r, type));
+    let shares = 0, cap = 0, chg = 0, net = 0;
+    for (const r of rows){
+      shares += r.shares || 0;
+      cap += r.cap || 0;
+      if (r.chg != null) chg += r.chg;
+      if (r.net != null) net += r.net;
+    }
+    cumShare += chg; cumNet += net;
+    out.push({date:d, shares, cap, chg, net, cumShare, cumNet, count: rows.length});
+  }
+  return out;
+}
+function latestOf(type){
+  const last = DATES[DATES.length-1];
+  return RAW.filter(r => r.d === last && inScope(r, type)).length;
+}
+function renderBroad(){
+  const type = state.type;
+  const rows = aggregate(type);
+  const label = type === '全部' ? '宽基' : type;
+  const count = latestOf(type);
+  document.getElementById('scopeChip').textContent = `当前口径：${type} · ${count} 只 ETF`;
+  const last = rows[rows.length-1];
+  document.getElementById('broadSummary').innerHTML =
+    `${type === '全部' ? '宽基合计' : '宽基 · ' + esc(type) + ' 合计'}（${count} 只 ETF）最新总份额 <b>${fmt(last.shares)}</b> 亿份`
+    + ` · 总规模 <b>${fmt(last.cap)}</b> 亿元`
+    + ` · 区间累计份额变化 ${signed(last.cumShare,'亿份')}`
+    + ` · 累计申赎净流入 ${signed(last.cumNet,'亿元')}`;
+
+  const cols = ['交易日', `${label}总份额(亿份)`, `${label}总规模(亿元)`, '份额变化(亿份)',
+                '申赎净流入(亿元)', '累计份额变化(亿份)', '累计申赎净流入(亿元)', 'ETF数', '当日明细'];
+  document.getElementById('broadHead').innerHTML = cols.map(c => `<th>${esc(c)}</th>`).join('');
+
+  const body = [];
+  for (const r of rows){
+    const open = state.open.has(r.date);
+    body.push(`<tr>
+      <td>${esc(r.date)}</td>
+      <td class="num"><b>${fmt(r.shares)}</b></td>
+      <td class="num">${fmt(r.cap)}</td>
+      <td class="num">${signed(r.chg)}</td>
+      <td class="num">${signed(r.net)}</td>
+      <td class="num">${signed(r.cumShare)}</td>
+      <td class="num">${signed(r.cumNet)}</td>
+      <td class="num">${r.count}</td>
+      <td><button type="button" class="toggle-btn" data-toggle="${esc(r.date)}">${open ? '收起' : '展开'}</button></td>
+    </tr>`);
+    if (open){
+      const detail = RAW.filter(x => x.d === r.date && inScope(x, type)).sort((a,b)=>(b.shares||0)-(a.shares||0));
+      const totalShare = detail.reduce((s,x)=>s+(x.shares||0),0);
+      const totalNet = detail.reduce((s,x)=>s+(x.net||0),0);
+      const head = ['ETF 名称','代码','份额(亿份)','规模(亿元)','占比','份额变化(亿份)','申赎净流入(亿元)'];
+      const dbody = detail.map(x => `<tr>
+        <td>${esc(x.name)}</td><td>${esc(x.code)}</td>
+        <td class="num"><b>${fmt(x.shares)}</b></td><td class="num">${fmt(x.cap)}</td>
+        <td class="num">${totalShare ? fmt((x.shares||0)/totalShare*100) + '%' : '—'}</td>
+        <td class="num">${x.chg==null ? '—' : signed(x.chg)}</td>
+        <td class="num">${x.net==null ? '<span class="flat">折算日</span>' : signed(x.net)}</td>
+      </tr>`).join('');
+      body.push(`<tr class="detail-row"><td colspan="${cols.length}"><div class="detail-box">
+        <div class="detail-head">
+          <span class="hint">${esc(r.date)} 当日各 ETF 明细 · 共 ${detail.length} 只 · 合计份额 ${fmt(totalShare)} 亿份 · 合计规模 ${fmt(detail.reduce((s,x)=>s+(x.cap||0),0))} 亿元 · 净流入 ${signed(totalNet,'亿元')}</span>
+          <button type="button" class="toggle-btn" data-toggle="${esc(r.date)}" style="margin-left:auto">收起</button>
+        </div>
+        <table><thead><tr>${head.map(h=>`<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${dbody}</tbody></table>
+      </div></td></tr>`);
+    }
+  }
+  document.getElementById('broadBody').innerHTML = body.join('');
+  document.getElementById('broadFoot').textContent =
+    `按所选指数类型（${type}）筛选宽基成分后重新汇总；累计值从区间首个交易日（${DATES[0]}）起逐日累加，末值即区间净变化。`;
+  document.querySelectorAll('[data-toggle]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const d = btn.dataset.toggle;
+      if (state.open.has(d)) state.open.delete(d); else state.open.add(d);
+      renderBroad();
+    });
+  });
+}
+
+document.getElementById('typeSelect').addEventListener('change', e => {
+  state.type = e.target.value;
+  state.open.clear();
+  renderBroad();
+});
+document.querySelectorAll('.etf-dim-tab').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.etf-dim-tab').forEach(b => b.classList.toggle('active', b === btn));
+    document.querySelectorAll('.pane').forEach(p => { p.hidden = p.dataset.pane !== btn.dataset.tab; });
+  });
+});
+renderBroad();
+</script>
+</body>
+</html>

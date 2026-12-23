@@ -99,6 +99,7 @@ const State = {
   DASH_META: null,
   DASH_GROUP_KEYS: {},
   etfCalcDim: 'huijin',
+  etfCalcIndexType: 'all',   // 宽基「指数类型」条件筛选：all=全部 / 上证50 / 沪深300 / 中证500 / 中证1000 / 科创50 / 创业板
   ETF_CALC_TABLES: {
     huijin:{rows:[], page:1, size:25, pages:1, total:0, rangeParams:{}},
     shares:{rows:[], page:1, size:25, pages:1, total:0, rangeParams:{}, calcMode:false}, // 汇金卡片口径

@@ -423,19 +423,23 @@ function macroMarkLine(lines){
     })),
   };
 }
-/* 国债收益率：区间内每条曲线各自标出最高/最低点（空值不参与、并列取首个）。
-   取值基于传入的 values（已经按当前横轴区间裁剪），因此随日期区间与期限多选重绘自动更新。 */
-function bondExtremaMarkPoint(values, categories, color){
+/* 区间极值标注统一实现（国债 / 利差 / ETF 叠加指数 / 交易各图共用）：
+   - seriesExtremaMarkPoint：返回挂到 series 上的 markPoint 配置（保持配置兼容，便于断言）
+   - drawSeriesExtremaGraphic：当前 ECharts 精简构建不渲染 markPoint，统一用 graphic 叠加
+     圆点 + 标签；支持多 grid / 多 Y 轴，标签碰撞时上下错位，dataZoom / resize 后重算像素坐标
+   - bindSeriesExtrema：setOption 后调用，缓存 specs 并绑定 resize / dataZoom 重算 */
+function seriesExtremaMarkPoint(values, categories, color, fmt){
   let hi = -Infinity, lo = Infinity, hiIdx = -1, loIdx = -1;
   (values||[]).forEach((raw, i)=>{
-    if(raw==null || raw==='') return;
-    const n = Number(raw);
+    const v = (raw && typeof raw==='object' && 'value' in raw) ? raw.value : raw;
+    if(v==null || v==='') return;
+    const n = Number(v);
     if(!Number.isFinite(n)) return;
     if(n > hi){ hi = n; hiIdx = i; }
     if(n < lo){ lo = n; loIdx = i; }
   });
   if(hiIdx < 0 || loIdx < 0) return null;
-  const fmt = v=>`${String(Number(Number(v).toFixed(3)))}%`;
+  const f = fmt || (v=>`${String(Number(Number(v).toFixed(3)))}%`);
   const mark = (idx, val, tag, position)=> ({
     name: tag,
     coord: [categories[idx], val],
@@ -444,7 +448,7 @@ function bondExtremaMarkPoint(values, categories, color){
       show: true, position, distance: 4, fontSize: 9, fontWeight: 600,
       color: '#1f2937', backgroundColor: 'rgba(255,255,255,.92)',
       borderColor: color, borderWidth: 1, borderRadius: 3, padding: [2, 4],
-      formatter: `${tag} ${fmt(val)}`,
+      formatter: `${tag} ${f(val)}`,
     },
   });
   return {
@@ -456,6 +460,96 @@ function bondExtremaMarkPoint(values, categories, color){
     ],
   };
 }
+function drawSeriesExtremaGraphic(inst, specs){
+  if(!inst || !specs || !specs.length) return;
+  const w = inst.getWidth(), h = inst.getHeight();
+  if(!(w > 0) || !(h > 0)) return;
+  const items = [];
+  specs.forEach(sp=>{
+    const vals = sp.values || [], cats = sp.categories || [];
+    let hi = -Infinity, lo = Infinity, hiIdx = -1, loIdx = -1;
+    vals.forEach((raw, i)=>{
+      const v = (raw && typeof raw==='object' && 'value' in raw) ? raw.value : raw;
+      if(v==null || v==='') return;
+      const n = Number(v);
+      if(!Number.isFinite(n)) return;
+      if(n > hi){ hi = n; hiIdx = i; }
+      if(n < lo){ lo = n; loIdx = i; }
+    });
+    if(hiIdx < 0 || loIdx < 0) return;
+    const fmt = sp.fmt || (v=>String(Number(Number(v).toFixed(3))));
+    const color = sp.color || '#5b9bff';
+    const xAxisIndex = sp.xAxisIndex || 0, yAxisIndex = sp.yAxisIndex || 0;
+    items.push({kind:'最高', date:cats[hiIdx], value:hi, color, text:`最高 ${fmt(hi)}`, xAxisIndex, yAxisIndex});
+    items.push({kind:'最低', date:cats[loIdx], value:lo, color, text:`最低 ${fmt(lo)}`, xAxisIndex, yAxisIndex});
+  });
+  if(!items.length){ inst.setOption({graphic:[]}); return; }
+  const placed = [];
+  const graphics = [];
+  items.forEach(it=>{
+    const p = inst.convertToPixel(
+      {xAxisIndex:it.xAxisIndex, yAxisIndex:it.yAxisIndex}, [it.date, it.value]);
+    if(!Array.isArray(p) || !p.every(Number.isFinite)) return;
+    const px = p[0], py = p[1];
+    // 缩放后落在可视网格之外的极值不画，避免贴边 / 出界
+    if(px < 44 || px > w - 30 || py < 28 || py > h - 66) return;
+    const tw = it.text.length * 6.8 + 10, th = 16;
+    let x = Math.min(Math.max(px - tw/2, 6), w - tw - 6);
+    let y = it.kind==='最高' ? py - th - 8 : py + 8;
+    for(let k=0; k<10; k++){
+      const hit = placed.some(r=>!(x + tw + 3 < r.x || r.x + r.tw + 3 < x
+        || y + th + 2 < r.y || r.y + r.th + 2 < y));
+      if(!hit) break;
+      const dir = it.kind==='最高' ? -1 : 1;
+      y += dir * 18;
+      if(y < 34 || y > h - 70 - th){
+        y = py + (it.kind==='最高' ? 8 : -th - 8) + ((k % 2===0) ? 12 : -12);
+      }
+    }
+    y = Math.min(Math.max(y, 34), h - 70 - th);
+    placed.push({x, y, tw, th});
+    graphics.push(
+      {type:'circle', shape:{cx:px, cy:py, r:4},
+       style:{fill:it.color, stroke:'#fff', lineWidth:1.5}, silent:true, z:100},
+      {type:'text', style:{text:it.text, x, y, fill:'#e8f0fb', fontSize:9.5,
+        fontWeight:600, backgroundColor:'rgba(7,22,40,.92)', borderColor:it.color,
+        borderWidth:1, padding:[2,4], borderRadius:3}, silent:true, z:101}
+    );
+  });
+  inst.setOption({graphic: graphics});
+}
+function bindSeriesExtrema(inst, specs){
+  if(!inst) return;
+  const had = !!(inst.__extrema && inst.__extrema.specs && inst.__extrema.specs.length);
+  inst.__extrema = (specs && specs.length) ? {specs} : null;
+  if(!inst.__extrema){
+    if(had) inst.setOption({graphic:[]});
+    return;
+  }
+  if(!inst.__extremaBound){
+    inst.__extremaBound = true;
+    const rawResize = inst.resize.bind(inst);
+    inst.resize = (...args)=>{
+      rawResize(...args);
+      const st = inst.__extrema;
+      if(st) drawSeriesExtremaGraphic(inst, st.specs);
+    };
+    inst.on('dataZoom', ()=>{
+      const st = inst.__extrema;
+      if(st) drawSeriesExtremaGraphic(inst, st.specs);
+    });
+  }
+  drawSeriesExtremaGraphic(inst, inst.__extrema.specs);
+}
+const exFmtPct = v=>`${Number(Number(v).toFixed(2))}%`;
+const exFmtYi = v=>`${Number(Number(v).toFixed(2))}亿`;
+const exFmtWanYi = v=>`${Number(Number(v).toFixed(2))}万亿`;
+const exFmtPoint = v=>Number(v).toLocaleString('zh-CN',{maximumFractionDigits:2});
+/* 非国债图的极值规则：按图 ID 指定要标注的系列与标签格式（区间内首次极值点）。 */
+const CHART_EXTREMA_RULES = {
+  trade_margin_flow: [{series:'融资买入额', fmt:exFmtYi}],
+  trade_margin_aux: [{series:'融资余额占流通市值比', fmt:exFmtPct}],
+};
 /* 利差图顶部「最新利差」条：按前端已筛选的期限序列取区间最后一个有效点，
    与图内曲线同源（随期限多选 / 日期区间重绘自动更新）。 */
 const BOND_SPREAD_LABELS = {'1y':'1年','5y':'5年','10y':'10年','30y':'30年'};
@@ -484,64 +578,6 @@ function paintBondSpreadLatest(card, chart){
   const box = card?.querySelector('[data-bond-spread-latest]'); if(!box) return;
   box.innerHTML = bondSpreadLatestHtml(chart?.series || []);
 }
-/* 国债收益率 / 利差图区间最高最低点：当前 ECharts 精简构建不渲染 markPoint，
-   统一用 graphic 叠加圆点 + 标签（保持 markPoint 配置兼容）；标签碰撞时上下错位，
-   dataZoom 与 resize 后按同一数据重算像素坐标。 */
-function drawBondExtremaGraphic(inst, series, categories){
-  if(!inst || !series || !series.length || !categories || !categories.length) return;
-  const w = inst.getWidth(), h = inst.getHeight();
-  if(!(w > 0) || !(h > 0)) return;
-  const items = [];
-  series.forEach(s=>{
-    const vals = s.data || [];
-    let hi = -Infinity, lo = Infinity, hiIdx = -1, loIdx = -1;
-    vals.forEach((v,i)=>{
-      if(v==null || v==='') return;
-      const n = Number(v);
-      if(!Number.isFinite(n)) return;
-      if(n > hi){ hi = n; hiIdx = i; }
-      if(n < lo){ lo = n; loIdx = i; }
-    });
-    if(hiIdx < 0 || loIdx < 0) return;
-    const color = (s.lineStyle && s.lineStyle.color) || '#5b9bff';
-    const fmt = v => `${String(Number(Number(v).toFixed(3)))}%`;
-    items.push({kind:'最高', date:categories[hiIdx], value:hi, color, text:`最高 ${fmt(hi)}`, yAxis:s.yAxisIndex||0});
-    items.push({kind:'最低', date:categories[loIdx], value:lo, color, text:`最低 ${fmt(lo)}`, yAxis:s.yAxisIndex||0});
-  });
-  if(!items.length){ inst.setOption({graphic:[]}); return; }
-  const placed = [];
-  const graphics = [];
-  items.forEach(it=>{
-    const p = inst.convertToPixel({xAxisIndex:0, yAxisIndex:it.yAxis}, [it.date, it.value]);
-    if(!Array.isArray(p) || !p.every(Number.isFinite)) return;
-    const px = p[0], py = p[1];
-    // 缩放后落在可视网格之外的极值不画，避免贴边 / 出界
-    if(px < 44 || px > w - 36 || py < 28 || py > h - 66) return;
-    const tw = it.text.length * 6.8 + 10, th = 16;
-    let x = Math.min(Math.max(px - tw/2, 6), w - tw - 6);
-    let y = it.kind==='最高' ? py - th - 8 : py + 8;
-    for(let k=0; k<10; k++){
-      const hit = placed.some(r=>!(x + tw + 3 < r.x || r.x + r.tw + 3 < x
-        || y + th + 2 < r.y || r.y + r.th + 2 < y));
-      if(!hit) break;
-      const dir = it.kind==='最高' ? -1 : 1;
-      y += dir * 18;
-      if(y < 34 || y > h - 70 - th){
-        y = py + (it.kind==='最高' ? 8 : -th - 8) + ((k % 2===0) ? 12 : -12);
-      }
-    }
-    y = Math.min(Math.max(y, 34), h - 70 - th);
-    placed.push({x, y, tw, th});
-    graphics.push(
-      {type:'circle', shape:{cx:px, cy:py, r:4},
-       style:{fill:it.color, stroke:'#fff', lineWidth:1.5}, silent:true, z:100},
-      {type:'text', style:{text:it.text, x, y, fill:'#e8f0fb', fontSize:9.5,
-        fontWeight:600, backgroundColor:'rgba(7,22,40,.92)', borderColor:it.color,
-        borderWidth:1, padding:[2,4], borderRadius:3}, silent:true, z:101}
-    );
-  });
-  inst.setOption({graphic: graphics});
-}
 function renderChartNode(node, chart, months, opts){
   if(!node) return;
   const fullRange = !!(opts && opts.fullRange);
@@ -566,6 +602,8 @@ function renderChartNode(node, chart, months, opts){
   // 月度图（宏观图5 / 基金行业图1、图2）只借用自适应轴，仍按时间窗口过滤。
   const categories = chart.annual_axis ? chartCategories(chart) : filteredData(chart, months);
   const dataOf = s=>{ const m=new Map(s.data||[]); return categories.map(c=>m.has(c)?m.get(c):null); };
+  const extremaSpecs = [];
+  const rules = isBond ? [] : (CHART_EXTREMA_RULES[chart.id] || []);
   const series = (chart.series||[]).map((s,i)=>{
     const values = dataOf(s);
     // 序列色优先级：后端指定 > 调色板轮转；增量柱的图例固定用「涨」色（红），
@@ -574,8 +612,15 @@ function renderChartNode(node, chart, months, opts){
     const data = s.color_by_sign
       ? values.map(v=>v==null ? null : ({value:v, itemStyle:{color:Number(v)>=0?SIGN_UP:SIGN_DOWN}}))
       : values;
-    // 国债图：每条曲线在所选区间内标最高/最低点；其余图不加，避免信息过载
-    const markPoint = isBond ? bondExtremaMarkPoint(values, categories, base) : null;
+    // 国债图每条曲线 / 规则图指定系列：标注所选区间内最高最低点
+    const rule = rules.find(r=>r.series===s.name) || null;
+    const fmt = isBond ? null : (rule ? rule.fmt : null);
+    const markPoint = (isBond || rule)
+      ? seriesExtremaMarkPoint(values, categories, base, fmt || undefined) : null;
+    if(markPoint) extremaSpecs.push({
+      values, categories, xAxisIndex:0, yAxisIndex:s.y_axis_index||0, color:base,
+      fmt: fmt || (v=>`${String(Number(Number(v).toFixed(3)))}%`),
+    });
     // 参考线（如图2 的 3% 分界线）：后端配置驱动，只在首条序列画一次
     const markLine = i===0 && (chart.mark_lines||[]).length
       ? macroMarkLine(chart.mark_lines) : null;
@@ -843,27 +888,8 @@ function renderChartNode(node, chart, months, opts){
       return opt;
     }), series, ...zoomOpt,
   },{notMerge:true});
-  // 国债 / 利差图：最高最低点用 graphic 叠加，随 dataZoom / resize 重算
-  const extremaOn = isBond && series.length;
-  if(extremaOn){
-    ins.__bondExtrema = {series, categories};
-    if(!ins.__bondExtremaBound){
-      ins.__bondExtremaBound = true;
-      const rawResize = ins.resize.bind(ins);
-      ins.resize = (...args)=>{
-        rawResize(...args);
-        const st = ins.__bondExtrema;
-        if(st) drawBondExtremaGraphic(ins, st.series, st.categories);
-      };
-      ins.on('dataZoom', ()=>{
-        const st = ins.__bondExtrema;
-        if(st) drawBondExtremaGraphic(ins, st.series, st.categories);
-      });
-    }
-    drawBondExtremaGraphic(ins, series, categories);
-  }else if(ins.__bondExtrema){
-    ins.__bondExtrema = null;
-  }
+  // 最高最低点用 graphic 叠加（精简 ECharts 不渲染 markPoint），随 dataZoom / resize 重算
+  bindSeriesExtrema(ins, extremaSpecs);
   return ins;
 }
 /* 两融图 1:1 复刻生产 trade_margin_split：2 grid / 4 Y轴 / 2 X轴 / 2 dataZoom / 联动 */
@@ -875,10 +901,25 @@ function renderMarginSplitNode(node, chart, months){
   const lower = chart.series.filter(s=>s.y_axis_index===1);
   const lowerRight = chart.series.filter(s=>s.y_axis_index===3);
   const dataOf = s=>{ const m=new Map(s.data||[]); return categories.map(c=>m.has(c)?m.get(c):null); };
+  const extremaSpecs = [];
+  const MARGIN_EXTREMA = {
+    '两融余额': {fmt:exFmtYi},
+    '融资买入额占比': {fmt:exFmtPct},
+  };
   const line = (s,i,gi,yi)=>{
-    const out = {name:s.name,type:'line',xAxisIndex:gi,yAxisIndex:yi,data:dataOf(s),
+    const values = dataOf(s), color = CLR[i%CLR.length];
+    const out = {name:s.name,type:'line',xAxisIndex:gi,yAxisIndex:yi,data:values,
       smooth:true,showSymbol:false,symbolSize:5,connectNulls:true,
-      lineStyle:{width:2,color:CLR[i%CLR.length]},itemStyle:{color:CLR[i%CLR.length]}};
+      lineStyle:{width:2,color},itemStyle:{color}};
+    // 区间极值：两融余额、融资买入额占比各自标注最高/最低点
+    const rule = MARGIN_EXTREMA[s.name];
+    if(rule){
+      const mp = seriesExtremaMarkPoint(values, categories, color, rule.fmt);
+      if(mp){
+        out.markPoint = mp;
+        extremaSpecs.push({values, categories, xAxisIndex:gi, yAxisIndex:yi, color, fmt:rule.fmt});
+      }
+    }
     // 参考线由后端 chart.mark_lines 驱动（如平均维持担保比例 240% 警戒线），按 series 只挂对应序列
     const lines = (chart.mark_lines||[]).filter(l=>l && (!l.series || l.series===s.name));
     if(lines.length) out.markLine = macroMarkLine(lines);
@@ -909,6 +950,7 @@ function renderMarginSplitNode(node, chart, months){
       ...lowerRight.map((s,i)=>line(s,i+upper.length+lower.length,1,3)),
     ],
   },{notMerge:true});
+  bindSeriesExtrema(ins, extremaSpecs);
   return ins;
 }
 /* 市场成交与集中度：2 grid / 3 Y轴 / 2 X轴 / 2 dataZoom / 联动滚动。
@@ -920,13 +962,23 @@ function renderTradeMarketSplitNode(node, chart, months){
   const upper = (chart.series||[]).filter(s=>s.y_axis_index===0 || s.y_axis_index===1);
   const lower = (chart.series||[]).filter(s=>s.y_axis_index===2);
   const dataOf = s=>{ const m=new Map(s.data||[]); return categories.map(c=>m.has(c)?m.get(c):null); };
+  const extremaSpecs = [];
   const item = (s,i,gi,yi)=>{
+    const values = dataOf(s), color = CLR[i%CLR.length];
     const o = {
-      name:s.name, type:s.type||'line', xAxisIndex:gi, yAxisIndex:yi, data:dataOf(s),
+      name:s.name, type:s.type||'line', xAxisIndex:gi, yAxisIndex:yi, data:values,
       smooth:s.type!=='bar', showSymbol:false, symbolSize:5, connectNulls:true,
       barMaxWidth:22, barGap:'20%',
-      lineStyle:{width:2,color:CLR[i%CLR.length]}, itemStyle:{color:CLR[i%CLR.length]},
+      lineStyle:{width:2,color}, itemStyle:{color},
     };
+    // 区间极值：全A成交额标注最高/最低点（万亿元口径）
+    if(s.name==='全A成交额'){
+      const mp = seriesExtremaMarkPoint(values, categories, color, exFmtWanYi);
+      if(mp){
+        o.markPoint = mp;
+        extremaSpecs.push({values, categories, xAxisIndex:gi, yAxisIndex:yi, color, fmt:exFmtWanYi});
+      }
+    }
     // 集中度(前5%)在上图右轴(百分比)：标注 40% 分界 / 50% 红色警戒线。
     if(/集中度/.test(s.name||'')){
       o.markLine = {silent:true, symbol:'none', animation:false, data:[
@@ -968,6 +1020,7 @@ function renderTradeMarketSplitNode(node, chart, months){
       ...lower.map((s,i)=>item(s,i+upper.length,1,2)),
     ],
   },{notMerge:true});
+  bindSeriesExtrema(ins, extremaSpecs);
   return ins;
 }
 /* 股指期货持仓与基差：2 grid / 4 Y轴 / 2 X轴 / 2 dataZoom / 联动滚动。
@@ -985,10 +1038,13 @@ function renderTradeFuturesSplitNode(node, chart, months){
   const line = (s,i)=>{
     const ax = Number(s.y_axis_index)||0;
     const lower = ax>=2;
+    const isBasis = s.name==='基差';
+    const color = CLR[i%CLR.length];
     const out = {
-      name:s.name, type:s.type||'line', xAxisIndex:lower?1:0, yAxisIndex:ax,
-      data:dataOf(s), smooth:true, showSymbol:false, symbolSize:5, connectNulls:true,
-      lineStyle:{width:2,color:CLR[i%CLR.length]}, itemStyle:{color:CLR[i%CLR.length]},
+      name:s.name, type:isBasis ? 'bar' : (s.type||'line'), xAxisIndex:lower?1:0, yAxisIndex:ax,
+      data:dataOf(s), smooth:!isBasis, showSymbol:false, symbolSize:5, connectNulls:true,
+      lineStyle:{width:2,color}, itemStyle:{color},
+      ...(isBasis ? {barMaxWidth:12, barGap:'20%', z:1} : {}),
     };
     const key = lower ? 'bottom' : 'top';
     const mlBase = {silent:true, symbol:'none', animation:false};
@@ -1074,7 +1130,11 @@ function renderTradeFuturesSplitNode(node, chart, months){
       {type:'value',gridIndex:1,position:'left',name:'期指结算价 / 基准指数 (点)',scale:true,
        nameTextStyle:axisName,axisLabel:{...axisLabel,formatter:v=>v==null?'':Number(v).toFixed(2)},
        splitLine:{show:true,lineStyle:{color:'#e6eaf0'}}},
+      // 基差坐标轴：非 0 起点自适应，最小值下方预留 12% 区间高度留白（可正可负，不强制回 0）
       {type:'value',gridIndex:1,position:'right',name:'基差 (点)',scale:true,
+       min:v=>{ const lo=Number(v.min??0), hi=Number(v.max??0);
+         const span=Math.max(hi-lo, Math.abs(hi)*0.05, 1e-6);
+         return Number((lo-span*0.12).toFixed(2)); },
        nameTextStyle:axisName,axisLabel:{...axisLabel,formatter:v=>v==null?'':Number(v).toFixed(2)},
        splitLine:{show:false}},
     ],
@@ -1364,6 +1424,19 @@ function renderEtfChartNode(node, chart, months){
         ...(i===0 ? {areaStyle:{color,opacity:.08}} : {}),
       };
     });
+    // 上格主叠加线（A 股指数 / COMEX 黄金）在所选区间内标注最高/最低点；
+    // 黄金主图的第二条美元指数不标；下格份额 / 净流入柱保持原样。
+    let overlaySpec = null;
+    if(overlaySeries[0]){
+      const vals = overlaySeries[0].data || [];
+      const color = OVERLAY_COLORS[0];
+      const mp = seriesExtremaMarkPoint(vals, categories, color, exFmtPoint);
+      if(mp){
+        overlaySeries[0].markPoint = mp;
+        overlaySpec = {values:vals, categories, xAxisIndex:0, yAxisIndex:0,
+          color, fmt:exFmtPoint};
+      }
+    }
     const lowerAxes = (chart.y_axes||[]).map((a,i)=>({
       type:'value', name:a.name||'', position:a.position||'left', offset:a.offset||0, gridIndex:1,
       ...(zeroRanges[i]||{}),
@@ -1406,6 +1479,7 @@ function renderEtfChartNode(node, chart, months){
            itemStyle:{color:CLR[2]}},
         ],
       },{notMerge:true});
+      bindSeriesExtrema(ins, overlaySpec ? [overlaySpec] : []);
       return ins;
     }
     ins.setOption({animation:false,color:CLR,
@@ -1428,6 +1502,7 @@ function renderEtfChartNode(node, chart, months){
         ...(chart.series||[]).map((s,i)=>({name:s.name,type:s.type||'bar',xAxisIndex:1,yAxisIndex:(s.y_axis_index||0)+idxAxes.length,data:dataOf(s),barMaxWidth:20,barGap:'20%',itemStyle:{color:CLR[(i+1)%CLR.length]}})),
       ],
     },{notMerge:true});
+    bindSeriesExtrema(ins, overlaySpec ? [overlaySpec] : []);
     return ins;
   }
 

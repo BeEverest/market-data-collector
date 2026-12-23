@@ -178,6 +178,8 @@ class TestMacroDashboard:
         assert [s["name"] for s in gdp["series"]] == ["GDP", "GDP同比"]
         assert gdp["series"][0]["type"] == "bar" and gdp["series"][0]["y_axis_index"] == 0
         assert gdp["series"][1]["type"] == "line" and gdp["series"][1]["y_axis_index"] == 1
+        # 图1：仅右轴 GDP 同比自适应（非 0 起点、最小值留白），左轴柱保持 0 基线
+        assert gdp["adaptive_axis"] == [1]
         assert gdp["series"][0]["data"][-1] == ["2026-10", 0.01]
         assert [s["name"] for s in by_id["price"]["series"]] == [
             "社零同比", "CPI同比", "PPI同比", "CPI-PPI剪刀差"]
@@ -218,7 +220,8 @@ class TestMacroDashboard:
         # 图9 三轴均非 0 起点自适应，最小值与横轴留白（唯一全轴自适应宏观图）
         assert m2_chart["adaptive_axis"] is True
         assert all(not c.get("adaptive_axis") for c in self.charts if c["id"] != "m2_market"
-                   and c["id"] not in {"credit", "money_gap", "loan_new_chart", "hh_deposit"})
+                   and c["id"] not in {"gdp_trade", "credit", "money_gap",
+                                       "loan_new_chart", "hh_deposit"})
         # 图7：居民存款同比多增柱 + 居民存款余额万亿元右轴线；仅右轴自适应
         hh = by_id["hh_deposit"]
         assert [s["name"] for s in hh["series"]] == ["居民存款同比多增", "居民存款余额"]
@@ -2352,6 +2355,8 @@ class TestOverviewMarketWatch:
         assert div["date"] == "2026-12-21"
         assert div["value"] == pytest.approx(13.0)
         assert div["point"] == pytest.approx(1201.0)
+        # 最新涨幅 = (最新收盘 / 上一有效收盘 − 1) × 100：1201 / 1200 − 1
+        assert div["change_pct"] == pytest.approx(0.08)
         assert div["pct_5y"] == pytest.approx(22.0)
         assert div["pct_10y"] == pytest.approx(32.0)
         assert div["pct_3y"] == pytest.approx(42.0)
@@ -2362,6 +2367,7 @@ class TestOverviewMarketWatch:
         empty = build_overview_market_watch(None, None, None)["valuation"]
         assert len(empty["items"]) == 7 and empty["as_of"] == ""
         assert all(it["value"] is None and it["pct_5y"] is None for it in empty["items"])
+        assert all(it["change_pct"] is None for it in empty["items"])
 
     def _bonds_df(self):
         dates = ["2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18", "2026-12-21"]

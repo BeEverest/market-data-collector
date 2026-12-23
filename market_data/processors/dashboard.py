@@ -159,11 +159,13 @@ US_MACRO_CHART_SPECS: list[dict[str, Any]] = [
 MACRO_CHART_SPECS: list[dict[str, Any]] = [
     {
         "id": "gdp_trade", "title": "图1：GDP",
-        "note": "GDP 为季度累计绝对值（万亿元，左轴柱）、GDP同比为官方季度同比（%，右轴线）",
+        "note": "GDP 为季度累计绝对值（万亿元，左轴柱）、GDP同比为官方季度同比（%，右轴非0起点自适应并留白）",
         "y_axes": [
             {"name": "GDP (万亿元)", "position": "left"},
             {"name": "GDP同比 (%)", "position": "right"},
         ],
+        # 仅右侧 GDP 同比轴自适应并从非 0 开始，最小值下方预留留白；左轴柱保持 0 基线
+        "adaptive_axis": [1],
     },
     {
         "id": "import_export", "title": "图2：进出口",

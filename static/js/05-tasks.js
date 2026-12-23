@@ -741,7 +741,7 @@ function ovValTitle(it){
 }
 function ovRenderValTable(val){
   const items = val?.items || [];
-  const head = `<div class="ov-val-row ov-val-head"><div>指数</div><div class="num">点位</div><div class="num">估值指标</div><div></div></div>`;
+  const head = `<div class="ov-val-row ov-val-head"><div>指数</div><div class="num">点位</div><div class="num">最新涨幅</div><div class="num">估值指标</div><div></div></div>`;
   if(!items.length) return head + '<div class="hint" style="padding:24px 0;text-align:center">暂无数据</div>';
   const rows = items.map(it=>{
     const color = OV_VAL_COLORS[it.metric] || '#5b9bff';
@@ -750,12 +750,17 @@ function ovRenderValTable(val){
     const w = hasPct ? Math.max(0, Math.min(100, Number(pct))) : 0;
     const point = it.point==null ? '—'
       : Number(it.point).toLocaleString('zh-CN',{minimumFractionDigits:2, maximumFractionDigits:2});
+    const chg = it.change_pct;
+    const hasChg = chg!=null && Number.isFinite(Number(chg));
+    const chgTxt = hasChg ? ((Number(chg)>0?'+':'') + Number(chg).toFixed(2) + '%') : '—';
+    const chgCls = !hasChg ? '' : (Number(chg)>0 ? 'up' : (Number(chg)<0 ? 'down' : 'flat'));
     const value = it.value==null ? '—' : Number(it.value).toFixed(2);
     const unit = it.unit ? `<small>${esc(it.unit)}</small>` : '';
     const title = ovValTitle(it);
     return `<div class="ov-val-row" data-ov-val-row="${esc(it.key)}"${title ? ` title="${esc(title)}"` : ''}>
       <div class="ov-val-name">${esc(it.name)}<span class="code">${esc(it.code)}</span></div>
       <div class="num">${point}</div>
+      <div class="num ov-val-chg ${chgCls}" data-ov-val-chg>${chgTxt}</div>
       <div class="ov-val-metric"><span class="m-label">${esc(it.metric_label||'')}</span><b>${value}${unit}</b></div>
       <div class="ov-val-pct">
         <div class="ov-val-track"><span class="ov-val-fill" style="width:${w}%;background:${color}"></span>${hasPct?`<span class="ov-val-mark" style="left:${w}%;border-color:${color}"></span>`:''}</div>

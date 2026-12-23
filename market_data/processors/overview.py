@@ -392,24 +392,48 @@ def _latest_by_series(df, codes: list[str]) -> dict[str, dict]:
     return out
 
 
-def _build_overview_valuation(risk_df, pct_df) -> dict:
-    """主要指数估值：点位 + 估值指标（风险溢价率 % / PE 倍）+ 近 5 年百分位。
+def _recent_by_series(df, codes: list[str], count: int = 2) -> dict[str, list[dict]]:
+    """长表按 series_code 取最近 count 条记录（日期升序，兼容同日重复）。"""
+    out: dict[str, list[dict]] = {}
+    if df is None or getattr(df, "empty", True):
+        return out
+    if not {"series_code", "trade_date"}.issubset(df.columns):
+        return out
+    work = df.copy()
+    work["series_code"] = work["series_code"].astype(str)
+    work["trade_date"] = work["trade_date"].astype(str).str[:10]
+    sub = work[work["series_code"].isin(codes)].sort_values("trade_date")
+    for code, grp in sub.groupby("series_code"):
+        tail = grp.tail(max(1, int(count)))
+        out[str(code)] = [row.to_dict() for _, row in tail.iterrows()]
+    return out
 
-    百分位同时返回近 10 年 / 近 3 年 / 近 1 年，供前端悬浮查看；缺少序列时
-    该行保留、数值为 None，前端显示「—」。
+
+def _build_overview_valuation(risk_df, pct_df) -> dict:
+    """主要指数估值：点位 + 最新涨幅 + 估值指标（风险溢价率 % / PE 倍）+ 近 5 年百分位。
+
+    最新涨幅 = 最新收盘相对该序列上一有效收盘的涨跌幅（%）；百分位同时返回
+    近 10 年 / 近 3 年 / 近 1 年，供前端悬浮查看；缺少序列时该行保留、数值为
+    None，前端显示「—」。
     """
     codes = [item[3] for item in OVERVIEW_VALUATION_DEFS]
-    latest_raw = _latest_by_series(risk_df, codes)
+    recent = _recent_by_series(risk_df, codes, 2)
     latest_pct = _latest_by_series(pct_df, codes)
     items: list[dict] = []
     dates: list[str] = []
     for key, name, code, series_code, metric in OVERVIEW_VALUATION_DEFS:
-        raw = latest_raw.get(series_code) or {}
+        rows = recent.get(series_code) or []
+        raw = rows[-1] if rows else {}
+        prev = rows[-2] if len(rows) >= 2 else {}
         pct = latest_pct.get(series_code) or {}
         day = str(raw.get("trade_date") or "")[:10]
         if day:
             dates.append(day)
         point = _to_float(raw.get("close"))
+        prev_point = _to_float(prev.get("close"))
+        change_pct = None
+        if point is not None and prev_point not in (None, 0):
+            change_pct = round((point / prev_point - 1) * 100, 2)
         value = _to_float(raw.get("risk_premium"))
         pct_vals = {}
         for window in ("5y", "10y", "3y", "1y"):
@@ -421,6 +445,7 @@ def _build_overview_valuation(risk_df, pct_df) -> dict:
             "unit": _METRIC_UNITS.get(metric, ""),
             "date": day,
             "point": round(point, 2) if point is not None else None,
+            "change_pct": change_pct,
             "value": round(value, 2) if value is not None else None,
             "pct_5y": pct_vals["5y"], "pct_10y": pct_vals["10y"],
             "pct_3y": pct_vals["3y"], "pct_1y": pct_vals["1y"],

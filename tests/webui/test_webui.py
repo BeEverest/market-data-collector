@@ -1117,6 +1117,280 @@ class TestWebPage:
         assert out["z"] >= 5  # 压在柱状图之上
         assert page._js_errors == []
 
+    def test_trade_etf_chart_extrema_markers(self, page):
+        """交易各图与 ETF 叠加指数区间极值：markPoint 配置 + graphic 实际标签。"""
+        out = page.evaluate("""() => {
+          const make = (w=800, h=600) => {
+            const node = document.createElement('div');
+            node.style.cssText = `width:${w}px;height:${h}px;position:fixed;left:-9999px;top:0`;
+            document.body.appendChild(node); return node;
+          };
+          const markOf = (ins, name) => {
+            const s = (ins.getOption().series || []).find(x => x.name === name) || {};
+            const mp = s.markPoint || {};
+            return {
+              type: s.type,
+              pts: (mp.data || []).map(d => ({name:d.name, coord:d.coord,
+                formatter:d.label && d.label.formatter})),
+            };
+          };
+          const labels = ins => ins.getZr().storage.getDisplayList()
+            .map(el => el.style && el.style.text)
+            .filter(t => t && (String(t).startsWith('最高 ') || String(t).startsWith('最低 ')));
+          const res = {};
+          // 图2 两融核心指标：两融余额、融资买入额占比
+          {
+            const node = make();
+            const chart = {
+              id:'trade_margin', layout:'trade_margin_split',
+              series:[
+                {name:'两融余额', type:'line', y_axis_index:0,
+                 data:[['2026-11-10',18000],['2026-11-11',18500],['2026-11-12',18100]]},
+                {name:'参与交易投资者数', type:'line', y_axis_index:2,
+                 data:[['2026-11-10',520],['2026-11-11',540],['2026-11-12',530]]},
+                {name:'平均维持担保比例', type:'line', y_axis_index:1,
+                 data:[['2026-11-10',270],['2026-11-11',280],['2026-11-12',275]]},
+                {name:'融资买入额占比', type:'line', y_axis_index:3,
+                 data:[['2026-11-10',8.1],['2026-11-11',9.3],['2026-11-12',8.5]]},
+              ],
+            };
+            const ins = renderMarginSplitNode(node, chart, 0);
+            res.margin = {bal: markOf(ins, '两融余额'), ratio: markOf(ins, '融资买入额占比'),
+                          other: markOf(ins, '参与交易投资者数'), labels: labels(ins)};
+            ins.dispose(); node.remove();
+          }
+          // 图1 市场成交与集中度：全A成交额
+          {
+            const node = make();
+            const chart = {
+              id:'trade_market', layout:'trade_market_split',
+              series:[
+                {name:'全A成交额', type:'bar', y_axis_index:0,
+                 data:[['2026-11-10',1.62],['2026-11-11',1.85],['2026-11-12',1.70],['2026-11-13',1.55]]},
+                {name:'成交额20日均线', type:'line', y_axis_index:0,
+                 data:[['2026-11-10',1.60],['2026-11-11',1.68],['2026-11-12',1.66],['2026-11-13',1.64]]},
+                {name:'成交集中度(前5%)', type:'line', y_axis_index:1,
+                 data:[['2026-11-10',45],['2026-11-11',44],['2026-11-12',43],['2026-11-13',42]]},
+                {name:'上涨家数', type:'line', y_axis_index:2,
+                 data:[['2026-11-10',2200],['2026-11-11',1800],['2026-11-12',2000],['2026-11-13',1500]]},
+              ],
+            };
+            const ins = renderTradeMarketSplitNode(node, chart, 0);
+            res.market = {amount: markOf(ins, '全A成交额'), labels: labels(ins)};
+            ins.dispose(); node.remove();
+          }
+          // 图3 两融资金流：融资买入额
+          {
+            const node = make();
+            const chart = {
+              id:'trade_margin_flow', layout:'default', zoom:true,
+              y_axes:[{name:'当日新增 (亿元)', position:'left'},
+                      {name:'融资买入额 (亿元)', position:'right'}],
+              series:[
+                {name:'当日新增两融余额', type:'bar', y_axis_index:0,
+                 data:[['2026-11-10',50],['2026-11-11',-30],['2026-11-12',20]]},
+                {name:'融资买入额', type:'line', y_axis_index:1,
+                 data:[['2026-11-10',1700],['2026-11-11',1850],['2026-11-12',1600]]},
+              ],
+            };
+            const ins = renderChartNode(node, chart, 0, {fullRange:true});
+            res.flow = {buy: markOf(ins, '融资买入额'), labels: labels(ins)};
+            ins.dispose(); node.remove();
+          }
+          // 图4 融资保证金比例与融资余额占流通市值比：只标后者
+          {
+            const node = make();
+            const chart = {
+              id:'trade_margin_aux', zoom:true,
+              y_axes:[{name:'融资保证金比例 (%)', position:'left'},
+                      {name:'融资余额占流通市值比 (%)', position:'right'}],
+              series:[
+                {name:'融资保证金比例', type:'line', y_axis_index:0,
+                 data:[['2026-11-10',100],['2026-11-11',80],['2026-11-12',100]]},
+                {name:'融资余额占流通市值比', type:'line', y_axis_index:1,
+                 data:[['2026-11-10',2.3],['2026-11-11',2.6],['2026-11-12',2.2]]},
+              ],
+            };
+            const ins = renderChartNode(node, chart, 0, {fullRange:true});
+            res.aux = {ratio: markOf(ins, '融资余额占流通市值比'),
+                       margin: markOf(ins, '融资保证金比例'), labels: labels(ins)};
+            ins.dispose(); node.remove();
+          }
+          // ETF 汇金 / 黄金 / 宽基叠加指数：只标首条叠加线，黄金不标美元指数
+          {
+            const node = make(760, 420);
+            const chart = {
+              id:'etf_gold', layout:'etf_overlay',
+              overlays:[
+                {code:'990001', name:'COMEX黄金 (美元/盎司)', unit:'美元/盎司',
+                 data:[['2026-11-19',3800.0],['2026-11-20',3860.0],['2026-11-21',3760.0]]},
+                {code:'990002', name:'美元指数 (点)', unit:'点',
+                 data:[['2026-11-19',106.2],['2026-11-20',107.0],['2026-11-21',105.8]]},
+              ],
+              series:[
+                {name:'黄金·流通份额变化', type:'bar', data:[['2026-11-19',-0.5],['2026-11-20',2.0],['2026-11-21',1.0]]},
+                {name:'黄金·申赎净流入', type:'bar', y_axis_index:1,
+                 data:[['2026-11-19',-1.5],['2026-11-20',14.0],['2026-11-21',5.0]]},
+              ],
+              y_axes:[{name:'份额变化 (亿份)', position:'left'},{name:'申赎净流入 (亿元)', position:'right'}],
+            };
+            const ins = renderEtfChartNode(node, chart, null);
+            res.etf = {gold: markOf(ins, 'COMEX黄金 (美元/盎司)'),
+                       usd: markOf(ins, '美元指数 (点)'),
+                       share: markOf(ins, '黄金·流通份额变化'), labels: labels(ins)};
+            ins.dispose(); node.remove();
+          }
+          // 宽基合计图（share_on_index：份额叠到上格与指数分列左右轴）
+          {
+            const node = make(760, 420);
+            const chart = {
+              id:'etf_hs300_stock', layout:'etf_overlay', share_on_index:true,
+              overlays:[{code:'000300', name:'沪深300指数 (点)', unit:'点',
+                data:[['2026-11-19',3900.0],['2026-11-20',3980.0],['2026-11-21',3920.0]]}],
+              series:[
+                {name:'合计流通份额(亿份)', type:'line', y_axis_index:0,
+                 data:[['2026-11-19',1200.0],['2026-11-20',1210.0],['2026-11-21',1205.0]]},
+                {name:'合计申赎净流入(亿元)', type:'line', y_axis_index:1,
+                 data:[['2026-11-19',2.0],['2026-11-20',8.0],['2026-11-21',-3.0]]},
+              ],
+              y_axes:[{name:'流通份额 (亿份)', position:'left'},
+                      {name:'申赎净流入 (亿元)', position:'right'}],
+            };
+            const ins = renderEtfChartNode(node, chart, null);
+            res.broad = {idx: markOf(ins, '沪深300指数 (点)'),
+                         share: markOf(ins, '合计流通份额(亿份)'), labels: labels(ins)};
+            ins.dispose(); node.remove();
+          }
+          return res;
+        }""")
+        # 图2：两融余额 / 融资买入额占比各自 2 个极值点，其它序列不标
+        assert out["margin"]["bal"]["pts"] == [
+            {"name": "最高", "coord": ["2026-11-11", 18500], "formatter": "最高 18500亿"},
+            {"name": "最低", "coord": ["2026-11-10", 18000], "formatter": "最低 18000亿"},
+        ], out["margin"]
+        assert out["margin"]["ratio"]["pts"] == [
+            {"name": "最高", "coord": ["2026-11-11", 9.3], "formatter": "最高 9.3%"},
+            {"name": "最低", "coord": ["2026-11-10", 8.1], "formatter": "最低 8.1%"},
+        ], out["margin"]
+        assert out["margin"]["other"]["pts"] == []
+        assert "最高 18500亿" in out["margin"]["labels"]
+        assert "最低 8.1%" in out["margin"]["labels"]
+
+        # 图1：全A成交额（万亿元）区间最高/最低
+        assert out["market"]["amount"]["pts"] == [
+            {"name": "最高", "coord": ["2026-11-11", 1.85], "formatter": "最高 1.85万亿"},
+            {"name": "最低", "coord": ["2026-11-13", 1.55], "formatter": "最低 1.55万亿"},
+        ], out["market"]
+        assert "最高 1.85万亿" in out["market"]["labels"]
+        assert "最低 1.55万亿" in out["market"]["labels"]
+
+        # 图3：只标融资买入额，不标当日新增两融余额
+        assert [p["formatter"] for p in out["flow"]["buy"]["pts"]] == ["最高 1850亿", "最低 1600亿"]
+        assert out["flow"]["labels"] == ["最高 1850亿", "最低 1600亿"] or set(out["flow"]["labels"]) == {"最高 1850亿", "最低 1600亿"}
+
+        # 图4：只标融资余额占流通市值比
+        assert [p["formatter"] for p in out["aux"]["ratio"]["pts"]] == ["最高 2.6%", "最低 2.2%"]
+        assert out["aux"]["margin"]["pts"] == []
+        assert set(out["aux"]["labels"]) == {"最高 2.6%", "最低 2.2%"}
+
+        # ETF 叠加：只标首条叠加线（COMEX黄金），美元指数与份额/净流入柱不标
+        assert [p["formatter"] for p in out["etf"]["gold"]["pts"]] == ["最高 3,860", "最低 3,760"]
+        assert out["etf"]["usd"]["pts"] == []
+        assert out["etf"]["share"]["pts"] == []
+        assert "最高 3,860" in out["etf"]["labels"]
+        assert "最低 3,760" in out["etf"]["labels"]
+        # 宽基合计图分支同样只标叠加指数
+        assert [p["formatter"] for p in out["broad"]["idx"]["pts"]] == ["最高 3,980", "最低 3,900"]
+        assert out["broad"]["share"]["pts"] == []
+        assert set(out["broad"]["labels"]) == {"最高 3,980", "最低 3,900"}
+        assert page._js_errors == []
+
+    def test_futures_basis_bar_and_axis_padding(self, page):
+        """股指期货基差改柱状图；基差右轴自适应、非 0 起点、最小值下方留白。"""
+        out = page.evaluate("""() => {
+          const node = document.createElement('div');
+          node.style.cssText = 'width:800px;height:600px;position:fixed;left:-9999px;top:0';
+          document.body.appendChild(node);
+          const dates = ['2026-11-10','2026-11-11','2026-11-12'];
+          const mk = (name, yi, vals) => ({
+            name, type:'line', y_axis_index:yi,
+            data:dates.map((d, i) => [d, vals[i]]),
+          });
+          const chart = {
+            id:'futures_IF', layout:'trade_futures_split',
+            y_axes:[{name:'多 / 空单量 (手)',position:'left'},
+                    {name:'净仓位 (手)',position:'right'},
+                    {name:'期指结算价 / 基准指数 (点)',position:'left'},
+                    {name:'基差 (点)',position:'right'}],
+            mark_lines:[{y:0,label:'0 分界线',color:'#e0a100',text_color:'#a87900'}],
+            series:[mk('多单量',0,[30000,30100,30200]), mk('空单量',0,[28000,28100,28200]),
+                    mk('净仓位',1,[2000,2100,2200]), mk('期指结算价',2,[4000,4010,4020]),
+                    mk('基准指数',2,[4020,4055,4038]), mk('基差',3,[20,35,18])],
+          };
+          const ins = renderTradeFuturesSplitNode(node, chart, 0);
+          const opt = ins.getOption();
+          const basis = (opt.series || []).find(s => s.name === '基差') || {};
+          const axis = (opt.yAxis || [])[3] || {};
+          const prices = (opt.series || []).find(s => s.name === '期指结算价') || {};
+          const res = {
+            basisType: basis.type,
+            basisBarWidth: basis.barMaxWidth,
+            axisScale: axis.scale === true,
+            minPos: typeof axis.min === 'function' ? axis.min({min:18, max:35}) : axis.min,
+            minNeg: typeof axis.min === 'function' ? axis.min({min:-5, max:10}) : axis.min,
+            priceType: prices.type,
+            markLine: (basis.markLine && basis.markLine.data || []).map(d => d.yAxis),
+          };
+          ins.dispose(); node.remove();
+          return res;
+        }""")
+        assert out["basisType"] == "bar"
+        assert out["priceType"] == "line"
+        assert out["basisBarWidth"] == 12
+        assert out["axisScale"] is True
+        # 全正区间：最小值下方 12% 区间高度留白，但仍为非 0 起点
+        assert out["minPos"] == pytest.approx(18 - (35 - 18) * 0.12, abs=0.01)
+        assert out["minPos"] > 0
+        # 含负值区间：同样在最小值下方留白
+        assert out["minNeg"] == pytest.approx(-5 - 15 * 0.12, abs=0.01)
+        assert out["markLine"] == [0]
+        assert page._js_errors == []
+
+    def test_gdp_right_axis_adaptive_nonzero_with_padding(self, page):
+        """宏观图1 GDP：右轴 GDP 同比自适应（可非 0 起点、最小值下方留白），左轴柱保持 0 基线。"""
+        out = page.evaluate("""() => {
+          const node = document.createElement('div');
+          node.style.cssText = 'width:800px;height:420px;position:fixed;left:-9999px;top:0';
+          document.body.appendChild(node);
+          const chart = {
+            id:'gdp_trade',
+            y_axes:[{name:'GDP (万亿元)', position:'left'},
+                    {name:'GDP同比 (%)', position:'right'}],
+            adaptive_axis:[1],
+            series:[
+              {name:'GDP', type:'bar', y_axis_index:0,
+               data:[['2026-06', 69.0], ['2026-09', 107.1]]},
+              {name:'GDP同比', type:'line', y_axis_index:1,
+               data:[['2026-06', 4.7], ['2026-09', 4.6]]},
+            ],
+          };
+          const ins = renderChartNode(node, chart, 0, {fullRange:true, group:'macro'});
+          const y = ins.getOption().yAxis || [];
+          const res = {
+            leftScale: y[0].scale === true,
+            rightScale: y[1].scale === true,
+            rightMin: typeof y[1].min === 'function' ? y[1].min({min:4.6, max:5.4}) : y[1].min,
+            leftMin: typeof y[0].min === 'function' ? 'fn' : (y[0].min ?? null),
+          };
+          ins.dispose(); node.remove();
+          return res;
+        }""")
+        assert out["leftScale"] is False and out["leftMin"] is None
+        assert out["rightScale"] is True
+        assert out["rightMin"] == pytest.approx(4.6 - 0.8 * 0.12, abs=0.01)
+        assert out["rightMin"] > 0
+        assert page._js_errors == []
+
     def test_etf_tag_config_modal_multi_select(self, page):
         """ETF 配置：无重复 chips 行；配置弹窗多选取代旧的编辑标签。"""
         _switch(page, "etfcfg")
@@ -4581,7 +4855,8 @@ class TestOverviewFlowCards:
         txt = view.inner_text()
         for label in ("近一周 · 股指期货净持仓走势", "主要指数估值",
                       "四品种合计净持仓", "周变动（较 10-23）", "净空最大",
-                      "基差均值（最新）", "中证红利", "风险溢价率", "估值指标"):
+                      "基差均值（最新）", "中证红利", "风险溢价率", "估值指标",
+                      "最新涨幅"):
             assert label in txt, label
         # 表头不再出现「估值百分位（近 5 年）」字样
         assert "估值百分位" not in txt
@@ -4600,6 +4875,11 @@ class TestOverviewFlowCards:
         assert f"{div['pct_5y']:.2f}%" in (div_row.get_attribute("title") or "")
         assert div["metric"] == "risk_premium" and div["unit"] == "%"
         assert div["value"] == 6.0 and div["point"] == 5500.0
+        assert div["change_pct"] == 0.0
+        # 每行新增「最新涨幅」列（种子收盘价逐日持平 → 0.00%）
+        chg = view.locator("[data-ov-val-chg]")
+        assert chg.count() == 7
+        assert chg.first.inner_text().strip() == "0.00%"
         assert payload["futures"]["summary"]["days"] == 2
 
         sub = view.locator("[data-ov-fut-sub]").inner_text()

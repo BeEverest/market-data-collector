@@ -77,7 +77,14 @@ def _seed_data(root: Path) -> tuple[Path, dict]:
                 "单位": unit, "同比(%)": 5.0 + i * 0.1, "环比(%)": 0.2,
                 "数据源": "测试源", "采集时间": "2026-11-26 10:00:00",
             })
-    # 去年同月贷款余额，供图4「人民币贷款当月新增同比」（余额同比）计算
+    # 固定资产投资额累计增长（国家统计局）：由正转负的样例，用于图3 自适应轴与 0 警戒线
+    for i, month in enumerate(months):
+        macro_rows.append({
+            "指标代码": "FAI_CUM_YOY", "指标名称": "固定资产投资额累计增长", "日期": month,
+            "数值": round(1.0 - i * 0.5, 2), "单位": "%", "同比(%)": None, "环比(%)": None,
+            "数据源": "国家统计局（akshare 封装）", "采集时间": "2026-11-26 10:00:00",
+        })
+    # 去年同月贷款余额，供图5「人民币贷款当月新增同比」（余额同比）计算
     for m in range(1, 13):
         month = f"2025-{m:02d}"
         macro_rows.append({
@@ -1004,6 +1011,72 @@ class TestWebPage:
         trade = next(s for s in trade_chart["series"] if s["name"] == "进出口同比")
         pairs = dict(zip(trade_chart["categories"], trade["data"]))
         assert pairs[LATEST_MONTH] == pytest.approx(TRADE_YOY_LAST, abs=1e-4)
+        assert page._js_errors == []
+
+    def test_macro_fai_investment_chart_zero_warning_line(self, page):
+        """中国宏观新增图3固定资产投资额：图序顺延、单轴自适应非 0 起点、0 轴红色警戒线。"""
+        _switch(page, "dashmacro")
+        _chart(page, "fai_investment")
+        info = page.evaluate("""() => {
+          const cards = [...document.querySelectorAll('#v-dashmacro [data-chart-card]')];
+          const ids = cards.map(c => c.dataset.chartCard);
+          const titles = cards.map(c => (c.querySelector('h3')?.textContent || '').trim());
+          const dom = document.querySelector('[data-chart-card="fai_investment"] .chart-box');
+          const inst = echarts.getInstanceByDom(dom);
+          const opt = inst.getOption();
+          const extent = inst.getModel().getComponent('yAxis', 0).axis.scale.getExtent();
+          const series = (opt.series || [])[0] || {};
+          const marks = ((series.markLine || {}).data || []).map(d => ({
+            y: d.yAxis, color: d.lineStyle && d.lineStyle.color,
+            label: d.label && d.label.formatter,
+          }));
+          return {
+            count: cards.length, ids, titles,
+            seriesName: series.name, seriesType: series.type,
+            data: (series.data || []).length,
+            yName: (opt.yAxis || [])[0]?.name,
+            yScale: (opt.yAxis || [])[0]?.scale === true,
+            yMin: extent[0], yMax: extent[1],
+            marks,
+            canvas: !!dom.querySelector('canvas'),
+          };
+        }""")
+        assert info["count"] == 10
+        assert info["ids"][:4] == ["gdp_trade", "import_export", "fai_investment", "price"]
+        assert info["titles"][2] == "图3：固定资产投资额"
+        assert info["titles"][3].startswith("图4：")
+        assert info["titles"][-1].startswith("图10：")
+        assert info["seriesName"] == "固定资产投资额累计增长"
+        assert info["seriesType"] == "line" and info["data"] >= 2
+        assert info["yName"] == "累计增长 (%)"
+        assert info["yScale"] is True
+        # 自适应轴：下限低于数据最小值且非 0 起点
+        assert info["yMin"] < -4.0
+        # 0 轴红色虚线警戒线（只在首条序列上画一次）
+        assert info["marks"] == [{"y": 0, "color": "#e5484d", "label": "0 警戒线"}]
+        assert info["canvas"] is True
+        # 全负区间：上限抬到 0 以保证 0 警戒线可见，下限仍非 0 起点并在最小值下方留白
+        neg = page.evaluate("""() => {
+          const node = document.createElement('div');
+          node.style.cssText = 'width:600px;height:300px;position:absolute;left:-9999px;top:0';
+          document.body.appendChild(node);
+          const chart = {
+            id:'fai_investment', adaptive_axis:true,
+            mark_lines:[{y:0, label:'0 警戒线', color:'#e5484d', text_color:'#f87171'}],
+            y_axes:[{name:'累计增长 (%)', position:'left'}],
+            series:[{name:'固定资产投资额累计增长', type:'line', y_axis_index:0,
+                     data:[['2026-06',-5.7],['2026-09',-7.2],['2026-11',-8.9]]}],
+          };
+          const ins = renderChartNode(node, chart, 0, {fullRange:true, group:'macro'});
+          const ext = ins.getModel().getComponent('yAxis', 0).axis.scale.getExtent();
+          const texts = ins.getZr().storage.getDisplayList()
+            .map(el => el.style && el.style.text).filter(Boolean);
+          ins.dispose(); node.remove();
+          return {min: ext[0], max: ext[1], labels: texts.filter(t => String(t).includes('警戒线'))};
+        }""")
+        assert neg["max"] == 0
+        assert neg["min"] < -8.9
+        assert neg["labels"] == ["0 警戒线"]
         assert page._js_errors == []
 
     def test_dashboard_default_range_last_year_not_full_load(self, page):

@@ -3128,7 +3128,7 @@ function hydrateTables(){
 }
 const DASH_TITLE = {macro:'中国宏观',macro_us:'美国宏观',fund:'基金行业',etf:'ETF 维度',trade:'市场成交与两融',futures:'股指期货',bond:'债券',valuation:'估值',financing:'融资回报'};
 const DASH_SUB = {
-  macro:'9 张图 · 统一日期联动',
+  macro:'10 张图 · 统一日期联动',
   macro_us:'4 张图 · 东方财富美国经济数据口径 · 统一日期联动',
   fund:'2 张图 · AMAC 公募基金月度统计 · 统一日期联动',
   etf:'汇金 / 黄金 / 宽基 · 顶部标签切换 · 日/周/月时间维度 · 日期联动',
@@ -4270,7 +4270,7 @@ function axisOpt(ax,i){
  * 后端保留原始精度（便于核对与重算），展示层四舍五入，避免 tooltip / 刻度出现
  * 359.62897000000004 这类浮点噪声，也让 5.0 与 4.55 不再混排成两种位数。 */
 const MACRO_CHART_IDS = new Set([
-  'gdp_trade','price','credit','money_gap','m2_market','hh_deposit','gold','loan_new_chart','import_export',  // 中国宏观 9 图
+  'gdp_trade','import_export','fai_investment','price','credit','money_gap','loan_new_chart','hh_deposit','gold','m2_market',  // 中国宏观 10 图
   'us_gdp','us_prices','us_employment','us_rates',                                                           // 美国宏观 4 图
 ]);
 // 轴名里的单位：优先取括号内（「同比 (%)」→ %、「非农就业人数 (千人)」→ 千人）；
@@ -4514,7 +4514,7 @@ function renderChartNode(node, chart, months, opts){
   }
   const ins = initChart(node);
   // 融资回报为年度序列（含 2026* 这类非常规日期标签），不走日期窗口过滤；
-  // 月度图（宏观图5 / 基金行业图1、图2）只借用自适应轴，仍按时间窗口过滤。
+  // 月度图（宏观图6 / 基金行业图1、图2）只借用自适应轴，仍按时间窗口过滤。
   const categories = chart.annual_axis ? chartCategories(chart) : filteredData(chart, months);
   const dataOf = s=>{ const m=new Map(s.data||[]); return categories.map(c=>m.has(c)?m.get(c):null); };
   const extremaSpecs = [];
@@ -4779,7 +4779,7 @@ function renderChartNode(node, chart, months, opts){
         opt.axisLabel.formatter = v => (v==null||v==='')
           ? '' : `${Number(Number(v).toFixed(2))}%`;
       }
-      // 自适应纵轴（融资回报 5 图 + 宏观图4/5/6/7/9 + 基金行业图1/图2）：
+      // 自适应纵轴（融资回报 5 图 + 宏观图1/3/5/6/7/8/10 + 基金行业图1/图2）：
       // adaptive_axis=true 表示全部轴；数组表示仅指定轴索引自适应（如 [0] 只左轴、[1] 只右轴）。
       // 每轴 scale 自适应，并在最小值下方留 12% 区间高度，避免曲线贴底；非负数据下限不低于 0。
       const adaptiveOn = chart.adaptive_axis === true
@@ -4793,6 +4793,11 @@ function renderChartNode(node, chart, months, opts){
           if(lo >= 0) next = Math.max(0, next);
           return Number(next.toFixed(2));
         };
+        // 配置了 0 警戒线的轴：全负区间把上限抬到 0，保证 0 线可见（下限仍非 0 起点 + 留白）；
+        // 含正值的区间 max 仍取数据最大值，不受影响。
+        if((chart.mark_lines||[]).some(l=>l && Number(l.y)===0)){
+          opt.max = v => Math.max(Number(v.max ?? 0), 0);
+        }
         // 仅融资回报（年度序列）沿用统一刻度格式；宏观/基金保留各自既有刻度格式（两位小数/单位）
         if(chart.annual_axis){
           const pctAxis = /%/.test(String(a?.name||''));

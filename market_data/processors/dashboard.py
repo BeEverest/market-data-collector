@@ -1,15 +1,16 @@
 """数据看板数据装配（纯函数，不依赖 Web 框架）。
 
-宏观 9 张图（最终顺序）：
+宏观 10 张图（最终顺序）：
   1 GDP（万亿元）+ GDP同比
   2 进口额、出口额 + 进出口同比（双轴）
-  3 生产及消费：社零/CPI/PPI同比 + CPI-PPI剪刀差（柱）
-  4 社融及人民币贷款：社融存量同比 + 人民币贷款当月新增同比（余额同比）+ 人民币贷款当月新增（双轴，左轴自适应）
-  5 货币增速：M1/M2同比（左轴自适应）+ M1-M2剪刀差（次轴柱，按正负红/绿）
-  6 人民币存款：当月新增（柱）+ 同比（右轴自适应）
-  7 居民存款：同比多增（柱）+ 居民存款余额（右轴自适应）
-  8 黄金当月新增/吨（柱按正负红/绿）
-  9 A股总市值/M2：M2、A股总市值（万亿）+ A股总市值/M2（%）+ 上证指数（三轴）
+  3 固定资产投资额：固定资产投资额累计增长（%，单轴自适应 + 0 警戒线）
+  4 生产及消费：社零/CPI/PPI同比 + CPI-PPI剪刀差（柱）
+  5 社融及人民币贷款：社融存量同比 + 人民币贷款当月新增同比（余额同比）+ 人民币贷款当月新增（双轴，左轴自适应）
+  6 货币增速：M1/M2同比（左轴自适应）+ M1-M2剪刀差（次轴柱，按正负红/绿）
+  7 人民币存款：当月新增（柱）+ 同比（右轴自适应）
+  8 居民存款：同比多增（柱）+ 居民存款余额（右轴自适应）
+  9 黄金当月新增/吨（柱按正负红/绿）
+  10 A股总市值/M2：M2、A股总市值（万亿）+ A股总市值/M2（%）+ 上证指数（三轴）
 
 ETF 图：按标签（汇金/黄金/宽基）汇总当日较上一交易日的流通份额变化与申赎净流入，
 并含黄金累计图、科创50 宽基排名与合计图（详见 build_etf_charts 文档）。
@@ -132,7 +133,7 @@ def _valuation_specs() -> list[dict[str, Any]]:
 
 VALUATION_CHART_SPECS: list[dict[str, Any]] = _valuation_specs()
 
-# 美国宏观图：东财 RPT_ECONOMICVALUE_USA，独立于中国宏观 9 图，避免混入不同量纲数据。
+# 美国宏观图：东财 RPT_ECONOMICVALUE_USA，独立于中国宏观 10 图，避免混入不同量纲数据。
 US_MACRO_CHART_SPECS: list[dict[str, Any]] = [
     {
         "id": "us_gdp", "title": "图1：美国GDP季调环比",
@@ -182,12 +183,22 @@ MACRO_CHART_SPECS: list[dict[str, Any]] = [
         ],
     },
     {
-        "id": "price", "title": "图3：生产及消费",
+        "id": "fai_investment", "title": "图3：固定资产投资额",
+        "note": "国家统计局月度数据：固定资产投资额累计增长（不含农户，%）；纵轴非 0 起点自适应，最小值与横轴留白；0 轴处画 0 警戒线；1-2 月合并发布，缺 1 月",
+        "y_axes": [{"name": "累计增长 (%)", "position": "left"}],
+        # 单轴非 0 起点自适应，最小值下方预留 12% 区间高度
+        "adaptive_axis": True,
+        # 累计增长正负分界：0 轴红色虚线警戒线
+        "mark_lines": [{"y": 0, "label": "0 警戒线", "color": "#e5484d",
+                        "text_color": "#f87171"}],
+    },
+    {
+        "id": "price", "title": "图4：生产及消费",
         "note": "社零/CPI/PPI 为同比（%，线）；CPI-PPI剪刀差 = CPI同比 − PPI同比（百分点，柱按正负红/绿）",
         "y_axes": [{"name": "% / 百分点", "position": "left"}],
     },
     {
-        "id": "credit", "title": "图4：社融及人民币贷款",
+        "id": "credit", "title": "图5：社融及人民币贷款",
         "note": "左轴为社融存量官方同比(%)与人民币贷款余额同比(%)，右轴为贷款余额差分(亿元)；左轴非0起点自适应，最小值与横轴留白",
         "y_axes": [
             {"name": "同比 (%)", "position": "left"},
@@ -197,7 +208,7 @@ MACRO_CHART_SPECS: list[dict[str, Any]] = [
         "adaptive_axis": [0],
     },
     {
-        "id": "money_gap", "title": "图5：货币增速",
+        "id": "money_gap", "title": "图6：货币增速",
         "note": "M1/M2 为同比增速（%，左轴线）；剪刀差 = M1同比 − M2同比（百分点，右轴柱按正负红/绿）；左轴非0起点自适应并留白",
         "y_axes": [
             {"name": "同比 (%)", "position": "left"},
@@ -207,7 +218,7 @@ MACRO_CHART_SPECS: list[dict[str, Any]] = [
         "adaptive_axis": [0],
     },
     {
-        "id": "loan_new_chart", "title": "图6：人民币存款",
+        "id": "loan_new_chart", "title": "图7：人民币存款",
         "note": "柱=人民币存款余额当月差分(亿元)，正值为当月新增、负值为当月回落；线=人民币存款当月新增同比(余额同比%，右轴非0起点自适应并留白)",
         "y_axes": [
             {"name": "当月新增 (亿元)", "position": "left"},
@@ -217,7 +228,7 @@ MACRO_CHART_SPECS: list[dict[str, Any]] = [
         "adaptive_axis": [1],
     },
     {
-        "id": "hh_deposit", "title": "图7：居民存款",
+        "id": "hh_deposit", "title": "图8：居民存款",
         "note": "柱=本月居民存款新增 − 去年同月新增（亿元，左轴）；线=居民储蓄存款余额÷10000（万亿元，右轴非0起点自适应并留白）",
         "y_axes": [
             {"name": "同比多增 (亿元)", "position": "left"},
@@ -227,12 +238,12 @@ MACRO_CHART_SPECS: list[dict[str, Any]] = [
         "adaptive_axis": [1],
     },
     {
-        "id": "gold", "title": "图8：黄金当月新增/吨",
+        "id": "gold", "title": "图9：黄金当月新增/吨",
         "note": "央行黄金储备(万盎司)月度差分换算为吨",
         "y_axes": [{"name": "吨", "position": "left"}],
     },
     {
-        "id": "m2_market", "title": "图9：A股总市值/M2",
+        "id": "m2_market", "title": "图10：A股总市值/M2",
         "note": "左轴万亿元；右轴一为市值/M2(%)；右轴二为上证指数月末收盘(点)",
         "y_axes": [
             {"name": "万亿元", "position": "left"},
@@ -343,7 +354,7 @@ def _macro_value(df: pd.DataFrame, code: str, transform=None) -> list[list]:
 
 
 def _macro_delta(df: pd.DataFrame, code: str) -> list[list]:
-    """原始余额月度差分：正数=当月新增，负数=当月回落。图8人民币存款当月新增使用。"""
+    """原始余额月度差分：正数=当月新增，负数=当月回落。图7人民币存款当月新增使用。"""
     pairs = _macro_value(df, code)
     out: list[list] = []
     prev_date = prev_value = None
@@ -362,7 +373,7 @@ def _macro_yoy_from_value(df: pd.DataFrame, code: str) -> list[list]:
     """从原始余额序列按「去年同月」计算同比(%)。
 
     用于数据源同比字段缺失或被长周期重建覆盖的指标（如 RMB_LOAN 的余额同比）；
-    口径与图6「人民币存款当月新增同比」一致：余额同比%，与社融存量同比共左轴。
+    口径与图7「人民币存款当月新增同比」一致：余额同比%，与社融存量同比共左轴。
     """
     by_month = {d[:7]: v for d, v in _macro_value(df, code)}
     out: list[list] = []
@@ -510,7 +521,7 @@ def _chart(spec: dict, series: list[dict]) -> dict:
 def build_macro_charts(derived_df: pd.DataFrame, macro_df: pd.DataFrame,
                        index_df: pd.DataFrame, months: int | None = 60,
                        start: str | None = None, end: str | None = None) -> list[dict]:
-    """装配宏观 9 张图（公募基金已迁至「基金行业」维度）；months 控制展示最近 N 个月（None/0 为全部）。
+    """装配宏观 10 张图（公募基金已迁至「基金行业」维度）；months 控制展示最近 N 个月（None/0 为全部）。
 
     start/end 为 YYYY-MM-DD（或 YYYY-MM）绝对日期区间，与 ETF/交易看板口径一致；
     任一给出即优先于 months，避免"近3年/自定义"仍被默认近一年数据限制。
@@ -519,6 +530,7 @@ def build_macro_charts(derived_df: pd.DataFrame, macro_df: pd.DataFrame,
     raw = {
         "gdp": _macro_value(macro_df, "CN_GDP", lambda v: v / 10000),
         "gdp_yoy": _macro_yoy(macro_df, "CN_GDP"),
+        "fai": _macro_value(macro_df, "FAI_CUM_YOY"),
         "trade_yoy": _derived_pairs(derived_df, "TRADE_YOY"),
         "import": _macro_value(macro_df, "IMPORT"),
         "export": _macro_value(macro_df, "EXPORT"),
@@ -555,6 +567,7 @@ def build_macro_charts(derived_df: pd.DataFrame, macro_df: pd.DataFrame,
 
     grouped = {
         "gdp_trade": [s("GDP", "gdp", 0, "bar"), s("GDP同比", "gdp_yoy", 1)],
+        "fai_investment": [s("固定资产投资额累计增长", "fai", 0)],
         "price": [s("社零同比", "retail"), s("CPI同比", "cpi"), s("PPI同比", "ppi"),
                   s("CPI-PPI剪刀差", "cpi_ppi", 0, "bar", sign_color=True)],
         "credit": [s("社融存量同比", "sfr"), s("人民币贷款当月新增同比", "loan_yoy"),

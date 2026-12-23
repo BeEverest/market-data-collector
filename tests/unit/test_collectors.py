@@ -45,11 +45,51 @@ class TestToFloat:
             assert macro._to_float(raw) is None
 
 
+class TestNbsFaiCumYoy:
+    """统计局固定资产投资额累计增长：宽表转长表。"""
+
+    def _raw(self):
+        return pd.DataFrame(
+            {
+                "2026年11月": ["-12.1", -8.9],
+                "2026年10月": ["-11.4", -8.1],
+                "2026年2月": ["-2.6", 1.8],
+            },
+            index=["民间固定资产投资累计增长(%)", "固定资产投资额累计增长 (%)"],
+        )
+
+    def test_parse_picks_target_indicator_and_normalizes_month(self):
+        df = macro._parse_nbs_fai_cum_yoy(self._raw())
+        assert list(df.columns) == ["月份", "数值"]
+        assert list(df["月份"]) == ["2026-02", "2026-10", "2026-11"]
+        assert list(df["数值"]) == [1.8, -8.1, -8.9]
+
+    def test_parse_missing_indicator_or_empty_returns_empty(self):
+        raw = pd.DataFrame({"2026年11月": ["-12.1"]},
+                           index=["民间固定资产投资累计增长(%)"])
+        assert macro._parse_nbs_fai_cum_yoy(raw).empty
+        assert macro._parse_nbs_fai_cum_yoy(pd.DataFrame()).empty
+        assert macro._parse_nbs_fai_cum_yoy(None).empty
+
+    def test_parse_skips_null_values_and_dedups(self):
+        raw = pd.DataFrame(
+            {"2026年11月": [None], "2026年10月": [None]},
+            index=["固定资产投资额累计增长(%)"],
+        )
+        assert macro._parse_nbs_fai_cum_yoy(raw).empty
+        dup = pd.DataFrame(
+            {"2026年11月": [1.0], "2026-11": [2.0]},
+            index=["固定资产投资额累计增长(%)"],
+        )
+        df = macro._parse_nbs_fai_cum_yoy(dup)
+        assert list(df["数值"]) == [2.0]
+
+
 class TestCatalog:
     def test_codes_are_unique_and_complete(self):
         codes = [item["code"] for item in macro.catalog()]
-        assert len(codes) == len(set(codes)) == 53
-        for code in ("M2", "CN_GDP", "US_GDP", "US_CORE_CPI", "US_CORE_PPI_YOY",
+        assert len(codes) == len(set(codes)) == 54
+        for code in ("M2", "CN_GDP", "FAI_CUM_YOY", "US_GDP", "US_CORE_CPI", "US_CORE_PPI_YOY",
                      "US_RATE_UPPER", "US_RATE_LOWER", "US_UNEMPLOYMENT_RATE",
                      "AMAC_FUND_NUM", "AMAC_NAV_TOTAL", "AMAC_SHARE_TOTAL"):
             assert code in codes
@@ -72,6 +112,9 @@ class TestCatalog:
         assert macro.CODE_TO_IFACE["US_RATE_LOWER"] == "em_usa_rate_lower"
         assert macro.CODE_TO_IFACE["US_CORE_PPI_YOY"] == "em_usa_core_ppi_yoy"
         assert macro.CODE_TO_IFACE["US_UNEMPLOYMENT_RATE"] == "em_usa_unemployment_rate"
+        assert macro.CODE_TO_IFACE["FAI_CUM_YOY"] == macro.NBS_FAI_IFACE
+        assert macro.CUSTOM_FETCHERS[macro.NBS_FAI_IFACE] is macro._fetch_nbs_fai_cum_yoy
+        assert macro.IFACE_NAMES[macro.NBS_FAI_IFACE] == "国家统计局：固定资产投资额累计增长"
         assert not any(k.startswith("fred_") for k in macro.CODE_TO_IFACE.values())
 
 

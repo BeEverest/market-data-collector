@@ -6,7 +6,8 @@
   外贸：出口额、进口额、进出口总额
   消费与物价：社会消费品零售总额、CPI、PPI
   景气与市场：制造业PMI、非制造业PMI、A股总市值、央行黄金储备
-  增长与美国：中国GDP、美国GDP、美国CPI/核心CPI/核心PPI同比、新增非农就业、失业率、联邦基金目标利率上下限
+  增长与投资：中国GDP、固定资产投资额累计增长、美国GDP、美国CPI/核心CPI/核心PPI同比、
+    新增非农就业、失业率、联邦基金目标利率上下限
 
 美国指标统一来自东方财富数据中心 `RPT_ECONOMICVALUE_USA`（与 akshare 同源），
 由 `macro_usa_em` 按指标 ID 抓取全历史并按月份归一。
@@ -21,6 +22,7 @@ from __future__ import annotations
 import logging
 import re
 import time
+from collections.abc import Callable
 from datetime import datetime
 
 import pandas as pd
@@ -55,6 +57,11 @@ SFR_STOCK_SOURCE = "中国人民银行（调查统计司·社会融资规模存�
 AMAC_FUND_IFACE = "amac_public_fund"
 AMAC_FUND_SOURCE = "中国证券投资基金业协会（AMAC·公募基金行业数据）"
 
+# 固定资产投资额累计增长：国家统计局全国数据通用接口（新站 monthly），取「固定资产投资概况」目录
+NBS_FAI_IFACE = "nbs_fai_cum_yoy"
+NBS_FAI_PATH = "固定资产投资 (不含农户)>固定资产投资概况"
+NBS_FAI_NAME = "固定资产投资额累计增长"
+
 # 接口键 -> 中文名称，用于监控报告
 IFACE_NAMES = {
     "macro_china_money_supply": "货币供应量 M0/M1/M2",
@@ -71,6 +78,7 @@ IFACE_NAMES = {
     "macro_china_stock_market_cap": "A股总市值（沪深）",
     "macro_china_foreign_exchange_gold": "央行黄金储备",
     "macro_china_gdp": "中国GDP（季度绝对值）",
+    NBS_FAI_IFACE: "国家统计局：固定资产投资额累计增长",
     "em_usa_gdp": "美国GDP季调环比(东财)",
     "em_usa_cpi_yoy": "美国CPI同比(东财)",
     "em_usa_core_cpi_yoy": "美国核心CPI同比(东财)",
@@ -102,6 +110,7 @@ CATALOG: list[dict] = [
     {"code": "A_SHARE_MC", "name": "A股总市值(沪深)", "iface": "macro_china_stock_market_cap", "unit": "亿元", "granularity": "月度", "source": EXCHANGE},
     {"code": "GOLD_RESERVE", "name": "央行黄金储备", "iface": "macro_china_foreign_exchange_gold", "unit": "万盎司", "granularity": "月度", "source": "国家外汇管理局（akshare 封装）"},
     {"code": "CN_GDP", "name": "中国GDP(季度绝对值)", "iface": "macro_china_gdp", "unit": "亿元", "granularity": "季度", "source": NBS},
+    {"code": "FAI_CUM_YOY", "name": "固定资产投资额累计增长", "iface": NBS_FAI_IFACE, "unit": "%", "granularity": "月度", "source": NBS},
     {"code": "US_GDP", "name": "美国GDP季调环比", "iface": "em_usa_gdp", "unit": "%", "granularity": "季度", "source": US_EM_SOURCE},
     {"code": "US_CPI", "name": "美国CPI同比", "iface": "em_usa_cpi_yoy", "unit": "%", "granularity": "月度", "source": US_EM_SOURCE},
     {"code": "US_CORE_CPI", "name": "美国核心CPI同比", "iface": "em_usa_core_cpi_yoy", "unit": "%", "granularity": "月度", "source": US_EM_SOURCE},
@@ -143,9 +152,15 @@ def catalog() -> list[dict]:
 
 
 # 美国指标走东财 RPT_ECONOMICVALUE_USA：每个逻辑接口对应一个 INDICATOR_ID。
-CUSTOM_FETCHERS = {
-    name: (lambda iid=meta[0]: fetch_us_indicator(iid))
-    for name, meta in US_EM_SERIES.items()
+def _us_fetcher(indicator_id: str) -> Callable[[], pd.DataFrame]:
+    def _call() -> pd.DataFrame:
+        return fetch_us_indicator(indicator_id)
+
+    return _call
+
+
+CUSTOM_FETCHERS: dict[str, Callable[[], pd.DataFrame]] = {
+    name: _us_fetcher(meta[0]) for name, meta in US_EM_SERIES.items()
 }
 
 
@@ -186,6 +201,54 @@ def _to_float(value):
         return float(s)
     except (TypeError, ValueError):
         return None
+
+
+def _parse_nbs_fai_cum_yoy(raw: pd.DataFrame) -> pd.DataFrame:
+    """把统计局宽表（行=指标名，列=YYYY年M月）转成「月份/数值」长表。
+
+    只取「固定资产投资额累计增长」这一行（同目录还有民间投资、三次产业等指标），
+    列名归一成 YYYY-MM 并按月份升序去重；缺月（每年 1 月合并发布）不补值。
+    """
+    cols = ["月份", "数值"]
+    if raw is None or getattr(raw, "empty", True):
+        return pd.DataFrame(columns=cols)
+    pos = None
+    for i, label in enumerate(raw.index):
+        norm = re.sub(r"\s+", "", str(label))
+        if norm in (NBS_FAI_NAME, f"{NBS_FAI_NAME}(%)", f"{NBS_FAI_NAME}（%）"):
+            pos = i
+            break
+    if pos is None:
+        return pd.DataFrame(columns=cols)
+    out: list[tuple[str, float]] = []
+    for col, val in raw.iloc[pos].items():
+        month = _normalize_month(col)
+        if not re.match(r"^\d{4}-\d{2}$", month or ""):
+            continue
+        num = _to_float(val)
+        if num is None:
+            continue
+        out.append((month, num))
+    if not out:
+        return pd.DataFrame(columns=cols)
+    frame = pd.DataFrame(out, columns=cols)
+    frame = frame.drop_duplicates("月份", keep="last").sort_values("月份")
+    return frame.reset_index(drop=True)
+
+
+def _fetch_nbs_fai_cum_yoy() -> pd.DataFrame:
+    """抓取国家统计局「固定资产投资额累计增长 (%)」全历史（1998- 起）。"""
+    import akshare as ak
+
+    fn = getattr(ak, "macro_china_nbs_nation", None)
+    if fn is None:
+        raise RuntimeError("akshare 缺少 macro_china_nbs_nation 接口")
+    raw = fn(kind="月度数据", path=NBS_FAI_PATH, period="1998-")
+    return _parse_nbs_fai_cum_yoy(raw)
+
+
+# 统计局固定资产投资走独立抓取函数（通用接口需传 kind/path/period，无参 _fetch 不能直调）
+CUSTOM_FETCHERS[NBS_FAI_IFACE] = _fetch_nbs_fai_cum_yoy
 
 
 def _fetch(ak, fn_name: str, *, monitor=None, retries: int = 1,
@@ -623,6 +686,12 @@ def collect_macro(
         for _, r in cn_gdp.iterrows():
             add("CN_GDP", "中国GDP(季度绝对值)", _normalize_quarter(r["季度"]),
                 r["国内生产总值-绝对值"], "亿元", r.get("国内生产总值-同比增长"), source=NBS)
+
+    # ============ 固定资产投资额累计增长（国家统计局） ============
+    fai = fetch(NBS_FAI_IFACE)
+    if not fai.empty:
+        for _, r in fai.iterrows():
+            add("FAI_CUM_YOY", NBS_FAI_NAME, r["月份"], r["数值"], "%", source=NBS)
 
     logger.info("  ├ 美国宏观：东财 RPT_ECONOMICVALUE_USA")
     # ============ 美国 GDP / CPI / 核心CPI / 核心PPI / 非农 / 失业率 / 利率 ============

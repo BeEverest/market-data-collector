@@ -5647,6 +5647,51 @@ class TestDashboardGroupSplit:
         assert legacy["yAxes"] == [["上证指数 (点)", "left"], ["份额变化 (亿份)", "left"]]
         assert page._js_errors == []
 
+    def test_trade_pct_card_shows_current_value_badge_and_range_quantile_lines(self, page):
+        """图5/图6：标题仅指标名，当前值与百分位放标题栏徽标；
+        10/50/90 分位水平线与 10~90 色带同轴（%）渲染，不再有右轴 0–100 分位序列。"""
+        _switch(page, "dashtrade")
+        out = page.evaluate("""() => {
+          const chart = {
+            id:'trade_turnover', title:'图5：自由流通换手率',
+            y_axes:[{name:'自由流通换手率 (%)', position:'left'}],
+            adaptive_axis:[0], wide:true, tall:true, zoom:true,
+            series:[{name:'自由流通换手率', type:'line', y_axis_index:0, color:'#2563eb',
+              data:[['2026-11-02',0.95],['2026-11-03',1.02],['2026-11-04',1.18]]}],
+            mark_lines:[
+              {y:1.15,label:'90 分位 1.15%',color:'#e0484b',text_color:'#c5282d',axis:0},
+              {y:1.02,label:'50 分位 1.02%',color:'#8056d8',text_color:'#6d43c4',axis:0},
+              {y:0.96,label:'10 分位 0.96%',color:'#16a36a',text_color:'#0e7d4f',axis:0},
+            ],
+            mark_areas:[{axis:0,y0:0.96,y1:1.15,color:'rgba(128,86,216,0.08)'}],
+            stats:{value:1.18,cur_pct:100.0,p10:0.96,p50:1.02,p90:1.15,n:3},
+          };
+          const cardHtml = dashCardHtml(chart);
+          const node = document.createElement('div');
+          node.style.cssText = 'width:760px;height:420px;position:fixed;left:-9999px;top:0';
+          document.body.appendChild(node);
+          const ins = renderChartNode(node, chart, null);
+          const o = ins.getOption();
+          const res = {
+            cardHtml,
+            series: o.series.map(s => s.name),
+            yAxes: o.yAxis.map(a => a.name),
+            markLineYs: (o.series[0]?.markLine?.data||[]).map(d => d.yAxis),
+            markAreaYs: (o.series[0]?.markArea?.data||[]).flat().map(d => d.yAxis),
+          };
+          ins.dispose(); node.remove();
+          return res;
+        }""")
+        assert "图5：自由流通换手率" in out["cardHtml"]
+        assert "10 / 50 / 90 分位" not in out["cardHtml"]
+        assert 'class="trade-pct-kpi"' in out["cardHtml"]
+        assert "当前 <b>1.18%</b> · 百分位 <b>100.0%</b>" in out["cardHtml"]
+        assert out["series"] == ["自由流通换手率"]
+        assert out["yAxes"] == ["自由流通换手率 (%)"]
+        assert out["markLineYs"] == [1.15, 1.02, 0.96]
+        assert sorted(out["markAreaYs"]) == [0.96, 1.15]
+        assert page._js_errors == []
+
     def test_huijin_detail_cards_render_rows(self, page):
         """汇金主图下的两块明细必须真正落数据。
 

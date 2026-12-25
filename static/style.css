@@ -622,6 +622,11 @@ body,.app-shell,.layout,.main,#views{background:var(--bg)!important;color:var(--
 .futures-subtitle{display:inline-block;margin-left:8px;padding:1px 6px;border-radius:4px;font-size:10px;
   color:#8fb8ff;background:rgba(59,130,246,.12);border:1px solid rgba(59,130,246,.25);
   white-space:nowrap;max-width:300px;overflow:hidden;text-overflow:ellipsis;vertical-align:middle}
+/* 图5/图6 标题栏「当前值 · 百分位」徽标（当前值在所选区间样本中的中位秩百分位） */
+.trade-pct-kpi{display:inline-flex;align-items:center;gap:5px;margin-left:8px;padding:2px 9px;border-radius:6px;
+  font-size:10.5px;font-weight:650;color:#1d4ed8;background:#eaf1fd;border:1px solid #cfe0fc;
+  white-space:nowrap;vertical-align:middle}
+.trade-pct-kpi b{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-variant-numeric:tabular-nums}
 
 /* ===== 数据预览 · 融资回报（5 表分栏 / 年份区间 / 增删改） =====
  * 结构源：00_数据导入模板 透视 5 张表；规模列（蓝）与计算列（青绿）与普通列区分；

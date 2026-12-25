@@ -1899,3 +1899,59 @@ class TestRetainedDailySources:
         got = read_trade_raw(db, "high_low")
         assert len(got) == 1 and int(got.iloc[0]["new_high_cnt"]) == 380
         assert read_trade_raw(db, "high_low", start="2026-12-24").empty
+
+
+class TestTradeRangePercentile:
+    """图5/图6 所选区间分位口径：全样本线性插值 + 当前值中位秩百分位，切换区间即重算。"""
+
+    def test_range_window_stats_linear_quantile_and_midrank(self):
+        from market_data.processors.dashboard import range_window_stats
+        dates = [f"2026-01-{i:02d}" for i in range(1, 11)]
+        vals = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        st = range_window_stats(dates, vals)
+        # numpy.percentile linear: p10=1.9, p50=5.5, p90=9.1
+        assert st["p10"] == 1.9 and st["p50"] == 5.5 and st["p90"] == 9.1
+        assert st["value"] == 10 and st["n"] == 10
+        # 中位秩：低于 10 的有 9 个、等于的有 1 个 -> (9 + 0.5)/10*100 = 95
+        assert st["cur_pct"] == 95.0
+        # 空样本
+        empty = range_window_stats([], [])
+        assert empty["p10"] is None and empty["cur_pct"] is None and empty["n"] == 0
+
+    def test_range_window_stats_breaks_exclude_pre_break_samples(self):
+        from market_data.processors.dashboard import range_window_stats
+        dates = ["2023-08-25", "2023-08-28", "2023-08-29", "2023-08-30"]
+        vals = [50.0, 8.0, 9.0, 10.0]
+        st = range_window_stats(dates, vals, breaks=["2023-08-28"])
+        assert st["n"] == 3
+        assert st["p10"] == 8.2 and st["p50"] == 9.0 and st["p90"] == 9.8
+        assert st["cur_pct"] == round((2 + 0.5) / 3 * 100, 2)
+        # 所选区间全在断点前 -> 样本为空
+        before = range_window_stats(dates[:1], vals[:1], breaks=["2023-08-28"])
+        assert before["p10"] is None
+
+    def test_trade_charts_turnover_and_financing_pct_use_selected_window(self):
+        dates = [f"2026-01-{i:02d}" for i in range(1, 21)]
+        rows = []
+        for idx, d in enumerate(dates):
+            rows.append({
+                "trade_date": d,
+                "turnover_rate": 0.8 + idx * 0.02,
+                "financing_buy_pct": 7.0 + idx * 0.1,
+            })
+        df = pd.DataFrame(rows)
+        c60 = {c["id"]: c for c in build_trade_charts(df, days=10)}
+        c120 = {c["id"]: c for c in build_trade_charts(df, days=20)}
+        for cid, main_name in (("trade_turnover", "自由流通换手率"),
+                               ("trade_financing_pct", "融资买入额占比")):
+            ch = c60[cid]
+            assert len(ch["y_axes"]) == 1
+            assert [s["name"] for s in ch["series"]] == [main_name]
+            assert [ln["label"].split()[0] for ln in ch["mark_lines"]] == ["90", "50", "10"]
+            assert all("分位" in ln["label"] and "%" in ln["label"] for ln in ch["mark_lines"])
+            assert len(ch["mark_areas"]) == 1 and ch["mark_areas"][0]["y0"] <= ch["mark_areas"][0]["y1"]
+            assert ch["stats"]["n"] == 10 and ch["stats"]["cur_pct"] == 95.0
+            # 切换区间：样本数、分位值、当前百分位均随新区间重算
+            assert c120[cid]["stats"]["n"] == 20
+            assert c120[cid]["stats"]["cur_pct"] == 97.5
+            assert c120[cid]["mark_areas"][0]["y0"] != ch["mark_areas"][0]["y0"]

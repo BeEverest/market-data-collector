@@ -1620,7 +1620,7 @@ def build_overview_margin_windows(trade_df, include_daily: bool = False) -> dict
 
 
 # ---------------- 交易看板（3 图；风险溢价率已迁至「估值」维度、国债收益率已迁至「债券」维度） ----------------
-# 融资买入占比区间滚动分位的分段断点日期（沿用原配置 2023-08-28）
+# 融资买入占比区间分位统计的分段断点日期（沿用原配置 2023-08-28）
 MARGIN_BREAK_DATES = ["2023-08-28"]
 
 TRADE_CHART_SPECS: list[dict[str, Any]] = [
@@ -1677,40 +1677,31 @@ TRADE_CHART_SPECS: list[dict[str, Any]] = [
         ],
     },
     {
-        "id": "trade_turnover", "title": "图5：自由流通换手率与区间滚动分位",
-        "note": "左轴 自由流通换手率（%，成交额 ÷ (沪流通市值 + 深流通市值/1e8)，自适应不从 0 起）；"
-                "右轴 区间滚动分位（0–100，窗口 = 所选时间区间起点至 t−1，无前视、区间内前缀不变）；"
-                "图1–图8 共用顶部所选时间区间（默认近 120 交易日，可切 60 / 90 / 120 交易日或自定义日期），分位 ≥85 为拥挤参考线；"
-                "分位窗口 = 所选区间起点至当日",
+        "id": "trade_turnover", "title": "图5：自由流通换手率",
+        "note": "自由流通换手率（%，成交额 ÷ (沪流通市值 + 深流通市值/1e8)，自适应不从 0 起，主轴）；"
+                "10 / 50 / 90 分位值由所选时间区间内全部有效换手率样本计算（线性插值），"
+                "画为与主轴同轴同量纲（%）的三条水平参考线 + 10~90 分位带；"
+                "当前值及其在所选区间样本中的百分位（中位秩）显示在标题栏；切换区间即重算",
         "wide": True,
         "tall": True,
         "zoom": True,
         "adaptive_axis": [0],
         "y_axes": [
             {"name": "自由流通换手率 (%)", "position": "left"},
-            {"name": "区间滚动分位 (0–100)", "position": "right"},
-        ],
-        "mark_lines": [
-            {"y": 85, "label": "85 拥挤线", "color": "#ea8c28",
-             "text_color": "#c5282d", "axis": 1},
         ],
     },
     {
-        "id": "trade_financing_pct", "title": "图6：融资买入占比与断点后区间滚动分位",
-        "note": "左轴 融资买入额占比（%，自适应不从 0 起）；右轴 断点后区间滚动分位（0–100），"
-                "窗口起点 = max(所选时间区间起点, 2023-08-28 保证金政策断点)，截至 t−1，不跨断点；"
-                "分位 ≥85 为拥挤参考线；断点后分段窗口计算，不跨断点",
+        "id": "trade_financing_pct", "title": "图6：融资买入占比",
+        "note": "融资买入额占比（%，自适应不从 0 起，主轴）；"
+                "10 / 50 / 90 分位值由所选时间区间与 2023-08-28 保证金政策断点后的交集样本计算（线性插值、不跨断点），"
+                "画为与主轴同轴同量纲（%）的三条水平参考线 + 10~90 分位带；"
+                "当前值及其在断点后样本中的百分位（中位秩）显示在标题栏；切换区间即重算",
         "wide": True,
         "tall": True,
         "zoom": True,
         "adaptive_axis": [0],
         "y_axes": [
             {"name": "融资买入额占比 (%)", "position": "left"},
-            {"name": "断点后区间滚动分位 (0–100)", "position": "right"},
-        ],
-        "mark_lines": [
-            {"y": 85, "label": "85 拥挤线", "color": "#ea8c28",
-             "text_color": "#c5282d", "axis": 1},
         ],
     },
 ]
@@ -2146,47 +2137,38 @@ def build_valuation_charts(rp_df: pd.DataFrame, pct_df: pd.DataFrame | None = No
     return {"charts": charts, "summary": latest, "total_days": total}
 
 
-def range_rolling_percentile(dates: list[str], values: list, *,
-                             breaks: list[str] | None = None) -> list[float | None]:
-    """展示层区间滚动分位：窗口 = 所选区间起点至 t−1（不含当日，无前视、前缀不变）。
+def range_window_stats(dates: list[str], values: list, *,
+                       breaks: list[str] | None = None) -> dict[str, Any]:
+    """展示层「所选时间区间」分位统计（图5 换手率 / 图6 融资买入占比）。
 
-    - 分位口径：中位秩 (低于当日值数 + 0.5×等于当日值数) ÷ 窗口有效样本 ×100；
-    - 首日无前值返回 None；
-    - breaks 给出时（融资买入占比）：窗口起点取 max(区间起点, 当日之前最近断点日期)，不跨断点。
-    区间长度 ≤120，O(N²) 足够且实现透明。
+    - 样本 = 所选时间区间内全部有效交易日样本（不再逐日滚动）：选近3年即用近3年、
+      选近5年即用近5年、自定义区间即用该区间；切换区间即重算。
+    - 10 / 50 / 90 分位值：线性插值（与估值页 `_linear_quantile` / numpy.percentile 一致）；
+    - 当前值 = 所选区间最后一个有效值；当前百分位 = 中位秩
+      (低于数 + 0.5×等于数) ÷ 样本数 ×100（0–100），与估值页口径一致。
+    - breaks 给出时（图6）：分位样本只取所选区间与断点后的交集（不跨 2023-08-28 断点）；
+      若所选区间全在断点前则样本为空，分位返回 None，前端显示「—」。
     """
-    norm: list[float | None] = []
-    for v in values:
+    valid: list[tuple[str, float]] = []
+    for d, v in zip(dates, values):
         try:
             f = float(v)
         except (TypeError, ValueError):
-            norm.append(None)
             continue
-        norm.append(f if f == f else None)
+        if f != f:  # NaN
+            continue
+        valid.append((str(d)[:10], f))
+    if not valid:
+        return _window_stats([], "", None)
+    latest_date, latest_val = valid[-1]
     brk = sorted({str(b)[:10] for b in (breaks or []) if str(b)[:10]})
-    out: list[float | None] = []
-    for i in range(len(dates)):
-        cur = norm[i]
-        if cur is None or i == 0:
-            out.append(None)
-            continue
-        low = 0
-        if brk:
-            day = str(dates[i])[:10]
-            seg = next((b for b in reversed(brk) if b <= day), "")
-            if seg:
-                for j, d in enumerate(dates[:i]):
-                    if str(d)[:10] >= seg:
-                        low = j
-                        break
-        samples = [v for v in norm[low:i] if v is not None]
-        if not samples:
-            out.append(None)
-            continue
-        below = sum(1 for v in samples if v < cur)
-        equal = sum(1 for v in samples if v == cur)
-        out.append(round((below + 0.5 * equal) / len(samples) * 100, 2))
-    return out
+    if brk:
+        seg = next((b for b in reversed(brk) if b <= latest_date), "")
+        # 断点后分段：只取所选区间与断点后的交集；全在断点前则无有效样本
+        sample = [v for d, v in valid if d >= seg] if seg else []
+    else:
+        sample = [v for _, v in valid]
+    return _window_stats(sample, latest_date, latest_val)
 
 
 def build_trade_charts(trade_df: pd.DataFrame, days: int | None = None,
@@ -2201,7 +2183,8 @@ def build_trade_charts(trade_df: pd.DataFrame, days: int | None = None,
     - days 为旧参数「最近 N 个交易日」：仅显式传入（非 None）时按旧口径截取。
     - 图1–图6 共用同一时间区间（顶部所选日期区间：start/end 精确区间或近 months 个月），不再二次截断；
       pct_range 参数仅保留向后兼容、已不再生效。
-    - 图5/图6 分位为展示层「区间滚动分位」：窗口 = 所选区间起点至 t−1（融资按断点分段、不跨断点）。
+    - 图5/图6 分位为展示层「所选区间全样本分位」：10/50/90 分位水平线 + 当前值百分位
+      按所选时间区间内全部有效样本计算（融资按断点分段、不跨断点），切换区间即重算。
     """
     if trade_df is None or trade_df.empty:
         return [_chart(spec, []) for spec in TRADE_CHART_SPECS]
@@ -2242,18 +2225,35 @@ def build_trade_charts(trade_df: pd.DataFrame, days: int | None = None,
         df, _, _, _ = _date_window(df, months, None, None, "trade_date")
 
     # ---- 图5–图6 与图1–图4 共用同一时间区间（所选 start/end 精确区间或近 months 个月）----
+    # 分位按「所选区间全部有效样本」一次性计算（不再逐日滚动）：
+    # 10/50/90 分位值画为同轴同量纲（%）的水平参考线，当前值与当前百分位显示在标题栏。
     wdf = df.copy()
     w_dates = [str(d)[:10] for d in wdf["trade_date"]] if not wdf.empty else []
-    if "turnover_rate" in wdf.columns:
-        wdf["turnover_pct_range"] = range_rolling_percentile(
-            w_dates, wdf["turnover_rate"].tolist())
-    else:
-        wdf["turnover_pct_range"] = [None] * len(wdf)
-    if "financing_buy_pct" in wdf.columns:
-        wdf["financing_pct_range"] = range_rolling_percentile(
-            w_dates, wdf["financing_buy_pct"].tolist(), breaks=breaks)
-    else:
-        wdf["financing_pct_range"] = [None] * len(wdf)
+    turnover_stats = range_window_stats(
+        w_dates, wdf["turnover_rate"].tolist() if "turnover_rate" in wdf.columns else [])
+    financing_stats = range_window_stats(
+        w_dates, wdf["financing_buy_pct"].tolist() if "financing_buy_pct" in wdf.columns else [],
+        breaks=breaks)
+
+    def _pct_extras(stats: dict) -> dict:
+        """把区间分位统计转为 chart 的参考线 / 色带 / 标题栏 KPI 配置。"""
+        p10, p50, p90 = stats.get("p10"), stats.get("p50"), stats.get("p90")
+        lines: list[dict] = []
+        for y, label, color, text_color in (
+            (p90, "90 分位", "#e0484b", "#c5282d"),
+            (p50, "50 分位", "#8056d8", "#6d43c4"),
+            (p10, "10 分位", "#16a36a", "#0e7d4f"),
+        ):
+            if y is not None:
+                lines.append({"y": y, "label": f"{label} {float(y):.2f}%",
+                              "color": color, "text_color": text_color, "axis": 0})
+        areas: list[dict] = []
+        if p10 is not None and p90 is not None:
+            areas.append({"axis": 0, "y0": p10, "y1": p90,
+                          "color": "rgba(128,86,216,0.08)"})
+        return {"mark_lines": lines, "mark_areas": areas,
+                "stats": {"value": stats.get("value"), "cur_pct": stats.get("cur_pct"),
+                          "p10": p10, "p50": p50, "p90": p90, "n": stats.get("n", 0)}}
 
     def pairs(col: str, transform=None) -> list[list]:
         # 向量化取数：原先逐行 iterrows 在 5 年窗口下要跑十几万次，是交易图的耗时主因。
@@ -2344,19 +2344,25 @@ def build_trade_charts(trade_df: pd.DataFrame, days: int | None = None,
             series("融资买入额", "financing_buy", 1, "line", color="#2563eb"),
         ],
         "trade_turnover": [
-            # 图5 双轴：左轴换手率(%)，右轴区间滚动分位(0–100，窗口=区间起点至 t−1)
-            wseries("自由流通换手率", "turnover_rate", 0),
-            wseries("换手率区间滚动分位", "turnover_pct_range", 1, "line",
-                    color="#8056d8", dash=True),
+            # 图5 单轴：自由流通换手率(%)，10/50/90 分位水平线由 mark_lines 驱动（同轴同量纲）
+            wseries("自由流通换手率", "turnover_rate", 0, color="#2563eb"),
         ],
         "trade_financing_pct": [
-            # 图6 双轴：左轴融资买入占比(%)，右轴断点后区间滚动分位(0–100)
-            wseries("融资买入额占比", "financing_buy_pct", 0),
-            wseries("融资买入占比断点后区间滚动分位", "financing_pct_range", 1, "line",
-                    color="#8056d8", dash=True),
+            # 图6 单轴：融资买入额占比(%)，断点后 10/50/90 分位水平线由 mark_lines 驱动
+            wseries("融资买入额占比", "financing_buy_pct", 0, color="#ea8c28"),
         ],
     }
-    return [_chart(spec, grouped[spec["id"]]) for spec in TRADE_CHART_SPECS]
+    extras = {
+        "trade_turnover": _pct_extras(turnover_stats),
+        "trade_financing_pct": _pct_extras(financing_stats),
+    }
+    charts: list[dict] = []
+    for spec in TRADE_CHART_SPECS:
+        ch = _chart(spec, grouped[spec["id"]])
+        if spec["id"] in extras:
+            ch.update(extras[spec["id"]])
+        charts.append(ch)
+    return charts
 
 
 def build_bond_charts(trade_df: pd.DataFrame, months: int = 12,

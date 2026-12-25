@@ -2713,6 +2713,31 @@ class TestSharedRangeAndAuxCharts:
         c120 = client.get("/api/dashboard/trade?days=120").json()["charts"][4]["series"][0]["data"]
         assert c60[0][0] > c120[0][0]
 
+    def test_trade_pct_stats_and_quantile_lines_follow_selected_range(self, client, db_path):
+        """图5/图6 的分位水平线与当前值百分位按所选区间全部样本计算，切换区间即重算。"""
+        runtime._invalidate_dash_cache()
+        # 带长期趋势的样本：不同长度区间的分位分布必然不同
+        dates = pd.bdate_range("2026-01-05", periods=160).strftime("%Y-%m-%d")
+        rows = [{
+            "trade_date": d,
+            "turnover_rate": 0.8 + i * 0.004,
+            "financing_buy_pct": 6.5 + i * 0.02,
+        } for i, d in enumerate(dates)]
+        storage.upsert_trade(db_path, pd.DataFrame(rows), "test")
+        r60 = {c["id"]: c for c in client.get("/api/dashboard/trade?days=60").json()["charts"]}
+        r120 = {c["id"]: c for c in client.get("/api/dashboard/trade?days=120").json()["charts"]}
+        for cid in ("trade_turnover", "trade_financing_pct"):
+            a, b = r60[cid], r120[cid]
+            assert len(a["y_axes"]) == 1 and len(a["series"]) == 1
+            assert [ln["label"].split()[0] for ln in a["mark_lines"]] == ["90", "50", "10"]
+            assert len(a["mark_areas"]) == 1
+            assert a["stats"]["n"] == 60 and b["stats"]["n"] == 120
+            assert a["stats"]["cur_pct"] is not None
+            assert a["mark_lines"][0]["y"] != b["mark_lines"][0]["y"]
+            assert a["stats"]["value"] == b["stats"]["value"]  # 当前值同为区间末日
+        # 图6 断点（2023-08-28）之后：种子区间 2026 年全部在断点后，样本数与图5 一致
+        assert r120["trade_financing_pct"]["stats"]["n"] == 120
+
     def test_macro_buffett_and_real_rate_api(self, client, db_path):
         runtime._invalidate_dash_cache()
         self._seed(db_path)

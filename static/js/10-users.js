@@ -663,7 +663,7 @@ function renderChartNode(node, chart, months, opts){
       values, categories, xAxisIndex:0, yAxisIndex:s.y_axis_index||0, color:base,
       fmt: fmt || (v=>`${String(Number(Number(v).toFixed(3)))}%`),
     });
-    // 参考线：默认挂首条序列；带 axis 指定的（如图5/图6 右轴 85 拥挤线）挂到该轴首条序列
+    // 参考线：默认挂首条序列；带 axis 指定的（如图5/图6 所选区间 10/50/90 分位线）挂到该轴首条序列
     const mlDefs = chart.mark_lines || [];
     let markLine = null;
     if(mlDefs.length){
@@ -724,7 +724,7 @@ function renderChartNode(node, chart, months, opts){
   // 图4 两融杠杆指标（独立双轴）：融资保证金比例 / 融资余额占流通市值比，
   // 左轴从 0 起（min=0、关闭 scale），右轴按可见区间自适应、不从 0 起。
   const isMarginAux = chart.id==='trade_margin_aux';
-  // 图5/图6 情绪分位图：左轴换手率/融资买入占比（自适应），右轴分位固定 0–100（85 拥挤线）
+  // 图5/图6：单轴换手率/融资买入占比（% 自适应）+ 所选区间 10/50/90 分位水平线
   const isTradePct = chart.id==='trade_turnover' || chart.id==='trade_financing_pct';
   // 向上取到「半档」整齐数：2736→3000、480→500，既留出余量又不把内容压成一小条。
   const niceCeil = v=>{
@@ -786,22 +786,30 @@ function renderChartNode(node, chart, months, opts){
       return `<div style="min-width:210px"><div style="font-weight:600;margin-bottom:4px">${title}</div>${body}</div>`;
     };
   }
-  // 图5/图6：左轴换手率/融资占比、右轴分位（0–100），tooltip 统一两位小数；分位显示为 x/100
+  // 图5/图6：单轴换手率/融资占比（%），tooltip 统一两位小数，并附注所选区间 10/50/90 分位值
   if(isTradePct){
+    const st = chart.stats || {};
+    const f = v => (v==null||!Number.isFinite(Number(v))) ? '—'
+      : Number(v).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2}) + ' %';
+    const qRow = (label,color,v)=>`<div style="display:flex;justify-content:space-between;gap:18px;align-items:center;margin-top:2px;font-size:10px">`
+      + `<span style="display:inline-flex;align-items:center;gap:5px;color:${color}">${label}</span>`
+      + `<b style="color:#fff;margin-left:auto">${f(v)}</b></div>`;
     tooltip.formatter = params => {
       const rows = Array.isArray(params) ? params : (params ? [params] : []);
       if(!rows.length) return '';
       const title = esc(rows[0]?.axisValueLabel ?? rows[0]?.name ?? '');
       const body = rows.map(p=>{
         const raw = (p.value && typeof p.value==='object' && 'value' in p.value) ? p.value.value : p.value;
-        const yIdx = (chart.series||[])[p.seriesIndex]?.y_axis_index || 0;
-        const val = (raw==null||raw==='') ? '—'
-          : Number(raw).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2}) + (yIdx===1?' 分位':' %');
+        const val = f(raw);
         return `<div style="display:flex;justify-content:space-between;gap:18px;align-items:center;margin-top:3px">`
           + `<span style="display:inline-flex;align-items:center;gap:5px">${p.marker||''}${esc(p.seriesName??'')}</span>`
           + `<b style="color:#fff;margin-left:auto">${val}</b></div>`;
       }).join('');
-      return `<div style="min-width:220px"><div style="font-weight:600;margin-bottom:4px">${title}</div>${body}</div>`;
+      const quant = (st.p10!=null||st.p50!=null||st.p90!=null)
+        ? `<div style="margin-top:5px;padding-top:4px;border-top:1px solid rgba(255,255,255,.14)">`
+          + qRow('90 分位','#f47b7f',st.p90) + qRow('50 分位','#b794f4',st.p50) + qRow('10 分位','#4ade9f',st.p10)
+          + `</div>` : '';
+      return `<div style="min-width:205px"><div style="font-weight:600;margin-bottom:4px">${title}</div>${body}${quant}</div>`;
     };
   }
   // 国债收益率：所有序列均为百分比，tooltip 统一带 %；
@@ -947,16 +955,11 @@ function renderChartNode(node, chart, months, opts){
         opt.axisLabel.formatter = v => (v==null||v==='')
           ? '' : `${Number(Number(v).toFixed(2))}%`;
       }
-      // 图5/图6 分位图：左轴自适应留白（%），右轴固定 0–100 刻度与百分比拥挤线
+      // 图5/图6：单轴自适应留白（%），10/50/90 分位线与 10~90 带同量纲同轴
       if(isTradePct){
-        if(i===0){
-          opt.scale = true;
-          opt.axisLabel.formatter = v => (v==null||v==='')
-            ? '' : `${Number(v).toFixed(2)}%`;
-        }else{
-          opt.scale = false; opt.min = 0; opt.max = 100; opt.interval = 20;
-          opt.axisLabel.formatter = v => (v==null||v==='') ? '' : String(Number(v));
-        }
+        opt.scale = true;
+        opt.axisLabel.formatter = v => (v==null||v==='')
+          ? '' : `${Number(v).toFixed(2)}%`;
       }
       // 自适应纵轴（融资回报 5 图 + 宏观图1/3/5/6/7/8/10 + 基金行业图1/图2）：
       // adaptive_axis=true 表示全部轴；数组表示仅指定轴索引自适应（如 [0] 只左轴、[1] 只右轴）。
@@ -1261,6 +1264,15 @@ const VAL_CLR = {
   metric:'#5b9bff', mean:'#f5b85c', p10:'#22d3ee', p20:'#35c98b',
   p50:'#c084fc', p80:'#ff5b52', p90:'#f472b6', idx:'#ffe066',
 };
+/* 图5/图6 标题栏「当前值 · 百分位」徽标：当前值在所选时间区间全部样本中的排名百分位 */
+function tradePctKpiHtml(chart){
+  const st = chart.stats || {};
+  if(st.value==null && st.cur_pct==null) return '';
+  const num = v => v==null ? '—' : (Number(v).toFixed(2) + '%');
+  const pct = v => v==null ? '—' : (Number(v).toFixed(1) + '%');
+  return `<span class="trade-pct-kpi" title="当前值在所选时间区间有效样本中的百分位（中位秩口径）">`
+    + `当前 <b>${num(st.value)}</b> · 百分位 <b>${pct(st.cur_pct)}</b></span>`;
+}
 function valuationKpiHtml(chart){
   const st = chart.stats || {};
   const ir = st.index_return || {};

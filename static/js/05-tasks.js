@@ -1640,7 +1640,7 @@ function dashGroupParams(group){
       const dim = VAL_DIMS.some(x=>x[0]===State.valDim) ? State.valDim : 'wind_a';
       q.set('dim', dim);
     }
-    if(group==='trade') q.set('days', String(Number(State.tradeDays||120)));
+    // 日交易与其它看板一致：由 months + start/end 驱动，6 图共用所选日期区间
   }
   if(range.start) q.set('start', range.start);
   if(range.end) q.set('end', range.end);

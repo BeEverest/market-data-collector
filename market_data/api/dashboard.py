@@ -658,7 +658,7 @@ def _serve_group(group: str, params: dict, request: Request, response: Response)
         payload, status = _fallback_payload(group, params, db, cfg, win, start, end,
                                             dim, period, overlay)
         return _dash_respond(request, response, dash_cache.CachedResponse(payload), status)
-    # 日交易图1–图8 共用所选时间区间：按交易日数 days 精确截取时不能复用固定月窗口快照，直接现算
+    # 日交易图1–图6 共用所选日期区间：按 days 精确截取或自定义 start/end 时不能复用固定月窗口快照，直接现算
     if group == "trade" and (params.get("days") is not None or params.get("pct_range") is not None):
         loader = _shared_loader(db, cfg, _BOOK.version)
         merged = dict({"start": start or None, "end": end or None}, **params)

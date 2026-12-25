@@ -659,7 +659,7 @@ const DASH_SUB = {
   macro_us:'4 张图 · 东方财富美国经济数据口径 · 统一日期联动',
   fund:'2 张图 · AMAC 公募基金月度统计 · 统一日期联动',
   etf:'汇金 / 黄金 / 宽基 · 顶部标签切换 · 日/周/月时间维度 · 日期联动',
-  trade:'6 张图 · 图1–图6 共用所选时间区间（60/90/120 交易日）· 图5/图6 区间滚动分位',
+  trade:'6 张图 · 图1–图6 共用所选日期区间 · 图5/图6 区间滚动分位',
   futures:'4 品种 × 双口径（默认当前主力单合约 / 可切滚动主力）· 多空单量/净仓位 + 结算价/基准指数/基差 · 上下双图联动 · 横轴可滚动',
   bond:'3 张图 · 中国 / 美国国债收益率 + 中美国债利差 · 纵轴自适应 · 期限多选共用（中美实际利率已移至中国宏观图12）',
   valuation:'',
@@ -863,14 +863,6 @@ function dashShell(grp){
     ? `<div class="trade-dim-tabs" style="display:flex;gap:6px;margin-bottom:10px">${TRADE_DIMS.map(([k,l])=>
         `<button type="button" class="btn btn-sm trade-dim-tab ${k===grp?'active':''}" data-trade-dim="${k}">${l}</button>`).join('')}</div>`
     : '';
-  const pr = Number(State.tradeDays||120);
-  const pctRangeBar = grp==='trade'
-    ? `<div class="ctl-params" style="display:flex;gap:6px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
-        <label class="prec-field">所选时间区间（图1–图6 共用）</label>
-        <span class="seg">${[60,90,120].map(n=>`<button type="button" class="seg-btn ${pr===n?'active':''}" data-trade-days="${n}">近 ${n} 交易日</button>`).join('')}</span>
-        <span class="hint">图5/图6 区间滚动分位窗口 = 所选区间起点至 t−1（无前视、融资不跨 2023-08-28 断点）</span>
-      </div>`
-    : '';
   const futuresMode = State.futuresMode==='rolling' ? 'rolling' : 'current';
   const futuresModeTabs = grp==='futures'
     ? `<div class="futures-mode-tabs" style="display:flex;gap:6px;align-items:center;margin-bottom:10px">
@@ -900,9 +892,10 @@ function dashShell(grp){
     : grp==='fund' ? '数据来源：中国证券投资基金业协会（AMAC）月度统计，2018 年起，缺月留空不插值'
     : grp==='futures' ? '数据来源：中金所会员持仓排名（前20合计）+ 期指日行情 + 新浪基准指数（akshare）· IF 沪深300 / IH 上证50 / IC 中证500 / IM 中证1000 · 主力合约（东财主力连续规则）；当前主力单合约取全合约表该合约完整历史，滚动主力取主力表逐日拼接'
     : grp==='bond' ? '中国 / 美国国债收益率各一图 + 中美国债利差（美 − 中）· 1/5/10/30 年 · 单位 % · 期限多选共用 · 刻度步长自适应纵轴'
-    : grp==='valuation' ? '' : '';
-  const ctl = grp==='financing' || grp==='trade'
-    ? ''  // 日交易图1–图6 共用顶部「所选时间区间」按钮，不再用日期框二次截断
+    : grp==='valuation' ? ''
+    : grp==='trade' ? '图1–图6 共用所选日期区间 · 图5/图6 区间滚动分位窗口 = 所选区间起点至 t−1（无前视、融资不跨 2023-08-28 断点）' : '';
+  const ctl = grp==='financing'
+    ? ''  // 融资回报为年度序列，不随日期区间/时间窗口筛选
     : `${overlay}${grp==='bond'?bondTermPicker():''}${grp==='fund'?fundTypePicker():''}
        <label class="prec-field">开始 <input class="prec-input" type="date" data-range-start value="" style="width:125px"></label>
        <label class="prec-field">结束 <input class="prec-input" type="date" data-range-end value="${State.LAST}" style="width:125px"></label>
@@ -910,6 +903,6 @@ function dashShell(grp){
   const title=DASH_TITLE[grp]||'数据看板';
   return `<div class="card"><div class="card-header"><h3><i class="ti ti-chart-line" style="color:var(--blue)"></i> ${title}</h3>
       <div style="flex:1"></div><button class="btn btn-sm" data-act="dash-refresh"><i class="ti ti-refresh"></i> 刷新图表</button><span class="hint" data-dash-meta></span></div>
-    <div class="card-body">${dimTabs}${valTabs}${tradeTabs}${pctRangeBar}${futuresModeTabs}${flowCards}${ctl?`<div class="ctl-params" style="margin-bottom:12px">${ctl}</div>`:''}
+    <div class="card-body">${dimTabs}${valTabs}${tradeTabs}${futuresModeTabs}${flowCards}${ctl?`<div class="ctl-params" style="margin-bottom:12px">${ctl}</div>`:''}
       <div class="grid-2 ${(grp==='trade'||grp==='futures')?'one-col':''}" data-dash-charts></div>${valNotes}</div></div>`;
 }

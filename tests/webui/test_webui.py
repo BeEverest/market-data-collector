@@ -5543,6 +5543,44 @@ class TestDashboardGroupSplit:
         assert any("/api/dashboard/etf?" in u and "dim=broad" in u for u in group)
         assert page._js_errors == []
 
+    def test_trade_six_charts_share_date_range_filter(self, page):
+        """日交易 6 图共享标准日期区间筛选（开始/结束 + 近半年/近1年/近3年/近5年/近10年），
+        跟随所选区间日期请求，不再用 60/90/120 交易日按钮。"""
+        reqs: list[str] = []
+        page.on("request", lambda r: reqs.append(r.url) if "/api/dashboard/trade" in r.url else None)
+
+        _switch(page, "dashtrade")
+        view = page.locator("#v-dashtrade")
+        assert view.locator("[data-range-start]").count() == 1
+        assert view.locator("[data-range-end]").count() == 1
+        assert view.locator(".seg-btn[data-months]").count() == 5
+        assert view.locator("[data-trade-days]").count() == 0
+        assert page.evaluate("() => State.tradeDays === undefined")
+
+        # 快捷区间：点「近半年」应回显 start/end 并按所选区间重新请求（不带 days）
+        reqs.clear()
+        view.locator('.seg-btn[data-months="6"]').click()
+        page.wait_for_function(
+            "() => window.__APP_DATA_READY === true", timeout=15000)
+        page.wait_for_timeout(350)
+        assert view.locator('.seg-btn[data-months="6"]').evaluate(
+            "b => b.classList.contains('active')")
+        s = view.locator("[data-range-start]").input_value()
+        e = view.locator("[data-range-end]").input_value()
+        assert s and e and s <= e
+        trade_reqs = [u for u in reqs if "/api/dashboard/trade?" in u]
+        assert trade_reqs, "切换快捷区间应重新请求日交易分组"
+        assert all(("start=" in u and "end=" in u and "days=" not in u) for u in trade_reqs)
+
+        # 手动改结束日期：6 图共用同一 start/end 请求，日期区间跟随变化
+        reqs.clear()
+        view.locator("[data-range-end]").fill("2026-10-24")
+        view.locator("[data-range-end]").dispatch_event("change")
+        page.wait_for_timeout(350)
+        trade_reqs = [u for u in reqs if "/api/dashboard/trade?" in u]
+        assert trade_reqs and all("end=2026-10-24" in u for u in trade_reqs)
+        assert page._js_errors == []
+
 
     def test_gold_overlay_renders_two_lines(self, page):
         """黄金主图同时叠 COMEX 黄金 + 美元指数：同一上格两条线、两条纵轴各自量纲，

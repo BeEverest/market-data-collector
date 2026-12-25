@@ -2199,7 +2199,7 @@ def build_trade_charts(trade_df: pd.DataFrame, days: int | None = None,
     - start/end（YYYY-MM-DD）任一给出即按精确区间过滤，优先于 months 与 days。
     - 否则按近 months 个月（基于最大交易日回推，0=全部）——与 ETF 完全同口径。
     - days 为旧参数「最近 N 个交易日」：仅显式传入（非 None）时按旧口径截取。
-    - 图1–图6 共用同一时间区间（顶部所选 60/90/120 交易日或自定义日期区间），不再二次截断；
+    - 图1–图6 共用同一时间区间（顶部所选日期区间：start/end 精确区间或近 months 个月），不再二次截断；
       pct_range 参数仅保留向后兼容、已不再生效。
     - 图5/图6 分位为展示层「区间滚动分位」：窗口 = 所选区间起点至 t−1（融资按断点分段、不跨断点）。
     """
@@ -2241,7 +2241,7 @@ def build_trade_charts(trade_df: pd.DataFrame, days: int | None = None,
     else:
         df, _, _, _ = _date_window(df, months, None, None, "trade_date")
 
-    # ---- 图5–图6 与图1–图4 共用同一时间区间（所选 60/90/120 交易日或自定义 start/end）----
+    # ---- 图5–图6 与图1–图4 共用同一时间区间（所选 start/end 精确区间或近 months 个月）----
     wdf = df.copy()
     w_dates = [str(d)[:10] for d in wdf["trade_date"]] if not wdf.empty else []
     if "turnover_rate" in wdf.columns:

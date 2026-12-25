@@ -399,7 +399,7 @@ function renderDash(){
   // 估值顶部指数标签：只显示当前指数 Tab 的图表，并按 Tab 内顺序重编「图N」
   if(grp==='valuation'){
     const dim = VAL_DIMS.some(x=>x[0]===State.valDim) ? State.valDim : 'wind_a';
-    const picked = allCharts.filter(c=>valChartDim(c)===dim);
+    const picked = allCharts.filter(c=>valChartDim(c)===dim || valChartDim(c)==='all');
     if(picked.length || allCharts.some(c=>valChartDim(c))) allCharts = picked;
     allCharts = allCharts.map((c,i)=>({...c,
       title:String(c.title||'').replace(/^图\d+：/, `图${i+1}：`)}));
@@ -556,7 +556,7 @@ function fillDerived(){
   const box = $('.view.active [data-derived-body]'); if(!box || box.dataset.filled) return;
   const groups=[
     ['A. 市场成交',[['TOTAL_AMOUNT','全A成交额','亿元','沪+深成交额'],['CONCENTRATION5','成交集中度(前5%)','%','个股成交额前5%占比'],['MARGIN_RATIO','平均维持担保比例','%','两融账户直取'],['MARGIN_FINANCING_RATIO','融资保证金比例','%','政策阶梯常量']]],
-    ['B. 两融核心',[['MARGIN_BALANCE','两融余额','亿元','融资+融券'],['FINANCING_TO_FLOAT_MV','融资余额占流通市值比','%','融资÷流通市值'],['FINANCING_BUY_PCT','融资买入额占比','%','融资买入÷全A成交'],['ACTIVE_INVESTORS','参与交易投资者数','万名','直取（人→万名）']]],
+    ['B. 两融核心',[['MARGIN_BALANCE','两融余额','亿元','融资+融券'],['FINANCING_TO_FLOAT_MV','融资余额占流通市值比','%','融资÷流通市值'],['FINANCING_BUY_PCT','融资买入额占比','%','融资买入÷全A成交'],['TURNOVER_RATE','自由流通换手率','%','全A成交额÷(沪+深自由流通市值)'],['ACTIVE_INVESTORS','参与交易投资者数','万名','直取（人→万名）']]],
     ['C. 国债收益率',[['CN_BOND_1Y','中国国债收益率1年','%','中债国债曲线直取'],['CN_BOND_5Y','中国国债收益率5年','%','中债国债曲线直取'],['CN_BOND_10Y','中国国债收益率10年','%','中债国债曲线直取'],['CN_BOND_30Y','中国国债收益率30年','%','中债国债曲线直取'],['US_BOND_1Y','美国国债收益率1年','%','直取（2023-01 起）'],['US_BOND_5Y','美国国债收益率5年','%','直取'],['US_BOND_10Y','美国国债收益率10年','%','直取'],['US_BOND_30Y','美国国债收益率30年','%','直取']]],
     ['D. 市场宽度',[['UP_COUNT','上涨家数','家','快照涨跌幅>0'],['DOWN_COUNT','下跌家数','家','快照涨跌幅<0']]],
   ];

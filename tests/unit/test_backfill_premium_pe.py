@@ -1,4 +1,4 @@
-"""指数 PE 历史回补脚本：默认 8 序列、指定子集、派生项本地重算与百分位更新。"""
+"""指数 PE 历史回补脚本：默认 11 序列、指定子集、派生项本地重算与百分位更新。"""
 from __future__ import annotations
 
 import importlib.util
@@ -21,7 +21,7 @@ def _load():
 
 
 class TestBackfillPremiumPe:
-    def test_default_collects_eight_pe_series_and_recomputes_percentile(self, tmp_path, monkeypatch):
+    def test_default_collects_nine_pe_series_and_recomputes_percentile(self, tmp_path, monkeypatch):
         mod = _load()
         db = tmp_path / "market.db"
         captured = {}
@@ -45,13 +45,13 @@ class TestBackfillPremiumPe:
         rc = mod.main(["--db", str(db), "--start", "2026-11-18", "--end", "2026-11-20"])
         assert rc == 0
         assert captured["series_codes"] == [
-            "pe_kc50", "pe_cyb", "pe_kczz", "pe_csi500", "pe_csi1000",
-            "pe_csi2000", "pe_ndx", "pe_spx"]
+            "pe_kc50", "pe_cyb", "pe_sh", "pe_kczz", "pe_csi500", "pe_csi1000",
+            "pe_csi2000", "pe_ndx", "pe_spx", "pe_hs300", "pe_zzhl"]
         raw = storage.read_trade_raw(db, "risk_premium")
-        assert len(raw) == 24
+        assert len(raw) == 33
         assert set(raw["series_code"]) == set(captured["series_codes"])
         pct = storage.read_trade_premium_percentile(db)
-        assert len(pct) == 24
+        assert len(pct) == 33
         assert set(pct["series_code"]) == set(captured["series_codes"])
         assert set(pct["pct_3y"]) == {60.0, 83.33, 90.0, 95.0, 97.5} or not pct["pct_3y"].isna().any()
 

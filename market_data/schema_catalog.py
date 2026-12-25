@@ -32,11 +32,11 @@ GROUPS: list[dict] = [
         "name": "交易数据层",
         "desc": "交易所口径的日频交易指标，与采集观测层同为一手数据；trade_observation 是按交易日汇合的宽表。",
         "tables": [
-            "trade_exchange_raw", "trade_margin_raw", "trade_snapshot_raw",
+            "trade_exchange_raw", "trade_a_share_mc_raw", "trade_margin_raw", "trade_snapshot_raw",
             "trade_breadth_raw", "trade_congestion_raw", "trade_risk_premium_raw",
             "trade_risk_premium_percentile",
             "trade_bond_yield_raw", "trade_index_futures_raw",
-            "trade_index_futures_contract_raw", "trade_observation",
+            "trade_index_futures_contract_raw", "trade_index_roe_raw", "trade_high_low_raw", "trade_observation",
         ],
     },
     {
@@ -165,6 +165,17 @@ TABLES: dict[str, dict] = {
             "szse_total_mv": "深市总市值（亿元）",
         },
     },
+    "trade_a_share_mc_raw": {
+        "purpose": "A股总市值（沪深，原始保护表）：按交易日采集，沪市市价总值（亿元）+ 深市总市值（元）换算合计 a_share_mc（亿元）；替代原宏观月度 A_SHARE_MC，月末值供 A股总市值/M2 与巴菲特指标派生。",
+        "columns": {
+            "trade_date": "交易日",
+            "sse_total_mv": "沪市市价总值（亿元，接口原值）",
+            "szse_total_mv": "深市总市值（元，接口原值）",
+            "a_share_mc": "A股总市值(沪深)（亿元）= sse_total_mv + szse_total_mv/1e8",
+            "source": "数据源",
+            "collected_at": "采集时间",
+        },
+    },
     "trade_margin_raw": {
         "purpose": "两融数据：融资余额、融券余额、担保比例、投资者与营业部数量。",
         "note": "交易所 T+1 披露，采集窗口固定为 `t1`，因此比其它交易表晚一个交易日。",
@@ -217,10 +228,10 @@ TABLES: dict[str, dict] = {
         },
     },
     "trade_risk_premium_raw": {
-        "purpose": "权益溢价与指数估值（15 序列）：原有权益溢价 7 序列（万得全A / 沪深300 × 风险溢价(FED差值) / "
-                   "股息溢价 + 中证红利 × 风险溢价率 / 股息率 / 股息溢价率）+ 指数 PE 8 序列"
-                   "（科创50 / 创业板指 / 科创综指 / 中证500 / 中证1000 / 中证2000 / 纳斯达克100 / 标普500）；"
-                   "含指标值、股债比、指数收盘与滚动统计。一行 = 交易日 × 序列。",
+        "purpose": "权益溢价与指数估值（22 序列）：权益溢价 11 序列（万得全A / 沪深300 × 风险溢价(FED差值) / "
+                   "股息溢价 + 中证红利 × 风险溢价率 / 股息率 / 股息溢价率 + 决策派生 sh_fed / kc50_fed / "
+                   "cyb_fed / csi500_fed）+ 指数 PE 9 序列（科创50 / 创业板指 / 上证指数 / 科创综指 / 中证500 / "
+                   "中证1000 / 中证2000 / 纳斯达克100 / 标普500）；含指标值、股债比、指数收盘与滚动统计。一行 = 交易日 × 序列。",
         "note": "权益溢价 6 个采集序列：沪深300/万得全A 4 序列来自韭圈儿/投研工作台 equity-bond 接口"
                 "（tab=fed 或 dividend，code=881001.WI 或 000300.SH）；中证红利风险溢价率/股息率 2 序列"
                 "来自指数估值接口（code=000922.CSI，metric=premium_diff / xilv，源历史约 2016-12-21 起）；"
@@ -228,17 +239,19 @@ TABLES: dict[str, dict] = {
                 "幂等写入本表（source 标注派生）。指数 PE 8 序列来自同一指数估值接口（metric=pe，"
                 "code=标的指数代码，years2=10），risk_premium 存 PE 倍数（单位倍）、close 存对应指数收盘、"
                 "ratio 留空。百分位不采集源接口 latest.percentile，由数据处理阶段自行计算 "
-                "15 序列 × 6 窗口写入 trade_risk_premium_percentile。",
+                "22 序列 × 6 窗口写入 trade_risk_premium_percentile。"
+                "决策派生 ERP：1/PE_TTM − cn_10y（仅 PE_TTM>0 有效；负 PE 跳过不计入分位）。",
         "columns": {
             "trade_date": "交易日",
             "series_code": "序列代码：hs300_fed / wind_a_fed / hs300_dividend / wind_a_dividend / "
                            "csi_dividend_fed / csi_dividend_yield / csi_dividend（派生）/ "
-                           "pe_kc50 / pe_cyb / pe_kczz / pe_csi500 / pe_csi1000 / pe_csi2000 / "
+                           "sh_fed / kc50_fed / cyb_fed / csi500_fed（决策派生 ERP）/ "
+                           "pe_kc50 / pe_cyb / pe_sh / pe_kczz / pe_csi500 / pe_csi1000 / pe_csi2000 / pe_hs300 / pe_zzhl / "
                            "pe_ndx / pe_spx",
             "series_name": "序列名称",
-            "risk_premium": "指标数值：权益溢价 7 序列为 %（前 4 序列为溢价率；csi_dividend_fed 为风险溢价率、"
-                            "csi_dividend_yield 为股息率、csi_dividend 为派生股息溢价率）；指数 PE 8 序列为 "
-                            "PE(TTM) 倍数（倍）",
+            "risk_premium": "指标数值：权益溢价 11 序列为 %（前 4 序列为溢价率；csi_dividend_fed 为风险溢价率、"
+                            "csi_dividend_yield 为股息率、csi_dividend 为派生股息溢价率、4 条 *_fed 为派生 FED ERP）；"
+                            "指数 PE 9 序列为 PE(TTM) 倍数（倍）",
             "ratio": "股债比（(1/PE 或股息率) ÷ 10 年期国债收益率；中证红利指数估值与指数 PE 接口不返回）",
             "close": "对应指数收盘（万得全A / 沪深300 / 中证红利 / 8 个指数 PE 标的）",
             "ma70": "70 日均线",
@@ -250,7 +263,7 @@ TABLES: dict[str, dict] = {
         },
     },
     "trade_risk_premium_percentile": {
-        "purpose": "权益溢价与指数估值 百分位（派生表）：15 序列（权益溢价 7 + 指数 PE 8）× 6 窗口"
+        "purpose": "权益溢价与指数估值 百分位（派生表）：22 序列（权益溢价 11 + 指数 PE 11）× 6 窗口"
                    "（近半年 / 近1年 / 近3年 / 近5年 / 近10年 / 全部）逐日历史百分位与样本数，"
                    "由数据处理阶段自行计算。",
         "note": "百分位 =（窗口内低于当日值天数 + 0.5×等于当日值天数）÷ 窗口有效样本天数 ×100，"
@@ -273,6 +286,29 @@ TABLES: dict[str, dict] = {
             "n_5y": "近5年窗口有效样本天数",
             "n_10y": "近10年窗口有效样本天数",
             "n_all": "全部历史有效样本天数",
+        },
+    },
+    "trade_index_roe_raw": {
+        "purpose": "指数 ROE_TTM（日频，保护表）：韭圈儿指数估值 metric=roe，上证/沪深300/科创50/创业板指/中证红利/中证500 六指数按交易日落库。",
+        "note": "仅保留 ROE_TTM 指标，由日交易源 index_roe 采集，幂等 upsert，永不自动清理。",
+        "columns": {
+            "trade_date": "交易日 `YYYY-MM-DD`",
+            "index_code": "指数短码（sh/hs300/kc50/cyb/zzhl/zz500）",
+            "index_name": "指数中文名称",
+            "roe_ttm": "ROE（TTM，%）",
+            "source": "数据来源",
+            "collected_at": "采集时间",
+        },
+    },
+    "trade_high_low_raw": {
+        "purpose": "20日新高/新低家数（日频，保护表）：乐咕乐股新高新低统计，按交易日一行。",
+        "note": "仅保留 20 日新高与新低家数，由日交易源 high_low 采集，幂等 upsert，永不自动清理。",
+        "columns": {
+            "trade_date": "交易日 `YYYY-MM-DD`",
+            "new_high_cnt": "20 日新高家数（家）",
+            "new_low_cnt": "20 日新低家数（家）",
+            "source": "数据来源",
+            "collected_at": "采集时间",
         },
     },
     "trade_bond_yield_raw": {
@@ -359,6 +395,7 @@ TABLES: dict[str, dict] = {
             "securities_balance": "融券余额（亿元）",
             "financing_to_float_mv": "融资余额 / 流通市值 %",
             "financing_buy_pct": "融资买入额 / 成交额 %",
+            "turnover_rate": "自由流通换手率 % = 全A成交额 ÷（沪流通市值 + 深流通市值÷1e8）×100%",
             "debt_investors": "有负债的投资者数",
             "active_investors": "参与交易的投资者数",
             "cn_1y": "中国 1 年期国债 %",
@@ -377,12 +414,12 @@ TABLES: dict[str, dict] = {
         },
     },
     "derived_indicator": {
-        "purpose": "宏观指标（派生计算）：由宏观原始值按公式算出（如 PMI 分项差、剪刀差），一行一个「指标 × 统计期」。",
-        "note": "与 `macro_observation` 分开存放，采集值不会被派生结果覆盖；`formula` 保留可追溯的计算式。",
+        "purpose": "宏观指标（派生计算）：由宏观原始值（及国债收益率）按公式算出（如 PMI 分项差、剪刀差、巴菲特指标、中美实际利率），一行一个「指标 × 统计期」。",
+        "note": "与 `macro_observation` 分开存放，采集值不会被派生结果覆盖；`formula` 保留可追溯的计算式；D 组辅助宏观（巴菲特指标 / 中国实际利率 / 美国实际利率）v3.5 起改为按交易日逐日计算（`date=YYYY-MM-DD`），GDP_TTM/CPI/美国CPI 取截至当月最近一期，仅展示解释不参与四票。",
         "columns": {
             "code": "指标代码",
             "name": "指标名称",
-            "date": "统计期 `YYYY-MM`",
+            "date": "统计期：月度指标 `YYYY-MM`；D 组辅助宏观日频为交易日 `YYYY-MM-DD`",
             "value": "计算值",
             "unit": "单位",
             "formula": "计算公式说明",
@@ -691,6 +728,9 @@ TRADE_SOURCE_NAMES = {
     "risk_premium": "权益溢价",
     "bond_yield": "国债收益率",
     "index_futures": "股指期货持仓与基差",
+    "a_share_mc": "A股总市值",
+    "index_roe": "指数ROE_TTM",
+    "high_low": "20日新高新低",
 }
 
 # 采集指标「交易各源覆盖」的表清单与展示顺序：宽表在前，源表按业务顺序。
@@ -700,6 +740,7 @@ TRADE_SOURCE_NAMES = {
 TRADE_SOURCE_TABLES = [
     "trade_observation",
     "trade_exchange_raw",
+    "trade_a_share_mc_raw",
     "trade_margin_raw",
     "trade_snapshot_raw",
     "trade_breadth_raw",
@@ -707,6 +748,8 @@ TRADE_SOURCE_TABLES = [
     "trade_risk_premium_raw",
     "trade_bond_yield_raw",
     "trade_index_futures_raw",
+    "trade_index_roe_raw",
+    "trade_high_low_raw",
 ]
 
 # ---------------------------------------------------------------- 质量检查口径
@@ -735,6 +778,8 @@ QUALITY_CHECKS: list[dict] = [
      "keys": ["amount", "pct_change"], "freq": "daily", "since": "2026-11-24"},
     {"table": "trade_exchange_raw", "date_col": "trade_date", "label": "交易所成交",
      "keys": ["sse_amount", "szse_amount"], "freq": "daily"},
+    {"table": "trade_a_share_mc_raw", "date_col": "trade_date", "label": "A股总市值",
+     "keys": ["a_share_mc"], "freq": "daily", "since": "2021-12-27"},
     {"table": "trade_breadth_raw", "date_col": "trade_date", "label": "涨跌家数",
      "keys": ["up_count", "down_count"], "freq": "daily"},
     {"table": "trade_congestion_raw", "date_col": "trade_date", "label": "成交集中度",

@@ -422,6 +422,44 @@ def _init_schema_impl(path: str | Path) -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_tex_date ON trade_exchange_raw(trade_date DESC);
 
+            -- A股总市值（沪深）日频原始表：按交易日采集（沪市亿元原值 + 深市元原值；a_share_mc 合计亿元）
+            CREATE TABLE IF NOT EXISTS trade_a_share_mc_raw (
+                biz_key TEXT PRIMARY KEY,
+                trade_date TEXT NOT NULL,
+                sse_total_mv REAL,
+                szse_total_mv REAL,
+                a_share_mc REAL,
+                source TEXT,
+                collected_at TEXT,
+                run_id TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_tamc_date ON trade_a_share_mc_raw(trade_date DESC);
+
+            -- 指数 ROE_TTM（日频）：韭圈儿 index-valuation metric=roe，按交易日落库
+            CREATE TABLE IF NOT EXISTS trade_index_roe_raw (
+                biz_key TEXT PRIMARY KEY,
+                trade_date TEXT NOT NULL,
+                index_code TEXT NOT NULL,
+                index_name TEXT,
+                roe_ttm REAL,
+                source TEXT,
+                collected_at TEXT,
+                run_id TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_tiroe_date ON trade_index_roe_raw(trade_date DESC);
+
+            -- 20日新高/新低家数（日频）：乐咕乐股 stock_a_high_low_statistics
+            CREATE TABLE IF NOT EXISTS trade_high_low_raw (
+                biz_key TEXT PRIMARY KEY,
+                trade_date TEXT NOT NULL,
+                new_high_cnt INTEGER,
+                new_low_cnt INTEGER,
+                source TEXT,
+                collected_at TEXT,
+                run_id TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_thl_date ON trade_high_low_raw(trade_date DESC);
+
             CREATE TABLE IF NOT EXISTS trade_margin_raw (
                 biz_key TEXT PRIMARY KEY,
                 trade_date TEXT NOT NULL,
@@ -486,8 +524,7 @@ def _init_schema_impl(path: str | Path) -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_tcongestion_date ON trade_congestion_raw(trade_date DESC);
 
-            -- 权益溢价与指数估值（15 序列）：原有权益溢价 7 序列（6 采集 + 派生 csi_dividend）
-            -- + 指数 PE 8 序列（pe_*，metric=pe，risk_premium 存 PE 倍数、close 存指数收盘）。
+            -- 权益溢价与指数估值（20 序列）：权益溢价 11 序列（6 采集 + 5 派生）+ 指数 PE 9 序列（pe_*，metric=pe，risk_premium 存 PE 倍数、close 存指数收盘）。
             -- 一行 = 一个交易日 × 一个序列；数据源已算好指标，采集层原样落库。
             CREATE TABLE IF NOT EXISTS trade_risk_premium_raw (
                 biz_key TEXT PRIMARY KEY,
@@ -623,6 +660,7 @@ def _init_schema_impl(path: str | Path) -> None:
                 securities_balance REAL,
                 financing_to_float_mv REAL,
                 financing_buy_pct REAL,
+                turnover_rate REAL,
                 debt_investors REAL,
                 active_investors REAL,
                 cn_1y REAL, cn_5y REAL, cn_10y REAL, cn_30y REAL,
@@ -827,6 +865,7 @@ def _init_schema_impl(path: str | Path) -> None:
         # 旧库在线升级：只补列，不重建/不清理任何采集原数据。
         _ensure_column(conn, "trade_observation", "risk_premium", "REAL")
         _ensure_column(conn, "trade_observation", "active_investors", "REAL")
+        _ensure_column(conn, "trade_observation", "turnover_rate", "REAL")
         for _col in ("cn_1y", "cn_5y", "cn_10y", "cn_30y",
                      "us_1y", "us_5y", "us_10y", "us_30y"):
             _ensure_column(conn, "trade_observation", _col, "REAL")
@@ -1003,8 +1042,14 @@ def _notify_db_write(path) -> None:
 def macro_biz_key(code: str, date: str) -> str:
     return f"{code}_{str(date)[:7].replace('-', '')}"
 
+def derived_date_norm(date: str) -> str:
+    """派生日期归一化：日频保留 YYYY-MM-DD，月度保留 YYYY-MM。"""
+    s = str(date or "").strip()
+    return s[:10] if len(s) >= 10 else s[:7]
+
+
 def derived_biz_key(code: str, date: str) -> str:
-    return f"derived_{code}_{str(date)[:7].replace('-', '')}"
+    return f"derived_{code}_{derived_date_norm(date).replace('-', '')}"
 
 def _date_order_sql(order: str) -> str:
     """把外部传入的排序方向映射为安全的 SQL 关键字（默认降序）。"""

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from .core import ETF_COLUMNS, ETF_FALLBACK_MARK, ETF_VERSION_KEY, INDEX_COLUMNS, MACRO_COLUMNS, _bumps_etf_version, _bumps_version, _clean, _date_order_sql, connect, derived_biz_key, etf_biz_key, index_biz_key, init_schema, macro_biz_key
+from .core import ETF_COLUMNS, ETF_FALLBACK_MARK, ETF_VERSION_KEY, INDEX_COLUMNS, MACRO_COLUMNS, _bumps_etf_version, _bumps_version, _clean, _date_order_sql, connect, derived_biz_key, derived_date_norm, etf_biz_key, index_biz_key, init_schema, macro_biz_key
 from ..premium_series import shift_months
 
 @_bumps_version
@@ -56,7 +56,7 @@ def upsert_derived(path: str | Path, df: pd.DataFrame) -> int:
     records = []
     for _, r in df.iterrows():
         code = str(r.get("code", "")).strip()
-        date = str(r.get("date", ""))[:7]
+        date = derived_date_norm(r.get("date", ""))
         if not code or not date:
             continue
         records.append((
@@ -65,7 +65,15 @@ def upsert_derived(path: str | Path, df: pd.DataFrame) -> int:
             str(r.get("formula", "") or ""), str(r.get("grp", "") or ""),
             str(r.get("source", "") or ""), str(r.get("computed_at", "") or ""),
         ))
+    daily_codes = sorted({r[1] for r in records if len(r[3]) == 10})
     with connect(path) as conn:
+        if daily_codes:
+            # 这些指标已升级为日频（YYYY-MM-DD）：清理旧版月度（YYYY-MM）行，避免月/日混排
+            qmarks = ",".join("?" for _ in daily_codes)
+            conn.execute(
+                f"DELETE FROM derived_indicator WHERE length(date)=7 AND code IN ({qmarks})",
+                daily_codes,
+            )
         conn.executemany(
             """
             INSERT INTO derived_indicator(
@@ -91,7 +99,7 @@ def replace_derived(path: str | Path, df: pd.DataFrame) -> int:
 def read_derived(path: str | Path, month: str | None = None) -> pd.DataFrame:
     """读取派生指标；month 为 YYYY-MM，留空返回全部。"""
     init_schema(path)
-    where = " WHERE date=?" if month else ""
+    where = " WHERE substr(date,1,7)=?" if month else ""
     args = [str(month)[:7]] if month else []
     with connect(path) as conn:
         rows = conn.execute(
@@ -105,7 +113,7 @@ def derived_months(path: str | Path) -> list[str]:
     init_schema(path)
     with connect(path) as conn:
         rows = conn.execute(
-            "SELECT DISTINCT date FROM derived_indicator ORDER BY date DESC"
+            "SELECT DISTINCT substr(date,1,7) AS date FROM derived_indicator ORDER BY date DESC"
         ).fetchall()
     return [r["date"] for r in rows]
 

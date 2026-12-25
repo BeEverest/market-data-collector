@@ -467,8 +467,8 @@ def collect_trade_raw(config: dict, monitor: Monitor, *, start_date=None, end_da
 
     默认不读取持久化的 trade.start_date/end_date，始终按最近已结束交易日采集；
     精确采集表单临时传入的日期仍然最高优先。
-    risk_premium_codes：权益溢价与指数估值 来源可选子集（15 项指标代码），
-    省略/为空=该来源全部 14 个采集序列；仅对 risk_premium 来源生效。
+    risk_premium_codes：权益溢价与指数估值 来源可选子集（20 项指标代码），
+    省略/为空=该来源全部 15 个采集序列；仅对 risk_premium 来源生效。
     """
     fetch_cfg = config.get("fetch", {})
     trade_cfg = config.get("trade", {})
@@ -487,7 +487,7 @@ def collect_trade_raw(config: dict, monitor: Monitor, *, start_date=None, end_da
 
 def _finish_trade(monitor: Monitor, raw: dict[str, pd.DataFrame], config: dict,
                   risk_premium_codes: list[str] | None = None) -> dict[str, int]:
-    """把交易原始数据写入 8 张原始表（幂等 upsert），并记录采集统计。返回各表写入行数。"""
+    """把交易原始数据写入 9 张原始表（幂等 upsert），并记录采集统计。返回各表写入行数。"""
     db_path = _db_path(config)
     if not db_path:
         logger.warning("[交易] 交易原始表需 SQLite 存储，文件模式跳过")
@@ -496,6 +496,8 @@ def _finish_trade(monitor: Monitor, raw: dict[str, pd.DataFrame], config: dict,
     monitor.save()
     written = {
         "exchange": storage.upsert_trade_exchange(db_path, raw.get("exchange"), monitor.run_id),
+        "a_share_mc": storage.upsert_trade_a_share_mc(
+            db_path, raw.get("a_share_mc"), monitor.run_id),
         "margin": storage.upsert_trade_margin(db_path, raw.get("margin"), monitor.run_id),
         "snapshot": storage.upsert_trade_snapshot(db_path, raw.get("snapshot"), monitor.run_id),
         "breadth": storage.upsert_trade_breadth(db_path, raw.get("breadth"), monitor.run_id),
@@ -507,12 +509,16 @@ def _finish_trade(monitor: Monitor, raw: dict[str, pd.DataFrame], config: dict,
         "index_futures_contracts": storage.upsert_trade_index_futures_contracts(
             db_path, getattr(raw.get("index_futures"), "attrs", {}).get("contract_rows"),
             monitor.run_id),
+        "index_roe": storage.upsert_trade_index_roe(
+            db_path, raw.get("index_roe"), monitor.run_id),
+        "high_low": storage.upsert_trade_high_low(
+            db_path, raw.get("high_low"), monitor.run_id),
     }
     # 采集统计：交易按原始源类别细分。
     # 完成度口径 = 当日接口是否成功执行，而非是否有新行：两融/快照等源在回溯日
     # 数据已存在时返回 0 行（幂等未新增），但接口执行成功，仍应计入"已采集"，
     # 否则周末总览会因为"成功但 0 行"误报未完成。
-    # 权益溢价与指数估值：全量/定时要求全部 14 个采集序列成功；精确采集按本次所选
+    # 权益溢价与指数估值：全量/定时要求全部 15 个采集序列成功；精确采集按本次所选
     # 采集序列（risk_premium_codes 去掉派生项 csi_dividend）判定完成度。
     selected_rp = (tuple(spec["code"] for spec in COLLECTED_RISK_PREMIUM_SERIES)
                    if risk_premium_codes is None else
@@ -520,6 +526,7 @@ def _finish_trade(monitor: Monitor, raw: dict[str, pd.DataFrame], config: dict,
                          if c in {spec["code"] for spec in COLLECTED_RISK_PREMIUM_SERIES}))
     source_iface = {
         "exchange": ("trade.sse_deal_daily", "trade.szse_summary"),
+        "a_share_mc": ("trade.a_share_mc",),
         "margin": ("trade.margin_account",),
         "snapshot": ("trade.stock_snapshot",),
         "breadth": ("trade.market_breadth",),
@@ -528,6 +535,9 @@ def _finish_trade(monitor: Monitor, raw: dict[str, pd.DataFrame], config: dict,
         "bond_yield": ("trade.bond_yield",),
         # 四品种各记一条成功；完成度要求 4 个全部成功（见下方 all_required）
         "index_futures": tuple(f"trade.index_futures.{h}" for h in ("IF", "IH", "IC", "IM")),
+        "index_roe": tuple(f"trade.index_roe.{c}" for c in
+                           ("sh", "hs300", "kc50", "cyb", "zzhl", "zz500")),
+        "high_low": ("trade.high_low",),
     }
     succeeded = {(r.get("interface_key") or "") for r in getattr(monitor, "records", [])
                  if r.get("status") == "success"}
@@ -558,11 +568,11 @@ def _finish_trade(monitor: Monitor, raw: dict[str, pd.DataFrame], config: dict,
             "collected_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         })
     storage.append_collection_stats(db_path, stat_records)
-    logger.info("[交易] 原始落库完成：交易所 %d / 两融 %d / 快照 %d / 涨跌家数 %d / 成交集中度 %d / 风险溢价 %d / 国债 %d / 股指期货主力 %d 行 / 股指期货全合约 %d 行（业务键幂等）",
-                written["exchange"], written["margin"], written["snapshot"],
+    logger.info("[交易] 原始落库完成：交易所 %d / A股总市值 %d / 两融 %d / 快照 %d / 涨跌家数 %d / 成交集中度 %d / 风险溢价 %d / 国债 %d / 股指期货主力 %d 行 / 股指期货全合约 %d 行 / 指数ROE %d / 新高新低 %d（业务键幂等）",
+                written["exchange"], written["a_share_mc"], written["margin"], written["snapshot"],
                 written["breadth"], written["congestion"], written["risk_premium"],
                 written["bond_yield"], written["index_futures"],
-                written["index_futures_contracts"])
+                written["index_futures_contracts"], written["index_roe"], written["high_low"])
     return written
 
 

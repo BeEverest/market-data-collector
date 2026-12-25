@@ -16,13 +16,14 @@ CLEAN_TARGETS = {
 }
 
 # 系统硬规则：采集原数据是权威资产，不得进入任何自动/批量清理范围。
-# 交易 8 张 *_raw 表尤其不可删除；观测表只能在用户显式确认后按口径清理。
+# 交易 12 张 *_raw 表尤其不可删除；观测表只能在用户显式确认后按口径清理。
 
 IMMUTABLE_RAW_TABLES = (
-    "trade_exchange_raw", "trade_margin_raw", "trade_snapshot_raw",
+    "trade_exchange_raw", "trade_a_share_mc_raw", "trade_margin_raw", "trade_snapshot_raw",
     "trade_breadth_raw", "trade_congestion_raw", "trade_risk_premium_raw",
     "trade_bond_yield_raw", "trade_index_futures_raw",
     "trade_index_futures_contract_raw",
+    "trade_index_roe_raw", "trade_high_low_raw",
 )
 
 COLLECTED_DATA_TABLES = IMMUTABLE_RAW_TABLES + tuple(

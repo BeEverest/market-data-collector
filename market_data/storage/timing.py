@@ -393,7 +393,9 @@ def status_counts(path: str | Path) -> dict:
             "SELECT COUNT(*) AS rows FROM trade_observation"
         ).fetchone()
         raw_rows = {}
-        for tname, tkey in [("exchange", "trade_exchange_raw"), ("margin", "trade_margin_raw"),
+        for tname, tkey in [("exchange", "trade_exchange_raw"),
+                            ("a_share_mc", "trade_a_share_mc_raw"),
+                            ("margin", "trade_margin_raw"),
                             ("snapshot", "trade_snapshot_raw"), ("breadth", "trade_breadth_raw"),
                             ("congestion", "trade_congestion_raw"),
                             ("risk_premium", "trade_risk_premium_raw"),

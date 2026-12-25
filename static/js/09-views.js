@@ -50,7 +50,7 @@ const VIEWS = {
     statCard('database','ic-blue',fmt(State.S.macro_rows),'宏观观测',fmt(State.S.macro_indicators)+' 指标','t-blue')+
     statCard('coins','ic-green',fmt(State.S.etf_rows),'ETF 日频',fmt(State.S.etf_codes)+' 标的','t-blue')+
     statCard('chart-line','ic-purple',fmt(State.S.index_rows),'指数日线',fmt(State.S.index_codes)+' 指数','t-blue')+
-    statCard('scale','ic-orange',fmt(State.S.trade_rows),'交易观测','含 8 类交易原始表','t-green'))
+    statCard('scale','ic-orange',fmt(State.S.trade_rows),'交易观测','含 9 类交易原始表','t-green'))
     +`<div class="card"><div class="card-header"><h3><i class="ti ti-target" style="color:var(--blue)"></i> 当日采集完成度</h3><span class="sub">基准日 ${esc(State.OV_SUMMARY?.as_of||State.LAST||'—')} · 实际/预期按去重标的数统计</span></div><div class="card-body" data-ov-today>${ovTodayCards()}</div></div>
     <div class="grid-2"><div class="card"><div class="card-header"><h3><i class="ti ti-chart-area" style="color:var(--blue)"></i> 数据资产分布 · 细分口径</h3><span class="sub">按观测表存量行数</span></div><div class="card-body"><div id="ovAssetChart" style="height:430px"></div></div></div>
       <div class="card"><div class="card-header"><h3><i class="ti ti-clock" style="color:var(--ok)"></i> 最近运行</h3><span class="sub">任务中心最近 8 条</span></div><div class="card-body" data-recent-runs>${recentRunsTable()}</div></div></div>
@@ -121,7 +121,7 @@ const VIEWS = {
       + `<div class="card"><div class="card-header"><h3><i class="ti ti-list-check" style="color:var(--blue)"></i> 交易源目录（参考）</h3><span class="sub">采集层原始数据源 · 计算层据此派生 11 项交易指标</span></div><div class="card-body">
         <div class="table-responsive">${tbl(['代码','数据源名称','接口','单位','粒度','字段说明','来源'],
           cat.map(x=>[esc(x.code), esc(x.name), esc(x.iface), esc(x.unit), esc(x.granularity), esc(x.fields||'—'), esc(x.source||'—')]))}</div>
-        <div class="formula-note" style="margin-top:10px">交易原始表（exchange / margin / snapshot / breadth / congestion / risk_premium / bond_yield）为权威数据，**永不清理**；宏观指标由计算层从原始表重算。</div>
+        <div class="formula-note" style="margin-top:10px">交易原始表（exchange / a_share_mc / margin / snapshot / breadth / congestion / risk_premium / bond_yield / index_futures / index_roe / high_low）为权威数据，**永不清理**；宏观指标由计算层从原始表重算。A股总市值（A_SHARE_MC）由月度宏观采集改为日交易采集，月末值供 A股总市值/M2 与巴菲特指标派生。</div>
       </div></div>`;
   },
 
@@ -178,12 +178,12 @@ const VIEWS = {
   tradecalc:()=>`<div class="trigger-grid">
     <div class="trigger-card"><div class="tc-head"><h3>🔁 手动重算 <small>兜底</small></h3><span class="badge bg-blue-lt">已就绪</span></div><div class="tc-body">
       <div class="tc-row"><button class="btn btn-primary btn-sm" data-act="trade-recalc-all">重新计算全部</button><label class="prec-field">按交易日 <input class="prec-input" type="date" value="${State.LAST}" style="width:130px" data-trade-recalc-date></label><button class="btn btn-sm" data-act="trade-recalc-date">重算该日</button></div>
-      <div class="tc-note"><b>计算范围</b>：读取 8 类交易原始表（exchange / margin / snapshot / breadth / congestion / risk_premium / bond_yield / index_futures），重算 11 项交易指标写入 trade_observation，并派生中证红利股息溢价率、计算权益溢价与指数估值 15 指标 × 6 窗口百分位写入 trade_risk_premium_percentile。<br>「重新计算全部」：覆盖全部有原始数据的交易日，整表替换；「重算该日」：仅覆盖所选交易日。「交易指标最新值」与「权益溢价百分位」即上述计算结果；原始表只读不改、永不清理，差分/占比分母始终基于原始值计算。</div></div></div>
+      <div class="tc-note"><b>计算范围</b>：读取交易原始表（exchange / a_share_mc / margin / snapshot / breadth / congestion / risk_premium / bond_yield / index_futures / index_roe / high_low），重算 11 项交易指标写入 trade_observation，并派生中证红利股息溢价率、计算权益溢价与指数估值 22 指标 × 6 窗口百分位写入 trade_risk_premium_percentile。<br>「重新计算全部」：覆盖全部有原始数据的交易日，整表替换；「重算该日」：仅覆盖所选交易日。「交易指标最新值」与「权益溢价百分位」即上述计算结果；原始表只读不改、永不清理，差分/占比分母始终基于原始值计算。</div></div></div>
     <div class="trigger-card"><div class="tc-head"><h3>📊 原始数据覆盖</h3></div><div class="tc-body">
       <div class="tc-row"><span class="hint">交易所概况 / 两融账户 / 全A个股快照 · 共 ${fmt(State.S.trade_rows)} 交易日</span></div>
-      <div class="tc-note">全A个股快照与股指期货持仓与基差由独立定时任务每日采集当天（快照 18:00 实时、股指期货 17:00 中金所收盘后发布），不纳入主调度；快照历史交易日可用「精确采集」指定日期走历史行情补数（新浪历史行情主源 + 东财兜底，逐股补数，需库内已有快照代码清单）；集中度与涨跌家数自采集日起累计。八类原始表：exchange / margin / snapshot / breadth / congestion / risk_premium / bond_yield / index_futures（股指期货持仓与基差，IF/IH/IC/IM，2024-01-01 起）；其中 risk_premium 长表同时存放权益溢价 7 项与指数 PE 8 项（PE 序号 pe_*）。</div></div></div></div>
+      <div class="tc-note">全A个股快照与股指期货持仓与基差由独立定时任务每日采集当天（快照 18:00 实时、股指期货 17:00 中金所收盘后发布），不纳入主调度；快照历史交易日可用「精确采集」指定日期走历史行情补数（新浪历史行情主源 + 东财兜底，逐股补数，需库内已有快照代码清单）；集中度与涨跌家数自采集日起累计。交易原始表：exchange / a_share_mc / margin / snapshot / breadth / congestion / risk_premium / bond_yield / index_futures（股指期货持仓与基差，IF/IH/IC/IM，2024-01-01 起）/ index_roe / high_low；其中 risk_premium 长表同时存放权益溢价 11 项（含 4 条派生 ERP）与指数 PE 11 项（含 pe_sh / pe_hs300 / pe_zzhl）。</div></div></div></div>
     <div class="card"><div class="card-header"><h3><i class="ti ti-list-check" style="color:var(--blue)"></i> 交易指标最新值</h3><span class="sub">${State.LAST}</span></div><div class="card-body">${tbl(['指标代码','指标名称','最新值','单位','数据来源'],State.TRADE_LATEST)}</div></div>
-    <div class="card" data-trade-pct-card><div class="card-header"><h3><i class="ti ti-chart-line" style="color:var(--green)"></i> 权益溢价百分位</h3><span class="sub">15 指标 × 6 窗口 · 逐日历史 · 悬浮查看样本天数</span></div><div class="card-body">
+    <div class="card" data-trade-pct-card><div class="card-header"><h3><i class="ti ti-chart-line" style="color:var(--green)"></i> 权益溢价百分位</h3><span class="sub">22 指标 × 6 窗口 · 逐日历史 · 悬浮查看样本天数</span></div><div class="card-body">
       <div class="ctl-params" data-preview-filter data-kind="tradepct" style="margin-bottom:10px">
         <select class="form-select" data-filter-variety title="按指标筛选" style="width:170px">
           <option value="">指标 · 全部</option>
@@ -200,7 +200,7 @@ const VIEWS = {
       </div>
       <div data-preview-table="tradepct"></div><div data-preview-pager="tradepct"></div>
     </div></div>
-    <div class="formula-note"><div><b>全A成交额</b> = 沪成交金额(亿元) + 深成交金额(元)÷1e8</div><div><b>成交额20日均线</b> = 全A成交额近20个交易日滚动均值（基于完整历史计算、不随展示窗口截断失真，上图金色基准线）</div><div><b>成交集中度(前5%)</b> = 个股成交额降序前 5% 之和 ÷ 全A成交额 ×100% · <b>两融余额</b> = 融资余额 + 融券余额</div><div><b>融资余额占流通市值比</b> = 融资余额 ÷（沪流通市值 + 深流通市值÷1e8）×100% · <b>融资买入额占比</b> = 融资买入额 ÷ 全A成交额 ×100%</div><div><b>融资保证金比例</b> 为政策阶梯常量（当前 100%），按交易日匹配生效值 · <b>涨跌家数</b> 由快照涨跌幅统计</div><div><b>沪深300/万得全A 风险溢价率</b> = 韭圈儿/股债性价比 FED 差值直采（1/指数 PE_TTM − 10年期国债收益率），单位 %，数值越高代表股票性价比越高；<b>股息溢价率</b> = 指数股息率 − 10年期国债收益率</div><div><b>中证红利风险溢价率</b> = 韭圈儿指数估值 metric=premium_diff 直采；<b>中证红利股息率</b> = metric=xilv 直采；<b>中证红利股息溢价率</b> = 当日股息率 − 当日中债10年期国债收益率（数据处理阶段派生，历史自 2016-12-21 起）</div><div><b>指数 PE（TTM，倍）</b> = 指数总市值 ÷ 最近四个季度归母净利润之和（metric=pe；科创50 / 创业板指 / 科创综指 / 中证500 / 中证1000 / 中证2000 / 纳斯达克100 / 标普500），数值越高估值越贵；<b>当日值</b>按指标单位显示（权益溢价为 %、指数 PE 为 倍）</div><div><b>权益溢价百分位</b> =（窗口内指标值低于当日值天数 + 0.5×等于当日值天数）÷ 窗口有效样本天数 ×100%；6 窗口：近半年（自然月回推）/近1年/近3年/近5年/近10年/全部；只使用截至当日历史，历史不足按已有样本；在数据处理阶段自行计算，不采集源接口百分位；指数 PE 百分位越高代表估值越贵</div></div>`,
+    <div class="formula-note"><div><b>全A成交额</b> = 沪成交金额(亿元) + 深成交金额(元)÷1e8</div><div><b>成交额20日均线</b> = 全A成交额近20个交易日滚动均值（基于完整历史计算、不随展示窗口截断失真，上图金色基准线）</div><div><b>成交集中度(前5%)</b> = 个股成交额降序前 5% 之和 ÷ 全A成交额 ×100% · <b>两融余额</b> = 融资余额 + 融券余额</div><div><b>融资余额占流通市值比</b> = 融资余额 ÷（沪流通市值 + 深流通市值÷1e8）×100% · <b>融资买入额占比</b> = 融资买入额 ÷ 全A成交额 ×100%</div><div><b>融资保证金比例</b> 为政策阶梯常量（2026-11-30 起 80%、当前 80%），按交易日匹配生效值 · <b>涨跌家数</b> 由快照涨跌幅统计</div><div><b>沪深300/万得全A 风险溢价率</b> = 韭圈儿/股债性价比 FED 差值直采（1/指数 PE_TTM − 10年期国债收益率），单位 %，数值越高代表股票性价比越高；<b>股息溢价率</b> = 指数股息率 − 10年期国债收益率</div><div><b>中证红利风险溢价率</b> = 韭圈儿指数估值 metric=premium_diff 直采；<b>中证红利股息率</b> = metric=xilv 直采；<b>中证红利股息溢价率</b> = 当日股息率 − 当日中债10年期国债收益率（数据处理阶段派生，历史自 2016-12-21 起）</div><div><b>指数 PE（TTM，倍）</b> = 指数总市值 ÷ 最近四个季度归母净利润之和（metric=pe；科创50 / 创业板指 / 上证指数 / 科创综指 / 中证500 / 中证1000 / 中证2000 / 纳斯达克100 / 标普500），数值越高估值越贵；<b>当日值</b>按指标单位显示（权益溢价为 %、指数 PE 为 倍）</div><div><b>权益溢价百分位</b> =（窗口内指标值低于当日值天数 + 0.5×等于当日值天数）÷ 窗口有效样本天数 ×100%；6 窗口：近半年（自然月回推）/近1年/近3年/近5年/近10年/全部；只使用截至当日历史，历史不足按已有样本；在数据处理阶段自行计算，不采集源接口百分位；指数 PE 百分位越高代表估值越贵</div></div>`,
 
   /* ---------------- 数据看板 ---------------- */
   dashmacro:()=>dashShell('macro'), dashmacro_us:()=>dashShell('macro_us'), dashfund:()=>dashShell('fund'),
@@ -298,8 +298,8 @@ const VIEWS = {
       ['宏观指标（全部）', `月度 · 次月发布`, win(mw.start,mw.end), `主调度 ${mainTime} 按滚动窗口采当前月往前 ${lb} 个月（共 ${lb+1} 期），幂等 upsert；覆盖刚发布的上月数据`],
       ['ETF 基金（全部）', `日频 · 每交易日`, win(W.etf?.start,W.etf?.end), `主调度 ${mainTime}，按 etf.default_trade_days=${W.etf?.days??'—'} 采最近已结束交易日`],
       ['指数日线（全部）', `日频 · 每交易日`, win(W.index?.start,W.index?.end), `最近一个已结束交易日（start=end）`],
-      ['交易原始数据（8 类）', `日频 · 每交易日`, win(W.trade?.start,W.trade?.end), `主调度 ${mainTime} 默认采 T-1（${W.trade?.start||'—'}）的 6 类：交易所概况 / 两融 / 涨跌家数 / 集中度 / 权益溢价与指数估值 / 国债收益率；股指期货与快照由下方独立任务采当天`],
-      ['　└ 交易所概况 / 涨跌家数 / 集中度 / 权益溢价与指数估值 / 国债收益率', `日频 · T-1`, win(W.trade?.start,W.trade?.end), `随主调度 ${mainTime} 按最近已结束交易日采集（T-1，收盘后发布）`],
+      ['交易原始数据（9 类）', `日频 · 每交易日`, win(W.trade?.start,W.trade?.end), `主调度 ${mainTime} 默认采 T-1（${W.trade?.start||'—'}）的 7 类：交易所概况 / A股总市值 / 两融 / 涨跌家数 / 集中度 / 权益溢价与指数估值 / 国债收益率；股指期货与快照由下方独立任务采当天`],
+      ['　└ 交易所概况 / A股总市值 / 涨跌家数 / 集中度 / 权益溢价与指数估值 / 国债收益率', `日频 · T-1`, win(W.trade?.start,W.trade?.end), `随主调度 ${mainTime} 按最近已结束交易日采集（T-1，收盘后发布）；A股总市值由沪深交易所市价总值日频汇总，替代原宏观月度 A_SHARE_MC`],
       ['　└ 股指期货持仓与基差（IF/IH/IC/IM）', `日频 · 当天`, `当天`, `独立定时任务「股指期货持仓与基差采集」${fmtTask(tradeTask('index_futures'))}（中金所当日收盘后发布，采当天单日，不再随主调度）`],
       ['　└ 两融账户', `日频 · T-1 发布偏晚`, win(W.trade?.start,W.trade?.end), `独立定时任务「两融账户采集」${fmtTask(tradeTask('margin'))}（发布偏晚，独立于主调度）`],
       ['　└ 全A个股快照', `日频 · 每交易日`, `当日 / 历史可补采`, `独立定时任务「交易数据-个股快照」${fmtTask(tradeTask('snapshot'))}采当日实时（收盘后落库）；历史日期可用「精确采集」指定 start / end 走历史行情补数（新浪主源 + 东财兜底，逐股补数，需库内已有快照代码清单），派生集中度与涨跌家数兜底`],

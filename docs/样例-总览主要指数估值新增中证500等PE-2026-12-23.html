@@ -1,195 +1,30 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>总览导航 · 主要指数估值（新增中证500/1000/2000 PE + 科创50/纳斯达克100 区别显示）</title>
-<style>
-  :root{
-    --bg:#071628; --card:#102742; --card-2:#132e4c; --line:#243a59;
-    --muted:#9bb0cc; --ink:#e8f0fb; --blue:#5b9bff; --up:#ff3b30;
-    --down:#00d47e; --ok:#35c98b; --warn:#f5b85c;
-  }
-  *{box-sizing:border-box}
-  body{margin:0;background:var(--bg);color:var(--ink);
-    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
-    padding:22px 26px 40px}
-  .wrap{max-width:1080px;margin:0 auto}
-  .page-head{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:14px}
-  .page-head h1{font-size:17px;margin:0;letter-spacing:.3px}
-  .page-head .badge{font-size:10.5px;color:var(--warn);border:1px solid rgba(245,184,92,.45);
-    background:rgba(245,184,92,.1);border-radius:20px;padding:2px 9px}
-  .page-head .note{font-size:11px;color:var(--muted);margin-left:auto}
-  .card{background:linear-gradient(165deg,rgba(91,155,255,.06),rgba(16,39,66,0) 45%),var(--card);
-    border:1px solid var(--line);border-radius:12px;overflow:hidden;
-    box-shadow:0 2px 10px rgba(2,10,22,.35)}
-  .card-header{display:flex;align-items:center;gap:8px;padding:11px 15px 9px;
-    border-bottom:1px solid rgba(148,163,184,.12)}
-  .card-header h3{font-size:13px;margin:0;font-weight:650;letter-spacing:.2px;display:flex;align-items:center;gap:7px}
-  .card-header .dot{width:7px;height:7px;border-radius:50%;display:inline-block}
-  .card-header .sub{margin-left:auto;font-size:10.5px;color:var(--muted)}
-  .card-body{padding:10px 15px 12px}
-  .toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 12px;
-    font-size:11px;color:var(--muted)}
-  .toolbar .switch{display:inline-flex;align-items:center;gap:7px;cursor:pointer;user-select:none;
-    border:1px solid rgba(148,163,184,.22);border-radius:20px;padding:4px 11px;
-    background:rgba(19,46,76,.55);color:var(--ink);font-size:11px}
-  .toolbar .switch input{accent-color:var(--warn);cursor:pointer}
-  .toolbar .legend{margin-left:auto;display:flex;gap:12px;flex-wrap:wrap}
-  .toolbar .legend span{display:inline-flex;align-items:center;gap:5px;font-size:10.5px}
-  .toolbar .legend i{width:9px;height:9px;border-radius:2px;display:inline-block}
-
-  /* 与生产 .ov-val-row 完全一致的 5 列网格 */
-  .ov-val-table{font-size:11.5px}
-  .ov-val-row{display:grid;grid-template-columns:1.05fr .8fr .7fr 1.05fr 1.85fr;align-items:center;gap:6px;
-    padding:8px 8px;border-bottom:1px solid rgba(148,163,184,.10);
-    border-radius:4px;transition:background .15s}
-  .ov-val-row:last-child{border-bottom:none}
-  .ov-val-head{font-size:10px;color:var(--muted);padding:0 8px 6px;border-bottom:1px solid rgba(148,163,184,.16)}
-  .ov-val-name{font-weight:650;font-size:12px;display:flex;align-items:center;gap:5px;white-space:nowrap}
-  .ov-val-name .code{font-size:9px;color:var(--muted);font-weight:400;letter-spacing:.1px}
-  .ov-val-row .num{text-align:right;font-variant-numeric:tabular-nums;font-size:12.5px;font-weight:650;white-space:nowrap}
-  .ov-val-metric{text-align:right;white-space:nowrap;font-size:12.5px}
-  .ov-val-metric .m-label{font-size:9.5px;color:var(--muted);margin-right:3px}
-  .ov-val-metric b{font-weight:700;font-variant-numeric:tabular-nums}
-  .ov-val-metric small{font-size:9px;color:var(--muted);font-weight:400;margin-left:1px}
-  .ov-val-pct{display:flex;align-items:center;gap:7px}
-  .ov-val-track{position:relative;flex:1;min-width:56px;height:6px;border-radius:4px;background:rgba(148,163,184,.16)}
-  .ov-val-fill{position:absolute;left:0;top:0;bottom:0;border-radius:4px;opacity:.55}
-  .ov-val-mark{position:absolute;top:50%;width:9px;height:9px;border-radius:50%;background:#fff;
-    border:2px solid var(--muted);transform:translate(-50%,-50%);box-shadow:0 0 0 2px rgba(7,22,40,.85)}
-  .ov-val-num{width:46px;text-align:right;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
-  .ov-val-chg{font-size:12px!important}
-  .ov-val-chg.up{color:var(--up)!important}
-  .ov-val-chg.down{color:var(--down)!important}
-  .ov-val-chg.flat{color:var(--muted)!important}
-  .tag{font-size:9px;font-weight:600;padding:1px 5px;border-radius:4px;line-height:1.4;letter-spacing:.2px}
-  .tag-new{color:#86efac;background:rgba(53,201,139,.14);border:1px solid rgba(53,201,139,.38)}
-  .star{color:var(--warn);font-size:11px;line-height:1;margin-left:-2px}
-
-  /* 区别显示：科创50 / 创业板指 / 纳斯达克100 / 标普500 —— 整行底色填充 + 突出亮蓝字体 + 星标（无小竖条、无内阴影） */
-  .row-tech{background:rgba(91,155,255,.20)}
-  .row-tech .ov-val-name{color:#8cc0ff;font-weight:700}
-  .row-tech .num,.row-tech .ov-val-metric b{color:#a8d1ff}
-  .row-tech .ov-val-name .code{color:#8cc0ff;opacity:.75}
-
-  /* 新增 3 行（仅在「标记新增」开启时）—— 仅「新增」小标签，不整行染色 */
-  .row-new .ov-val-name{color:#dcfce7}
-
-  .foot-note{font-size:10px;color:var(--muted);line-height:1.6;margin-top:10px;padding-top:8px;
-    border-top:1px dashed rgba(148,163,184,.16)}
-  .foot-note code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:10px;
-    color:#9ec5ff;background:rgba(91,155,255,.10);border:1px solid rgba(91,155,255,.18);
-    padding:0 4px;border-radius:3px}
-  .notes{margin-top:14px;background:rgba(19,46,76,.45);border:1px solid rgba(148,163,184,.16);
-    border-radius:10px;padding:11px 15px 12px;font-size:11px;color:#c7d5ea;line-height:1.75}
-  .notes h4{margin:0 0 6px;font-size:11.5px;color:var(--ink);font-weight:650}
-  .notes ul{margin:0;padding-left:17px}
-  .notes li{margin:3px 0}
-  .notes b{color:var(--ink);font-weight:600}
-  .notes .split{display:grid;grid-template-columns:1.15fr 1fr;gap:18px}
-  @media(max-width:900px){.notes .split{grid-template-columns:1fr}}
-</style>
-</head>
-<body>
-<div class="wrap">
-  <div class="page-head">
-    <h1>总览导航 · 主要指数估值（样例）</h1>
-    <span class="badge">样例预览 · 未改代码</span>
-    <span class="note">数据：本地库 trade_risk_premium_raw + percentile，截至 2026-12-22</span>
-  </div>
-
-  <div class="card">
-    <div class="card-header">
-      <h3><span class="dot" style="background:var(--blue)"></span>主要指数估值</h3>
-      <span class="sub">10 行 · 点位 / 最新涨幅 / 估值指标 / 近5年百分位</span>
-    </div>
-    <div class="card-body">
-      <div class="toolbar">
-        <label class="switch"><input type="checkbox" id="techToggle" checked> 4 行重要指数（整行填充 + ★）</label>
-        <label class="switch"><input type="checkbox" id="newToggle" checked> 标记新增 3 行</label>
-        <div class="legend">
-          <span><i style="background:var(--warn)"></i>风险溢价率(%)</span>
-          <span><i style="background:var(--blue)"></i>PE(倍)</span>
-          <span><i style="background:rgba(91,155,255,.7)"></i>重要指数（整行填充 + ★）</span>
-          <span><i style="background:var(--ok)"></i>本次新增</span>
-        </div>
-      </div>
-      <div class="ov-val-table" id="valTable"></div>
-      <div class="foot-note">
-        顺序：<b>全A → 沪深300 → 中证红利 → 科创50 → 创业板指 → 中证500 → 中证1000 → 中证2000 → 纳斯达克100 → 标普500</b>。
-        全A / 沪深300 / 中证红利 使用风险溢价率（FED 差值，%）及其近5年百分位；其余 7 个指数使用 PE(TTM，倍) 及其近5年百分位。
-        方向：PE 百分位越低越便宜（蓝）；风险溢价率越高越便宜（金），两者含义相反。悬停行可看近10年 / 近3年 / 近1年百分位。
-      </div>
-    </div>
-  </div>
-
-  <div class="notes">
-    <div class="split">
-      <div>
-        <h4>本次变更内容</h4>
-        <ul>
-          <li><b>新增 3 行 PE，置于「创业板指」后</b>：中证500（<code>pe_csi500</code> / 000905.SH，25.88 倍）、中证1000（<code>pe_csi1000</code> / 000852.SH，35.86 倍）、中证2000（<code>pe_csi2000</code> / 932000.CSI，132.32 倍）。均在 <code>trade_risk_premium_raw</code> / <code>percentile</code> 已有数据，无需新增采集。</li>
-          <li><b>4 行整行填充区别显示</b>：科创50、创业板指、纳斯达克100、标普500 用整行淡蓝底色填充（rgba(91,155,255,.20)）+ 突出亮蓝字体（名称 #8cc0ff 加粗、点位/估值 #a8d1ff、百分位条 #8cc0ff）+ 金色「★」星标，底色、字体与星标三重突出、一眼可辨，无小竖条、无内阴影，百分位条按指标类型配色；新增 3 行（中证500/1000/2000）仅用「新增」小标签，不整行染色。</li>
-          <li><b>展示顺序</b>：估值行由 7 行扩展为 10 行，其它既有行口径与样式不变。</li>
-        </ul>
-      </div>
-      <div>
-        <h4>落地要点与待确认</h4>
-        <ul>
-          <li><b>后端</b>：<code>OVERVIEW_VALUATION_DEFS</code> 在 <code>cyb</code> 之后插入 3 项 <code>(csi500/csi1000/csi2000, …, pe_csi*, pe)</code>，<code>_build_overview_valuation</code> 自动按定义构建，无需改聚合逻辑。</li>
-          <li><b>前端</b>：<code>ovRenderValTable</code> 按 <code>key∈{kc50,cyb,ndx,spx}</code> 给行加整行填充类；CSS 增 <code>.ov-val-row.is-tech</code>（淡蓝整行底色 + 亮蓝字体 + ★ 星标，无小竖条、无内阴影）。表格行数增加，卡片高度自适应。</li>
-          <li><b>待确认</b>：新增 3 行是否也要在估值导航页签中同步体现（目前估值导航 mid/tech 页签已含这 3 条 PE 图）。</li>
-        </ul>
-      </div>
-    </div>
-  </div>
-</div>
-
+<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"><title>总览导航 · 主要指数估值（新增中证500等 PE + 重要指数区别显示）</title><style>:root{--bg:#071628;--card:#102742;--line:#243a59;--muted:#9bb0cc;--ink:#e8f0fb;--blue:#5b9bff;--up:#ff3b30;--down:#00d47e;--ok:#35c98b;--warn:#f5b85c}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;padding:22px 26px 40px}.wrap{max-width:1080px;margin:0 auto}.page-head{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:14px}.page-head h1{font-size:17px;margin:0}.page-head .badge{font-size:10.5px;color:var(--warn);border:1px solid rgba(245,184,92,.45);background:rgba(245,184,92,.1);border-radius:20px;padding:2px 9px}.page-head .note{font-size:11px;color:var(--muted);margin-left:auto}.card{background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}.card-header{display:flex;align-items:center;gap:8px;padding:11px 15px 9px;border-bottom:1px solid rgba(148,163,184,.12)}.card-header h3{font-size:13px;margin:0;font-weight:650;display:flex;align-items:center;gap:7px}.card-header .dot{width:7px;height:7px;border-radius:50%;display:inline-block}.card-header .sub{margin-left:auto;font-size:10.5px;color:var(--muted)}.card-body{padding:10px 15px 12px}.toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 12px;font-size:11px;color:var(--muted)}.toolbar .switch{display:inline-flex;align-items:center;gap:7px;cursor:pointer;border:1px solid rgba(148,163,184,.22);border-radius:20px;padding:4px 11px;background:rgba(19,46,76,.55);color:var(--ink);font-size:11px}.toolbar .switch input{accent-color:var(--warn);cursor:pointer}.toolbar .legend{margin-left:auto;display:flex;gap:12px;flex-wrap:wrap}.toolbar .legend span{display:inline-flex;align-items:center;gap:5px;font-size:10.5px}.toolbar .legend i{width:9px;height:9px;border-radius:2px;display:inline-block}.ov-val-table{font-size:11.5px}.ov-val-row{display:grid;grid-template-columns:1.05fr .8fr .7fr 1.05fr 1.85fr;align-items:center;gap:6px;padding:8px;border-bottom:1px solid rgba(148,163,184,.10);border-radius:4px}.ov-val-row:last-child{border-bottom:none}.ov-val-head{font-size:10px;color:var(--muted);padding:0 8px 6px;border-bottom:1px solid rgba(148,163,184,.16)}.ov-val-name{font-weight:650;font-size:12px;display:flex;align-items:center;gap:5px;white-space:nowrap}.ov-val-name .code{font-size:9px;color:var(--muted);font-weight:400}.ov-val-row .num{text-align:right;font-variant-numeric:tabular-nums;font-size:12.5px;font-weight:650;white-space:nowrap}.ov-val-metric{text-align:right;white-space:nowrap;font-size:12.5px}.ov-val-metric .m-label{font-size:9.5px;color:var(--muted);margin-right:3px}.ov-val-metric b{font-weight:700;font-variant-numeric:tabular-nums}.ov-val-metric small{font-size:9px;color:var(--muted);font-weight:400;margin-left:1px}.ov-val-pct{display:flex;align-items:center;gap:7px}.ov-val-track{position:relative;flex:1;min-width:56px;height:6px;border-radius:4px;background:rgba(148,163,184,.16)}.ov-val-fill{position:absolute;left:0;top:0;bottom:0;border-radius:4px;opacity:.55}.ov-val-mark{position:absolute;top:50%;width:9px;height:9px;border-radius:50%;background:#fff;border:2px solid var(--muted);transform:translate(-50%,-50%)}.ov-val-num{width:46px;text-align:right;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}.ov-val-chg{font-size:12px!important}.ov-val-chg.up{color:var(--up)!important}.ov-val-chg.down{color:var(--down)!important}.ov-val-chg.flat{color:var(--muted)!important}.tag{font-size:9px;font-weight:600;padding:1px 5px;border-radius:4px;line-height:1.4}.tag-new{color:#86efac;background:rgba(53,201,139,.14);border:1px solid rgba(53,201,139,.38)}.star{color:var(--warn);font-size:11px;line-height:1;margin-left:-2px}.row-tech{background:rgba(91,155,255,.20)}.row-tech .ov-val-name{color:#8cc0ff;font-weight:700}.row-tech .num,.row-tech .ov-val-metric b{color:#a8d1ff}.row-tech .ov-val-name .code{color:#8cc0ff;opacity:.75}.row-new .ov-val-name{color:#dcfce7}.foot-note{font-size:10px;color:var(--muted);line-height:1.6;margin-top:10px;padding-top:8px;border-top:1px dashed rgba(148,163,184,.16)}.notes{margin-top:14px;background:rgba(19,46,76,.45);border:1px solid rgba(148,163,184,.16);border-radius:10px;padding:11px 15px 12px;font-size:11px;color:#c7d5ea;line-height:1.75}.notes h4{margin:0 0 6px;font-size:11.5px;color:var(--ink);font-weight:650}.notes ul{margin:0;padding-left:17px}.notes li{margin:3px 0}.notes b{color:var(--ink);font-weight:600}.notes .split{display:grid;grid-template-columns:1.15fr 1fr;gap:18px}@media(max-width:900px){.notes .split{grid-template-columns:1fr}}</style></head><body><div class="wrap"><div class="page-head"><h1>总览导航 · 主要指数估值（样例）</h1><span class="badge">样例预览 · 未改代码</span><span class="note">数据：本地库 trade_risk_premium_raw + percentile，截至 2026-12-22</span></div>
+<div class="card"><div class="card-header"><h3><span class="dot" style="background:var(--blue)"></span>主要指数估值</h3><span class="sub">10 行 · 点位 / 最新涨幅 / 估值指标 / 近5年百分位</span></div><div class="card-body"><div class="toolbar"><label class="switch"><input type="checkbox" id="techToggle" checked> 4 行重要指数（整行填充 + ★）</label><label class="switch"><input type="checkbox" id="newToggle" checked> 标记新增 3 行</label><div class="legend"><span><i style="background:var(--warn)"></i>风险溢价率(%)</span><span><i style="background:var(--blue)"></i>PE(倍)</span><span><i style="background:rgba(91,155,255,.7)"></i>重要指数（整行填充 + ★）</span><span><i style="background:var(--ok)"></i>本次新增</span></div></div><div class="ov-val-table" id="valTable"></div><div class="foot-note">顺序：<b>全A → 沪深300 → 中证红利 → 科创50 → 创业板指 → 中证500 → 中证1000 → 中证2000 → 纳斯达克100 → 标普500</b>。前三行用风险溢价率（FED 差值，%），其余 7 行用 PE(TTM，倍)，均为近5年百分位。方向：PE 越低越便宜（蓝），风险溢价率反之（金）。悬停看近10年/近3年/近1年。</div></div></div>
+<div class="notes"><div class="split"><div><h4>本次变更内容</h4><ul><li><b>新增 3 行 PE，置于「创业板指」后</b>：中证500（pe_csi500 / 000905.SH，25.88 倍）、中证1000（pe_csi1000 / 000852.SH，35.86 倍）、中证2000（pe_csi2000 / 932000.CSI，132.32 倍），数据已在库内，无需新增采集。</li><li><b>4 行整行填充区别显示</b>：整行淡蓝底色 rgba(91,155,255,.20) + 亮蓝字体（名称 #8cc0ff、点位/估值 #a8d1ff、百分位条 #8cc0ff）+ 金色 ★；无小竖条、无内阴影。新增 3 行仅「新增」标签，不染色。</li><li><b>展示顺序</b>：估值行 7 → 10 行，既有行不变。</li></ul></div><div><h4>落地要点与待确认</h4><ul><li><b>后端</b>：OVERVIEW_VALUATION_DEFS 在 cyb 后插入 3 项 (csi500/csi1000/csi2000, …, pe_csi*, pe)，_build_overview_valuation 自动构建，无需改聚合逻辑。</li><li><b>前端</b>：ovRenderValTable 按 key∈{kc50,cyb,ndx,spx} 加整行填充类；CSS 增 .is-tech；高度自适应。</li><li><b>待确认</b>：新增 3 行是否同步到估值导航页签（mid/tech 已含）。</li></ul></div></div></div></div>
 <script>
-const ITEMS = [
-  {key:'all_a',name:'全A',code:'万得全A',metric:'risk_premium',metric_label:'风险溢价率',unit:'%',point:5429.54,chg:-1.32,value:3.58,pct_5y:80.24,pct_10y:86.15,pct_3y:67.48,pct_1y:97.27},
-  {key:'hs300',name:'沪深300',code:'000300.SH',metric:'risk_premium',metric_label:'风险溢价率',unit:'%',point:3956.55,chg:-0.78,value:6.05,pct_5y:69.43,pct_10y:82.72,pct_3y:62.19,pct_1y:96.09},
-  {key:'csi_dividend',name:'中证红利',code:'000922.CSI',metric:'risk_premium',metric_label:'风险溢价率',unit:'%',point:5564.41,chg:0.65,value:9.53,pct_5y:3.67,pct_10y:29.36,pct_3y:6.14,pct_1y:18.39},
-  {key:'kc50',name:'科创50',code:'000688.SH',metric:'pe',metric_label:'PE',unit:'倍',point:1280.35,chg:-3.73,value:41.85,pct_5y:20.01,pct_10y:14.34,pct_3y:3.51,pct_1y:0.21,tech:true},
-  {key:'cyb',name:'创业板指',code:'399006.SZ',metric:'pe',metric_label:'PE',unit:'倍',point:2284.84,chg:-3.40,value:26.48,pct_5y:7.38,pct_10y:3.69,pct_3y:12.33,pct_1y:5.97,tech:true},
-  {key:'csi500',name:'中证500',code:'000905.SH',metric:'pe',metric_label:'PE',unit:'倍',point:6485.18,chg:-1.32,value:25.88,pct_5y:54.25,pct_10y:45.90,pct_3y:27.89,pct_1y:1.85,isNew:true},
-  {key:'csi1000',name:'中证1000',code:'000852.SH',metric:'pe',metric_label:'PE',unit:'倍',point:6132.67,chg:-2.02,value:35.86,pct_5y:35.19,pct_10y:28.52,pct_3y:16.60,pct_1y:3.09,isNew:true},
-  {key:'csi2000',name:'中证2000',code:'932000.CSI',metric:'pe',metric_label:'PE',unit:'倍',point:2607.88,chg:-1.77,value:132.32,pct_5y:66.40,pct_10y:66.40,pct_3y:62.28,pct_1y:48.55,isNew:true},
-  {key:'ndx',name:'纳斯达克100',code:'NDX.GI',metric:'pe',metric_label:'PE',unit:'倍',point:27528.26,chg:-1.33,value:25.25,pct_5y:9.72,pct_10y:14.20,pct_3y:2.29,pct_1y:6.93,tech:true},
-  {key:'spx',name:'标普500',code:'SPX.GI',metric:'pe',metric_label:'PE',unit:'倍',point:7318.07,chg:-0.42,value:22.31,pct_5y:21.90,pct_10y:22.16,pct_3y:1.52,pct_1y:4.51,tech:true}
-];
-const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const D=[
+['全A','万得全A',0,5429.54,-1.32,3.58,80.24,86.15,67.48,97.27],
+['沪深300','000300.SH',0,3956.55,-0.78,6.05,69.43,82.72,62.19,96.09],
+['中证红利','000922.CSI',0,5564.41,0.65,9.53,3.67,29.36,6.14,18.39],
+['科创50','000688.SH',1,1280.35,-3.73,41.85,20.01,14.34,3.51,0.21,1],
+['创业板指','399006.SZ',1,2284.84,-3.40,26.48,7.38,3.69,12.33,5.97,1],
+['中证500','000905.SH',1,6485.18,-1.32,25.88,54.25,45.90,27.89,1.85,2],
+['中证1000','000852.SH',1,6132.67,-2.02,35.86,35.19,28.52,16.60,3.09,2],
+['中证2000','932000.CSI',1,2607.88,-1.77,132.32,66.40,66.40,62.28,48.55,2],
+['纳斯达克100','NDX.GI',1,27528.26,-1.33,25.25,9.72,14.20,2.29,6.93,1],
+['标普500','SPX.GI',1,7318.07,-0.42,22.31,21.90,22.16,1.52,4.51,1]];
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const $=id=>document.getElementById(id);
 function render(){
-  const techOn = document.getElementById('techToggle').checked;
-  const newOn = document.getElementById('newToggle').checked;
-  const head = `<div class="ov-val-row ov-val-head"><div>指数</div><div class="num">点位</div><div class="num">最新涨幅</div><div class="num">估值指标</div><div></div></div>`;
-  const rows = ITEMS.map(it=>{
-    const isTech = techOn && it.tech;
-    const isNew = newOn && it.isNew;
-    const color = isTech ? '#8cc0ff' : (it.metric==='risk_premium' ? '#f5b85c' : '#5b9bff');
-    const w = Math.max(0, Math.min(100, it.pct_5y));
-    const chgCls = it.chg>0 ? 'up' : (it.chg<0 ? 'down' : 'flat');
-    const chgTxt = (it.chg>0?'+':'') + it.chg.toFixed(2) + '%';
-    const cls = ['ov-val-row', isTech?'row-tech':'', isNew?'row-new':''].filter(Boolean).join(' ');
-    const badges = (isTech?'<span class="star">★</span>':'') + (isNew?'<span class="tag tag-new">新增</span>':'');
-    const tip = `近5年 ${it.pct_5y.toFixed(2)}% · 近10年 ${it.pct_10y.toFixed(2)}% · 近3年 ${it.pct_3y.toFixed(2)}% · 近1年 ${it.pct_1y.toFixed(2)}%`;
-    return `<div class="${cls}" title="${tip}">
-      <div class="ov-val-name">${esc(it.name)}${badges}<span class="code">${esc(it.code)}</span></div>
-      <div class="num">${it.point.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2})}</div>
-      <div class="num ov-val-chg ${chgCls}">${chgTxt}</div>
-      <div class="ov-val-metric"><span class="m-label">${esc(it.metric_label)}</span><b>${it.value.toFixed(2)}<small>${esc(it.unit)}</small></b></div>
-      <div class="ov-val-pct">
-        <div class="ov-val-track"><span class="ov-val-fill" style="width:${w}%;background:${color}"></span><span class="ov-val-mark" style="left:${w}%;border-color:${color}"></span></div>
-        <span class="ov-val-num" style="color:${color}">${it.pct_5y.toFixed(2)}%</span>
-      </div>
-    </div>`;
-  }).join('');
-  document.getElementById('valTable').innerHTML = head + rows;
+const t=$('techToggle').checked,n=$('newToggle').checked;
+let h='<div class="ov-val-row ov-val-head"><div>指数</div><div class="num">点位</div><div class="num">最新涨幅</div><div class="num">估值指标</div><div></div></div>';
+D.forEach(([nm,co,mt,pt,chg,v,a,b,c,d,f])=>{
+const te=t&&(f&1),nw=n&&(f&2),col=te?'#8cc0ff':(mt?'#5b9bff':'#f5b85c'),w=Math.max(0,Math.min(100,a));
+const cc=chg>0?'up':chg<0?'down':'flat';
+h+=`<div class="ov-val-row${te?' row-tech':''}${nw?' row-new':''}" title="近5年 ${a.toFixed(2)}% · 近10年 ${b.toFixed(2)}% · 近3年 ${c.toFixed(2)}% · 近1年 ${d.toFixed(2)}%"><div class="ov-val-name">${esc(nm)}${te?'<span class="star">★</span>':''}${nw?'<span class="tag tag-new">新增</span>':''}<span class="code">${esc(co)}</span></div><div class="num">${pt.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2})}</div><div class="num ov-val-chg ${cc}">${chg>0?'+':''}${chg.toFixed(2)}%</div><div class="ov-val-metric"><span class="m-label">${mt?'PE':'风险溢价率'}</span><b>${v.toFixed(2)}<small>${mt?'倍':'%'}</small></b></div><div class="ov-val-pct"><div class="ov-val-track"><span class="ov-val-fill" style="width:${w}%;background:${col}"></span><span class="ov-val-mark" style="left:${w}%;border-color:${col}"></span></div><span class="ov-val-num" style="color:${col}">${a.toFixed(2)}%</span></div></div>`;
+});
+$('valTable').innerHTML=h;
 }
-document.getElementById('techToggle').addEventListener('change', render);
-document.getElementById('newToggle').addEventListener('change', render);
-render();
-</script>
-</body>
-</html>
+$('techToggle').onchange=render;$('newToggle').onchange=render;render();
+</script></body></html>

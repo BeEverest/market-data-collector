@@ -57,6 +57,40 @@ def upsert_trade_exchange(path: str | Path, df: pd.DataFrame, run_id: str = "") 
     return len(records)
 
 @_bumps_version
+def upsert_trade_a_share_mc(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
+    """幂等写入 A股总市值（沪深）日频原始表（沪亿元/深元原值，a_share_mc 亿元；业务键 AMC_{YYYYMMDD}）。"""
+    if df is None or df.empty:
+        return 0
+    init_schema(path)
+    records = []
+    for _, r in df.iterrows():
+        date = str(r.get("trade_date", ""))[:10]
+        if not date:
+            continue
+        records.append((
+            trade_raw_biz_key("AMC", date), date,
+            _clean(r.get("sse_total_mv")), _clean(r.get("szse_total_mv")),
+            _clean(r.get("a_share_mc")),
+            str(r.get("source", "") or ""), str(r.get("collected_at", "") or ""), run_id,
+        ))
+    with connect(path) as conn:
+        conn.executemany(
+            """INSERT INTO trade_a_share_mc_raw(
+                biz_key, trade_date, sse_total_mv, szse_total_mv, a_share_mc,
+                source, collected_at, run_id
+            ) VALUES(?,?,?,?,?,?,?,?)
+            ON CONFLICT(biz_key) DO UPDATE SET
+                sse_total_mv=excluded.sse_total_mv,
+                szse_total_mv=excluded.szse_total_mv,
+                a_share_mc=excluded.a_share_mc,
+                source=excluded.source,
+                collected_at=excluded.collected_at,
+                run_id=excluded.run_id""",
+            records,
+        )
+    return len(records)
+
+@_bumps_version
 def upsert_trade_margin(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
     """幂等写入两融账户原始表（13 列原样，单位由计算层处理）。"""
     if df is None or df.empty:
@@ -139,6 +173,67 @@ def upsert_trade_snapshot(path: str | Path, df: pd.DataFrame, run_id: str = "") 
     return len(records)
 
 @_bumps_version
+def upsert_trade_index_roe(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
+    """幂等写入指数 ROE_TTM 日频原始表（业务键 IROE_{index_code}_{YYYYMMDD}）。"""
+    if df is None or df.empty:
+        return 0
+    init_schema(path)
+    records = []
+    for _, r in df.iterrows():
+        date = str(r.get("trade_date", ""))[:10]
+        icode = str(r.get("index_code", "") or "").strip()
+        if not date or not icode:
+            continue
+        records.append((
+            f"IROE_{icode}_{date.replace('-', '')}", date, icode,
+            str(r.get("index_name", "") or ""), _clean(r.get("roe_ttm")),
+            str(r.get("source", "") or ""), str(r.get("collected_at", "") or ""), run_id,
+        ))
+    with connect(path) as conn:
+        conn.executemany(
+            """INSERT INTO trade_index_roe_raw(
+                biz_key, trade_date, index_code, index_name, roe_ttm,
+                source, collected_at, run_id
+            ) VALUES(?,?,?,?,?,?,?,?)
+            ON CONFLICT(biz_key) DO UPDATE SET
+                index_name=excluded.index_name, roe_ttm=excluded.roe_ttm,
+                source=excluded.source, collected_at=excluded.collected_at,
+                run_id=excluded.run_id""",
+            records,
+        )
+    return len(records)
+
+@_bumps_version
+def upsert_trade_high_low(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
+    """幂等写入 20日新高/新低家数原始表（业务键 HL_{YYYYMMDD}）。"""
+    if df is None or df.empty:
+        return 0
+    init_schema(path)
+    records = []
+    for _, r in df.iterrows():
+        date = str(r.get("trade_date", ""))[:10]
+        if not date:
+            continue
+        records.append((
+            trade_raw_biz_key("HL", date), date,
+            _clean(r.get("new_high_cnt")), _clean(r.get("new_low_cnt")),
+            str(r.get("source", "") or ""), str(r.get("collected_at", "") or ""), run_id,
+        ))
+    with connect(path) as conn:
+        conn.executemany(
+            """INSERT INTO trade_high_low_raw(
+                biz_key, trade_date, new_high_cnt, new_low_cnt,
+                source, collected_at, run_id
+            ) VALUES(?,?,?,?,?,?,?)
+            ON CONFLICT(biz_key) DO UPDATE SET
+                new_high_cnt=excluded.new_high_cnt, new_low_cnt=excluded.new_low_cnt,
+                source=excluded.source, collected_at=excluded.collected_at,
+                run_id=excluded.run_id""",
+            records,
+        )
+    return len(records)
+
+@_bumps_version
 def upsert_trade_breadth(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
     """幂等写入东方财富 MCP 市场宽度原始表（每日涨跌家数）。"""
     if df is None or df.empty:
@@ -205,11 +300,11 @@ def upsert_trade_congestion(path: str | Path, df: pd.DataFrame, run_id: str = ""
 
 @_bumps_version
 def upsert_trade_risk_premium(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
-    """幂等写入权益溢价与指数估值 原始表（15 序列长表：一行 = 交易日 × 序列）。
+    """幂等写入权益溢价与指数估值 原始表（20 序列长表：一行 = 交易日 × 序列）。
 
     原有权益溢价 7 序列：前 4 个为 equity-bond 直采值，csi_dividend_fed /
     csi_dividend_yield 为指数估值接口直采值，csi_dividend 为数据处理阶段派生的
-    中证红利股息溢价率；新增指数 PE 8 序列（pe_*，risk_premium 存 PE 倍数、close
+    中证红利股息溢价率；新增指数 PE 9 序列（pe_*，risk_premium 存 PE 倍数、close
     存指数收盘）。兼容旧调用：缺 `series_code` 时按 `hs300_fed` 落库。
     """
     if df is None or df.empty:
@@ -549,10 +644,12 @@ def read_trade_raw(path: str | Path, table: str, start: str | None = None,
                    end: str | None = None) -> pd.DataFrame:
     """读取交易原始表（含 risk_premium / bond_yield / index_futures），可按日期范围过滤。"""
     init_schema(path)
-    allowed = {"exchange": "trade_exchange_raw", "margin": "trade_margin_raw",
+    allowed = {"exchange": "trade_exchange_raw", "a_share_mc": "trade_a_share_mc_raw",
+               "margin": "trade_margin_raw",
                "snapshot": "trade_snapshot_raw", "breadth": "trade_breadth_raw",
                "congestion": "trade_congestion_raw", "risk_premium": "trade_risk_premium_raw",
-               "bond_yield": "trade_bond_yield_raw", "index_futures": "trade_index_futures_raw"}
+               "bond_yield": "trade_bond_yield_raw", "index_futures": "trade_index_futures_raw",
+               "index_roe": "trade_index_roe_raw", "high_low": "trade_high_low_raw"}
     if table not in allowed:
         return pd.DataFrame()
     select_cols = (", ".join(INDEX_FUTURES_RAW_COLUMNS)
@@ -568,8 +665,12 @@ def read_trade_raw(path: str | Path, table: str, start: str | None = None,
         args.append(str(end)[:10])
     if where:
         sql += " WHERE " + " AND ".join(where)
-    sql += (" ORDER BY trade_date DESC, series_code ASC" if table == "risk_premium"
-            else " ORDER BY trade_date DESC")
+    if table == "risk_premium":
+        sql += " ORDER BY trade_date DESC, series_code ASC"
+    elif table == "index_roe":
+        sql += " ORDER BY trade_date DESC, index_code ASC"
+    else:
+        sql += " ORDER BY trade_date DESC"
     with connect(path) as conn:
         rows = conn.execute(sql, args).fetchall()
     return pd.DataFrame([dict(r) for r in rows])
@@ -577,10 +678,12 @@ def read_trade_raw(path: str | Path, table: str, start: str | None = None,
 def trade_raw_dates(path: str | Path, table: str) -> list[str]:
     """返回某原始表已落库的交易日列表（升序）。"""
     init_schema(path)
-    allowed = {"exchange": "trade_exchange_raw", "margin": "trade_margin_raw",
+    allowed = {"exchange": "trade_exchange_raw", "a_share_mc": "trade_a_share_mc_raw",
+               "margin": "trade_margin_raw",
                "snapshot": "trade_snapshot_raw", "breadth": "trade_breadth_raw",
                "congestion": "trade_congestion_raw", "risk_premium": "trade_risk_premium_raw",
-               "bond_yield": "trade_bond_yield_raw", "index_futures": "trade_index_futures_raw"}
+               "bond_yield": "trade_bond_yield_raw", "index_futures": "trade_index_futures_raw",
+               "index_roe": "trade_index_roe_raw", "high_low": "trade_high_low_raw"}
     if table not in allowed:
         return []
     with connect(path) as conn:
@@ -610,7 +713,8 @@ def upsert_trade(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
             _clean(r.get("margin_ratio")), _clean(r.get("margin_financing_ratio")),
             _clean(r.get("margin_balance")), _clean(r.get("financing_balance")),
             _clean(r.get("securities_balance")), _clean(r.get("financing_to_float_mv")),
-            _clean(r.get("financing_buy_pct")), _clean(r.get("debt_investors")),
+            _clean(r.get("financing_buy_pct")), _clean(r.get("turnover_rate")),
+            _clean(r.get("debt_investors")),
             _clean(r.get("active_investors")),
             _clean(r.get("cn_1y")), _clean(r.get("cn_5y")),
             _clean(r.get("cn_10y")), _clean(r.get("cn_30y")),
@@ -625,11 +729,11 @@ def upsert_trade(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
                 biz_key, trade_date, total_amount, concentration5, risk_premium, margin_ratio,
                 margin_financing_ratio, margin_balance, financing_balance,
                 securities_balance, financing_to_float_mv, financing_buy_pct,
-                debt_investors, active_investors,
+                turnover_rate, debt_investors, active_investors,
                 cn_1y, cn_5y, cn_10y, cn_30y, us_1y, us_5y, us_10y, us_30y,
                 up_count, down_count, flat_count,
                 source_set, computed_at, run_id
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(biz_key) DO UPDATE SET
                 total_amount=excluded.total_amount, concentration5=excluded.concentration5,
                 risk_premium=excluded.risk_premium,
@@ -640,6 +744,7 @@ def upsert_trade(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
                 securities_balance=excluded.securities_balance,
                 financing_to_float_mv=excluded.financing_to_float_mv,
                 financing_buy_pct=excluded.financing_buy_pct,
+                turnover_rate=excluded.turnover_rate,
                 debt_investors=excluded.debt_investors,
                 active_investors=excluded.active_investors,
                 cn_1y=excluded.cn_1y, cn_5y=excluded.cn_5y,

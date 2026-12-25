@@ -22,7 +22,8 @@ from ..processors.dashboard import (
     ETF_DAILY_DIM_TAGS, VALUATION_DIM_KEYS, _etf_window, build_bond_charts, build_etf_charts,
     build_etf_daily_detail, build_fund_charts, build_index_futures_charts,
     build_macro_charts, build_overview_flow_windows, build_trade_charts,
-    build_us_macro_charts, build_valuation_charts, valuation_payload_for_dim,
+    build_us_macro_charts, build_valuation_charts,
+    valuation_payload_for_dim,
 )
 from ..processors.financing import build_financing_charts
 
@@ -129,6 +130,10 @@ class DashDataLoader:
     def trade(self):
         return self._get(("trade",), lambda: storage.read_trade(self.db))
 
+    def a_share_mc(self):
+        return self._get(("a_share_mc",), lambda: storage.read_trade_raw(
+            self.db, "a_share_mc"))
+
     def index_futures(self):
         return self._get(("index_futures",), lambda: storage.read_trade_raw(
             self.db, "index_futures"))
@@ -177,7 +182,8 @@ def _shared_loader(db, cfg, version: int) -> DashDataLoader:
 def _dash_group_macro(loader, p, db, cfg):
     return {"charts": build_macro_charts(loader.derived(), loader.macro(),
                                          loader.index(p["months"]), p["months"],
-                                         p.get("start"), p.get("end"))}
+                                         p.get("start"), p.get("end"),
+                                         daily_mc_df=loader.a_share_mc())}
 
 def _dash_group_macro_us(loader, p, db, cfg):
     return {"charts": build_us_macro_charts(loader.macro(), p["months"],
@@ -265,9 +271,14 @@ def _dash_group_etf_daily_day(loader, p, db, cfg):
         name_map=loader.name_map())
 
 def _dash_group_trade(loader, p, db, cfg):
+    try:
+        pct_range = int(p.get("pct_range") or 120)
+    except (TypeError, ValueError):
+        pct_range = 120
     return {"charts": build_trade_charts(loader.trade(), days=p.get("days"),
                                          months=p["months"],
-                                         start=p.get("start"), end=p.get("end"))}
+                                         start=p.get("start"), end=p.get("end"),
+                                         pct_range=pct_range)}
 
 def _dash_group_futures(loader, p, db, cfg):
     return {"charts": build_index_futures_charts(
@@ -343,6 +354,11 @@ def _normalize_dash_group_params(group: str, params: dict) -> dict:
             p[key] = max(0, min(int(p[key] or 0), 240))
     if p.get("days") is not None:
         p["days"] = max(0, int(p["days"]))
+    if p.get("pct_range") is not None:
+        try:
+            p["pct_range"] = max(20, min(500, int(p["pct_range"] or 120)))
+        except (TypeError, ValueError):
+            p["pct_range"] = 120
     if "period" in p:
         p["period"] = str(p["period"] or "day").strip().lower()
         if p["period"] not in ("day", "week", "month"):
@@ -642,6 +658,15 @@ def _serve_group(group: str, params: dict, request: Request, response: Response)
         payload, status = _fallback_payload(group, params, db, cfg, win, start, end,
                                             dim, period, overlay)
         return _dash_respond(request, response, dash_cache.CachedResponse(payload), status)
+    # 日交易图1–图8 共用所选时间区间：按交易日数 days 精确截取时不能复用固定月窗口快照，直接现算
+    if group == "trade" and (params.get("days") is not None or params.get("pct_range") is not None):
+        loader = _shared_loader(db, cfg, _BOOK.version)
+        merged = dict({"start": start or None, "end": end or None}, **params)
+        payload = DASH_GROUP_BUILDERS["trade"](loader, merged, db, cfg)
+        return _dash_respond(
+            request, response,
+            dash_cache.CachedResponse(_with_meta(payload, group, params, _BOOK.version)),
+            "compute")
     key = dash_snapshot.snapshot_key(group, dim, period, overlay,
                                      win if win is not None else 0)
     cached = _BOOK.get(key)
@@ -709,9 +734,11 @@ def api_dash_etf_flow(request: Request, response: Response,
 @router.get("/api/dashboard/trade")
 def api_dash_trade(request: Request, response: Response,
                    months: int = 12, days: int | None = None,
-                   start: str | None = None, end: str | None = None):
+                   start: str | None = None, end: str | None = None,
+                   pct_range: int = 120):
     return _serve_group("trade", {
         "months": months, "days": days, "start": start, "end": end,
+        "pct_range": pct_range,
     }, request, response)
 
 @router.get("/api/dashboard/futures")

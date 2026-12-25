@@ -11,6 +11,8 @@
   8 居民存款：同比多增（柱）+ 居民存款余额（右轴自适应）
   9 黄金当月新增/吨（柱按正负红/绿）
   10 A股总市值/M2：M2、A股总市值（万亿）+ A股总市值/M2（%）+ 上证指数（三轴）
+  11 巴菲特指标：A股总市值/GDP_TTM(%) + 80% 分界线 + 100% 警戒线 + 分档色带（自适应非0起点+留白）
+  12 中美实际利率：中国/美国实际利率(%) + 0 分界线（自适应非0起点+留白）
 
 ETF 图：按标签（汇金/黄金/宽基）汇总当日较上一交易日的流通份额变化与申赎净流入，
 并含黄金累计图、科创50 宽基排名与合计图（详见 build_etf_charts 文档）。
@@ -28,7 +30,7 @@ from datetime import date, timedelta
 
 import pandas as pd
 
-from .derived import _shift_month
+from .derived import _shift_month, daily_mc_monthly
 from ..premium_series import (
     DEFAULT_SERIES_CODE,
     PERCENTILE_WINDOWS,
@@ -67,9 +69,9 @@ BROAD_INDEX_SPECS = [
 # 宽基「指数类型」标签 → 文件名安全短码（HTTP 头不能直接放中文文件名）
 ETF_BROAD_INDEX_SLUGS = {tag: slug for tag, slug, _code in BROAD_INDEX_SPECS}
 
-# 估值页 15 张图：原有 7 张（沪深300/万得全A × 风险溢价率/股息溢价率；
-# 中证红利 × 风险溢价率/股息率/股息溢价率）+ 指数 PE 8 张（科创50/创业板指/科创综指；
-# 中证500/中证1000/中证2000；纳斯达克100/标普500）。
+# 估值页 17 张图：原有 7 张（沪深300/万得全A × 风险溢价率/股息溢价率；
+# 中证红利 × 风险溢价率/股息率/股息溢价率）+ 指数 PE 10 张（科创50/创业板指/科创综指；
+# 中证500/中证1000/中证2000；纳斯达克100/标普500；v3.2 新增 沪深300/中证红利）。
 # 每图显示指标曲线、历史均值、10/20/50/80/90 分位参考线与对应指数收盘（右轴黄线）；
 # 均值与分位按所选时间区间内全部有效交易日样本计算（线性插值），切换区间即重算。
 # unit：指标单位（权益溢价为 %，指数 PE 为 倍）；dim：新增指数 PE 的看板 Tab 分组。
@@ -82,7 +84,7 @@ VALUATION_STAT_CHARTS: tuple[tuple[str, str, str], ...] = (
     ("val_csi_dividend_fed", "csi_dividend_fed", "风险溢价率"),
     ("val_csi_dividend_yield", "csi_dividend_yield", "股息率"),
     ("val_csi_dividend", "csi_dividend", "股息溢价率"),
-    # ---- 指数 PE（8 张，新增）----
+    # ---- 指数 PE（10 张，v3.2 新增 pe_hs300 / pe_zzhl）----
     ("val_pe_kc50", "pe_kc50", "PE"),
     ("val_pe_cyb", "pe_cyb", "PE"),
     ("val_pe_kczz", "pe_kczz", "PE"),
@@ -91,6 +93,8 @@ VALUATION_STAT_CHARTS: tuple[tuple[str, str, str], ...] = (
     ("val_pe_csi2000", "pe_csi2000", "PE"),
     ("val_pe_ndx", "pe_ndx", "PE"),
     ("val_pe_spx", "pe_spx", "PE"),
+    ("val_pe_hs300", "pe_hs300", "PE"),
+    ("val_pe_zzhl", "pe_zzhl", "PE"),
 )
 
 
@@ -209,7 +213,9 @@ MACRO_CHART_SPECS: list[dict[str, Any]] = [
     },
     {
         "id": "money_gap", "title": "图6：货币增速",
-        "note": "M1/M2 为同比增速（%，左轴线）；剪刀差 = M1同比 − M2同比（百分点，右轴柱按正负红/绿）；左轴非0起点自适应并留白",
+        "note": "M1/M2 为同比增速（%，左轴线）；剪刀差 = M1同比 − M2同比（百分点，右轴柱按正负红/绿）；左轴非0起点自适应并留白；"
+                "M1 口径 2025-01 切换（break_flag：跨断点同比不可直接横比）",
+        "break_flag": {"series": "M1", "date": "2025-01", "label": "M1 口径切换（2025-01 起）"},
         "y_axes": [
             {"name": "同比 (%)", "position": "left"},
             {"name": "剪刀差 (百分点)", "position": "right"},
@@ -251,6 +257,48 @@ MACRO_CHART_SPECS: list[dict[str, Any]] = [
             {"name": "上证指数 (点)", "position": "right", "offset": 52},
         ],
         # 各轴均非 0 起点自适应，最小值与横轴之间留白（图9）
+        "adaptive_axis": True,
+    },
+    {
+        "id": "buffett", "title": "图11：巴菲特指标",
+        "note": "按交易日逐日计算：当日 A股总市值（trade_a_share_mc_raw）÷ 最近一期 GDP_TTM ×100%"
+                "（GDP 取截至当月最近可得 TTM，非插值；日频自 2021-12 起，与所选日期区间联动）；"
+                "80% 分界线下方为合理区间（绿带，<80%），80%~100% 为偏高区间（橙带），"
+                "100% 警戒线上方提示高估（红带，>100%）；"
+                "Y 轴自适应非 0 起点、最小值与横轴留白，且自动覆盖 80% / 100% 参考线；"
+                "来源 derived_indicator（D 组辅助宏观，仅展示解释、不参与四票）",
+        "y_axes": [{"name": "A股总市值/GDP_TTM (%)", "position": "left"}],
+        "mark_lines": [
+            {"y": 80, "label": "80% 分界线", "color": "#ea8c28",
+             "text_color": "#c2620a"},
+            {"y": 100, "label": "100% 警戒线", "color": "#e5484d",
+             "text_color": "#c5282d"},
+        ],
+        "mark_areas": [
+            {"axis": 0, "y0": None, "y1": 80, "label": "合理区间（<80%）",
+             "color": "rgba(22,163,74,0.10)", "text_color": "#15803d",
+             "position": "insideBottomLeft"},
+            {"axis": 0, "y0": 80, "y1": 100, "label": "偏高区间（80%~100%）",
+             "color": "rgba(234,140,40,0.09)", "text_color": "#c2620a",
+             "position": "insideBottomLeft"},
+            {"axis": 0, "y0": 100, "y1": None, "label": "高估区间（>100%）",
+             "color": "rgba(229,72,77,0.09)", "text_color": "#c5282d",
+             "position": "insideTopLeft"},
+        ],
+        # 非 0 起点自适应，最小值与横轴之间留白
+        "adaptive_axis": True,
+    },
+    {
+        "id": "trade_real_rate", "title": "图12：中美实际利率",
+        "note": "按交易日逐日计算：中国实际利率 = 当日中债10年收益率 − 最近一期 CPI同比；"
+                "美国实际利率 = 当日美债10年收益率 − 最近一期 US_CPI同比（CPI 按月取最近一期，非插值）；"
+                "日频序列，与上方中国宏观共用所选时间区间；0 分界线为实际利率正负参考线（区间跨 0 时展示）；"
+                "Y 轴自适应非 0 起点、最小值与横轴留白；"
+                "来源 derived_indicator（D 组辅助宏观，仅展示解释、不参与四票）",
+        "y_axes": [{"name": "实际利率 (%)", "position": "left"}],
+        "mark_lines": [{"y": 0, "label": "0 分界线", "color": "#e5484d",
+                        "text_color": "#f87171"}],
+        # 非 0 起点自适应，最小值与横轴之间留白；全负区间自动抬上限至 0 保证 0 线可见
         "adaptive_axis": True,
     },
 ]
@@ -507,6 +555,7 @@ def _chart(spec: dict, series: list[dict]) -> dict:
         "y_axes": spec["y_axes"],
         "series": [s for s in series if s["data"]],
         **({"mark_lines": spec["mark_lines"]} if spec.get("mark_lines") else {}),
+        **({"mark_areas": spec["mark_areas"]} if spec.get("mark_areas") else {}),
         **({"layout": spec["layout"]} if spec.get("layout") else {}),
         # wide：单图也占满整行，与同组上下分图的视觉宽度对齐（见前端 dashCardHtml）
         **({"wide": True} if spec.get("wide") else {}),
@@ -515,18 +564,27 @@ def _chart(spec: dict, series: list[dict]) -> dict:
         **({"zoom": True} if spec.get("zoom") else {}),
         # adaptive_axis：纵轴 scale 自适应且最小值下方留白（True 全部轴；[i,...] 仅指定轴）
         **({"adaptive_axis": spec["adaptive_axis"]} if spec.get("adaptive_axis") else {}),
+        **({"break_flag": spec["break_flag"]} if spec.get("break_flag") else {}),
     }
 
 
 def build_macro_charts(derived_df: pd.DataFrame, macro_df: pd.DataFrame,
                        index_df: pd.DataFrame, months: int | None = 60,
-                       start: str | None = None, end: str | None = None) -> list[dict]:
-    """装配宏观 10 张图（公募基金已迁至「基金行业」维度）；months 控制展示最近 N 个月（None/0 为全部）。
+                       start: str | None = None, end: str | None = None,
+                       daily_mc_df: pd.DataFrame | None = None) -> list[dict]:
+    """装配宏观 12 张图（含图11 巴菲特指标、图12 中美实际利率；公募基金已迁至「基金行业」维度）；months 控制展示最近 N 个月（None/0 为全部）。
 
     start/end 为 YYYY-MM-DD（或 YYYY-MM）绝对日期区间，与 ETF/交易看板口径一致；
     任一给出即优先于 months，避免"近3年/自定义"仍被默认近一年数据限制。
     """
     specs = {s["id"]: s for s in MACRO_CHART_SPECS}
+    # A股总市值已改为日交易采集：日频月末值优先，历史月份回退 macro_observation 月度观测
+    mc_bal_map: dict[str, float] = {
+        str(d): float(v) for d, v in _macro_value(
+            macro_df, "A_SHARE_MC", lambda v: v / 10000)}
+    for d, v in daily_mc_monthly(daily_mc_df).items():
+        mc_bal_map[str(d)] = float(v) / 10000
+    mc_bal: list[list] = [[d, mc_bal_map[d]] for d in sorted(mc_bal_map)]
     raw = {
         "gdp": _macro_value(macro_df, "CN_GDP", lambda v: v / 10000),
         "gdp_yoy": _macro_yoy(macro_df, "CN_GDP"),
@@ -545,7 +603,7 @@ def build_macro_charts(derived_df: pd.DataFrame, macro_df: pd.DataFrame,
         "m2": _derived_pairs(derived_df, "M2_YOY"),
         "m1_m2": _derived_pairs(derived_df, "M1_M2_GAP"),
         "m2_bal": _macro_value(macro_df, "M2", lambda v: v / 10000),
-        "mc_bal": _macro_value(macro_df, "A_SHARE_MC", lambda v: v / 10000),
+        "mc_bal": mc_bal,
         "mc_m2": _derived_pairs(derived_df, "A_SHARE_MC_M2"),
         "sh_index": _index_monthly(index_df, "000001"),
         "hh_new_yoy": _derived_pairs(derived_df, "HH_DEPOSIT_NEW_YOY"),
@@ -553,16 +611,21 @@ def build_macro_charts(derived_df: pd.DataFrame, macro_df: pd.DataFrame,
         "gold_new": _derived_pairs(derived_df, "GOLD_NEW_TON"),
         "deposit_new": _macro_delta(macro_df, "RMB_DEPOSIT"),
         "deposit_yoy": _macro_yoy(macro_df, "RMB_DEPOSIT"),
+        "buffett": _derived_pairs(derived_df, "BUFFETT_RATIO"),
+        "real_rate": _derived_pairs(derived_df, "REAL_RATE"),
+        "real_rate_us": _derived_pairs(derived_df, "REAL_RATE_US"),
     }
+    # A股总市值已改为日交易采集：日频月末值优先，历史月份回退 macro_observation 月度观测
     use_range = bool(start or end)
     cutoff = "" if use_range else _cutoff_date(list(raw.values()), months)
 
-    def s(name, key, axis=0, chart_type="line", sign_color=False):
+    def s(name, key, axis=0, chart_type="line", sign_color=False, color=None):
         data = _slice_range(raw[key], start, end) if use_range else _slice(raw[key], cutoff)
         return {
             "name": name, "data": data,
             "y_axis_index": axis, "type": chart_type,
             **({"color_by_sign": True} if sign_color else {}),
+            **({"color": color} if color else {}),
         }
 
     grouped = {
@@ -584,6 +647,9 @@ def build_macro_charts(derived_df: pd.DataFrame, macro_df: pd.DataFrame,
         "import_export": [s("进口额", "import", 0, "bar"),
                           s("出口额", "export", 0, "bar"),
                           s("进出口同比", "trade_yoy", 1)],
+        "buffett": [s("巴菲特指标", "buffett", 0)],
+        "trade_real_rate": [s("中国实际利率", "real_rate", 0, color="#2563eb"),
+                            s("美国实际利率", "real_rate_us", 0, color="#ea8c28")],
     }
     return [_chart(specs[spec_id], grouped[spec_id])
             for spec_id in [x["id"] for x in MACRO_CHART_SPECS]]
@@ -1554,6 +1620,9 @@ def build_overview_margin_windows(trade_df, include_daily: bool = False) -> dict
 
 
 # ---------------- 交易看板（3 图；风险溢价率已迁至「估值」维度、国债收益率已迁至「债券」维度） ----------------
+# 融资买入占比区间滚动分位的分段断点日期（沿用原配置 2023-08-28）
+MARGIN_BREAK_DATES = ["2023-08-28"]
+
 TRADE_CHART_SPECS: list[dict[str, Any]] = [
     {
         "id": "trade_market", "title": "图1：市场成交与集中度",
@@ -1596,8 +1665,9 @@ TRADE_CHART_SPECS: list[dict[str, Any]] = [
     },
     {
         "id": "trade_margin_aux", "title": "图4：融资保证金比例与融资余额占流通市值比",
-        "note": "独立单图双轴（左轴从 0 起，右轴按可见区间自适应、不从 0 起）：左轴 融资保证金比例(%)（政策阶梯常量，当前 100%）；"
-                "右轴 融资余额占流通市值比(%)（融资余额 ÷ 沪深流通市值 ×100%）；横轴支持滚轮缩放与底部滑块滚动",
+        "note": "独立单图双轴（左轴从 0 起，右轴按可见区间自适应、不从 0 起）：左轴 融资保证金比例(%)（政策阶梯常量，"
+                "2026-11-30 起 80%、当前 80%）；右轴 融资余额占流通市值比(%)（融资余额 ÷ 沪深流通市值 ×100%）；"
+                "横轴支持滚轮缩放与底部滑块滚动",
         "wide": True,
         "tall": True,
         "zoom": True,
@@ -1606,7 +1676,45 @@ TRADE_CHART_SPECS: list[dict[str, Any]] = [
             {"name": "融资余额占流通市值比 (%)", "position": "right"},
         ],
     },
+    {
+        "id": "trade_turnover", "title": "图5：自由流通换手率与区间滚动分位",
+        "note": "左轴 自由流通换手率（%，成交额 ÷ (沪流通市值 + 深流通市值/1e8)，自适应不从 0 起）；"
+                "右轴 区间滚动分位（0–100，窗口 = 所选时间区间起点至 t−1，无前视、区间内前缀不变）；"
+                "图1–图8 共用顶部所选时间区间（默认近 120 交易日，可切 60 / 90 / 120 交易日或自定义日期），分位 ≥85 为拥挤参考线；"
+                "分位窗口 = 所选区间起点至当日",
+        "wide": True,
+        "tall": True,
+        "zoom": True,
+        "adaptive_axis": [0],
+        "y_axes": [
+            {"name": "自由流通换手率 (%)", "position": "left"},
+            {"name": "区间滚动分位 (0–100)", "position": "right"},
+        ],
+        "mark_lines": [
+            {"y": 85, "label": "85 拥挤线", "color": "#ea8c28",
+             "text_color": "#c5282d", "axis": 1},
+        ],
+    },
+    {
+        "id": "trade_financing_pct", "title": "图6：融资买入占比与断点后区间滚动分位",
+        "note": "左轴 融资买入额占比（%，自适应不从 0 起）；右轴 断点后区间滚动分位（0–100），"
+                "窗口起点 = max(所选时间区间起点, 2023-08-28 保证金政策断点)，截至 t−1，不跨断点；"
+                "分位 ≥85 为拥挤参考线；断点后分段窗口计算，不跨断点",
+        "wide": True,
+        "tall": True,
+        "zoom": True,
+        "adaptive_axis": [0],
+        "y_axes": [
+            {"name": "融资买入额占比 (%)", "position": "left"},
+            {"name": "断点后区间滚动分位 (0–100)", "position": "right"},
+        ],
+        "mark_lines": [
+            {"y": 85, "label": "85 拥挤线", "color": "#ea8c28",
+             "text_color": "#c5282d", "axis": 1},
+        ],
+    },
 ]
+
 
 # 债券看板（2 图）：中国 / 美国国债收益率曲线各一张图，各自独立 Y 轴（%）。
 # 期限由前端多选控制显示；Y 轴刻度步长按所选期限数值自适应、不从 0 起（前端渲染）。
@@ -1875,13 +1983,16 @@ def valuation_stats_from_series(series: list[dict] | None) -> dict[str, Any]:
 
 
 def valuation_payload_for_dim(payload: dict[str, Any], dim: str) -> dict[str, Any]:
-    """只保留指定估值 Tab 的图；dim 为空表示全部 15 图（兼容旧调用）。"""
+    """只保留指定估值 Tab 的图；dim 为空表示全部图（兼容旧调用）。
+
+    dim='all' 的图（全市场估值）在每个 Tab 都常驻展示。
+    """
     key = str(dim or "").strip()
     if not key:
         return payload
     out = dict(payload)
     out["charts"] = [c for c in payload.get("charts") or []
-                     if isinstance(c, dict) and c.get("dim") == key]
+                     if isinstance(c, dict) and c.get("dim") in (key, "all")]
     out["dim"] = key
     return out
 
@@ -1889,17 +2000,19 @@ def valuation_payload_for_dim(payload: dict[str, Any], dim: str) -> dict[str, An
 def build_valuation_charts(rp_df: pd.DataFrame, pct_df: pd.DataFrame | None = None,
                            months: int = 12, start: str | None = None,
                            end: str | None = None) -> dict:
-    """估值页：15 指标（权益溢价 7 + 指数 PE 8）各一张图 + 摘要。
+    """估值页：17 静态图指标（权益溢价 7 + 指数 PE 10）各一张图 + 摘要。
 
-    rp_df 来自 trade_risk_premium_raw（权益溢价 7 序列 + 指数 PE 8 序列 = 15 序列长表），含
+    注：RISK_PREMIUM_SERIES 已扩至 22 序列（v3.2 新增 pe_hs300 / pe_zzhl），指数 PE 图 8 → 10 张。
+
+    rp_df 来自 trade_risk_premium_raw（长表，含原有 15 序列与本次新增派生/采集序列），含
     trade_date / series_code / risk_premium / avg / upper1std / lower1std /
     upper2std / lower2std / ratio / close。
     pct_df 来自 trade_risk_premium_percentile（自行计算的 6 窗口百分位）；
     未传或为空时按 rp_df 现场同口径计算（纯函数兜底，供摘要使用）。
 
-    - 15 张图依次为：原有 7 张（沪深300/万得全A 风险溢价率与股息溢价率、中证红利风险溢价率/
-      股息率/股息溢价率）+ 8 张指数 PE（科创50/创业板指/科创综指/中证500/中证1000/中证2000/
-      纳斯达克100/标普500）；
+    - 17 张图依次为：原有 7 张（沪深300/万得全A 风险溢价率与股息溢价率、中证红利风险溢价率/
+      股息率/股息溢价率）+ 10 张指数 PE（科创50/创业板指/科创综指/中证500/中证1000/中证2000/
+      纳斯达克100/标普500/沪深300/中证红利）；
     - 每图返回指标曲线 + 对应指数收盘（右轴，前端画黄线），以及 stats
       （date / n / value / mean / p10 / p20 / p50 / p80 / p90 / cur_pct / index_return）；
       index_return 含区间涨幅、最大回撤、最大涨幅、最高/最低点位；
@@ -2033,20 +2146,68 @@ def build_valuation_charts(rp_df: pd.DataFrame, pct_df: pd.DataFrame | None = No
     return {"charts": charts, "summary": latest, "total_days": total}
 
 
+def range_rolling_percentile(dates: list[str], values: list, *,
+                             breaks: list[str] | None = None) -> list[float | None]:
+    """展示层区间滚动分位：窗口 = 所选区间起点至 t−1（不含当日，无前视、前缀不变）。
+
+    - 分位口径：中位秩 (低于当日值数 + 0.5×等于当日值数) ÷ 窗口有效样本 ×100；
+    - 首日无前值返回 None；
+    - breaks 给出时（融资买入占比）：窗口起点取 max(区间起点, 当日之前最近断点日期)，不跨断点。
+    区间长度 ≤120，O(N²) 足够且实现透明。
+    """
+    norm: list[float | None] = []
+    for v in values:
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            norm.append(None)
+            continue
+        norm.append(f if f == f else None)
+    brk = sorted({str(b)[:10] for b in (breaks or []) if str(b)[:10]})
+    out: list[float | None] = []
+    for i in range(len(dates)):
+        cur = norm[i]
+        if cur is None or i == 0:
+            out.append(None)
+            continue
+        low = 0
+        if brk:
+            day = str(dates[i])[:10]
+            seg = next((b for b in reversed(brk) if b <= day), "")
+            if seg:
+                for j, d in enumerate(dates[:i]):
+                    if str(d)[:10] >= seg:
+                        low = j
+                        break
+        samples = [v for v in norm[low:i] if v is not None]
+        if not samples:
+            out.append(None)
+            continue
+        below = sum(1 for v in samples if v < cur)
+        equal = sum(1 for v in samples if v == cur)
+        out.append(round((below + 0.5 * equal) / len(samples) * 100, 2))
+    return out
+
+
 def build_trade_charts(trade_df: pd.DataFrame, days: int | None = None,
                        months: int = 12, start: str | None = None,
-                       end: str | None = None) -> list[dict]:
-    """装配交易 3 图，日期口径与 ETF 维度一致。
+                       end: str | None = None,
+                       margin_break_dates: list[str] | None = None,
+                       pct_range: int = 120) -> list[dict]:
+    """装配交易 6 图，日期口径与 ETF 维度一致。
 
     - start/end（YYYY-MM-DD）任一给出即按精确区间过滤，优先于 months 与 days。
     - 否则按近 months 个月（基于最大交易日回推，0=全部）——与 ETF 完全同口径。
-    - days 为旧参数「最近 N 个交易日」：仅显式传入（非 None）时按旧口径截取，
-      保持旧调用兼容；新前端不传 days，一律用 months/start/end。
+    - days 为旧参数「最近 N 个交易日」：仅显式传入（非 None）时按旧口径截取。
+    - 图1–图6 共用同一时间区间（顶部所选 60/90/120 交易日或自定义日期区间），不再二次截断；
+      pct_range 参数仅保留向后兼容、已不再生效。
+    - 图5/图6 分位为展示层「区间滚动分位」：窗口 = 所选区间起点至 t−1（融资按断点分段、不跨断点）。
     """
     if trade_df is None or trade_df.empty:
         return [_chart(spec, []) for spec in TRADE_CHART_SPECS]
 
     df = trade_df.sort_values("trade_date").reset_index(drop=True)
+    breaks = list(margin_break_dates) if margin_break_dates is not None else list(MARGIN_BREAK_DATES)
     # 全A成交额20日均线（MA20）：必须在截取展示窗口「之前」基于完整历史计算，
     # 否则窗口首日的均线只用到窗口内少量样本、明显失真。亿元口径，展示时同成交额 /1e4 转万亿元。
     # 历史早期成交额大量缺失（NaN 占位行，含假期），先丢掉空值、按「最近20个有效交易日」
@@ -2080,6 +2241,20 @@ def build_trade_charts(trade_df: pd.DataFrame, days: int | None = None,
     else:
         df, _, _, _ = _date_window(df, months, None, None, "trade_date")
 
+    # ---- 图5–图6 与图1–图4 共用同一时间区间（所选 60/90/120 交易日或自定义 start/end）----
+    wdf = df.copy()
+    w_dates = [str(d)[:10] for d in wdf["trade_date"]] if not wdf.empty else []
+    if "turnover_rate" in wdf.columns:
+        wdf["turnover_pct_range"] = range_rolling_percentile(
+            w_dates, wdf["turnover_rate"].tolist())
+    else:
+        wdf["turnover_pct_range"] = [None] * len(wdf)
+    if "financing_buy_pct" in wdf.columns:
+        wdf["financing_pct_range"] = range_rolling_percentile(
+            w_dates, wdf["financing_buy_pct"].tolist(), breaks=breaks)
+    else:
+        wdf["financing_pct_range"] = [None] * len(wdf)
+
     def pairs(col: str, transform=None) -> list[list]:
         # 向量化取数：原先逐行 iterrows 在 5 年窗口下要跑十几万次，是交易图的耗时主因。
         if col not in df.columns:
@@ -2095,7 +2270,8 @@ def build_trade_charts(trade_df: pd.DataFrame, days: int | None = None,
         return out
 
     def series(name: str, col: str, axis: int, chart_type: str = "line",
-               transform=None, color_by_sign: bool = False, color: str | None = None):
+               transform=None, color_by_sign: bool = False,
+               color: str | None = None, dash: bool = False):
         item = {"name": name, "data": pairs(col, transform),
                 "y_axis_index": axis, "type": chart_type}
         # 增量类柱状图按正负着色（红增绿减），前端 renderChartNode 识别该标记
@@ -2104,6 +2280,35 @@ def build_trade_charts(trade_df: pd.DataFrame, days: int | None = None,
         # 指定序列色：不进调色板轮转，避免与其他语义色（如「跌」的绿）撞车
         if color:
             item["color"] = color
+        # 虚线序列（分位参考线）：前端 lineStyle type=dashed
+        if dash:
+            item["dash"] = True
+        return item
+
+    def wpairs(col: str, transform=None) -> list[list]:
+        if col not in wdf.columns:
+            return []
+        values = pd.to_numeric(wdf[col], errors="coerce").to_numpy(dtype="float64", na_value=float("nan"))
+        dates = wdf["trade_date"].astype(str).to_numpy()
+        out = []
+        for i, v in enumerate(values):
+            if v != v:
+                continue
+            num = float(v)
+            out.append([dates[i], round(transform(num), 2) if transform else num])
+        return out
+
+    def wseries(name: str, col: str, axis: int, chart_type: str = "line",
+                transform=None, color_by_sign: bool = False,
+                color: str | None = None, dash: bool = False):
+        item = {"name": name, "data": wpairs(col, transform),
+                "y_axis_index": axis, "type": chart_type}
+        if color_by_sign:
+            item["color_by_sign"] = True
+        if color:
+            item["color"] = color
+        if dash:
+            item["dash"] = True
         return item
 
     grouped = {
@@ -2138,13 +2343,26 @@ def build_trade_charts(trade_df: pd.DataFrame, days: int | None = None,
             series("当日新增两融余额", "margin_balance_chg", 0, "bar", color_by_sign=True),
             series("融资买入额", "financing_buy", 1, "line", color="#2563eb"),
         ],
+        "trade_turnover": [
+            # 图5 双轴：左轴换手率(%)，右轴区间滚动分位(0–100，窗口=区间起点至 t−1)
+            wseries("自由流通换手率", "turnover_rate", 0),
+            wseries("换手率区间滚动分位", "turnover_pct_range", 1, "line",
+                    color="#8056d8", dash=True),
+        ],
+        "trade_financing_pct": [
+            # 图6 双轴：左轴融资买入占比(%)，右轴断点后区间滚动分位(0–100)
+            wseries("融资买入额占比", "financing_buy_pct", 0),
+            wseries("融资买入占比断点后区间滚动分位", "financing_pct_range", 1, "line",
+                    color="#8056d8", dash=True),
+        ],
     }
     return [_chart(spec, grouped[spec["id"]]) for spec in TRADE_CHART_SPECS]
 
 
 def build_bond_charts(trade_df: pd.DataFrame, months: int = 12,
                       start: str | None = None, end: str | None = None) -> list[dict]:
-    """装配债券看板：中国、美国国债收益率曲线各一张 + 中美国债利差（美 − 中）一张。
+    """装配债券看板：中国、美国国债收益率 + 中美国债利差（美 − 中），共 3 图。
+    中美实际利率已迁至「中国宏观」图12（与宏观共用日期区间，自适应非 0 起点）。
 
     数据与日交易共用 trade_observation 宽表，日期口径也一致：
     start/end 任一给出即按精确区间过滤，优先于 months；否则按近 months 个月

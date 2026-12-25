@@ -1,6 +1,6 @@
 """派生指标计算（数据处理模块）。
 
-只读取宏观观测表，按确认口径计算 14 项指标；所有规则为纯函数，便于单测。
+只读取宏观观测表（及国债原始表），按确认口径计算 17 项指标；所有规则为纯函数，便于单测。
 关键口径：
   - 进出口同比：官方累计出口+累计进口，对比去年同月累计（TRADE_CUM_TOTAL）
   - 人民币贷款当月新增：RMB_LOAN 余额差分
@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+from bisect import bisect_right
 from datetime import datetime
 
 import pandas as pd
@@ -18,6 +19,7 @@ GROUPS = {
     "A": "A. 价格与通胀",
     "B": "B. 货币与信用",
     "C": "C. 存贷款与储备",
+    "D": "D. 辅助宏观",
 }
 
 # 1 万盎司 = 10^4 盎司 × 31.1034768 克/盎司 ÷ 10^6 克/吨 = 0.311034768 吨
@@ -84,6 +86,26 @@ INDICATORS: dict[str, dict] = {
         "name": "黄金当月新增", "group": "C", "unit": "吨",
         "formula": "(黄金储备当月−上月)万盎司 × 31.1034768 ÷ 100（1万盎司=0.311034768吨）",
     },
+    # ---- v3.2 辅助宏观派生（v3.5 起改为按交易日计算；展示/辅助解释，不参与四票与仓位）----
+    "BUFFETT_RATIO": {
+        "name": "巴菲特指标", "group": "D", "unit": "%",
+        "formula": "当日 A股总市值 ÷ 最近一期 GDP_TTM × 100%（逐交易日计算；GDP_TTM 取截至当月最近可得值，非插值）",
+    },
+    "REAL_RATE": {
+        "name": "中国实际利率", "group": "D", "unit": "%",
+        "formula": "当日中债10年收益率 cn_10y − 最近一期 CPI 同比（逐交易日计算；CPI 同比取截至当月最近一期）",
+    },
+    "REAL_RATE_US": {
+        "name": "美国实际利率", "group": "D", "unit": "%",
+        "formula": "当日美债10年收益率 us_10y − 最近一期 US_CPI 同比（逐交易日计算；CPI 同比取截至当月最近一期）",
+    },
+}
+AUX_MACRO_CODES: tuple[str, ...] = ("BUFFETT_RATIO", "REAL_RATE", "REAL_RATE_US")
+
+# 口径切换断点（仅用于图注/看板标注，不改变取数；跨断点同比不可直接横比）
+# M1 自 2025-01 起按新口径发布（纳入个人活期存款等），图6 货币增速标注 break_flag。
+BREAK_FLAG_PERIODS: dict[str, str] = {
+    "M1": "2025-01",
 }
 
 
@@ -105,6 +127,9 @@ DERIVED_SOURCE_CODES: dict[str, set[str]] = {
     "HH_DEPOSIT_NEW_YOY": {"HH_DEPOSIT"},
     "RMB_LOAN_NEW": {"RMB_LOAN"},
     "GOLD_NEW_TON": {"GOLD_RESERVE"},
+    "BUFFETT_RATIO": {"A_SHARE_MC", "CN_GDP"},
+    "REAL_RATE": {"CPI"},
+    "REAL_RATE_US": {"US_CPI"},
 }
 
 # 原始观测在月份 M 发生变化时，可能受影响的派生月份偏移：
@@ -145,6 +170,30 @@ def _values(df: pd.DataFrame, code: str) -> dict[str, float]:
     return out
 
 
+def daily_mc_monthly(daily_mc_df: pd.DataFrame | None) -> dict[str, float]:
+    """日频 A股总市值（trade_a_share_mc_raw）→ 月末交易日值（亿元）。
+
+    宏观派生（A股总市值/M2、巴菲特指标）与宏观图10/图11 均按月消费；
+    日频采集后取每月最后一个有值交易日的合计市值，历史月份仍回退月度 macro_observation。
+    """
+    if daily_mc_df is None or daily_mc_df.empty:
+        return {}
+    if "trade_date" not in daily_mc_df.columns or "a_share_mc" not in daily_mc_df.columns:
+        return {}
+    # read_trade_raw 默认按日期倒序返回：必须按交易日升序遍历，才能留下每月最后一个交易日
+    order = pd.to_datetime(daily_mc_df["trade_date"], errors="coerce")
+    sub = daily_mc_df.assign(_d=order).sort_values("_d", kind="stable")
+    out: dict[str, float] = {}
+    for date, val in zip(sub["trade_date"], sub["a_share_mc"]):
+        if pd.isna(val):
+            continue
+        try:
+            out[str(date)[:7]] = float(val)
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
 def _yoy(df: pd.DataFrame, code: str) -> dict[str, float]:
     sub = _sub(df, code)
     if sub.empty or "同比(%)" not in sub.columns:
@@ -160,10 +209,83 @@ def _yoy(df: pd.DataFrame, code: str) -> dict[str, float]:
     return out
 
 
+def _daily_bond(bond_df: pd.DataFrame | None) -> tuple[dict[str, float], dict[str, float]]:
+    """国债原始日频表 → 各交易日 cn_10y / us_10y（YYYY-MM-DD 键，缺值跳过）。"""
+    cn: dict[str, float] = {}
+    us: dict[str, float] = {}
+    if bond_df is None or getattr(bond_df, "empty", True) or "trade_date" not in bond_df.columns:
+        return cn, us
+    for _, r in bond_df.iterrows():
+        day = str(r.get("trade_date") or "")[:10]
+        if len(day) != 10:
+            continue
+        v_cn = r.get("cn_10y")
+        if v_cn is not None and not pd.isna(v_cn):
+            cn[day] = float(v_cn)
+        v_us = r.get("us_10y")
+        if v_us is not None and not pd.isna(v_us):
+            us[day] = float(v_us)
+    return cn, us
+
+
+def _daily_mc(daily_mc_df: pd.DataFrame | None) -> dict[str, float]:
+    """A股总市值日频原始表 → 各交易日合计市值（亿元，YYYY-MM-DD 键）。"""
+    out: dict[str, float] = {}
+    if daily_mc_df is None or getattr(daily_mc_df, "empty", True):
+        return out
+    if "trade_date" not in daily_mc_df.columns or "a_share_mc" not in daily_mc_df.columns:
+        return out
+    for day, val in zip(daily_mc_df["trade_date"], daily_mc_df["a_share_mc"]):
+        d = str(day or "")[:10]
+        if len(d) != 10 or val is None or pd.isna(val):
+            continue
+        try:
+            out[d] = float(val)
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _latest_le(sorted_months: list[str], values: dict[str, float], month: str) -> float | None:
+    """取 month 及之前最近一个有值月份的值（bisect 右查找，不插值）。"""
+    i = bisect_right(sorted_months, month) - 1
+    return values[sorted_months[i]] if i >= 0 else None
+
+
+def _gdp_ttm(gdp_cum: dict[str, float], months: list[str] | None = None) -> dict[str, float]:
+    """季度累计 GDP → 每月可用的 GDP_TTM（最近四个季度单季之和）。
+
+    返回 {yyyymm: ttm}，对该季末月份及之后、下一季末之前的月份沿用最近可得季度。
+    """
+    quarterly: dict[str, float] = {}
+    for d, cum in gdp_cum.items():
+        mm = d[5:7]
+        if mm not in ("03", "06", "09", "12"):
+            continue
+        prev = f"{d[:4]}-{int(mm) - 3:02d}" if mm != "03" else None
+        base = gdp_cum.get(prev, 0.0) if prev else 0.0
+        quarterly[d] = cum - base
+    q_dates = sorted(quarterly)
+    ttm_by_q: dict[str, float] = {}
+    for i in range(3, len(q_dates)):
+        ttm_by_q[q_dates[i]] = sum(quarterly[q_dates[j]] for j in range(i - 3, i + 1))
+    out: dict[str, float] = {}
+    if not ttm_by_q:
+        return out
+    qs = sorted(ttm_by_q)
+    for d in sorted(set(gdp_cum) | set(months or [])):
+        applicable = [q for q in qs if q <= d]
+        if applicable:
+            out[d] = ttm_by_q[applicable[-1]]
+    return out
+
+
 def compute_derived(macro_df: pd.DataFrame, computed_at: str | None = None,
                     month: str | None = None, only_code: str | None = None,
                     target_codes: set[str] | None = None,
-                    target_months: set[str] | None = None) -> pd.DataFrame:
+                    target_months: set[str] | None = None,
+                    bond_df: pd.DataFrame | None = None,
+                    daily_mc_df: pd.DataFrame | None = None) -> pd.DataFrame:
     """输入宏观观测 DataFrame，输出派生指标 DataFrame（缺失值不产出行）。
 
     month 为 YYYY-MM 时仅输出该月结果；only_code 为指标代码时仅输出该指标结果。
@@ -176,7 +298,9 @@ def compute_derived(macro_df: pd.DataFrame, computed_at: str | None = None,
     if "日期" not in macro_df.columns:
         return pd.DataFrame()
     stamp = computed_at or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    all_dates = sorted({str(d)[:7] for d in macro_df["日期"] if str(d)[:7] >= "2000-01"})
+    mc_monthly = daily_mc_monthly(daily_mc_df)
+    all_dates = sorted({str(d)[:7] for d in macro_df["日期"] if str(d)[:7] >= "2000-01"}
+                       | {d for d in mc_monthly if d >= "2000-01"})
     # 增量模式只遍历目标月份（分母仍来自全量 raw/yoy，不受影响）
     dates = ([d for d in all_dates if d in target_months]
              if target_months is not None else all_dates)
@@ -199,7 +323,8 @@ def compute_derived(macro_df: pd.DataFrame, computed_at: str | None = None,
         "sfr": _values(macro_df, "SFR_STOCK"),
         "m1": _values(macro_df, "M1"),
         "m2": _values(macro_df, "M2"),
-        "mc": _values(macro_df, "A_SHARE_MC"),
+        # A_SHARE_MC 已改为日交易采集：日频月末值优先，历史月份回退 macro_observation 月度观测
+        "mc": {**_values(macro_df, "A_SHARE_MC"), **mc_monthly},
         "hh": _values(macro_df, "HH_DEPOSIT"),
         "loan": _values(macro_df, "RMB_LOAN"),
         "gold": _values(macro_df, "GOLD_RESERVE"),
@@ -211,7 +336,11 @@ def compute_derived(macro_df: pd.DataFrame, computed_at: str | None = None,
         "m1": _yoy(macro_df, "M1"),
         "m2": _yoy(macro_df, "M2"),
         "sfr": _yoy(macro_df, "SFR_STOCK"),
+        "us_cpi": _values(macro_df, "US_CPI"),  # US_CPI 值本身即同比(%)
     }
+    gdp_ttm = _gdp_ttm(_values(macro_df, "CN_GDP"), all_dates)
+    bond_cn_day, bond_us_day = _daily_bond(bond_df)
+    mc_day = _daily_mc(daily_mc_df)
 
     # 差分/二阶差分分母必须基于全量月份构建，不能受目标月份裁剪影响，
     # 否则 HH_DEPOSIT_NEW_YOY 等依赖去年同月新增的指标会丢失分母。
@@ -222,7 +351,7 @@ def compute_derived(macro_df: pd.DataFrame, computed_at: str | None = None,
 
     rows: list[dict] = []
 
-    def emit(code: str, date: str, value: float) -> None:
+    def emit(code: str, date: str, value: float, source: str = "macro_observation") -> None:
         if value is None or pd.isna(value):
             return
         if target_codes is not None and code not in target_codes:
@@ -236,7 +365,7 @@ def compute_derived(macro_df: pd.DataFrame, computed_at: str | None = None,
             "unit": meta["unit"],
             "formula": meta["formula"],
             "grp": GROUPS[meta["group"]],
-            "source": "macro_observation",
+            "source": source,
             "computed_at": stamp,
         })
 
@@ -279,11 +408,45 @@ def compute_derived(macro_df: pd.DataFrame, computed_at: str | None = None,
             if abs(gold_add_ton) < GOLD_MAX_MONTHLY_ADD_TON:
                 emit("GOLD_NEW_TON", d, gold_add_ton)
 
+    # D. 辅助宏观改为日频（v3.5）：在下方按交易日逐日计算，不再产出月度行
+
+    # ---- D 组辅助宏观：按交易日逐日计算（展示/辅助解释，不参与四票）----
+    # GDP_TTM / CPI同比 / 美国CPI同比为慢变量：每个交易日取截至当月最近一期已落库值
+    # （bisect 右查找，按月前向对齐、不插值）；当日总市值/国债收益率取当日真实值。
+    gdp_keys = sorted(gdp_ttm)
+    cpi_keys = sorted(yoy["cpi"])
+    us_cpi_keys = sorted(yoy["us_cpi"])
+    want_set = set(target_codes) if target_codes is not None else set(AUX_MACRO_CODES)
+    want_set &= set(AUX_MACRO_CODES)
+    if want_set:
+        aux_days = sorted(set(mc_day) | set(bond_cn_day) | set(bond_us_day))
+        for day in aux_days:
+            mon = day[:7]
+            if month and mon != str(month)[:7]:
+                continue
+            if target_months is not None and mon not in target_months:
+                continue
+            if "BUFFETT_RATIO" in want_set and day in mc_day:
+                g = _latest_le(gdp_keys, gdp_ttm, mon)
+                if g:
+                    emit("BUFFETT_RATIO", day, mc_day[day] / g * 100,
+                         source="trade_daily + macro_observation")
+            if "REAL_RATE" in want_set and day in bond_cn_day:
+                cpi_v = _latest_le(cpi_keys, yoy["cpi"], mon)
+                if cpi_v is not None:
+                    emit("REAL_RATE", day, bond_cn_day[day] - cpi_v,
+                         source="trade_bond_yield_raw + macro_observation")
+            if "REAL_RATE_US" in want_set and day in bond_us_day:
+                us_cpi_v = _latest_le(us_cpi_keys, yoy["us_cpi"], mon)
+                if us_cpi_v is not None:
+                    emit("REAL_RATE_US", day, bond_us_day[day] - us_cpi_v,
+                         source="trade_bond_yield_raw + macro_observation")
+
     out = pd.DataFrame(rows)
     if out.empty:
         return out
     if month:
-        out = out[out["date"] == str(month)[:7]]
+        out = out[out["date"].astype(str).str[:7] == str(month)[:7]]
     if only_code:
         out = out[out["code"] == str(only_code).strip()]
     return out.reset_index(drop=True)

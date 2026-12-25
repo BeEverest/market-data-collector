@@ -40,6 +40,7 @@ TRADE_RAW_COLUMNS_CN = {
     "szse_amount": "深市成交额(万亿)",
     "szse_float_mv": "深市流通市值(万亿)",
     "szse_total_mv": "深市总市值(万亿)",
+    "a_share_mc": "A股总市值(万亿)",
     "financing_balance": "融资余额(万亿)",
     "securities_balance": "融券余额(万亿)",
     "financing_buy": "融资买入额(万亿)",
@@ -61,6 +62,11 @@ TRADE_RAW_COLUMNS_CN = {
     "up_count": "上涨家数",
     "down_count": "下跌家数",
     "flat_count": "平盘家数",
+    "index_code": "指数代码",
+    "index_name": "指数名称",
+    "roe_ttm": "ROE_TTM(%)",
+    "new_high_cnt": "20日新高家数",
+    "new_low_cnt": "20日新低家数",
     "close_price": "收盘价",
     "top5_amount_yi": "前5%成交额(万亿)",
     "total_amount_yi": "全A成交额(万亿)",
@@ -109,6 +115,7 @@ TRADE_RAW_COLUMNS_CN = {
 TRADE_RAW_AMOUNT_DIVISOR = {
     # 亿元
     "sse_amount": 1e4, "sse_float_mv": 1e4, "sse_total_mv": 1e4,
+    "a_share_mc": 1e4,
     "financing_balance": 1e4, "securities_balance": 1e4,
     "financing_buy": 1e4, "securities_sell": 1e4, "collateral_value": 1e4,
     "top5_amount_yi": 1e4, "total_amount_yi": 1e4,
@@ -119,8 +126,9 @@ TRADE_RAW_AMOUNT_DIVISOR = {
 
 
 # 日交易原始表清单：预览、精确采集、编排采集共用同一份，新增数据源只改这里。
-TRADE_RAW_TABLES = ("exchange", "margin", "snapshot", "breadth", "congestion",
-                    "risk_premium", "bond_yield", "index_futures")
+TRADE_RAW_TABLES = ("exchange", "a_share_mc", "margin", "snapshot", "breadth",
+                    "congestion", "risk_premium", "bond_yield", "index_futures",
+                    "index_roe", "high_low")
 
 
 # 日交易预览投资者数量字段换算除数（原值单位 人 → 目标单位 万名）。

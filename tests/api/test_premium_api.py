@@ -1,4 +1,4 @@
-"""权益溢价与指数 PE（15 序列）：派生、百分位重算、接口预览与估值看板联动。"""
+"""权益溢价与指数 PE（22 序列）：派生、百分位重算、接口预览与估值看板联动。"""
 from __future__ import annotations
 
 import pandas as pd
@@ -204,8 +204,8 @@ class TestPremiumPercentileApi:
         # 未重算前百分位表为空
         before = client.get("/api/data/premium-percentile").json()
         assert before["total"] == 0 and before["rows"] == []
-        assert len(before["series"]) == 15
-        assert before["series"][-1] == {"code": "pe_spx", "name": "标普500PE", "unit": "倍"}
+        assert len(before["series"]) == 22
+        assert before["series"][-1] == {"code": "pe_zzhl", "name": "中证红利PE", "unit": "倍"}
 
         # 全量重算同时生成权益溢价百分位
         recalc = client.post("/api/trade/recompute", json={"full": True})
@@ -284,7 +284,7 @@ class TestPremiumPercentileApi:
         assert pct["rows"][0]["pct_6m"] == pytest.approx(90.0)
         assert pct["rows"][0]["n_6m"] == 5
 
-        # 估值看板：15 图（原 7 + 指数 PE 8），每图带区间均值/10-20-50-80-90 分位/当前百分位；
+        # 估值看板：17 图（原 7 + 指数 PE 10），每图带区间均值/10-20-50-80-90 分位/当前百分位；
         # 未入库的 PE 序列返回空图，摘要仍只含已有数据的 7 指标
         dash = client.get("/api/dashboard/valuation").json()
         assert [c["id"] for c in dash["charts"]] == [
@@ -292,7 +292,7 @@ class TestPremiumPercentileApi:
             "val_csi_dividend_fed", "val_csi_dividend_yield", "val_csi_dividend",
             "val_pe_kc50", "val_pe_cyb", "val_pe_kczz",
             "val_pe_csi500", "val_pe_csi1000", "val_pe_csi2000",
-            "val_pe_ndx", "val_pe_spx"]
+            "val_pe_ndx", "val_pe_spx", "val_pe_hs300", "val_pe_zzhl"]
         prem = dash["summary"]["premiums"]
         assert len(prem) == 7
         assert prem[0]["series_code"] == "hs300_fed"
@@ -337,7 +337,7 @@ class TestPremiumPercentileApi:
 
 
 def _seed_pe(db_path) -> None:
-    """写入 8 个指数 PE 序列（5 个交易日），供估值看板 / 数据预览 / 百分位验证。"""
+    """写入 10 个指数 PE 序列（5 个交易日），供估值看板 / 数据预览 / 百分位验证。"""
     pe_values = {
         "pe_kc50": ([40.0, 41.0, 42.0, 43.0, 44.0], 1300.0),
         "pe_cyb": ([30.0, 31.0, 32.0, 33.0, 34.0], 2200.0),
@@ -347,6 +347,8 @@ def _seed_pe(db_path) -> None:
         "pe_csi2000": ([100.0, 105.0, 110.0, 115.0, 120.0], 3000.0),
         "pe_ndx": ([25.0, 26.0, 27.0, 28.0, 29.0], 20000.0),
         "pe_spx": ([22.0, 23.0, 24.0, 25.0, 26.0], 6000.0),
+        "pe_hs300": ([12.0, 12.2, 12.4, 12.6, 12.8], 3900.0),
+        "pe_zzhl": ([7.0, 7.1, 7.2, 7.3, 7.4], 5500.0),
     }
     rows = []
     for code, (vals, close) in pe_values.items():
@@ -369,12 +371,15 @@ class TestIndexPePreviewAndDashboard:
         pe = client.get("/api/data/trade?code=index_pe").json()
         assert pe["total"] == 5
         assert pe["columns"] == [
-            "交易日期", "科创50PE(倍)", "创业板指PE(倍)", "科创综指PE(倍)",
-            "中证500PE(倍)", "中证1000PE(倍)", "中证2000PE(倍)",
-            "纳斯达克100PE(倍)", "标普500PE(倍)", "数据来源", "采集时间"]
+            "交易日期", "科创50PE(倍)", "创业板指PE(倍)", "上证指数PE(倍)",
+            "科创综指PE(倍)", "中证500PE(倍)", "中证1000PE(倍)",
+            "中证2000PE(倍)", "纳斯达克100PE(倍)", "标普500PE(倍)",
+            "沪深300PE(倍)", "中证红利PE(倍)",
+            "数据来源", "采集时间"]
         row = pe["rows"][0]
         assert row["交易日期"] == "2026-11-22"
         assert row["科创50PE(倍)"] == pytest.approx(44.0)
+        assert row["上证指数PE(倍)"] is None
         assert row["标普500PE(倍)"] == pytest.approx(26.0)
         assert "指数估值" in row["数据来源"]
         assert row["采集时间"].startswith("2026-")
@@ -397,7 +402,8 @@ class TestIndexPePreviewAndDashboard:
         _seed_pe(db_path)
         client.post("/api/trade/recompute", json={"full": True})
         data = client.get("/api/data/premium-percentile?page_size=100").json()
-        assert data["total"] == 75  # 15 指标 × 5 交易日
+        # 原 15 指标 + 2 条新增 PE + 3 条由已入库 PE 派生的 ERP（pe_sh 未入库，sh_fed 不生成）= 20 × 5
+        assert data["total"] == 100
         pe_rows = [r for r in data["rows"] if r["series_code"] == "pe_kc50"]
         assert len(pe_rows) == 5
         latest = next(r for r in pe_rows if r["trade_date"] == "2026-11-22")
@@ -422,13 +428,13 @@ class TestIndexPePreviewAndDashboard:
         assert st["mean"] == pytest.approx(42.0)
         assert st["cur_pct"] == pytest.approx(90.0)
         assert pe_chart["series"][1]["y_axis_index"] == 1
-        assert len(dash["summary"]["premiums"]) == 15
+        assert len(dash["summary"]["premiums"]) == 20
         assert any(p["series_code"] == "pe_spx" and p["unit"] == "倍"
                    for p in dash["summary"]["premiums"])
 
-        # 交易计算页最新值矩阵同时含 15 序列与单位
+        # 交易计算页最新值矩阵同时含全部序列与单位
         latest_snap = client.get("/api/trade/latest").json()["percentiles"]
-        assert len(latest_snap["rows"]) == 15
+        assert len(latest_snap["rows"]) == 20
         pe_snap = next(r for r in latest_snap["rows"] if r["series_code"] == "pe_kc50")
         assert pe_snap["unit"] == "倍"
 
@@ -474,7 +480,8 @@ class TestIndexPePreviewAndDashboard:
             tasks.normalize_trade_collect_request(["index_pe"])
 
         pe_codes = ["pe_kc50", "pe_cyb", "pe_kczz", "pe_csi500",
-                    "pe_csi1000", "pe_csi2000", "pe_ndx", "pe_spx"]
+                    "pe_csi1000", "pe_csi2000", "pe_ndx", "pe_spx",
+                    "pe_hs300", "pe_zzhl"]
         src, series = tasks.normalize_trade_collect_request(
             ["risk_premium"], pe_codes)
         assert src == ["risk_premium"] and series == pe_codes
@@ -483,14 +490,14 @@ class TestIndexPePreviewAndDashboard:
         captured = {}
         monkeypatch.setattr(tasks, "_submit", lambda kind, fn, **kw: captured.update(
             {"kind": kind, "name": kw.get("name"), "params": kw.get("params")}) or "job1")
-        # 权益溢价与指数估值下只勾选 8 个指数 PE：只采这 8 项，不触发其他指标
+        # 权益溢价与指数估值下只勾选 10 个指数 PE：只采这 10 项，不触发其他指标
         ok_pe = client.post("/api/collect/interface", json={
             "category": "trade", "codes": ["risk_premium"],
             "series_codes": pe_codes,
             "start": "2026-11-22", "end": "2026-11-22"})
         assert ok_pe.status_code == 200
         assert captured["kind"] == "collect_trade"
-        assert "权益溢价与指数估值" in captured["name"] and "8 项" in captured["name"]
+        assert "权益溢价与指数估值" in captured["name"] and "10 项" in captured["name"]
         assert captured["params"]["sources"] == ["risk_premium"]
         assert captured["params"]["series_codes"] == pe_codes
         ok_pe2 = client.post("/api/collect/trade", json={
@@ -533,7 +540,7 @@ class TestIndexPePreviewAndDashboard:
         out = tasks._do_collect_trade(
             sources=["risk_premium"], start="2026-11-22", end="2026-11-22",
             trigger="测试", series_codes=["pe_kc50", "csi_dividend"])
-        assert "派生 csi_dividend 1 行" in out
+        assert "派生序列 1 行" in out and "百分位重算 6 行" in out
         raw = storage.read_trade_raw(db_path, "risk_premium")
         derived = raw[(raw["series_code"] == "csi_dividend")
                       & (raw["trade_date"] == "2026-11-22")]

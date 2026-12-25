@@ -25,12 +25,15 @@ import pandas as pd
 import market_data.storage as storage
 from ..premium_series import (
     CSI_DIVIDEND_PREMIUM_CODE,
+    DERIVED_ERP_PE_CODES,
+    DERIVED_RISK_PREMIUM_CODES,
     DEFAULT_SERIES_CODE,
     PERCENTILE_WINDOWS,
     PERCENTILE_WINDOW_LABELS,
     RISK_PREMIUM_BY_CODE,
     RISK_PREMIUM_SERIES,
     compute_csi_dividend_premium_rows,
+    compute_erp_derived_premium_rows,
     compute_premium_percentile_rows,
 )
 
@@ -61,6 +64,8 @@ INDICATORS: dict[str, dict] = {
                        "formula": "个股成交额降序前5%之和 ÷ 全A个股成交额之和 ×100%"},
     "RISK_PREMIUM": {"name": "沪深300风险溢价率", "group": "A", "unit": "%",
                      "formula": "韭圈儿 FED 差值直采：1/沪深300 PE_TTM − 10年期国债收益率"},
+    "TURNOVER_RATE": {"name": "自由流通换手率", "group": "A", "unit": "%",
+                      "formula": "全A成交额 ÷（沪流通市值 + 深流通市值÷1e8）×100%"},
     "MARGIN_RATIO": {"name": "平均维持担保比例", "group": "B", "unit": "%",
                      "formula": "两融账户平均维持担保比例，直取"},
     "MARGIN_FINANCING_RATIO": {"name": "融资保证金比例", "group": "B", "unit": "%",
@@ -100,7 +105,7 @@ DEFAULT_MARGIN_POLICY = [
 OUTPUT_COLUMNS = [
     "trade_date", "total_amount", "concentration5", "risk_premium", "margin_ratio",
     "margin_financing_ratio", "margin_balance", "financing_balance",
-    "securities_balance", "financing_to_float_mv", "financing_buy_pct",
+    "securities_balance", "financing_to_float_mv", "financing_buy_pct", "turnover_rate",
     "debt_investors", "active_investors",
     "cn_1y", "cn_5y", "cn_10y", "cn_30y", "us_1y", "us_5y", "us_10y", "us_30y",
     "up_count", "down_count", "flat_count", "source_set",
@@ -206,13 +211,17 @@ def compute_trade(exchange_row: dict | None, margin_row: dict | None,
     if financing_balance is not None and securities_balance is not None:
         margin_balance = round(financing_balance + securities_balance, 4)
 
-    # 指标8 融资余额占流通市值比
+    # 指标8 融资余额占流通市值比；自由流通换手率（情绪分项）复用同一流通市值分母
     financing_to_float_mv = None
+    turnover_rate = None
     sse_fmv, szse_fmv = num(ex.get("sse_float_mv")), num(ex.get("szse_float_mv"))
-    if financing_balance is not None and sse_fmv is not None and szse_fmv is not None:
+    if sse_fmv is not None and szse_fmv is not None:
         denom = sse_fmv + szse_fmv / 1e8
         if denom > 0:
-            financing_to_float_mv = round(financing_balance / denom * 100, 4)
+            if financing_balance is not None:
+                financing_to_float_mv = round(financing_balance / denom * 100, 4)
+            if total_amount is not None:
+                turnover_rate = round(total_amount / denom * 100, 4)
 
     # 指标9 融资买入额占比
     financing_buy_pct = None
@@ -265,6 +274,7 @@ def compute_trade(exchange_row: dict | None, margin_row: dict | None,
         "securities_balance": securities_balance,
         "financing_to_float_mv": financing_to_float_mv,
         "financing_buy_pct": financing_buy_pct,
+        "turnover_rate": turnover_rate,
         "debt_investors": debt_investors,
         "active_investors": active_investors,
         **bond_values,
@@ -366,8 +376,8 @@ def recompute_trade_premium_percentiles(db_path: str | Path, run_id: str = "",
                                         dates: list[str] | None = None) -> int:
     """数据处理阶段派生中证红利股息溢价率，并计算权益溢价 6 窗口百分位。
 
-    - 先用「中证红利股息率 − 当日 cn_10y」派生 csi_dividend，幂等写回现有原始长表；
-      再按全部序列（原有 7 序列 + 指数 PE 8 序列 = 15 序列）计算 6 窗口百分位。
+    - 先派生 csi_dividend（股息率 − cn_10y）与 4 条决策 ERP（1/PE − cn_10y，PE>0 才生成），
+      幂等写回现有原始长表；再按全部序列（权益溢价 11 + 指数 PE 9 = 20 序列）计算 6 窗口百分位。
     - full=True 或未给 run_id：按原始长表全量重算并整表替换；
     - run_id 给定（定时增量）：只刷新本次采集写入的交易日（按 biz_key upsert）；
     - dates 指定（手动按日重算）：只刷新指定交易日。
@@ -394,18 +404,20 @@ def recompute_trade_premium_percentiles(db_path: str | Path, run_id: str = "",
             logger.info("[权益溢价百分位] 增量重算：run_id=%s 无目标交易日，跳过", run_id)
             return 0
 
-    # 派生中证红利股息溢价率并写入现有原始表；随后纳入百分位计算
+    # 派生中证红利股息溢价率 + 4 条决策 ERP 并写入现有原始表；随后纳入百分位计算
     if not raw.empty:
         bond = storage.read_trade_raw(db_path, "bond_yield")
         bond_rows = bond.to_dict("records") if not bond.empty else []
+        raw_records = raw.to_dict("records")
         derived_rows = compute_csi_dividend_premium_rows(
-            raw.to_dict("records"), bond_rows,
-            collected_at=computed_at, run_id=run_id or "")
+            raw_records, bond_rows, collected_at=computed_at, run_id=run_id or "")
+        derived_rows += compute_erp_derived_premium_rows(
+            raw_records, bond_rows, collected_at=computed_at, run_id=run_id or "")
         if derived_rows:
             derived_df = pd.DataFrame(derived_rows)
             storage.upsert_trade_risk_premium(db_path, derived_df, run_id or "")
             if "series_code" in raw.columns:
-                raw = raw[raw["series_code"].astype(str) != CSI_DIVIDEND_PREMIUM_CODE]
+                raw = raw[~raw["series_code"].astype(str).isin(DERIVED_RISK_PREMIUM_CODES)]
             raw = pd.concat([raw, derived_df], ignore_index=True, sort=False)
         computed = compute_premium_percentile_rows(raw.to_dict("records"))
     else:
@@ -433,13 +445,18 @@ def recompute_trade_premium_percentiles(db_path: str | Path, run_id: str = "",
     return n
 
 
-def derive_csi_dividend_premium(db_path: str | Path, *, start: str | None = None,
-                                end: str | None = None, run_id: str = "") -> int:
-    """按区间重算并幂等写入派生序列 csi_dividend（中证红利股息溢价率）。
+def derive_premium_series(db_path: str | Path, codes: list[str] | tuple[str, ...] | None = None, *,
+                          start: str | None = None, end: str | None = None,
+                          run_id: str = "") -> int:
+    """按区间重算并幂等写入派生溢价序列（csi_dividend / 4 条决策 ERP）。
 
-    精确采集单独勾选派生项 csi_dividend 时调用：只请求外部接口之外的本地依赖
-    （当日 csi_dividend_yield 与 cn_10y），缺任一则跳过该日；不请求网络。
+    精确采集单独勾选派生项时调用：只依赖本地已有原始值（PE 序列、股息率、cn_10y），
+    同日依赖不齐则跳过；不请求网络。codes 省略 = 全部派生序列。
     """
+    wanted = {str(c) for c in codes} if codes else set(DERIVED_RISK_PREMIUM_CODES)
+    wanted &= set(DERIVED_RISK_PREMIUM_CODES)
+    if not wanted:
+        return 0
     raw = storage.read_trade_raw(db_path, "risk_premium")
     if raw.empty:
         return 0
@@ -448,8 +465,16 @@ def derive_csi_dividend_premium(db_path: str | Path, *, start: str | None = None
     bond = storage.read_trade_raw(db_path, "bond_yield")
     bond_rows = bond.to_dict("records") if not bond.empty else []
     computed_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    rows = compute_csi_dividend_premium_rows(
-        raw.to_dict("records"), bond_rows, collected_at=computed_at, run_id=run_id)
+    records = raw.to_dict("records")
+    rows: list[dict] = []
+    if CSI_DIVIDEND_PREMIUM_CODE in wanted:
+        rows += compute_csi_dividend_premium_rows(
+            records, bond_rows, collected_at=computed_at, run_id=run_id)
+    erp_codes = [c for c in wanted if c in DERIVED_ERP_PE_CODES]
+    if erp_codes:
+        rows += compute_erp_derived_premium_rows(
+            records, bond_rows, codes=erp_codes,
+            collected_at=computed_at, run_id=run_id)
     lo = str(start)[:10] if start else None
     hi = str(end)[:10] if end else None
     if lo:
@@ -459,6 +484,13 @@ def derive_csi_dividend_premium(db_path: str | Path, *, start: str | None = None
     if not rows:
         return 0
     return storage.upsert_trade_risk_premium(db_path, pd.DataFrame(rows), run_id)
+
+
+def derive_csi_dividend_premium(db_path: str | Path, *, start: str | None = None,
+                                end: str | None = None, run_id: str = "") -> int:
+    """兼容旧调用：只派生 csi_dividend（中证红利股息溢价率）。"""
+    return derive_premium_series(db_path, [CSI_DIVIDEND_PREMIUM_CODE],
+                                 start=start, end=end, run_id=run_id)
 
 
 def recompute_premium_percentiles_for_series(db_path: str | Path,
@@ -497,7 +529,7 @@ def _finite(value):
 
 
 def latest_percentile_snapshot(db_path: str | Path) -> dict:
-    """最新交易日全部序列（15 序列：权益溢价 7 + 指数 PE 8）× 6 窗口百分位（含样本数），供交易计算页。"""
+    """最新交易日全部序列（20 序列：权益溢价 11 + 指数 PE 9）× 6 窗口百分位（含样本数），供交易计算页。"""
     df = storage.read_trade_premium_percentile(db_path)
     empty = {"date": "", "windows": [{"key": k, "label": PERCENTILE_WINDOW_LABELS[k]}
                                      for k, _, _, _ in PERCENTILE_WINDOWS],
@@ -506,8 +538,11 @@ def latest_percentile_snapshot(db_path: str | Path) -> dict:
         return empty
     df = df.copy()
     df["trade_date"] = df["trade_date"].astype(str).str[:10]
+    # 各序列最新日期可能不一致（例如新增 pe_sh 已补到 12-23、其余序列仍在 12-22）：
+    # 按序列各取最新一行，避免只选中最新单日导致其它序列整行丢失。
+    df = df.sort_values(["series_code", "trade_date"])
+    sub = df.groupby("series_code", as_index=False).tail(1)
     latest = str(df["trade_date"].max())
-    sub = df[df["trade_date"] == latest].copy()
     order = {s["code"]: i for i, s in enumerate(RISK_PREMIUM_SERIES)}
     sub["_ord"] = sub["series_code"].map(order).fillna(99)
     sub = sub.sort_values(["_ord", "series_code"])
@@ -535,7 +570,14 @@ def latest_percentile_snapshot(db_path: str | Path) -> dict:
 def latest_snapshot(db_path: str | Path) -> dict:
     """数据处理交易 Tab 展示：11 指标最新值 + 原始数据覆盖概况。"""
     df = storage.read_trade(db_path)
-    latest = df.iloc[-1].to_dict() if not df.empty else {}
+    # 只入库了快照/集中度的不完整交易日（如 12-23）不应顶掉上一完整交易日的核心指标：
+    # 优先取最后一个有成交额的最新有效行，无成交量列时退回末行。
+    base = df
+    if not df.empty and "total_amount" in df.columns:
+        valid = df[df["total_amount"].notna()]
+        if not valid.empty:
+            base = valid
+    latest = base.iloc[-1].to_dict() if not base.empty else {}
     # FastAPI 的 json 不接受 NaN/Inf，统一转 None
     import math
     latest = {k: (None if (isinstance(v, float) and not math.isfinite(v)) else v)

@@ -212,7 +212,7 @@ class TestTradeStorage:
         assert df.iloc[0]["concentration5"] > 0
         snap = latest_snapshot(db_path)
         assert snap["coverage"]["trade_days"] == 1
-        assert len(snap["indicators"]) == 19
+        assert len(snap["indicators"]) == 20
 
     def test_recompute_ignores_truncated_snapshot(self, db_path):
         """残缺快照（实测只回补 18 只）不得覆盖乐咕集中度与东财涨跌家数。"""
@@ -490,12 +490,12 @@ class TestRiskPremiumCollector:
             "2026-11-25", "2026-11-25", monitor=mon,
             collected_at="2026-11-26 23:00:00", retries=1, retry_interval=0,
         )
-        # 4 个 equity-bond + 10 个 index-valuation（中证红利 2 + 指数 PE 8）序列各请求一次，
+        # 4 个 equity-bond + 13 个 index-valuation（中证红利 2 + 指数 PE 11）序列各请求一次，
         # 仅按区间 11-25 过滤
-        assert len(calls) == 14
+        assert len(calls) == 17
         eb = [p for u, p in calls if u == trade_collector.FUNDDB_EQUITY_BOND_API]
         idx = [p for u, p in calls if u == trade_collector.FUNDDB_INDEX_VALUATION_API]
-        assert len(eb) == 4 and len(idx) == 10
+        assert len(eb) == 4 and len(idx) == 13
         assert {(c["tab"], c["code"]) for c in eb} == {
             ("fed", "000300.SH"), ("fed", "881001.WI"),
             ("dividend", "000300.SH"), ("dividend", "881001.WI"),
@@ -504,17 +504,18 @@ class TestRiskPremiumCollector:
         assert {c["years"] for c in eb} == {"1"}  # 近一年区间用 years=1
         assert {(c["code"], c["metric"]) for c in idx} == {
             ("000922.CSI", "premium_diff"), ("000922.CSI", "xilv"),
-            ("000688.SH", "pe"), ("399006.SZ", "pe"), ("000680.SH", "pe"),
+            ("000688.SH", "pe"), ("399006.SZ", "pe"), ("000001.SH", "pe"), ("000680.SH", "pe"),
             ("000905.SH", "pe"), ("000852.SH", "pe"), ("932000.CSI", "pe"),
             ("NDX.GI", "pe"), ("SPX.GI", "pe"),
+            ("000300.SH", "pe"), ("000922.CSI", "pe"),
         }
         assert {c["years2"] for c in idx} == {"10"}
-        assert len(df) == 14
+        assert len(df) == 17
         assert set(df["series_code"]) == {
             "hs300_fed", "wind_a_fed", "hs300_dividend", "wind_a_dividend",
             "csi_dividend_fed", "csi_dividend_yield",
-            "pe_kc50", "pe_cyb", "pe_kczz", "pe_csi500", "pe_csi1000", "pe_csi2000",
-            "pe_ndx", "pe_spx"}
+            "pe_kc50", "pe_cyb", "pe_sh", "pe_kczz", "pe_csi500", "pe_csi1000", "pe_csi2000",
+            "pe_ndx", "pe_spx", "pe_hs300", "pe_zzhl"}
         row = df[df["series_code"] == "hs300_fed"].iloc[0]
         assert row["trade_date"] == "2026-11-25"
         assert row["risk_premium"] == pytest.approx(5.8757)
@@ -543,16 +544,18 @@ class TestRiskPremiumCollector:
         assert pe["ratio"] is None
         assert pe["close"] == pytest.approx(1325.5)
         assert pe["source"] == "韭圈儿·指数估值(PE/风险溢价/股息率)"
-        assert len(mon.records) == 14
+        assert len(mon.records) == 17
         assert all(r["status"] == "success" for r in mon.records)
         assert {r["interface_key"] for r in mon.records} == {
             "trade.risk_premium.hs300_fed", "trade.risk_premium.wind_a_fed",
             "trade.risk_premium.hs300_dividend", "trade.risk_premium.wind_a_dividend",
             "trade.risk_premium.csi_dividend_fed", "trade.risk_premium.csi_dividend_yield",
             "trade.risk_premium.pe_kc50", "trade.risk_premium.pe_cyb",
+            "trade.risk_premium.pe_sh",
             "trade.risk_premium.pe_kczz", "trade.risk_premium.pe_csi500",
             "trade.risk_premium.pe_csi1000", "trade.risk_premium.pe_csi2000",
             "trade.risk_premium.pe_ndx", "trade.risk_premium.pe_spx",
+            "trade.risk_premium.pe_hs300", "trade.risk_premium.pe_zzhl",
         }
         assert all(r["rows"] == 1 for r in mon.records)
 
@@ -569,8 +572,8 @@ class TestRiskPremiumCollector:
             collected_at="2026-11-26 23:00:00", retries=1, retry_interval=0,
         )
         assert df.empty
-        # 14 个采集序列各自独立重试/失败记录，单个失败不阻断其余序列
-        assert len(mon.records) == 14
+        # 17 个采集序列各自独立重试/失败记录，单个失败不阻断其余序列
+        assert len(mon.records) == 17
         assert all(r["status"] == "failed" for r in mon.records)
         assert all("funddb unavailable" in r["error"] for r in mon.records)
         assert {r["interface_key"] for r in mon.records} == {
@@ -578,13 +581,15 @@ class TestRiskPremiumCollector:
             "trade.risk_premium.hs300_dividend", "trade.risk_premium.wind_a_dividend",
             "trade.risk_premium.csi_dividend_fed", "trade.risk_premium.csi_dividend_yield",
             "trade.risk_premium.pe_kc50", "trade.risk_premium.pe_cyb",
+            "trade.risk_premium.pe_sh",
             "trade.risk_premium.pe_kczz", "trade.risk_premium.pe_csi500",
             "trade.risk_premium.pe_csi1000", "trade.risk_premium.pe_csi2000",
             "trade.risk_premium.pe_ndx", "trade.risk_premium.pe_spx",
+            "trade.risk_premium.pe_hs300", "trade.risk_premium.pe_zzhl",
         }
 
     def test_collect_one_series_failure_keeps_others(self, monkeypatch):
-        """单个序列失败：其余 13 个采集序列仍返回落库数据，监控各记各的。"""
+        """单个序列失败：其余 14 个采集序列仍返回落库数据，监控各记各的。"""
         import requests
 
         def fake_get(url, params=None, **kw):
@@ -603,7 +608,7 @@ class TestRiskPremiumCollector:
             "2026-11-25", "2026-11-25", monitor=mon,
             collected_at="2026-11-26 23:00:00", retries=1, retry_interval=0,
         )
-        assert len(df) == 13
+        assert len(df) == 16
         assert "wind_a_dividend" not in set(df["series_code"])
         failed = [r for r in mon.records if r["status"] == "failed"]
         assert len(failed) == 1
@@ -631,11 +636,11 @@ class TestRiskPremiumCollector:
             "2007-01-01", "2026-12-18", monitor=mon,
             collected_at="2026-12-21 10:00:00", retries=1, retry_interval=0,
         )
-        assert len(seen) == 14
+        assert len(seen) == 17
         eb = [p for u, p in seen if u == trade_collector.FUNDDB_EQUITY_BOND_API]
         idx = [p for u, p in seen if u == trade_collector.FUNDDB_INDEX_VALUATION_API]
         assert eb and {p["years"] for p in eb} == {"-1"}
-        assert len(idx) == 10 and {p["years2"] for p in idx} == {"10"}
+        assert len(idx) == 13 and {p["years2"] for p in idx} == {"10"}
 
     def test_collect_subset_series_only_requests_selected(self, monkeypatch):
         """series_codes 仅请求所选指标（PE + 权益溢价混选），监控只记所选序列。"""
@@ -692,7 +697,168 @@ class TestRiskPremiumCollector:
         assert item["granularity"] == "交易日"
         assert "equity-bond" in item["iface"] and "index-valuation" in item["iface"]
         assert "权益溢价" in item["name"] and "指数估值" in item["name"]
-        assert "15 指标" in item["name"]
+        assert "22 指标" in item["name"]
+
+
+class TestAShareMCCollector:
+    """A股总市值按交易日采集（归入日交易，替代原宏观月度 A_SHARE_MC）。"""
+
+    def test_exchange_to_a_share_mc(self):
+        from market_data.collectors.trade import _exchange_to_a_share_mc
+        ex = pd.DataFrame([
+            {"trade_date": "2026-12-22", "sse_total_mv": 631535.17,
+             "szse_total_mv": 35918072752474.43},
+            {"trade_date": "2026-12-21", "sse_total_mv": None,
+             "szse_total_mv": None},
+        ])
+        out = _exchange_to_a_share_mc(ex, collected_at="2026-12-23 10:00:00")
+        assert len(out) == 1
+        row = out.iloc[0]
+        assert row["trade_date"] == "2026-12-22"
+        assert row["sse_total_mv"] == 631535.17
+        assert row["szse_total_mv"] == 35918072752474.43
+        assert row["a_share_mc"] == pytest.approx(990715.90, abs=0.01)
+        assert "a_share_mc" in {it["code"] for it in trade_collector.catalog()}
+        assert "a_share_mc" in trade_collector.SOURCES_KEYS
+
+    def test_a_share_mc_storage_upsert(self, tmp_path):
+        db = str(tmp_path / "t.db")
+        from market_data.storage import read_trade_raw, upsert_trade_a_share_mc
+        df = pd.DataFrame([{"trade_date": "2026-12-22", "sse_total_mv": 631535.17,
+                            "szse_total_mv": 3.59e13, "a_share_mc": 990715.9}])
+        assert upsert_trade_a_share_mc(db, df, "r1") == 1
+        assert upsert_trade_a_share_mc(db, df, "r2") == 1  # 幂等
+        got = read_trade_raw(db, "a_share_mc")
+        assert len(got) == 1 and got.iloc[0]["a_share_mc"] == pytest.approx(990715.9)
+
+    def test_sse_raw_json_by_product_code(self, monkeypatch):
+        import requests
+        from market_data.collectors import trade as tc
+
+        class _Resp:
+            def __init__(self, rows):
+                self._rows = rows
+            def raise_for_status(self):
+                return None
+            def json(self):
+                return {"result": self._rows}
+
+        # 新式：含 PRODUCT_CODE=17 股票合计行
+        rows_new = [
+            {"PRODUCT_CODE": "01", "TOTAL_VALUE": "100.0", "TRADE_AMT": "10.0"},
+            {"PRODUCT_CODE": "17", "TOTAL_VALUE": "626901.11", "NEGO_VALUE": "566630.17",
+             "TRADE_AMT": "5919.72", "TRADE_VOL": "395.86"},
+        ]
+        monkeypatch.setattr(requests, "get", lambda *a, **k: _Resp(rows_new))
+        got = tc._fetch_sse_daily_raw("20261223")
+        assert got["sse_total_mv"] == pytest.approx(626901.11)
+        assert got["sse_float_mv"] == pytest.approx(566630.17)
+
+        # 2021-12-27 早期格式：仅 01/02/03 分项，无 17 → 三项求和
+        rows_old = [
+            {"PRODUCT_CODE": "01", "TOTAL_VALUE": "460265.43", "TRADE_AMT": "3000.0"},
+            {"PRODUCT_CODE": "02", "TOTAL_VALUE": "893.68", "TRADE_AMT": "50.0"},
+            {"PRODUCT_CODE": "03", "TOTAL_VALUE": "54257.56", "TRADE_AMT": "1043.25"},
+        ]
+        monkeypatch.setattr(requests, "get", lambda *a, **k: _Resp(rows_old))
+        got_old = tc._fetch_sse_daily_raw("20211227")
+        assert got_old["sse_total_mv"] == pytest.approx(515416.67)
+        assert got_old["sse_amount"] == pytest.approx(4093.25)
+
+        # 窗口外返回空 result：返回 None，不抛异常
+        monkeypatch.setattr(requests, "get", lambda *a, **k: _Resp([]))
+        assert tc._fetch_sse_daily_raw("20211008") is None
+
+    def test_szse_raw_xlsx_nan_and_comma_safe(self, monkeypatch):
+        import io
+        import requests
+        from market_data.collectors import trade as tc
+
+        buf = io.BytesIO()
+        pd.DataFrame([
+            {"证券类别": " 股票", "数量(只)": 2553, "成交金额(元)": "568,794,612,066.88",
+             "总市值(元)": "36,994,187,423,211.31", "流通市值(元)": float("nan")},
+            {"证券类别": "主板A股", "数量(只)": 1474, "成交金额(元)": "370,422,135,493.91",
+             "总市值(元)": "24,086,340,293,828.94", "流通市值(元)": float("nan")},
+        ]).to_excel(buf, index=False)
+        raw_bytes = buf.getvalue()
+
+        class _Resp:
+            content = raw_bytes
+            def raise_for_status(self):
+                return None
+
+        monkeypatch.setattr(requests, "get", lambda *a, **k: _Resp())
+        got = tc._fetch_szse_summary_raw("20211008")
+        assert got["szse_total_mv"] == pytest.approx(36994187423211.31)
+        assert got["szse_amount"] == pytest.approx(568794612066.88)
+
+        class _Html:
+            content = b"<html>maintain</html>"
+            def raise_for_status(self):
+                return None
+
+        monkeypatch.setattr(requests, "get", lambda *a, **k: _Html())
+        assert tc._fetch_szse_summary_raw("20211004") is None
+
+    def test_sse_old_product_type_12_parsing(self, monkeypatch):
+        import requests
+        from market_data.collectors import trade as tc
+
+        class _Resp:
+            def __init__(self, rows):
+                self._rows = rows
+            def raise_for_status(self):
+                return None
+            def json(self):
+                return {"result": self._rows}
+
+        # 2010 老格式：productType=1 主板A、2 B股、12 股票合计、37 科创板（2010 为空）
+        rows_2010 = [
+            {"productType": "1", "searchDate": "2010-01-04", "marketValue": "181929.37",
+             "negotiableValue": "112925.39", "trdAmt": "1335.65", "trdVol": "1090502.73"},
+            {"productType": "2", "searchDate": "2010-01-04", "marketValue": "854.04"},
+            {"productType": "12", "searchDate": "2010-01-04", "marketValue": "182783.4",
+             "negotiableValue": "113779.43", "trdAmt": "1339.25", "trdVol": "1096070.39"},
+        ]
+        monkeypatch.setattr(requests, "get", lambda *a, **k: _Resp(rows_2010))
+        got = tc._fetch_sse_daily_raw("20100104")
+        assert got["sse_total_mv"] == pytest.approx(182783.4)
+        assert got["sse_amount"] == pytest.approx(1339.25)
+
+        # 非交易日空 marketValue 返回 None（两路均无数据）
+        rows_empty = [{"productType": "12", "searchDate": "2021-10-01", "marketValue": ""}]
+        monkeypatch.setattr(requests, "get", lambda *a, **k: _Resp(rows_empty))
+        assert tc._fetch_sse_daily_raw("20211001") is None
+
+    def test_collect_a_share_mc_skips_pre_2010_and_exchange_key(self, monkeypatch):
+        from market_data.collectors import trade as tc
+        # 乱序 mock 并发调用验证线程安全与主线程按日期顺序组装
+        monkeypatch.setattr(tc, "trade_dates_between",
+                            lambda s, e: ["2009-12-31", "2010-01-04", "2010-01-05"])
+        sse_seen, szse_seen = [], []
+
+        def fake_sse(ymd):
+            sse_seen.append(ymd)
+            return {"sse_amount": 1339.25, "sse_volume": 1096070.0,
+                    "sse_float_mv": 113779.43, "sse_total_mv": 182783.4}
+
+        def fake_szse(ymd):
+            szse_seen.append(ymd)
+            return {"szse_amount": 8.2e10, "szse_float_mv": 3.6e12,
+                    "szse_total_mv": 5.93e12}
+
+        monkeypatch.setattr(tc, "_fetch_sse_daily_raw", fake_sse)
+        monkeypatch.setattr(tc, "_fetch_szse_summary_raw", fake_szse)
+        out = tc.collect_trade(sources=["a_share_mc"], start_date="2009-12-31",
+                               end_date="2010-01-05", retries=1)
+        # 2010 之前的交易日未发起任何外部请求，2010 两个交易日均被采集
+        assert sorted(sse_seen) == ["20100104", "20100105"]
+        assert sorted(szse_seen) == ["20100104", "20100105"]
+        assert "exchange" not in out
+        assert list(out["a_share_mc"]["trade_date"]) == ["2010-01-04", "2010-01-05"]
+        expected = round(182783.4 + 5.93e12 / 1e8, 4)
+        assert out["a_share_mc"]["a_share_mc"].iloc[0] == pytest.approx(expected)
 
 
 class TestTradeCharts:
@@ -706,7 +872,8 @@ class TestTradeCharts:
         charts = build_trade_charts(df)
         # 风险溢价率已迁至「估值」维度，国债收益率已迁至「债券」维度
         assert [c["id"] for c in charts] == [
-            "trade_market", "trade_margin", "trade_margin_flow", "trade_margin_aux"]
+            "trade_market", "trade_margin", "trade_margin_flow", "trade_margin_aux",
+            "trade_turnover", "trade_financing_pct"]
         # _chart 会过滤无数据的序列：图1 四序列中成交额/集中度/涨跌家数均有值
         assert {s["name"] for s in charts[0]["series"]} == {
             "全A成交额", "成交集中度(前5%)", "上涨家数", "下跌家数"}
@@ -725,7 +892,7 @@ class TestTradeCharts:
 
     def test_empty_df(self):
         charts = build_trade_charts(pd.DataFrame())
-        assert len(charts) == 4 and all(c["series"] == [] for c in charts)
+        assert len(charts) == 6 and all(c["series"] == [] for c in charts)
 
 
 def test_indicator_codes():
@@ -733,7 +900,7 @@ def test_indicator_codes():
         "TOTAL_AMOUNT", "CONCENTRATION5", "MARGIN_RATIO", "MARGIN_FINANCING_RATIO",
         "MARGIN_BALANCE", "FINANCING_BALANCE", "SECURITIES_BALANCE",
         "FINANCING_TO_FLOAT_MV", "FINANCING_BUY_PCT", "ACTIVE_INVESTORS",
-        "RISK_PREMIUM",
+        "RISK_PREMIUM", "TURNOVER_RATE",
         "CN_BOND_1Y", "CN_BOND_5Y", "CN_BOND_10Y", "CN_BOND_30Y",
         "US_BOND_1Y", "US_BOND_5Y", "US_BOND_10Y", "US_BOND_30Y",
     }
@@ -937,7 +1104,8 @@ class TestBondYield:
         ])
         trade = build_trade_charts(df, months=0)
         assert [c["id"] for c in trade] == [
-            "trade_market", "trade_margin", "trade_margin_flow", "trade_margin_aux"]
+            "trade_market", "trade_margin", "trade_margin_flow", "trade_margin_aux",
+            "trade_turnover", "trade_financing_pct"]
         charts = build_bond_charts(df, months=0)
         assert [c["id"] for c in charts] == [
             "trade_bond_cn", "trade_bond_us", "trade_bond_spread"]
@@ -1689,3 +1857,45 @@ class TestFinishTradeStats:
         main._finish_trade(mon, raw, config)
         stats = storage.read_collection_stats(db_path)
         assert stats.empty or "congestion" not in set(stats.loc[stats["category"] == "交易", "code"])
+
+class TestRetainedDailySources:
+    """指数 ROE_TTM（index_roe）与 20日新高新低（high_low）迁入日交易采集。"""
+
+    def test_index_roe_parse_and_upsert_idempotent(self, tmp_path):
+        from market_data.collectors import trade as tc
+        from market_data.storage import upsert_trade_index_roe, read_trade_raw, IMMUTABLE_RAW_TABLES
+        recs = [
+            {"date": "2026-12-22", "value": 8.51234},
+            {"date": "2026-12-23", "value": 8.6},
+            {"date": "2026-12-23", "value": 8.61},
+            {"date": "2026-12-20", "value": None},
+        ]
+        df = tc.parse_index_roe_series(recs, index_code="hs300", index_name="沪深300",
+                                       start="2026-12-23", end="2026-12-23",
+                                       collected_at="2026-12-24 10:00:00")
+        assert len(df) == 1 and df.iloc[0]["roe_ttm"] == 8.61
+        db = tmp_path / "t.db"
+        assert "trade_index_roe_raw" in IMMUTABLE_RAW_TABLES
+        assert "trade_high_low_raw" in IMMUTABLE_RAW_TABLES
+        assert "fundamental_monthly" not in IMMUTABLE_RAW_TABLES
+        assert upsert_trade_index_roe(db, df, "r1") == 1
+        assert upsert_trade_index_roe(db, df, "r2") == 1
+        got = read_trade_raw(db, "index_roe")
+        assert len(got) == 1 and got.iloc[0]["roe_ttm"] == 8.61 and got.iloc[0]["index_name"] == "沪深300"
+
+    def test_high_low_parse_and_upsert_idempotent(self, tmp_path):
+        from market_data.collectors import trade as tc
+        from market_data.storage import upsert_trade_high_low, read_trade_raw
+        raw = pd.DataFrame([
+            {"date": "2026-12-22", "high20": 400, "low20": 230, "high60": 999},
+            {"date": "2026-12-23", "high20": 380, "low20": 260},
+        ])
+        df = tc.parse_high_low_rows(raw, "2026-12-23", "2026-12-23", "2026-12-24 10:00:00")
+        assert len(df) == 1 and list(df.columns[1:3]) == ["new_high_cnt", "new_low_cnt"]
+        assert df.iloc[0]["new_high_cnt"] == 380 and df.iloc[0]["new_low_cnt"] == 260
+        db = tmp_path / "t.db"
+        assert upsert_trade_high_low(db, df, "r1") == 1
+        assert upsert_trade_high_low(db, df, "r2") == 1
+        got = read_trade_raw(db, "high_low")
+        assert len(got) == 1 and int(got.iloc[0]["new_high_cnt"]) == 380
+        assert read_trade_raw(db, "high_low", start="2026-12-24").empty

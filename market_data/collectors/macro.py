@@ -5,7 +5,7 @@
   货币与信贷：M0 / M1 / M2、居民储蓄存款、人民币存款、人民币贷款、社会融资规模存量
   外贸：出口额、进口额、进出口总额
   消费与物价：社会消费品零售总额、CPI、PPI
-  景气与市场：制造业PMI、非制造业PMI、A股总市值、央行黄金储备
+  景气与市场：制造业PMI、非制造业PMI、央行黄金储备（A股总市值已改为日交易采集 a_share_mc）
   增长与投资：中国GDP、固定资产投资额累计增长、美国GDP、美国CPI/核心CPI/核心PPI同比、
     新增非农就业、失业率、联邦基金目标利率上下限
 
@@ -75,7 +75,6 @@ IFACE_NAMES = {
     "macro_china_cpi": "CPI 居民消费价格指数",
     "macro_china_ppi": "PPI 工业生产者出厂价格指数",
     "macro_china_pmi": "PMI 采购经理指数",
-    "macro_china_stock_market_cap": "A股总市值（沪深）",
     "macro_china_foreign_exchange_gold": "央行黄金储备",
     "macro_china_gdp": "中国GDP（季度绝对值）",
     NBS_FAI_IFACE: "国家统计局：固定资产投资额累计增长",
@@ -107,7 +106,6 @@ CATALOG: list[dict] = [
     {"code": "PPI", "name": "工业生产者出厂价格指数PPI", "iface": "macro_china_ppi", "unit": "上年同月=100", "granularity": "月度", "source": NBS},
     {"code": "PMI_MFG", "name": "制造业PMI", "iface": "macro_china_pmi", "unit": "指数", "granularity": "月度", "source": NBS},
     {"code": "PMI_NONMFG", "name": "非制造业PMI", "iface": "macro_china_pmi", "unit": "指数", "granularity": "月度", "source": NBS},
-    {"code": "A_SHARE_MC", "name": "A股总市值(沪深)", "iface": "macro_china_stock_market_cap", "unit": "亿元", "granularity": "月度", "source": EXCHANGE},
     {"code": "GOLD_RESERVE", "name": "央行黄金储备", "iface": "macro_china_foreign_exchange_gold", "unit": "万盎司", "granularity": "月度", "source": "国家外汇管理局（akshare 封装）"},
     {"code": "CN_GDP", "name": "中国GDP(季度绝对值)", "iface": "macro_china_gdp", "unit": "亿元", "granularity": "季度", "source": NBS},
     {"code": "FAI_CUM_YOY", "name": "固定资产投资额累计增长", "iface": NBS_FAI_IFACE, "unit": "%", "granularity": "月度", "source": NBS},
@@ -662,16 +660,7 @@ def collect_macro(
             for _, r in pmi.iterrows():
                 add(code, name, r["月份"], r[val], "指数", source=NBS)
 
-    logger.info("  ├ 交易所 / 外汇局：A股总市值 / 黄金储备 / 中国GDP")
-    # ============ A股总市值（沪市 + 深市） ============
-    cap = fetch("macro_china_stock_market_cap")
-    if not cap.empty and {"市价总值-上海", "市价总值-深圳"}.issubset(cap.columns):
-        for _, r in cap.iterrows():
-            sh = _to_float(r["市价总值-上海"])
-            sz = _to_float(r["市价总值-深圳"])
-            if sh is None or sz is None:
-                continue
-            add("A_SHARE_MC", "A股总市值(沪深)", r["数据日期"], sh + sz, "亿元", source=EXCHANGE)
+    logger.info("  ├ 外汇局 / 统计局：黄金储备 / 中国GDP（A股总市值已改为日交易采集 a_share_mc）")
 
     # ============ 央行黄金储备 ============
     gold = fetch("macro_china_foreign_exchange_gold")

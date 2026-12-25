@@ -358,7 +358,7 @@ def _premium_percentile_payload(db_path, series: str | None, start: str | None,
 def api_data_premium_percentile(series: str | None = None, start: str | None = None,
                                 end: str | None = None, page: int = 1,
                                 page_size: int = 25, order: str = "desc"):
-    """采集数据·日交易「权益溢价百分位」页签：分页查看 15 指标 × 6 窗口百分位。"""
+    """采集数据·日交易「权益溢价百分位」页签：分页查看 20 指标 × 6 窗口百分位。"""
     page = max(1, page)
     page_size = min(max(1, page_size), 100)
     date_order = "asc" if str(order).lower() == "asc" else "desc"
@@ -651,6 +651,9 @@ def api_derived(month: str | None = None):
     months = storage.derived_months(db)
     target = month or _default_derived_month(months)
     rows = storage.read_derived(db, target) if target else pd.DataFrame()
+    # 日频派生指标（如巴菲特指标/中美实际利率）在月内有多行：卡片视图取当月最新一日
+    if not rows.empty:
+        rows = rows.drop_duplicates(subset=["code"], keep="first").reset_index(drop=True)
     us_rows = _us_macro_cards(db, target)
     return {
         "month": target,
@@ -725,7 +728,7 @@ def api_derived_export(month: str | None = None):
 @router.get("/api/trade/raw")
 def api_trade_raw(table: str = "exchange", start: str | None = None,
                   end: str | None = None, limit: int = 200):
-    """采集系统·日交易预览 Tab：预览 8 张交易原始表的落库数据（含原始单位）。"""
+    """采集系统·日交易预览 Tab：预览 9 张交易原始表的落库数据（含原始单位）。"""
     cfg = runtime._cfg()
     db = dataio._require_db(cfg)
     if table not in state.TRADE_RAW_TABLES:
@@ -798,13 +801,16 @@ def api_collect_trade(payload: dict | None = None):
     """精确采集交易原始数据（Web 后台任务）。
 
     body 可选 {sources:[], series_codes:[], start, end}；series_codes 仅适用于
-    「权益溢价与指数估值」（risk_premium）来源（15 项指标任意子集，省略/为空=全部 14 个采集序列）；
+    「权益溢价与指数估值」（risk_premium）来源（22 项指标任意子集，省略/为空=全部 17 个采集序列）；
     未知来源（含仅用于预览展示的 index_pe）直接 400，不回退为全部来源。
     """
     payload = payload or {}
     try:
         sources, series_codes = tasks.normalize_trade_collect_request(
             payload.get("sources"), payload.get("series_codes"))
+        tasks.validate_trade_collect_window(
+            sources, (payload.get("start") or "").strip() or None,
+            (payload.get("end") or "").strip() or None)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     start = (payload.get("start") or "").strip() or None
@@ -812,8 +818,7 @@ def api_collect_trade(payload: dict | None = None):
     job_id = tasks._submit(
         "collect_trade",
         lambda: tasks._do_collect_trade(sources, start, end, series_codes=series_codes),
-        name=("交易数据采集（权益溢价与指数估值 · %d 项）" % len(series_codes)
-              if series_codes else "交易数据采集"),
+        name=tasks.trade_job_name(sources, series_codes),
         params={"sources": sources or [], "start": start, "end": end,
                 "series_codes": series_codes or []})
     return {"job_id": job_id}

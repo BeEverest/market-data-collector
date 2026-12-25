@@ -278,12 +278,14 @@ def api_collect_interface(payload: dict):
         try:
             sources, series_codes = tasks.normalize_trade_collect_request(
                 raw_sources, payload.get("series_codes"))
+            tasks.validate_trade_collect_window(
+                sources, (payload.get("start") or "").strip() or None,
+                (payload.get("end") or "").strip() or None)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         start = (payload.get("start") or "").strip() or None
         end = (payload.get("end") or "").strip() or None
-        job_name = ("交易数据采集（权益溢价与指数估值 · %d 项）" % len(series_codes)
-                    if series_codes else "交易数据采集")
+        job_name = tasks.trade_job_name(sources, series_codes)
         job_id = tasks._submit(
             "collect_trade",
             lambda: tasks._do_collect_trade(sources or None, start, end,

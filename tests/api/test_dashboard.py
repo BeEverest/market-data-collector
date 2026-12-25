@@ -121,20 +121,22 @@ class TestMacroDashboard:
         self.codes = [
             "TRADE_YOY", "RETAIL_SALES_YOY", "CPI_YOY", "PPI_YOY", "CPI_PPI_GAP",
             "SFR_STOCK_YOY", "RMB_LOAN_NEW", "M1_YOY", "M2_YOY", "M1_M2_GAP",
-            "A_SHARE_MC_M2", "HH_DEPOSIT_NEW_YOY", "GOLD_NEW_TON",
+            "A_SHARE_MC_M2", "HH_DEPOSIT_NEW_YOY", "GOLD_NEW_TON", "BUFFETT_RATIO",
+            "REAL_RATE", "REAL_RATE_US",
         ]
         self.dates = ["2026-08", "2026-09", "2026-10"]
         self.charts = build_macro_charts(
             _derived_rows(self.codes, self.dates), _macro_rows(), _index_rows(), months=3)
 
-    def test_ten_charts_in_order(self):
-        assert len(self.charts) == 10
+    def test_eleven_charts_in_order(self):
+        assert len(self.charts) == 12
         assert [c["id"] for c in self.charts] == [
             "gdp_trade", "import_export", "fai_investment", "price", "credit",
             "money_gap", "loan_new_chart", "hh_deposit", "gold", "m2_market",
+            "buffett", "trade_real_rate",
         ]
         assert [c["title"].split("：", 1)[0] for c in self.charts] == [
-            f"图{i}" for i in range(1, 11)]
+            f"图{i}" for i in range(1, 13)]
         assert self.charts[0]["title"] == "图1：GDP"
         assert self.charts[1]["title"] == "图2：进出口"
         assert self.charts[2]["title"] == "图3：固定资产投资额"
@@ -145,6 +147,27 @@ class TestMacroDashboard:
         assert self.charts[7]["title"] == "图8：居民存款"
         assert self.charts[8]["title"] == "图9：黄金当月新增/吨"
         assert self.charts[9]["title"] == "图10：A股总市值/M2"
+        assert self.charts[10]["title"] == "图11：巴菲特指标"
+        assert self.charts[10]["adaptive_axis"] is True
+        assert self.charts[10]["mark_lines"] == [
+            {"y": 80, "label": "80% 分界线", "color": "#ea8c28", "text_color": "#c2620a"},
+            {"y": 100, "label": "100% 警戒线", "color": "#e5484d", "text_color": "#c5282d"}]
+        areas = self.charts[10].get("mark_areas") or []
+        assert len(areas) == 3
+        assert areas[0]["y1"] == 80 and areas[0]["y0"] is None
+        assert "合理区间" in areas[0]["label"]
+        assert (areas[1]["y0"], areas[1]["y1"]) == (80, 100)
+        assert areas[2]["y0"] == 100 and areas[2]["y1"] is None
+        assert self.charts[10]["series"][0]["name"] == "巴菲特指标"
+        assert len(self.charts[10]["series"][0]["data"]) == 3
+        # 图12：中美实际利率（从债券页迁至中国宏观），自适应非 0 起点留白 + 0 分界线
+        rr = self.charts[11]
+        assert rr["title"] == "图12：中美实际利率"
+        assert rr["adaptive_axis"] is True
+        assert rr["mark_lines"] == [
+            {"y": 0, "label": "0 分界线", "color": "#e5484d", "text_color": "#f87171"}]
+        assert [s["name"] for s in rr["series"]] == ["中国实际利率", "美国实际利率"]
+        assert len(rr["series"][0]["data"]) == 3
         # 图3：固定资产投资额，单轴单线 + 自适应轴 + 0 警戒线
         fai = self.charts[2]
         assert fai["y_axes"] == [{"name": "累计增长 (%)", "position": "left"}]
@@ -183,7 +206,7 @@ class TestMacroDashboard:
         adaptive_ids = {c["id"] for c in self.charts if c.get("adaptive_axis")}
         assert adaptive_ids == {
             "gdp_trade", "fai_investment", "credit", "money_gap",
-            "loan_new_chart", "hh_deposit", "m2_market"}
+            "loan_new_chart", "hh_deposit", "m2_market", "buffett", "trade_real_rate"}
 
     def test_deposit_monthly_delta(self):
         deposit = next(c for c in self.charts if c["id"] == "loan_new_chart")  # 图7
@@ -240,11 +263,12 @@ class TestMacroDashboard:
         assert len(m2_chart["y_axes"]) == 3
         assert [s["name"] for s in m2_chart["series"]] == [
             "M2", "A股总市值", "A股总市值/M2", "上证指数"]
-        # 图10 三轴均非 0 起点自适应，最小值与横轴留白（唯一全轴自适应宏观图）
+        # 图10 三轴均非 0 起点自适应，最小值与横轴留白；图11/图12 亦全轴自适应留白
         assert m2_chart["adaptive_axis"] is True
         assert all(not c.get("adaptive_axis") for c in self.charts
                    if c["id"] not in {"gdp_trade", "fai_investment", "credit", "money_gap",
-                                      "loan_new_chart", "hh_deposit", "m2_market"})
+                                      "loan_new_chart", "hh_deposit", "m2_market",
+                                      "buffett", "trade_real_rate"})
         # 图8：居民存款同比多增柱 + 居民存款余额万亿元右轴线；仅右轴自适应
         hh = by_id["hh_deposit"]
         assert [s["name"] for s in hh["series"]] == ["居民存款同比多增", "居民存款余额"]
@@ -788,8 +812,9 @@ class TestDashboardApi:
         etf = client.get("/api/dashboard/etf?months=12&dim=all").json()
 
         assert macro["params"]["months"] == 12
-        assert len(macro["charts"]) == 10
+        assert len(macro["charts"]) == 12
         assert "fai_investment" in [c["id"] for c in macro["charts"]]
+        assert "trade_real_rate" in [c["id"] for c in macro["charts"]]
         assert "amac_fund" not in [c["id"] for c in macro["charts"]]
         assert [c["id"] for c in fund["charts"]] == [
             "amac_fund_scale", "amac_fund_class"]
@@ -1117,7 +1142,8 @@ class TestTradeDashboardLayout:
         charts = build_trade_charts(self.df, days=60)
         # 风险溢价率已迁至「估值」维度，国债收益率已迁至「债券」维度
         assert [c["id"] for c in charts] == [
-            "trade_market", "trade_margin", "trade_margin_flow", "trade_margin_aux"]
+            "trade_market", "trade_margin", "trade_margin_flow", "trade_margin_aux",
+            "trade_turnover", "trade_financing_pct"]
         assert charts[0]["layout"] == "trade_market_split"
         assert charts[1]["layout"] == "trade_margin_split"
         # 图3/图4 是单图，靠 wide 与上面两张上下分图对齐成同宽
@@ -1200,9 +1226,9 @@ class TestTradeDashboardLayout:
         aux = {s["name"]: s for s in charts[3]["series"]}
         assert aux["融资余额占流通市值比"]["y_axis_index"] == 1
 
-    def test_empty_df_still_returns_four_charts(self):
+    def test_empty_df_still_returns_eight_charts(self):
         charts = build_trade_charts(pd.DataFrame(), days=60)
-        assert len(charts) == 4
+        assert len(charts) == 6
         assert charts[1]["layout"] == "trade_margin_split"
         assert charts[2]["wide"] is True and charts[3]["wide"] is True
         assert charts[0]["series"] == [] and charts[2]["series"] == []
@@ -1284,14 +1310,14 @@ class TestTradeAmountMa20:
 
 
 class TestValuationDashboard:
-    """估值页：15 指标（权益溢价 7 + 指数 PE 8）各一图 + 区间均值与 10/20/50/80/90 分位。"""
+    """估值页：17 指标（权益溢价 7 + 指数 PE 10）各一图 + 区间均值与 10/20/50/80/90 分位。"""
 
     SPEC_IDS = [
         "val_hs300_fed", "val_hs300_dividend", "val_wind_fed", "val_wind_dividend",
         "val_csi_dividend_fed", "val_csi_dividend_yield", "val_csi_dividend",
         "val_pe_kc50", "val_pe_cyb", "val_pe_kczz",
         "val_pe_csi500", "val_pe_csi1000", "val_pe_csi2000",
-        "val_pe_ndx", "val_pe_spx",
+        "val_pe_ndx", "val_pe_spx", "val_pe_hs300", "val_pe_zzhl",
     ]
 
     def setup_method(self):
@@ -2643,3 +2669,111 @@ class TestOverviewMarketWatch:
         assert [s["key"] for s in out["series"]] == ["cn", "us"]
         assert all(s["values"] == [] and s["latest"] is None and s["change_bp"] is None
                    for s in out["series"])
+
+
+class TestSharedRangeAndAuxCharts:
+    """v3.3：日交易 8 图共用时间区间、宏观巴菲特指标 70% 分界线、债券中美实际利率。"""
+
+    def _seed(self, db_path):
+        dates = pd.bdate_range("2026-06-01", periods=130).strftime("%Y-%m-%d")
+        rows = [{
+            "trade_date": d, "total_amount": 10000.0 + i * 10,
+            "turnover_rate": 1.0 + (i % 7) * 0.1,
+            "financing_buy_pct": 8.0 + (i % 5) * 0.2,
+            "cn_10y": 1.7, "us_10y": 4.8,
+        } for i, d in enumerate(dates)]
+        storage.upsert_trade(db_path, pd.DataFrame(rows), "test")
+        storage.upsert_derived(db_path, pd.DataFrame([
+            {"code": "BUFFETT_RATIO", "date": "2026-10", "value": 66.5},
+            {"code": "BUFFETT_RATIO", "date": "2026-11", "value": 72.8},
+            {"code": "REAL_RATE", "date": "2026-10", "value": 1.05},
+            {"code": "REAL_RATE", "date": "2026-11", "value": 0.95},
+            {"code": "REAL_RATE_US", "date": "2026-10", "value": 1.45},
+            {"code": "REAL_RATE_US", "date": "2026-11", "value": 1.30},
+        ]))
+
+    def test_trade_eight_charts_share_days_window(self, client, db_path):
+        runtime._invalidate_dash_cache()
+        self._seed(db_path)
+        for days in (60, 90, 120):
+            res = client.get(f"/api/dashboard/trade?days={days}").json()
+            charts = res["charts"]
+            assert len(charts) == 6
+            by_id = {ch["id"]: ch for ch in charts}
+            pairs = [ch["series"][0]["data"] for ch in charts if ch["series"]]
+            assert len(pairs) >= 4
+            # 图1–图8 共用所选时间区间（无 pct_range 二次截断）：末日一致、起点不早于窗口起点
+            assert len({p[-1][0] for p in pairs}) == 1
+            m0 = by_id["trade_market"]["series"][0]["data"]
+            t0 = by_id["trade_turnover"]["series"][0]["data"]
+            assert len(m0) == days and len(t0) == days
+            assert m0[0][0] == t0[0][0] and m0[-1][0] == t0[-1][0]
+            assert len(by_id["trade_financing_pct"]["series"][0]["data"]) == days
+        c60 = client.get("/api/dashboard/trade?days=60").json()["charts"][4]["series"][0]["data"]
+        c120 = client.get("/api/dashboard/trade?days=120").json()["charts"][4]["series"][0]["data"]
+        assert c60[0][0] > c120[0][0]
+
+    def test_macro_buffett_and_real_rate_api(self, client, db_path):
+        runtime._invalidate_dash_cache()
+        self._seed(db_path)
+        macro = client.get("/api/dashboard/macro?months=12").json()
+        buffett, rr = macro["charts"][-2], macro["charts"][-1]
+        assert buffett["id"] == "buffett" and buffett["title"] == "图11：巴菲特指标"
+        assert buffett["adaptive_axis"] is True
+        assert [ln["y"] for ln in buffett["mark_lines"]] == [80, 100]
+        assert len(buffett["mark_areas"]) == 3
+        assert [d[1] for d in buffett["series"][0]["data"]] == [66.5, 72.8]
+        assert rr["id"] == "trade_real_rate" and rr["title"] == "图12：中美实际利率"
+        assert rr["adaptive_axis"] is True and rr["mark_lines"][0]["y"] == 0
+        assert [s["name"] for s in rr["series"]] == ["中国实际利率", "美国实际利率"]
+        assert [d[1] for d in rr["series"][0]["data"]] == [1.05, 0.95]
+        assert [d[1] for d in rr["series"][1]["data"]] == [1.45, 1.30]
+
+        bond = client.get("/api/dashboard/bond?months=12").json()
+        assert [c["id"] for c in bond["charts"]] == [
+            "trade_bond_cn", "trade_bond_us", "trade_bond_spread"]
+
+    def test_buffett_and_real_rate_daily_series_api(self, client, db_path):
+        """v3.5：图11/图12 按交易日逐日计算并更新；GDP/CPI 取最近一期。"""
+        from market_data.api import tasks
+
+        storage.upsert_trade_a_share_mc(db_path, pd.DataFrame([
+            {"trade_date": "2026-12-21", "sse_total_mv": 6e5, "szse_total_mv": 3.5e13, "a_share_mc": 950000.0},
+            {"trade_date": "2026-12-22", "sse_total_mv": 6.3e5, "szse_total_mv": 3.6e13, "a_share_mc": 990000.0},
+        ]), "t")
+        storage.upsert_trade_bond_yield(db_path, pd.DataFrame([
+            {"trade_date": "2026-12-21", "cn_10y": 1.80, "us_10y": 4.20},
+            {"trade_date": "2026-12-22", "cn_10y": 1.85, "us_10y": 4.25},
+        ]), "t")
+        storage.upsert_macro(db_path, pd.DataFrame([
+            {"指标代码": "CPI", "指标名称": "CPI", "日期": "2026-11", "数值": 100.7,
+             "单位": "%", "同比(%)": 0.7, "环比(%)": None, "数据源": "t", "采集时间": "t"},
+            {"指标代码": "US_CPI", "指标名称": "美国CPI", "日期": "2026-11", "数值": 2.4,
+             "单位": "%", "同比(%)": None, "环比(%)": None, "数据源": "t", "采集时间": "t"},
+            {"指标代码": "CN_GDP", "指标名称": "GDP", "日期": "2025-09", "数值": 1010.0,
+             "单位": "亿元", "同比(%)": None, "环比(%)": None, "数据源": "t", "采集时间": "t"},
+            {"指标代码": "CN_GDP", "指标名称": "GDP", "日期": "2025-12", "数值": 1400.0,
+             "单位": "亿元", "同比(%)": None, "环比(%)": None, "数据源": "t", "采集时间": "t"},
+            {"指标代码": "CN_GDP", "指标名称": "GDP", "日期": "2026-03", "数值": 330.0,
+             "单位": "亿元", "同比(%)": None, "环比(%)": None, "数据源": "t", "采集时间": "t"},
+            {"指标代码": "CN_GDP", "指标名称": "GDP", "日期": "2026-06", "数值": 700.0,
+             "单位": "亿元", "同比(%)": None, "环比(%)": None, "数据源": "t", "采集时间": "t"},
+            {"指标代码": "CN_GDP", "指标名称": "GDP", "日期": "2026-09", "数值": 1080.0,
+             "单位": "亿元", "同比(%)": None, "环比(%)": None, "数据源": "t", "采集时间": "t"},
+        ]), "t")
+        tasks._recompute_derived(runtime._cfg(), trigger="test_daily")
+        runtime._invalidate_dash_cache()
+
+        charts = {c["id"]: c for c in client.get("/api/dashboard/macro?start=2026-12-01&end=2026-12-31").json()["charts"]}
+        b_data = charts["buffett"]["series"][0]["data"]
+        assert [d[0] for d in b_data] == ["2026-12-21", "2026-12-22"]
+        assert b_data[0][1] == pytest.approx(950000 / 1470 * 100, abs=1e-2)
+        assert b_data[1][1] == pytest.approx(990000 / 1470 * 100, abs=1e-2)
+        rr = {s["name"]: s["data"] for s in charts["trade_real_rate"]["series"]}
+        # 12 月 CPI 未发布：取最近一期 2026-11（CPI 0.7 / US_CPI 2.4）
+        assert rr["中国实际利率"] == [["2026-12-21", pytest.approx(1.1)], ["2026-12-22", pytest.approx(1.15)]]
+        assert rr["美国实际利率"] == [["2026-12-21", pytest.approx(1.8)], ["2026-12-22", pytest.approx(1.85)]]
+        # 处理页按月查询卡片去重后，每项指标仅 1 行且为当月最新交易日
+        derived_view = client.get("/api/derived?month=2026-12").json()
+        aux_rows = [r for r in derived_view["rows"] if r["code"] in ("BUFFETT_RATIO", "REAL_RATE", "REAL_RATE_US")]
+        assert len(aux_rows) == 3 and all(r["date"] == "2026-12-22" for r in aux_rows)

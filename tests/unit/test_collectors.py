@@ -88,7 +88,7 @@ class TestNbsFaiCumYoy:
 class TestCatalog:
     def test_codes_are_unique_and_complete(self):
         codes = [item["code"] for item in macro.catalog()]
-        assert len(codes) == len(set(codes)) == 54
+        assert len(codes) == len(set(codes)) == 53   # A_SHARE_MC 已改为日交易采集
         for code in ("M2", "CN_GDP", "FAI_CUM_YOY", "US_GDP", "US_CORE_CPI", "US_CORE_PPI_YOY",
                      "US_RATE_UPPER", "US_RATE_LOWER", "US_UNEMPLOYMENT_RATE",
                      "AMAC_FUND_NUM", "AMAC_NAV_TOTAL", "AMAC_SHARE_TOTAL"):

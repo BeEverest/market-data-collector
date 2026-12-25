@@ -225,7 +225,7 @@ _NAME_MAP_REFRESH_SEC = 6 * 3600   # 落库快照超过 6 小时则后台刷新
 
 _NAME_MAP_RETRY_SEC = 300     # 刷新失败后 5 分钟内不再重试，防止并发请求把外网拉爆
 
-_name_map_state: dict = {"at": 0.0, "map": None, "refreshing": False, "failed_at": 0.0}
+_name_map_state: dict = {"at": 0.0, "map": None, "db": None, "refreshing": False, "failed_at": 0.0}
 
 def _fund_name_map() -> dict[str, str]:
     """ETF 代码 → 名称，落库快照优先，过期后台刷新，请求线程绝不联网。
@@ -235,8 +235,10 @@ def _fund_name_map() -> dict[str, str]:
     """
     cfg = _self._cfg()
     db = _self._db_path(cfg)
+    db_key = str(db or "")
     now = time.time()
-    if _name_map_state["map"] is not None and now - _name_map_state["at"] < _NAME_MAP_TTL:
+    if (_name_map_state["map"] is not None and _name_map_state.get("db") == db_key
+            and now - _name_map_state["at"] < _NAME_MAP_TTL):
         return _name_map_state["map"]
 
     stored: dict[str, str] = {}
@@ -255,6 +257,7 @@ def _fund_name_map() -> dict[str, str]:
             stored, stale = {}, True
 
     _name_map_state["map"] = stored
+    _name_map_state["db"] = db_key
     _name_map_state["at"] = now
     retry_ok = (now - float(_name_map_state.get("failed_at") or 0)) > _NAME_MAP_RETRY_SEC
     if stale and not _name_map_state["refreshing"] and retry_ok:
@@ -267,6 +270,8 @@ def _fund_name_map() -> dict[str, str]:
 def _refresh_fund_name_map(db) -> None:
     """后台线程刷新名称快照；失败不影响任何请求，下次访问再试。"""
 
+    db_key = str(db or "")
+
     def _work():
         try:
             mapping = get_fund_name_map()
@@ -276,6 +281,7 @@ def _refresh_fund_name_map(db) -> None:
                                      json.dumps(mapping, ensure_ascii=False))
                     storage.set_meta(db, "etf_name_map_at", str(time.time()))
                 _name_map_state["map"] = mapping
+                _name_map_state["db"] = db_key
                 _name_map_state["at"] = time.time()
                 _name_map_state["failed_at"] = 0.0
                 logger.info("ETF 名称映射已刷新：%d 条", len(mapping))

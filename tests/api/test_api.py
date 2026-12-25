@@ -268,7 +268,7 @@ class TestReadOnlyApis:
 
     def test_catalog_and_etf_config(self, client):
         catalog = client.get("/api/catalog").json()
-        assert len(catalog["macro"]) == 54
+        assert len(catalog["macro"]) == 53   # A_SHARE_MC 已改为日交易采集
         assert {item["code"] for item in catalog["etf"]} == {"510050", "159915"}
         cfg = client.get("/api/etf/config").json()
         assert set(cfg["codes"]) == {"510050", "159915"}
@@ -280,8 +280,8 @@ class TestReadOnlyApis:
         cfg = client.get("/api/trade/config").json()
         assert set(cfg["sources"]) == {"exchange", "margin", "snapshot"}
         assert {it["code"] for it in cfg["catalog"]} == {
-            "exchange", "margin", "snapshot", "breadth", "congestion", "risk_premium",
-            "bond_yield", "index_futures"}
+            "exchange", "a_share_mc", "margin", "snapshot", "breadth", "congestion",
+            "risk_premium", "bond_yield", "index_futures", "index_roe", "high_low"}
 
         saved = client.post("/api/trade/config", json={
             "sources": ["exchange", "breadth", "congestion", "risk_premium", "exchange"],
@@ -418,14 +418,84 @@ class TestRetryTaskApi:
         assert callable(called["func"])
 
 
+class TestTradePrecisionAShareMC:
+    """A股总市值精确采集：前置区间校验、任务命名明确、不再静默截断或误触发其他源统计。"""
+
+    def test_pre_2010_only_rejected_400_but_2019_allowed(self, client, monkeypatch):
+        submitted = []
+        def fake_submit(kind, func, **kwargs):
+            submitted.append(kwargs)
+            return "job-2019"
+        monkeypatch.setattr(tasks, "_submit", fake_submit)
+        r = client.post("/api/collect/interface", json={
+            "category": "trade", "codes": ["a_share_mc"],
+            "start": "2008-01-01", "end": "2008-12-31"})
+        assert r.status_code == 400
+        detail = r.json()["detail"]
+        assert "2010-01-01" in detail and "月度" in detail
+        assert not submitted
+        # 2010 之后任意年份区间均允许（不再限制 2021-12-27 或 260 交易日）
+        r2 = client.post("/api/collect/interface", json={
+            "category": "trade", "codes": ["a_share_mc"],
+            "start": "2019-01-01", "end": "2022-01-01"})
+        assert r2.status_code == 200
+        assert submitted[0]["name"] == "交易数据采集（A股总市值）"
+
+    def test_over_5000_days_rejected_not_truncated_but_2010_to_now_ok(self, client, monkeypatch):
+        submitted = []
+        def fake_submit(kind, func, **kwargs):
+            submitted.append(kwargs)
+            return "job-ok"
+        monkeypatch.setattr(tasks, "_submit", fake_submit)
+        # 2010-01-01 至当前全部交易日一次通过（不触发 5000 上限）
+        r3 = client.post("/api/collect/interface", json={
+            "category": "trade", "codes": ["a_share_mc"],
+            "start": "2010-01-01", "end": "2026-12-23"})
+        assert r3.status_code == 200
+        # 超过 5000 交易日明确拒绝
+        from market_data.collectors import trade_calendar
+        monkeypatch.setattr(trade_calendar, "trade_dates_between",
+                            lambda s, e: ["2011-01-03"] * 5001)
+        r2 = client.post("/api/collect/trade", json={
+            "sources": ["a_share_mc"], "start": "2010-01-01", "end": "2030-01-01"})
+        assert r2.status_code == 400
+        assert "5000" in r2.json()["detail"]
+
+    def test_partial_overlap_queues_named_job_only_for_mc(self, client, monkeypatch):
+        captured = {}
+        def fake_submit(kind, func, **kwargs):
+            captured.update({"kind": kind, "name": kwargs.get("name"), "func": func})
+            return "job-mc-1"
+        monkeypatch.setattr(tasks, "_submit", fake_submit)
+        r = client.post("/api/collect/interface", json={
+            "category": "trade", "codes": ["a_share_mc"],
+            "start": "2021-12-20", "end": "2022-01-05"})
+        assert r.status_code == 200
+        assert r.json()["job_id"] == "job-mc-1"
+        assert captured["kind"] == "collect_trade"
+        assert captured["name"] == "交易数据采集（A股总市值）"
+        assert tasks.trade_job_name(["a_share_mc"]) == "交易数据采集（A股总市值）"
+
+    def test_non_trading_days_only_rejected(self, client, monkeypatch):
+        from market_data.collectors import trade_calendar
+        monkeypatch.setattr(trade_calendar, "trade_dates_between", lambda s, e: [])
+        r = client.post("/api/collect/trade", json={
+            "sources": ["a_share_mc"], "start": "2026-12-19", "end": "2026-12-20"})
+        assert r.status_code == 400
+        assert "无交易日" in r.json()["detail"]
+
+
 class TestTradeRawApi:
-    """采集系统·日交易预览：8 张交易原始表均可预览，非法表名被拒。"""
+    """采集系统·日交易预览：9 张交易原始表均可预览，非法表名被拒。"""
 
     def test_all_eight_tables_supported(self, client, db_path):
         import pandas as pd
         d = "2026-11-24"
         storage.upsert_trade_exchange(db_path, pd.DataFrame([
             {"trade_date": d, "sse_amount": 5000.0, "szse_amount": 6e11}]), "t")
+        storage.upsert_trade_a_share_mc(db_path, pd.DataFrame([
+            {"trade_date": d, "sse_total_mv": 600000.0, "szse_total_mv": 4e13,
+             "a_share_mc": 1000000.0}]), "t")
         # 两融金额的真实单位是亿元（akshare stock_margin_account_info 原值，
         # 与东财「融资融券账户统计」页面同口径），这里按亿元造数
         storage.upsert_trade_margin(db_path, pd.DataFrame([
@@ -451,12 +521,14 @@ class TestTradeRawApi:
             "futures_settle": 3993.4, "spot_close": 3992.542,
             "spot_change": -2.661, "basis": -0.858,
         }]), "t")
-        for table in ("exchange", "margin", "snapshot", "breadth", "congestion",
-                      "risk_premium", "bond_yield", "index_futures"):
+        for table in ("exchange", "a_share_mc", "margin", "snapshot", "breadth",
+                      "congestion", "risk_premium", "bond_yield", "index_futures"):
             r = client.get(f"/api/trade/raw?table={table}")
             assert r.status_code == 200, table
             assert r.json()["total"] >= 1, table
             assert r.json()["rows"], table
+        mc_view = client.get("/api/data/trade?code=a_share_mc").json()["rows"][0]
+        assert mc_view["A股总市值(万亿)"] == 100.0
         # /api/trade/raw 是接口监控原始视图，保留英文键；
         # 中文列名 + 「人→万名」换算只作用于数据采集页用的 /api/data/trade。
         raw_margin = client.get("/api/trade/raw?table=margin").json()["rows"][0]

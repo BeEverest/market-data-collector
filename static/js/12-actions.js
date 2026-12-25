@@ -115,6 +115,20 @@ function bindEvents(){
       else syncTradeDimTabs(tradeTab.closest('.view'));
       return;
     }
+    // 日交易图1–图6 共用时间区间：60/90/120 交易日
+    const tradeDaysBtn = e.target.closest('[data-trade-days]');
+    if(tradeDaysBtn){
+      const next = Number(tradeDaysBtn.dataset.tradeDays) || 120;
+      if(next!==State.tradeDays){
+        State.tradeDays = next;
+        const host = tradeDaysBtn.closest('.view') || activeView();
+        host?.querySelectorAll('[data-trade-days]').forEach(b=>{
+          b.classList.toggle('active', Number(b.dataset.tradeDays)===next);
+        });
+        loadDashboard();
+      }
+      return;
+    }
     // 股指期货口径切换：当前主力单合约 / 滚动主力（仅重渲染已加载的两套图，不重新请求）
     const futuresModeBtn = e.target.closest('.futures-mode-btn');
     if(futuresModeBtn){

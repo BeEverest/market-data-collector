@@ -36,6 +36,84 @@ def macro_df() -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+class TestAuxMacroDerived:
+    """辅助宏观 D 组（巴菲特指标 / 中美实际利率）：按交易日计算，GDP/CPI 取最近一期。"""
+
+    def test_buffett_ratio_daily_uses_latest_ttm_gdp(self):
+        rows = [
+            _row("CN_GDP", "2025-06", 660), _row("CN_GDP", "2025-09", 1010),
+            _row("CN_GDP", "2025-12", 1400),
+            _row("CN_GDP", "2026-03", 330), _row("CN_GDP", "2026-06", 700),
+            _row("CN_GDP", "2026-09", 1080),
+        ]
+        daily_mc = pd.DataFrame([
+            {"trade_date": "2026-09-10", "a_share_mc": 1000.0},
+            {"trade_date": "2026-09-30", "a_share_mc": 1080.0},
+            {"trade_date": "2026-11-10", "a_share_mc": 1122.0},
+            {"trade_date": "2026-12-15", "a_share_mc": 1300.0},
+        ])
+        df = compute_derived(pd.DataFrame(rows), daily_mc_df=daily_mc)
+        got = df[df["code"] == "BUFFETT_RATIO"].set_index("date")["value"]
+        # GDP_TTM（2026-09）= 1470，按日频总市值逐日计算；11/12 月沿用最近一期 TTM
+        assert got["2026-09-10"] == pytest.approx(1000 / 1470 * 100, abs=1e-3)
+        assert got["2026-09-30"] == pytest.approx(1080 / 1470 * 100, abs=1e-3)
+        assert got["2026-11-10"] == pytest.approx(1122 / 1470 * 100, abs=1e-3)
+        assert got["2026-12-15"] == pytest.approx(1300 / 1470 * 100, abs=1e-3)
+
+    def test_daily_a_share_mc_overrides_monthly_and_adds_new_month(self):
+        """A股总市值改日交易采集后，月末值优先于月度观测，并为新月产出派生行。"""
+        rows = [
+            _row("M2", "2026-11", 1000000), _row("M2", "2026-12", 1000000),
+            _row("CN_GDP", "2025-09", 1010), _row("CN_GDP", "2025-12", 1400),
+            _row("CN_GDP", "2026-03", 330),
+            _row("CN_GDP", "2026-06", 700), _row("CN_GDP", "2026-09", 1080),
+            _row("A_SHARE_MC", "2026-11", 300000),  # 旧月度口径，应被日频月末值覆盖
+        ]
+        # 按 read_trade_raw 的日期倒序提供，验证仍取每月最后一个交易日
+        daily = pd.DataFrame([
+            {"trade_date": "2026-12-23", "a_share_mc": 1020000.0},
+            {"trade_date": "2026-12-10", "a_share_mc": 1010000.0},
+            {"trade_date": "2026-11-30", "a_share_mc": 1000000.0},
+            {"trade_date": "2026-11-20", "a_share_mc": 990000.0},
+        ])
+        df = compute_derived(pd.DataFrame(rows), daily_mc_df=daily)
+        mc_m2 = df[df["code"] == "A_SHARE_MC_M2"].set_index("date")["value"]
+        buf = df[df["code"] == "BUFFETT_RATIO"].set_index("date")["value"]
+        assert mc_m2["2026-11"] == pytest.approx(100.0)
+        assert mc_m2["2026-12"] == pytest.approx(102.0)
+        # BUFFETT_RATIO 已改日频：按当日总市值逐日产出，不再产 7 位月度行
+        assert "2026-12" not in buf.index
+        assert buf["2026-12-23"] == pytest.approx(1020000 / 1470 * 100, abs=1e-3)
+        assert buf["2026-12-10"] == pytest.approx(1010000 / 1470 * 100, abs=1e-3)
+
+    def test_real_rates_daily_latest_cpi(self):
+        rows = [
+            _row("CPI", "2026-11", 100.6, 0.6),
+            _row("US_CPI", "2026-11", 3.7, None),
+            _row("CPI", "2026-10", 100.7, 0.7),
+            _row("US_CPI", "2026-10", 3.5, None),
+        ]
+        bonds = pd.DataFrame([
+            {"trade_date": "2026-10-15", "cn_10y": 1.75, "us_10y": 4.70},
+            {"trade_date": "2026-10-30", "cn_10y": 1.70, "us_10y": 4.80},
+            {"trade_date": "2026-11-27", "cn_10y": 1.50, "us_10y": 5.00},
+            {"trade_date": "2026-11-28", "cn_10y": 1.52, "us_10y": 5.02},
+            {"trade_date": "2026-12-01", "cn_10y": 1.48, "us_10y": 4.95},
+        ])
+        df = compute_derived(pd.DataFrame(rows), bond_df=bonds)
+        got = df.set_index(["code", "date"])["value"]
+        assert got[("REAL_RATE", "2026-10-15")] == pytest.approx(1.05)
+        assert got[("REAL_RATE", "2026-10-30")] == pytest.approx(1.00)
+        assert got[("REAL_RATE", "2026-11-27")] == pytest.approx(0.90)
+        assert got[("REAL_RATE_US", "2026-11-28")] == pytest.approx(1.32)
+        # 12 月 CPI 尚未发布：取最近一期（11 月）CPI 同比
+        assert got[("REAL_RATE", "2026-12-01")] == pytest.approx(0.88)
+        assert got[("REAL_RATE_US", "2026-12-01")] == pytest.approx(1.25)
+        aux = df[df["code"].isin(["BUFFETT_RATIO", "REAL_RATE", "REAL_RATE_US"])]
+        assert aux["date"].str.len().eq(10).all()
+        assert aux["grp"].str.startswith("D.").all()
+
+
 class TestComputeDerived:
     def test_all_confirmed_formulas(self, macro_df):
         df = compute_derived(macro_df, computed_at="2026-11-23 12:00:00")
@@ -123,6 +201,23 @@ class TestDerivedStorage:
         assert "2026-11" in storage.derived_months(db)
         assert storage.read_derived(db, "1999-01").empty
 
+    def test_daily_derived_rows_and_month_query(self, tmp_path):
+        """日频派生行（YYYY-MM-DD）同月共存、按 YYYY-MM 查询，并清理同 code 旧月度行。"""
+        db = tmp_path / "derived_daily.db"
+        storage.upsert_derived(db, pd.DataFrame([
+            {"code": "BUFFETT_RATIO", "name": "巴菲特指标", "date": "2026-11", "value": 60.0},
+        ]))
+        rows = pd.DataFrame([
+            {"code": "BUFFETT_RATIO", "name": "巴菲特指标", "date": "2026-11-20", "value": 61.0},
+            {"code": "BUFFETT_RATIO", "name": "巴菲特指标", "date": "2026-11-30", "value": 62.0},
+        ])
+        storage.upsert_derived(db, rows)
+        storage.upsert_derived(db, rows)  # 幂等
+        got = storage.read_derived(db, "2026-11")
+        assert sorted(got["date"]) == ["2026-11-20", "2026-11-30"]
+        assert len(storage.read_derived(db)) == 2
+        assert storage.derived_months(db) == ["2026-11"]
+
     def test_partial_upsert_keeps_other_rows(self, tmp_path, macro_df):
         """局部重算按业务键覆盖，只影响目标月份/指标，不误删其他数据。"""
         db = tmp_path / "derived.db"
@@ -152,8 +247,9 @@ class TestIncrementalRecompute:
 
     def test_incremental_targets_maps_codes_and_months(self):
         codes, months = incremental_targets({"M2", "CPI"}, {"2026-11"})
-        # M2 -> M2_YOY / M1_M2_GAP / A_SHARE_MC_M2；CPI -> CPI_YOY / CPI_PPI_GAP
-        assert codes == {"M2_YOY", "M1_M2_GAP", "A_SHARE_MC_M2", "CPI_YOY", "CPI_PPI_GAP"}
+        # M2 -> M2_YOY / M1_M2_GAP / A_SHARE_MC_M2；CPI -> CPI_YOY / CPI_PPI_GAP / REAL_RATE
+        assert codes == {"M2_YOY", "M1_M2_GAP", "A_SHARE_MC_M2",
+                         "CPI_YOY", "CPI_PPI_GAP", "REAL_RATE"}
         # 偏移并集：当月、下月、明年同月、明年下月
         assert months == {"2026-11", "2026-12", "2027-11", "2027-12"}
 

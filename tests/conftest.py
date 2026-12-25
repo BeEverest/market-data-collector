@@ -70,6 +70,10 @@ def _reset_catalog_cache():
         # 看板数据现在是「按版本整本替换」的快照，清空语义由统一入口承担
         runtime._invalidate_dash_cache()
         runtime._cfg_invalidate()
+        # ETF 名称映射带进程内 TTL 缓存；用例之间必须复位，否则前一个用例的
+        # 全称映射会污染后续用例（表现为排名图显示全称而非场内简称）。
+        runtime._name_map_state.update(
+            {"at": 0.0, "map": None, "db": None, "refreshing": False, "failed_at": 0.0})
 
     _purge()
     yield

@@ -22,9 +22,10 @@ import calendar
 from bisect import bisect_left
 from typing import Any
 
-# 15 个序列 = 原有权益溢价 7 序列（6 采集 + 1 派生）+ 8 个指数 PE 序列（全部采集）。
+# 22 个序列 = 权益溢价 11 序列（6 采集 + 5 派生：csi_dividend + 4 条决策 ERP）
+# + 指数 PE 11 序列（全部采集；v3.2 新增 pe_hs300 / pe_zzhl 补齐六指数辅助 PE）。
 # code 为落库/接口稳定标识，name 为任务与监控名称，short 为展示简称，unit 为指标单位。
-# origin=collect 为采集序列（14 个），origin=derived 为数据处理阶段派生序列（1 个）。
+# origin=collect 为采集序列（17 个），origin=derived 为数据处理阶段派生序列（5 个）。
 # api=equity-bond 走股债性价比接口（tab/code），api=index-valuation 走指数估值接口（code/metric）。
 # 指数 PE 序列额外带 category=index_pe、dim（估值看板 Tab：tech/mid/overseas），
 # metric=pe，源历史约 10 年（各指数自其源可用起点起）。
@@ -52,13 +53,29 @@ RISK_PREMIUM_SERIES: tuple[dict[str, str], ...] = (
     {"code": "csi_dividend", "name": "中证红利股息溢价率", "short": "中证红利股息溢价",
      "index": "000922.CSI", "index_name": "中证红利", "origin": "derived",
      "unit": "%", "category": "equity_premium"},
-    # ---- 指数 PE（8 项，新增）：metric=pe，risk_premium 存 PE 倍数、close 存指数收盘 ----
+    # ---- 决策六指数新增派生 ERP（4 项）：1/PE_TTM − cn_10y，仅在 PE>0 时有效 ----
+    {"code": "sh_fed", "name": "上证指数风险溢价率(FED差值)", "short": "上证指数风险溢价",
+     "index": "000001.SH", "index_name": "上证指数", "origin": "derived",
+     "unit": "%", "category": "equity_premium", "source_pe": "pe_sh"},
+    {"code": "kc50_fed", "name": "科创50风险溢价率(FED差值)", "short": "科创50风险溢价",
+     "index": "000688.SH", "index_name": "科创50", "origin": "derived",
+     "unit": "%", "category": "equity_premium", "source_pe": "pe_kc50"},
+    {"code": "cyb_fed", "name": "创业板指风险溢价率(FED差值)", "short": "创业板指风险溢价",
+     "index": "399006.SZ", "index_name": "创业板指", "origin": "derived",
+     "unit": "%", "category": "equity_premium", "source_pe": "pe_cyb"},
+    {"code": "csi500_fed", "name": "中证500风险溢价率(FED差值)", "short": "中证500风险溢价",
+     "index": "000905.SH", "index_name": "中证500", "origin": "derived",
+     "unit": "%", "category": "equity_premium", "source_pe": "pe_csi500"},
+    # ---- 指数 PE（11 项）：metric=pe，risk_premium 存 PE 倍数、close 存指数收盘 ----
     {"code": "pe_kc50", "name": "科创50PE", "short": "科创50PE",
      "index": "000688.SH", "index_name": "科创50", "api": "index-valuation",
      "metric": "pe", "origin": "collect", "unit": "倍", "category": "index_pe", "dim": "tech"},
     {"code": "pe_cyb", "name": "创业板指PE", "short": "创业板指PE",
      "index": "399006.SZ", "index_name": "创业板指", "api": "index-valuation",
      "metric": "pe", "origin": "collect", "unit": "倍", "category": "index_pe", "dim": "tech"},
+    {"code": "pe_sh", "name": "上证指数PE", "short": "上证指数PE",
+     "index": "000001.SH", "index_name": "上证指数", "api": "index-valuation",
+     "metric": "pe", "origin": "collect", "unit": "倍", "category": "index_pe"},
     {"code": "pe_kczz", "name": "科创综指PE", "short": "科创综指PE",
      "index": "000680.SH", "index_name": "科创综指", "api": "index-valuation",
      "metric": "pe", "origin": "collect", "unit": "倍", "category": "index_pe", "dim": "tech"},
@@ -77,13 +94,20 @@ RISK_PREMIUM_SERIES: tuple[dict[str, str], ...] = (
     {"code": "pe_spx", "name": "标普500PE", "short": "标普500PE",
      "index": "SPX.GI", "index_name": "标普500", "api": "index-valuation",
      "metric": "pe", "origin": "collect", "unit": "倍", "category": "index_pe", "dim": "overseas"},
+    # ---- v3.2 新增：沪深300 / 中证红利 PE（补齐六指数辅助 PE）----
+    {"code": "pe_hs300", "name": "沪深300PE", "short": "沪深300PE",
+     "index": "000300.SH", "index_name": "沪深300", "api": "index-valuation",
+     "metric": "pe", "origin": "collect", "unit": "倍", "category": "index_pe"},
+    {"code": "pe_zzhl", "name": "中证红利PE", "short": "中证红利PE",
+     "index": "000922.CSI", "index_name": "中证红利", "api": "index-valuation",
+     "metric": "pe", "origin": "collect", "unit": "倍", "category": "index_pe"},
 )
 RISK_PREMIUM_BY_CODE: dict[str, dict[str, str]] = {s["code"]: s for s in RISK_PREMIUM_SERIES}
 COLLECTED_RISK_PREMIUM_SERIES: tuple[dict[str, str], ...] = tuple(
     s for s in RISK_PREMIUM_SERIES if s.get("origin", "collect") == "collect")
 DERIVED_RISK_PREMIUM_SERIES: tuple[dict[str, str], ...] = tuple(
     s for s in RISK_PREMIUM_SERIES if s.get("origin") == "derived")
-# 指数 PE 子集（8 序列）：供数据预览「估值」页签、看板分组与采集控制台 15 项清单使用。
+# 指数 PE 子集（11 序列）：供数据预览「估值」页签、看板分组与采集控制台 22 项清单使用。
 INDEX_PE_SERIES: tuple[dict[str, str], ...] = tuple(
     s for s in RISK_PREMIUM_SERIES if s.get("category") == "index_pe")
 INDEX_PE_BY_CODE: dict[str, dict[str, str]] = {s["code"]: s for s in INDEX_PE_SERIES}
@@ -95,6 +119,14 @@ CSI_DIVIDEND_FED_CODE = "csi_dividend_fed"
 CSI_DIVIDEND_YIELD_CODE = "csi_dividend_yield"
 CSI_DIVIDEND_PREMIUM_CODE = "csi_dividend"
 DERIVED_PREMIUM_SOURCE = "派生：中证红利股息率 − 中债10年期国债收益率"
+DERIVED_ERP_SOURCE = "派生：1/PE_TTM − 中债10年期国债收益率"
+# 新增派生 ERP 序列 → 源 PE 序列（仅 PE_TTM>0 时生成；负 PE 不计入分位）
+DERIVED_ERP_PE_CODES: dict[str, str] = {
+    meta["code"]: meta["source_pe"]
+    for meta in RISK_PREMIUM_SERIES if meta.get("source_pe")
+}
+DERIVED_RISK_PREMIUM_CODES: tuple[str, ...] = tuple(
+    s["code"] for s in DERIVED_RISK_PREMIUM_SERIES)
 
 # 6 个窗口：(列后缀, 展示名, 回推方式, 数量)。all = 该序列首个交易日至今。
 PERCENTILE_WINDOWS: tuple[tuple[str, str, str, int], ...] = (
@@ -164,9 +196,9 @@ def _series_groups(rows: list[dict]) -> dict[str, dict]:
     return {c: out[c] for c in sorted(out, key=lambda c: (order.get(c, 99), c))}
 
 
-def _percentile_for_window(dates: list[str], values: list[float],
-                           kind: str, amount: int) -> tuple[list[float | None], list[int]]:
-    """单序列单窗口：滑窗 + 树状数组（Fenwick）求每日中位秩百分位与样本数。"""
+def percentile_with_lows(dates: list[str], values: list[float],
+                         lows: list[int]) -> tuple[list[float | None], list[int]]:
+    """通用滑窗百分位：lows[i] 为第 i 日起始下标（含），树状数组求每日中位秩百分位。"""
     n = len(dates)
     if n == 0:
         return [], []
@@ -187,19 +219,12 @@ def _percentile_for_window(dates: list[str], values: list[float],
             i -= i & -i
         return s
 
-    lows: list[int] = []
-    if kind == "all":
-        lows = [0] * n
-    else:
-        for d in dates:
-            lows.append(bisect_left(dates, _window_low(d, kind, amount)))
-
     pct: list[float | None] = [None] * n
     counts: list[int] = [0] * n
     left = 0
     for i in range(n):
         bit_add(rank_of[values[i]], 1)
-        lo = lows[i]
+        lo = max(0, min(int(lows[i]), i))
         while left < lo:
             bit_add(rank_of[values[left]], -1)
             left += 1
@@ -211,6 +236,23 @@ def _percentile_for_window(dates: list[str], values: list[float],
         equal = le - less
         pct[i] = round((less + 0.5 * equal) * 100.0 / total, 2)
     return pct, counts
+
+
+def percentile_for_window(dates: list[str], values: list[float],
+                          kind: str, amount: int) -> tuple[list[float | None], list[int]]:
+    """单序列单窗口：按自然月/年回推窗口低点，调用通用滑窗百分位。"""
+    n = len(dates)
+    if n == 0:
+        return [], []
+    if kind == "all":
+        lows = [0] * n
+    else:
+        lows = [bisect_left(dates, _window_low(d, kind, amount)) for d in dates]
+    return percentile_with_lows(dates, values, lows)
+
+
+# 兼容旧名（内部/历史调用）
+_percentile_for_window = percentile_for_window
 
 
 def _finite_float(value: Any) -> float | None:
@@ -294,6 +336,74 @@ def compute_csi_dividend_premium_rows(
     return out
 
 
+def compute_erp_derived_premium_rows(
+    raw_rows: list[dict],
+    bond_rows: list[dict],
+    *,
+    codes: list[str] | tuple[str, ...] | None = None,
+    source: str = DERIVED_ERP_SOURCE,
+    collected_at: str = "",
+    run_id: str = "",
+) -> list[dict]:
+    """派生决策用 FED ERP：`1/PE_TTM − cn_10y`（仅 PE_TTM>0 有效）。
+
+    输入 raw_rows 为 trade_risk_premium_raw 长表（含 pe_* 行，risk_premium 存 PE 倍数、
+    close 存指数收盘），bond_rows 为 trade_bond_yield_raw（trade_date / cn_10y）。
+    同日 PE>0 且 cn_10y 有效才生成；PE≤0 直接跳过（不计入分位，由决策层按
+    negative_pe_policy 回退 PB/暂停）。输出行字段与 trade_risk_premium_raw 对齐，
+    以 origin=derived 幂等写回本表，随后自动进入 6 窗口百分位。
+    """
+    wanted = tuple(codes) if codes else tuple(DERIVED_ERP_PE_CODES)
+    pe_to_erp = {DERIVED_ERP_PE_CODES[c]: c for c in wanted if c in DERIVED_ERP_PE_CODES}
+    pe_values: dict[str, dict[str, tuple[float, float | None]]] = {}
+    for r in raw_rows or []:
+        day = str(r.get("trade_date") or "")[:10]
+        code = str(r.get("series_code") or "")
+        if not day or code not in pe_to_erp:
+            continue
+        pe = _finite_float(r.get("risk_premium"))
+        if pe is None or pe <= 0:
+            continue
+        close = _finite_float(r.get("close"))
+        pe_values.setdefault(code, {})[day] = (pe, close)
+    bonds: dict[str, float] = {}
+    for r in bond_rows or []:
+        day = str(r.get("trade_date") or "")[:10]
+        if not day:
+            continue
+        y10 = _finite_float(r.get("cn_10y"))
+        if y10 is not None:
+            bonds[day] = y10
+
+    out: list[dict] = []
+    for pe_code, erp_code in pe_to_erp.items():
+        meta = RISK_PREMIUM_BY_CODE.get(erp_code, {})
+        name = meta.get("name") or erp_code
+        by_day = pe_values.get(pe_code, {})
+        for day in sorted(set(by_day) & set(bonds)):
+            pe, close = by_day[day]
+            value = round(100.0 / pe - bonds[day], 4)
+            out.append({
+                "biz_key": f"EP_{erp_code}_{day.replace('-', '')}",
+                "trade_date": day,
+                "series_code": erp_code,
+                "series_name": name,
+                "risk_premium": value,
+                "ratio": None,
+                "close": close,
+                "ma70": None,
+                "avg": None,
+                "upper1std": None,
+                "lower1std": None,
+                "upper2std": None,
+                "lower2std": None,
+                "source": source,
+                "collected_at": collected_at,
+                "run_id": run_id,
+            })
+    return out
+
+
 def compute_premium_percentile_rows(rows: list[dict]) -> list[dict]:
     """输入原始长表行（trade_date / risk_premium / series_code / series_name），
     输出每个「序列 × 交易日」一行、含 6 个窗口百分位与样本数的派生行。"""
@@ -306,7 +416,7 @@ def compute_premium_percentile_rows(rows: list[dict]) -> list[dict]:
         pct_map: dict[str, list[float | None]] = {}
         cnt_map: dict[str, list[int]] = {}
         for key, _label, kind, amount in PERCENTILE_WINDOWS:
-            pct_map[key], cnt_map[key] = _percentile_for_window(dates, values, kind, amount)
+            pct_map[key], cnt_map[key] = percentile_for_window(dates, values, kind, amount)
         for i, day in enumerate(dates):
             row: dict = {
                 "biz_key": f"PCT_{code}_{day.replace('-', '')}",

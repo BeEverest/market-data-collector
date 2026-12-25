@@ -20,9 +20,9 @@ VIEWS.users = () => `<div class="card"><div class="card-header"><h3><i class="ti
   <div class="card-body" data-users-body>${userTableHtml()}</div></div>
   <div class="card"><div class="card-header"><h3><i class="ti ti-info-circle" style="color:var(--muted)"></i> 角色说明</h3></div><div class="card-body">
   <table class="table"><thead><tr><th>角色</th><th>可用模块</th></tr></thead><tbody>
-  <tr><td>管理员</td><td>总览、数据采集、数据处理、数据看板、运维监控、用户管理</td></tr>
-  <tr><td>普通用户</td><td>总览、数据采集、数据处理、数据看板</td></tr>
-  <tr><td>运维用户</td><td>总览、数据看板、运维监控</td></tr>
+  <tr><td>管理员</td><td>总览、数据采集、数据处理、数据看板、数据资产、运维监控、用户管理</td></tr>
+  <tr><td>普通用户</td><td>总览、数据采集、数据处理、数据看板、数据资产</td></tr>
+  <tr><td>运维用户</td><td>总览、数据看板、数据资产、运维监控</td></tr>
   <tr><td>预览用户</td><td>仅数据看板（免登录，未登录访问自动进入）</td></tr>
   </tbody></table></div></div>`;
 async function loadUsers(){
@@ -356,6 +356,7 @@ function axisOpt(ax,i){
  * 359.62897000000004 这类浮点噪声，也让 5.0 与 4.55 不再混排成两种位数。 */
 const MACRO_CHART_IDS = new Set([
   'gdp_trade','import_export','fai_investment','price','credit','money_gap','loan_new_chart','hh_deposit','gold','m2_market',  // 中国宏观 10 图
+  'buffett', 'trade_real_rate',  // 中国宏观图11 巴菲特指标 + 图12 中美实际利率（统一两位小数 %）
   'us_gdp','us_prices','us_employment','us_rates',                                                           // 美国宏观 4 图
 ]);
 // 轴名里的单位：优先取括号内（「同比 (%)」→ %、「非农就业人数 (千人)」→ 千人）；
@@ -421,6 +422,24 @@ function macroMarkLine(lines){
       label:{show:true, formatter:String(l.label||''), position:'insideEndTop',
              color:l.text_color||'#a87900', fontSize:10},
     })),
+  };
+}
+/* 区间色带 markArea：后端 chart.mark_areas 给出 {axis,y0,y1,label,color,text_color,position}，
+   y0/y1 为 null 时分别取该轴自适应下/上限（lo/hi），用于「80% 线下方合理区间」这类区间底色。 */
+function macroMarkArea(areas, lo, hi){
+  return {
+    silent:true, animation:false,
+    data:(areas||[]).map(a=>{
+      const y0 = (a.y0==null) ? Number(lo) : Number(a.y0);
+      const y1 = (a.y1==null) ? Number(hi) : Number(a.y1);
+      return [
+        {yAxis:Math.max(y0,y1), name:String(a.label||''),
+         itemStyle:{color:a.color||'rgba(22,163,74,0.10)'},
+         label:{show:!!a.label, formatter:String(a.label||''), position:a.position||'insideTopLeft',
+                color:a.text_color||'#15803d', fontSize:10}},
+        {yAxis:Math.min(y0,y1)},
+      ];
+    }),
   };
 }
 /* 区间极值标注统一实现（国债 / 利差 / ETF 叠加指数 / 交易各图共用）：
@@ -604,6 +623,29 @@ function renderChartNode(node, chart, months, opts){
   const dataOf = s=>{ const m=new Map(s.data||[]); return categories.map(c=>m.has(c)?m.get(c):null); };
   const extremaSpecs = [];
   const rules = isBond ? [] : (CHART_EXTREMA_RULES[chart.id] || []);
+  const mlAxesDone = new Set();
+  // 区间色带轴的固定上下限：与自适应规则同口径，且纳入参考线 y 值（保证 80% 线与色带完整可见）
+  const bandBounds = {};
+  (chart.mark_areas||[]).forEach(a=>{
+    const ax = Number(a?.axis ?? 0);
+    if(bandBounds[ax]) return;
+    const vals = [];
+    (chart.series||[]).forEach(s=>{
+      if(Number(s.y_axis_index||0)!==ax) return;
+      dataOf(s).forEach(v=>{ const n=Number(v); if(v!=null && Number.isFinite(n)) vals.push(n); });
+    });
+    (chart.mark_lines||[]).forEach(l=>{
+      if(!l || (l.axis!=null && Number(l.axis)!==ax)) return;
+      const n = Number(l.y); if(Number.isFinite(n)) vals.push(n);
+    });
+    if(!vals.length) return;
+    const lo0 = Math.min(...vals), hi0 = Math.max(...vals);
+    const span = Math.max(hi0-lo0, Math.abs(hi0)*0.05, 1e-6);
+    let lo = lo0 - span*0.12; if(lo0>=0) lo = Math.max(0, lo);
+    const hi = hi0 + span*0.12;
+    bandBounds[ax] = {lo:Number(lo.toFixed(2)), hi:Number(hi.toFixed(2))};
+  });
+  const bandAxesDone = new Set();
   const series = (chart.series||[]).map((s,i)=>{
     const values = dataOf(s);
     // 序列色优先级：后端指定 > 调色板轮转；增量柱的图例固定用「涨」色（红），
@@ -621,9 +663,29 @@ function renderChartNode(node, chart, months, opts){
       values, categories, xAxisIndex:0, yAxisIndex:s.y_axis_index||0, color:base,
       fmt: fmt || (v=>`${String(Number(Number(v).toFixed(3)))}%`),
     });
-    // 参考线（如图2 的 3% 分界线）：后端配置驱动，只在首条序列画一次
-    const markLine = i===0 && (chart.mark_lines||[]).length
-      ? macroMarkLine(chart.mark_lines) : null;
+    // 参考线：默认挂首条序列；带 axis 指定的（如图5/图6 右轴 85 拥挤线）挂到该轴首条序列
+    const mlDefs = chart.mark_lines || [];
+    let markLine = null;
+    if(mlDefs.length){
+      const axisLines = mlDefs.filter(l=>l && l.axis!=null);
+      const generic = mlDefs.filter(l=>l && l.axis==null);
+      if(generic.length && i===0) markLine = macroMarkLine(generic);
+      else if(axisLines.length){
+        const yi = Number(s.y_axis_index||0);
+        const mine = axisLines.filter(l=>Number(l.axis)===yi);
+        if(mine.length && !mlAxesDone.has(yi)){ mlAxesDone.add(yi); markLine = macroMarkLine(mine); }
+      }
+    }
+    // 区间色带：挂到该轴首条序列，避免多线重复绘制
+    let markArea = null;
+    if(bandBounds[Number(s.y_axis_index||0)]){
+      const ax = Number(s.y_axis_index||0);
+      const mine = (chart.mark_areas||[]).filter(a=>Number(a?.axis ?? 0)===ax);
+      if(mine.length && !bandAxesDone.has(ax)){
+        bandAxesDone.add(ax);
+        markArea = macroMarkArea(mine, bandBounds[ax].lo, bandBounds[ax].hi);
+      }
+    }
     return {
       name:s.name, type:s.type||'line', data, yAxisIndex:s.y_axis_index||0,
       smooth:true, showSymbol:false, connectNulls:true,
@@ -634,6 +696,7 @@ function renderChartNode(node, chart, months, opts){
       ...(s.color_by_sign ? {barWidth:'55%'} : {}),
       ...(markPoint ? {markPoint} : {}),
       ...(markLine ? {markLine} : {}),
+      ...(markArea ? {markArea} : {}),
     };
   });
   // 利差图：所选期限出现负值（中美利差倒挂）时，在首条序列画 0 分界虚线
@@ -661,6 +724,8 @@ function renderChartNode(node, chart, months, opts){
   // 图4 两融杠杆指标（独立双轴）：融资保证金比例 / 融资余额占流通市值比，
   // 左轴从 0 起（min=0、关闭 scale），右轴按可见区间自适应、不从 0 起。
   const isMarginAux = chart.id==='trade_margin_aux';
+  // 图5/图6 情绪分位图：左轴换手率/融资买入占比（自适应），右轴分位固定 0–100（85 拥挤线）
+  const isTradePct = chart.id==='trade_turnover' || chart.id==='trade_financing_pct';
   // 向上取到「半档」整齐数：2736→3000、480→500，既留出余量又不把内容压成一小条。
   const niceCeil = v=>{
     if(!(v>0)) return 1;
@@ -719,6 +784,24 @@ function renderChartNode(node, chart, months, opts){
           + `<b style="color:#fff;margin-left:auto">${val}</b></div>`;
       }).join('');
       return `<div style="min-width:210px"><div style="font-weight:600;margin-bottom:4px">${title}</div>${body}</div>`;
+    };
+  }
+  // 图5/图6：左轴换手率/融资占比、右轴分位（0–100），tooltip 统一两位小数；分位显示为 x/100
+  if(isTradePct){
+    tooltip.formatter = params => {
+      const rows = Array.isArray(params) ? params : (params ? [params] : []);
+      if(!rows.length) return '';
+      const title = esc(rows[0]?.axisValueLabel ?? rows[0]?.name ?? '');
+      const body = rows.map(p=>{
+        const raw = (p.value && typeof p.value==='object' && 'value' in p.value) ? p.value.value : p.value;
+        const yIdx = (chart.series||[])[p.seriesIndex]?.y_axis_index || 0;
+        const val = (raw==null||raw==='') ? '—'
+          : Number(raw).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2}) + (yIdx===1?' 分位':' %');
+        return `<div style="display:flex;justify-content:space-between;gap:18px;align-items:center;margin-top:3px">`
+          + `<span style="display:inline-flex;align-items:center;gap:5px">${p.marker||''}${esc(p.seriesName??'')}</span>`
+          + `<b style="color:#fff;margin-left:auto">${val}</b></div>`;
+      }).join('');
+      return `<div style="min-width:220px"><div style="font-weight:600;margin-bottom:4px">${title}</div>${body}</div>`;
     };
   }
   // 国债收益率：所有序列均为百分比，tooltip 统一带 %；
@@ -864,6 +947,17 @@ function renderChartNode(node, chart, months, opts){
         opt.axisLabel.formatter = v => (v==null||v==='')
           ? '' : `${Number(Number(v).toFixed(2))}%`;
       }
+      // 图5/图6 分位图：左轴自适应留白（%），右轴固定 0–100 刻度与百分比拥挤线
+      if(isTradePct){
+        if(i===0){
+          opt.scale = true;
+          opt.axisLabel.formatter = v => (v==null||v==='')
+            ? '' : `${Number(v).toFixed(2)}%`;
+        }else{
+          opt.scale = false; opt.min = 0; opt.max = 100; opt.interval = 20;
+          opt.axisLabel.formatter = v => (v==null||v==='') ? '' : String(Number(v));
+        }
+      }
       // 自适应纵轴（融资回报 5 图 + 宏观图1/3/5/6/7/8/10 + 基金行业图1/图2）：
       // adaptive_axis=true 表示全部轴；数组表示仅指定轴索引自适应（如 [0] 只左轴、[1] 只右轴）。
       // 每轴 scale 自适应，并在最小值下方留 12% 区间高度，避免曲线贴底；非负数据下限不低于 0。
@@ -882,6 +976,11 @@ function renderChartNode(node, chart, months, opts){
         // 含正值的区间 max 仍取数据最大值，不受影响。
         if((chart.mark_lines||[]).some(l=>l && Number(l.y)===0)){
           opt.max = v => Math.max(Number(v.max ?? 0), 0);
+        }
+        // 配置区间色带的图（如图11 巴菲特指标 80% 线）：固定上下限，保证分界线与色带完整可见
+        if(bandBounds[i]){
+          opt.min = bandBounds[i].lo;
+          opt.max = bandBounds[i].hi;
         }
         // 仅融资回报（年度序列）沿用统一刻度格式；宏观/基金保留各自既有刻度格式（两位小数/单位）
         if(chart.annual_axis){

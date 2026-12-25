@@ -59,6 +59,18 @@ def ensure_dws() -> None:
         logger.warning("启动时检查 DWS 失败：%s", exc)
 
 
+def apply_data_repairs() -> None:
+    """执行待处理的一次性数据修复补丁（幂等，只补缺失列；失败不阻断启动）。"""
+    try:
+        db_path = runtime._db_path(runtime._cfg())
+        if db_path:
+            from ..storage import apply_exchange_szse_repair
+
+            apply_exchange_szse_repair(db_path)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("启动数据修复失败：%s", exc)
+
+
 def install_http_timeout() -> None:
     """给 requests 装兜底超时，避免上游接口半开连接把采集线程挂死。
 
@@ -117,6 +129,7 @@ def prepare_runtime() -> None:
     init_auth()
     install_http_timeout()
     ensure_dws()
+    apply_data_repairs()
     warm_up_async()
     seed_tasks()
     start_scheduler()

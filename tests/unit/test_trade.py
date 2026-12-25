@@ -153,6 +153,72 @@ class TestTradeStorage:
         got = storage.read_trade_raw(db_path, "exchange")
         assert len(got) == 1 and got.iloc[0]["run_id"] == "run2"
 
+    def test_exchange_upsert_preserves_existing_when_new_is_null(self, db_path):
+        """深交所临时不可达时半行结果（深市列为 NULL）不得擦掉库内已有深交所原值。"""
+        full = pd.DataFrame([{
+            "trade_date": "2020-12-25", "sse_amount": 3591.0, "sse_volume": None,
+            "sse_float_mv": None, "sse_total_mv": None,
+            "szse_amount": 4.369e11, "szse_float_mv": 2.5687e13, "szse_total_mv": 3.3327e13,
+            "source": "hist", "collected_at": "then"}])
+        assert storage.upsert_trade_exchange(db_path, full, "run1") == 1
+        partial = pd.DataFrame([{
+            "trade_date": "2020-12-25", "sse_amount": 3607.41, "sse_volume": 296.47,
+            "sse_float_mv": 370704.62, "sse_total_mv": 444521.77,
+            "szse_amount": None, "szse_float_mv": None, "szse_total_mv": None,
+            "source": "official", "collected_at": "now"}])
+        assert storage.upsert_trade_exchange(db_path, partial, "run2") == 1
+        row = storage.read_trade_raw(db_path, "exchange").iloc[0]
+        assert row["sse_amount"] == pytest.approx(3607.41)
+        assert row["sse_volume"] == pytest.approx(296.47)
+        assert row["szse_amount"] == pytest.approx(4.369e11)
+        assert row["szse_total_mv"] == pytest.approx(3.3327e13)
+        assert row["run_id"] == "run2"
+
+    def test_exchange_szse_repair_fills_only_null_and_is_idempotent(self, db_path):
+        storage.upsert_trade_exchange(db_path, pd.DataFrame([{
+            "trade_date": "2020-12-25", "sse_amount": 3607.41,
+            "szse_amount": None, "szse_float_mv": None, "szse_total_mv": None,
+            "source": "official", "collected_at": "now"}]), "r1")
+        storage.upsert_trade_exchange(db_path, pd.DataFrame([{
+            "trade_date": "2020-12-24", "sse_amount": 3633.0,
+            "szse_amount": 1.0, "szse_float_mv": 2.0, "szse_total_mv": 3.0,
+            "source": "hist", "collected_at": "old"}]), "r0")
+        assert storage.apply_exchange_szse_repair(db_path) == 1
+        rows = {r["trade_date"]: r for _, r in storage.read_trade_raw(db_path, "exchange").iterrows()}
+        assert rows["2020-12-25"]["szse_amount"] == pytest.approx(436900497880.17)
+        assert rows["2020-12-25"]["szse_total_mv"] == pytest.approx(33326860305281.57)
+        # 非补丁日期与非 NULL 值不受影响
+        assert rows["2020-12-24"]["szse_total_mv"] == pytest.approx(3.0)
+        # 已修复过 -> 直接跳过
+        assert storage.apply_exchange_szse_repair(db_path) == 0
+        assert storage.get_meta(db_path, "repair_20261226_exchange_szse") == "1"
+
+    def test_collect_exchange_skips_szse_when_existing_complete(self, db_path, monkeypatch):
+        """已有完整深交所原值：跳过深交所请求、复用库内值，且同批 A股总市值可算。"""
+        from market_data.collectors import trade as tc
+        storage.upsert_trade_exchange(db_path, pd.DataFrame([{
+            "trade_date": "2010-01-04", "sse_amount": 1339.25,
+            "sse_volume": 109.6, "sse_float_mv": 113779.43, "sse_total_mv": 182783.4,
+            "szse_amount": 8.2e10, "szse_float_mv": 3.6e12, "szse_total_mv": 5.93e12,
+            "source": "hist", "collected_at": "old"}]), "r0")
+        monkeypatch.setattr(tc, "trade_dates_between", lambda s, e: ["2010-01-04"])
+        monkeypatch.setattr(tc, "_fetch_sse_daily_raw", lambda ymd: {
+            "sse_amount": 1339.25, "sse_volume": 109.607, "sse_float_mv": 113779.43,
+            "sse_total_mv": 182783.4})
+
+        def _no_szse(*a, **k):
+            raise AssertionError("深交所已有完整原值不应再请求")
+
+        monkeypatch.setattr(tc, "_fetch_szse_summary_raw", _no_szse)
+        out = tc.collect_trade(sources=["exchange", "a_share_mc"], start_date="2010-01-04",
+                               end_date="2010-01-04", retries=1, db_path=db_path)
+        ex = out["exchange"].iloc[0]
+        assert ex["sse_volume"] == pytest.approx(109.607)
+        assert ex["szse_total_mv"] == pytest.approx(5.93e12)
+        # 深交所已有原值被合入，A股总市值仍可计算
+        assert out["a_share_mc"].iloc[0]["a_share_mc"] == pytest.approx(
+            round(182783.4 + 5.93e12 / 1e8, 4))
+
     def test_trade_biz_key(self):
         assert storage.trade_biz_key("2026-11-24") == "20261124"
         assert storage.trade_raw_biz_key("EX", "2026-11-24") == "EX_20261124"
@@ -825,6 +891,8 @@ class TestAShareMCCollector:
         got = tc._fetch_sse_daily_raw("20100104")
         assert got["sse_total_mv"] == pytest.approx(182783.4)
         assert got["sse_amount"] == pytest.approx(1339.25)
+        # 老接口 trdVol 单位为万股，入库统一换算为亿股（与新接口一致）
+        assert got["sse_volume"] == pytest.approx(1096070.39 / 10000)
 
         # 非交易日空 marketValue 返回 None（两路均无数据）
         rows_empty = [{"productType": "12", "searchDate": "2021-10-01", "marketValue": ""}]

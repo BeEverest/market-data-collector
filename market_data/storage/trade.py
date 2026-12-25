@@ -23,7 +23,11 @@ INDEX_FUTURES_RAW_COLUMNS = (
 
 @_bumps_version
 def upsert_trade_exchange(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
-    """幂等写入交易所每日概况原始表（保留接口原单位：沪亿元/深元）。"""
+    """幂等写入交易所每日概况原始表（保留接口原单位：沪亿元/深元）。
+
+    逐列非空覆盖：新值非 NULL 才覆盖，新值为 NULL 时保留库内已有值，
+    避免某一市场接口临时失败（如深交所网络不可达）时半行结果把已有原值擦成 NULL。
+    """
     if df is None or df.empty:
         return 0
     init_schema(path)
@@ -47,10 +51,14 @@ def upsert_trade_exchange(path: str | Path, df: pd.DataFrame, run_id: str = "") 
                 szse_amount, szse_float_mv, szse_total_mv, source, collected_at, run_id
             ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(biz_key) DO UPDATE SET
-                sse_amount=excluded.sse_amount, sse_volume=excluded.sse_volume,
-                sse_float_mv=excluded.sse_float_mv, sse_total_mv=excluded.sse_total_mv,
-                szse_amount=excluded.szse_amount, szse_float_mv=excluded.szse_float_mv,
-                szse_total_mv=excluded.szse_total_mv, source=excluded.source,
+                sse_amount=COALESCE(excluded.sse_amount, trade_exchange_raw.sse_amount),
+                sse_volume=COALESCE(excluded.sse_volume, trade_exchange_raw.sse_volume),
+                sse_float_mv=COALESCE(excluded.sse_float_mv, trade_exchange_raw.sse_float_mv),
+                sse_total_mv=COALESCE(excluded.sse_total_mv, trade_exchange_raw.sse_total_mv),
+                szse_amount=COALESCE(excluded.szse_amount, trade_exchange_raw.szse_amount),
+                szse_float_mv=COALESCE(excluded.szse_float_mv, trade_exchange_raw.szse_float_mv),
+                szse_total_mv=COALESCE(excluded.szse_total_mv, trade_exchange_raw.szse_total_mv),
+                source=excluded.source,
                 collected_at=excluded.collected_at, run_id=excluded.run_id""",
             records,
         )

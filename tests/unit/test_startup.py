@@ -23,13 +23,14 @@ class TestPrepareRuntimeOrder:
         monkeypatch.setattr(startup, "init_auth", lambda: calls.append("auth"))
         monkeypatch.setattr(startup, "install_http_timeout", lambda: calls.append("timeout"))
         monkeypatch.setattr(startup, "ensure_dws", lambda: calls.append("dws"))
+        monkeypatch.setattr(startup, "apply_data_repairs", lambda: calls.append("repair"))
         monkeypatch.setattr(startup, "warm_up_async", lambda: calls.append("warm_up"))
         monkeypatch.setattr(startup, "seed_tasks", lambda: calls.append("seed"))
         monkeypatch.setattr(startup, "start_scheduler", lambda: calls.append("scheduler"))
 
         startup.prepare_runtime()
 
-        assert calls == ["recover", "auth", "timeout", "dws", "warm_up", "seed", "scheduler"]
+        assert calls == ["recover", "auth", "timeout", "dws", "repair", "warm_up", "seed", "scheduler"]
 
     def test_scheduler_starts_last(self, monkeypatch):
         """调度器必须最后启动：否则它会抢在种子/预热之前跑起来。"""
@@ -37,7 +38,7 @@ class TestPrepareRuntimeOrder:
 
         order: list[str] = []
         for name in ("recover_tasks", "init_auth", "install_http_timeout",
-                     "ensure_dws", "warm_up_async", "seed_tasks"):
+                     "ensure_dws", "apply_data_repairs", "warm_up_async", "seed_tasks"):
             monkeypatch.setattr(startup, name, lambda n=name: order.append(n))
         monkeypatch.setattr(startup, "start_scheduler", lambda: order.append("scheduler"))
 
@@ -50,7 +51,7 @@ class TestPrepareRuntimeOrder:
 
         order: list[str] = []
         for name in ("recover_tasks", "init_auth", "install_http_timeout",
-                     "ensure_dws", "warm_up_async", "seed_tasks", "start_scheduler"):
+                     "ensure_dws", "apply_data_repairs", "warm_up_async", "seed_tasks", "start_scheduler"):
             monkeypatch.setattr(startup, name, lambda n=name: order.append(n))
 
         startup.prepare_runtime()

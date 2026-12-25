@@ -23,8 +23,10 @@ from .timing import *  # noqa: F401,F403
 from .config import *  # noqa: F401,F403
 from .scheduled import *  # noqa: F401,F403
 from .maintenance import *  # noqa: F401,F403
+from .repairs import *  # noqa: F401,F403
+from .repairs import apply_exchange_szse_repair  # noqa: F401
 
-from . import core, observations, trade, financing, timing, config, scheduled, maintenance  # noqa: F401
+from . import core, observations, trade, financing, timing, config, scheduled, maintenance, repairs  # noqa: F401
 
 from .core import (  # noqa: F401
     logger, SCHEMA_VERSION, DEFAULT_DB_PATH, MACRO_COLUMNS, ETF_COLUMNS, ETF_FALLBACK_MARK, ETF_FALLBACK_SOURCE, INDEX_COLUMNS, RUN_FIELDS, db_path, connect, _ensure_column, _schema_guard, _inode_of, init_schema, _init_schema_impl, _CODE_DATE_TABLES, code_date_stats, set_meta, get_meta, DATA_VERSION_KEY, ETF_VERSION_KEY, _bump_key, bump_data_version, touch_data_version, _bumps_etf_version, etf_data_version, data_version, _bumps_version,     macro_biz_key, derived_biz_key, _date_order_sql, etf_biz_key, index_biz_key, trade_raw_biz_key, trade_snapshot_biz_key, trade_biz_key, run_biz_key, collection_stat_biz_key, _clean, _schema_ready
@@ -195,4 +197,5 @@ __all__ = [
     "clean_monitor_data",
     "CLEAR_TABLES",
     "clear_all",
+    "apply_exchange_szse_repair",
 ]

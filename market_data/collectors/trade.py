@@ -169,6 +169,9 @@ SSE_NEW_DAILY_START = "2021-12-27"
 # 精确采集单次最多处理的交易日数（5000 覆盖 2010 至今全部约 3870 个交易日），超出明确报错拒绝
 MAX_TRADE_PRECISION_DAYS = 5000
 
+# 上交所老接口 trdVol 单位为万股，新接口 TRADE_VOL / 表内口径为亿股：入库前统一除以 1e4
+SSE_OLD_VOL_WAN_PER_YI = 10000.0
+
 SSE_DAILY_URL = "https://query.sse.com.cn/commonQuery.do"
 SSE_OLD_DAILY_URL = "https://query.sse.com.cn/marketdata/tradedata/queryTradingByProdTypeData.do"
 SZSE_SUMMARY_URL = "https://www.szse.cn/api/report/ShowReport"
@@ -235,7 +238,7 @@ def _fetch_sse_old_raw(ymd: str, *, timeout: float = 15.0) -> dict | None:
     - 覆盖 2010 年及更早至 2021-12-24 的日度总市值；新接口查不到的 2021-12-24 等日期也可由它补齐；
     - productType='12' 缺失时回退 1（主板A）+2（B股）+37（科创板）求和；
     - 非交易日官方返回空 marketValue（searchDate 不回串），返回 None；
-    - 市值/成交金额单位均为亿元。
+    - 市值/成交金额单位均为亿元；trdVol 原单位为万股，统一换算为亿股（与新接口/表口径一致）。
     """
     import requests
     day = f"{ymd[:4]}-{ymd[4:6]}-{ymd[6:]}"
@@ -262,7 +265,7 @@ def _fetch_sse_old_raw(ymd: str, *, timeout: float = 15.0) -> dict | None:
     if pd.notna(mv12):
         return {
             "sse_amount": _num_clean(p12.get("trdAmt")),
-            "sse_volume": _num_clean(p12.get("trdVol")),
+            "sse_volume": _num_clean(p12.get("trdVol")) / SSE_OLD_VOL_WAN_PER_YI,
             "sse_float_mv": _num_clean(p12.get("negotiableValue")),
             "sse_total_mv": mv12,
         }
@@ -274,7 +277,7 @@ def _fetch_sse_old_raw(ymd: str, *, timeout: float = 15.0) -> dict | None:
 
     out = {
         "sse_amount": sumf("trdAmt"),
-        "sse_volume": sumf("trdVol"),
+        "sse_volume": sumf("trdVol") / SSE_OLD_VOL_WAN_PER_YI,
         "sse_float_mv": sumf("negotiableValue"),
         "sse_total_mv": sumf("marketValue"),
     }
@@ -366,7 +369,7 @@ def _call_with_exception_retry(fn, *, retries: int, retry_interval: float):
 
 def _collect_exchange(start_date: str, end_date: str, *, retries: int,
                       retry_interval: float, monitor, collected_at: str,
-                      scene: str = "exchange") -> pd.DataFrame:
+                      scene: str = "exchange", db_path=None) -> pd.DataFrame:
     """逐交易日采集沪深交易所概况原始字段（官方直连双接口，4 并发抓取 + 主线程顺序写监控）。
 
     - 按交易日历过滤周末/节假日，不再对节假日发起无效请求；
@@ -375,7 +378,10 @@ def _collect_exchange(start_date: str, end_date: str, *, retries: int,
     - 网络抓取在 4 线程池并发执行（含失败重试），监控 report 与行组装在主线程按日期升序执行，
       保证监控记录与落库结果顺序确定、线程安全；
     - 不静默截取区间尾部，超长区间由 API/调用方校验拒绝；
-    - scene：exchange=交易所概况任务 / a_share_mc=专为 A股总市值 采集（日志标签区分）。
+    - scene：exchange=交易所概况任务 / a_share_mc=专为 A股总市值 采集（日志标签区分）；
+    - db_path：给出时先读库内已有深交所原值（三列齐全），当天已有完整值时不再请求深交所
+      （深交所网络不可达/维护时既不误报失败，也避免半行覆盖已有深交所数据），并把已有值合入结果，
+      保证同一批的 A股总市值仍可计算；上交所侧始终按官方接口重取。
     """
     from concurrent.futures import ThreadPoolExecutor
 
@@ -403,23 +409,41 @@ def _collect_exchange(start_date: str, end_date: str, *, retries: int,
     max_attempts = max(1, min(int(retries), 2))
     retry_sleep = min(float(retry_interval or 0), 1.0)
 
+    # 已有深交所完整原值的交易日：跳过深交所请求，复用库内值（三列均非空才算完整）
+    existing_szse: dict[str, dict] = {}
+    if db_path:
+        try:
+            ex_old = storage.read_trade_raw(db_path, "exchange", start=eff_days[0], end=eff_days[-1])
+        except Exception:  # noqa: BLE001 - 读取失败退化为全量请求，不影响采集
+            ex_old = None
+        if ex_old is not None and not ex_old.empty:
+            for _, r in ex_old.iterrows():
+                d = str(r.get("trade_date", ""))[:10]
+                vals = {k: pd.to_numeric(r.get(k), errors="coerce")
+                        for k in ("szse_amount", "szse_float_mv", "szse_total_mv")}
+                if d and all(pd.notna(v) for v in vals.values()):
+                    existing_szse[d] = {k: float(v) for k, v in vals.items()}
+
     def fetch_pair(day: str):
         ymd = day.replace("-", "")
         ts0 = time.time()
         data, err, used = _call_with_exception_retry(
             lambda: _fetch_sse_daily_raw(ymd), retries=max_attempts, retry_interval=retry_sleep)
+        cached = existing_szse.get(day)
+        if cached is not None:
+            return day, ymd, ts0, data, err, used, 0.0, cached, None, 0, True
         tz0 = time.time()
         zdata, zerr, zused = _call_with_exception_retry(
             lambda: _fetch_szse_summary_raw(ymd), retries=max_attempts, retry_interval=retry_sleep)
-        return day, ymd, ts0, data, err, used, tz0, zdata, zerr, zused
+        return day, ymd, ts0, data, err, used, tz0, zdata, zerr, zused, False
 
     frames = []
     empty_sse: list[str] = []
     empty_szse: list[str] = []
-    sse_fail = szse_fail = 0
+    sse_fail = szse_fail = szse_cached = 0
     total = len(eff_days)
     with ThreadPoolExecutor(max_workers=4, thread_name_prefix="sse-szse-mc") as pool:
-        for idx, (day, ymd, ts0, data, err, used, tz0, zdata, zerr, zused) in enumerate(
+        for idx, (day, ymd, ts0, data, err, used, tz0, zdata, zerr, zused, zcached) in enumerate(
                 pool.map(fetch_pair, eff_days), start=1):
             row = {"trade_date": day, "source": SOURCE_EXCHANGE, "collected_at": collected_at}
             if err is not None:
@@ -439,7 +463,10 @@ def _collect_exchange(start_date: str, end_date: str, *, retries: int,
                        status="success", params={"date": ymd}, started=ts0,
                        attempts=used, rows=1)
 
-            if zerr is not None:
+            if zcached:
+                szse_cached += 1
+                row.update(zdata or {})
+            elif zerr is not None:
                 szse_fail += 1
                 reason = describe_failure(zerr, extra=f"接口=szse_summary | date={ymd}")
                 report(monitor, category="交易", key="trade.szse_summary",
@@ -461,8 +488,9 @@ def _collect_exchange(start_date: str, end_date: str, *, retries: int,
             if total >= 250 and (idx % 250 == 0 or idx == total):
                 logger.info("[%s] 采集进度 %d/%d 天（当前 %s，已收集有效 %d 天）",
                             tag, idx, total, day, len(frames))
-    logger.info("[%s] 本批抓取结束：交易日 %d 天，有效汇总行 %d 天，接口异常 沪%d / 深%d 次",
-                tag, total, len(frames), sse_fail, szse_fail)
+    logger.info("[%s] 本批抓取结束：交易日 %d 天，有效汇总行 %d 天，接口异常 沪%d / 深%d 次%s",
+                tag, total, len(frames), sse_fail, szse_fail,
+                f"（深交所 {szse_cached} 天复用库内已有原值）" if szse_cached else "")
     if empty_sse or empty_szse:
         logger.warning(
             "[%s] 官方返回无有效行的交易日：沪 %d 天%s、深 %d 天%s（不记接口失败，不写脏行）",
@@ -1654,7 +1682,8 @@ def collect_trade(codes: list[str] | None = None, start_date: str | None = None,
         ex_df = _collect_exchange(
             start_date, end_date, retries=retries, retry_interval=retry_interval,
             monitor=monitor, collected_at=collected_at,
-            scene=("exchange" if "exchange" in selected else "a_share_mc"))
+            scene=("exchange" if "exchange" in selected else "a_share_mc"),
+            db_path=db_path)
         # 若只选了 A股总市值，复用同一份沪深原始结果生成市值表后不回传 exchange 键，避免落库统计混入交易所概况
         result["_exchange_raw"] = ex_df
         if "exchange" in selected:

@@ -61,6 +61,12 @@ logger = logging.getLogger(__name__)
 
 SOURCE_EXCHANGE = "上交所/深交所每日概况（官方直连 JSON/XLSX）"
 SOURCE_EXCHANGE_AK = "上交所/深交所每日概况（akshare 封装）"
+# 交易所官方接口失败冷却：主/备源均失败后，冷却期内不再请求该市场（避免持续撞封禁）
+EXCHANGE_FAIL_COOLDOWN_SECONDS = 6 * 3600
+EXCHANGE_COOLDOWN_META_KEYS = {
+    "sse": "trade.exchange_cooldown.sse",
+    "szse": "trade.exchange_cooldown.szse",
+}
 SOURCE_MARGIN = "中国证券金融两融账户（akshare stock_margin_account_info）"
 SOURCE_BREADTH_SINA = "新浪财经全A快照（MCP失败降级派生）"
 SOURCE_RISK_PREMIUM = "韭圈儿·股债性价比(FED/股息溢价)"
@@ -407,6 +413,33 @@ def _fetch_szse_summary_ak(ymd: str) -> dict | None:
     }
 
 
+def _exchange_cooldown_until(db_path, market: str) -> int:
+    """读取某市场交易所接口的失败冷却截止时间戳（秒）；无冷却/读取失败返回 0。"""
+    if not db_path:
+        return 0
+    key = EXCHANGE_COOLDOWN_META_KEYS.get(market)
+    if not key:
+        return 0
+    try:
+        raw = storage.get_meta(db_path, key, "")
+        return int(float(raw)) if str(raw).strip() else 0
+    except Exception:  # noqa: BLE001 - 冷却元数据读取失败不得阻断采集
+        return 0
+
+
+def _mark_exchange_cooldown(db_path, market: str, *, seconds: int | None = None) -> int:
+    """写入失败冷却截止时间（存 meta，容器重启后仍生效）；返回截止时间戳。"""
+    wait = EXCHANGE_FAIL_COOLDOWN_SECONDS if seconds is None else int(seconds)
+    until = int(time.time() + max(0, wait))
+    key = EXCHANGE_COOLDOWN_META_KEYS.get(market)
+    if db_path and key:
+        try:
+            storage.set_meta(db_path, key, str(until))
+        except Exception:  # noqa: BLE001 - 写入失败仅影响持久化，内存冷却仍继续生效
+            logger.debug("[交易·交易所] 写入 %s 失败冷却元数据失败", market, exc_info=True)
+    return until
+
+
 def _fetch_exchange_with_fallback(ymd: str, primary, backup, *, retries: int,
                                   retry_interval: float):
     """官方直连主源优先，失败（异常）或空结果时自动回退 akshare 封装备用源。
@@ -467,7 +500,9 @@ def _collect_exchange(start_date: str, end_date: str, *, retries: int,
       （深交所网络不可达/维护时既不误报失败，也避免半行覆盖已有深交所数据），并把已有值合入结果，
       保证同一批的 A股总市值仍可计算；上交所侧始终按官方接口重取；
     - 官方直连失败（含网络不可达）时自动回退备用源「上交所/深交所每日概况（akshare 封装）
-      （stock_sse_deal_daily / stock_szse_summary）」；使用备用源的记录 source 标注为备用源。
+      （stock_sse_deal_daily / stock_szse_summary）」；使用备用源的记录 source 标注为备用源；
+    - 某市场主/备源均失败后进入失败冷却（默认 6 小时，存 meta 键 trade.exchange_cooldown.<market>）：
+      冷却期内该市场直接跳过请求、不记接口失败，避免被封禁/不可达时反复撞击。
     """
     from concurrent.futures import ThreadPoolExecutor
 
@@ -510,34 +545,67 @@ def _collect_exchange(start_date: str, end_date: str, *, retries: int,
                 if d and all(pd.notna(v) for v in vals.values()):
                     existing_szse[d] = {k: float(v) for k, v in vals.items()}
 
+    # 批次开始时把已有冷却截止时间载入内存（避免逐日读 meta）；批次内失败立即刷新本批后续日期的冷却
+    cooldown_until = {m: _exchange_cooldown_until(db_path, m) for m in ("sse", "szse")}
+    now0 = time.time()
+    for m, label in (("sse", "上交所"), ("szse", "深交所")):
+        until = int(cooldown_until.get(m, 0) or 0)
+        if until > now0:
+            logger.warning("[%s] %s处于失败冷却期（至 %s），本批跳过该市场请求",
+                           tag, label, datetime.fromtimestamp(until).strftime("%m-%d %H:%M"))
+
     def fetch_pair(day: str):
         ymd = day.replace("-", "")
         ts0 = time.time()
-        data, err, used, sse_fb = _fetch_exchange_with_fallback(
-            ymd, _fetch_sse_daily_raw, _fetch_sse_daily_ak,
-            retries=max_attempts, retry_interval=retry_sleep)
+        now = time.time()
+        sse_skip = bool(cooldown_until.get("sse", 0) > now)
+        if sse_skip:
+            data, err, used, sse_fb = None, None, 0, False
+        else:
+            data, err, used, sse_fb = _fetch_exchange_with_fallback(
+                ymd, _fetch_sse_daily_raw, _fetch_sse_daily_ak,
+                retries=max_attempts, retry_interval=retry_sleep)
+            if err is not None:
+                cooldown_until["sse"] = _mark_exchange_cooldown(db_path, "sse")
         cached = existing_szse.get(day)
         if cached is not None:
-            return day, ymd, ts0, data, err, used, sse_fb, 0.0, cached, None, 0, False, True
-        tz0 = time.time()
-        zdata, zerr, zused, zse_fb = _fetch_exchange_with_fallback(
-            ymd, _fetch_szse_summary_raw, _fetch_szse_summary_ak,
-            retries=max_attempts, retry_interval=retry_sleep)
-        return day, ymd, ts0, data, err, used, sse_fb, tz0, zdata, zerr, zused, zse_fb, False
+            return (day, ymd, ts0, data, err, used, sse_fb, sse_skip,
+                    0.0, cached, None, 0, False, False, True)
+        zse_skip = bool(cooldown_until.get("szse", 0) > time.time())
+        if zse_skip:
+            tz0 = time.time()
+            zdata, zerr, zused, zse_fb = None, None, 0, False
+        else:
+            tz0 = time.time()
+            zdata, zerr, zused, zse_fb = _fetch_exchange_with_fallback(
+                ymd, _fetch_szse_summary_raw, _fetch_szse_summary_ak,
+                retries=max_attempts, retry_interval=retry_sleep)
+            if zerr is not None:
+                cooldown_until["szse"] = _mark_exchange_cooldown(db_path, "szse")
+        return (day, ymd, ts0, data, err, used, sse_fb, sse_skip,
+                tz0, zdata, zerr, zused, zse_fb, zse_skip, False)
 
     frames = []
     empty_sse: list[str] = []
     empty_szse: list[str] = []
-    sse_fail = szse_fail = szse_cached = sse_fb_n = szse_fb_n = 0
+    sse_fail = szse_fail = szse_cached = sse_fb_n = szse_fb_n = sse_skip_n = szse_skip_n = 0
+    szse_cd_logged = False
     total = len(eff_days)
     with ThreadPoolExecutor(max_workers=4, thread_name_prefix="sse-szse-mc") as pool:
-        for idx, (day, ymd, ts0, data, err, used, sse_fb, tz0, zdata, zerr, zused,
-                  zse_fb, zcached) in enumerate(pool.map(fetch_pair, eff_days), start=1):
+        for idx, (day, ymd, ts0, data, err, used, sse_fb, sse_skip,
+                  tz0, zdata, zerr, zused, zse_fb, zse_skip, zcached) in enumerate(
+                pool.map(fetch_pair, eff_days), start=1):
             row = {"trade_date": day, "source": SOURCE_EXCHANGE, "collected_at": collected_at}
+            if sse_skip:
+                sse_skip_n += 1
+            if zse_skip:
+                szse_skip_n += 1
             if sse_fb:
                 sse_fb_n += 1
                 row["source"] = SOURCE_EXCHANGE_AK
-            if err is not None:
+            if sse_skip:
+                pass
+            elif err is not None:
                 sse_fail += 1
                 reason = describe_failure(err, extra=f"接口=sse_deal_daily | date={ymd}")
                 report(monitor, category="交易", key="trade.sse_deal_daily",
@@ -561,6 +629,8 @@ def _collect_exchange(start_date: str, end_date: str, *, retries: int,
             if zcached:
                 szse_cached += 1
                 row.update(zdata or {})
+            elif zse_skip:
+                pass
             elif zerr is not None:
                 szse_fail += 1
                 reason = describe_failure(zerr, extra=f"接口=szse_summary | date={ymd}")
@@ -569,6 +639,13 @@ def _collect_exchange(start_date: str, end_date: str, *, retries: int,
                        status="failed", params={"date": ymd}, started=tz0,
                        attempts=zused, rows=0, error=reason)
                 logger.warning("[%s·深交所] %s 失败：%s", tag, day, reason)
+                if not szse_cd_logged and db_path:
+                    until = _exchange_cooldown_until(db_path, "szse")
+                    until_txt = datetime.fromtimestamp(until).strftime("%m-%d %H:%M") if until else "-"
+                    logger.warning(
+                        "[%s·深交所] 已进入失败冷却：%d 分钟内后续采集跳过深交所请求（至 %s），"
+                        "避免持续撞封禁", tag, EXCHANGE_FAIL_COOLDOWN_SECONDS // 60, until_txt)
+                    szse_cd_logged = True
             elif zdata is None:
                 empty_szse.append(day)
             else:
@@ -589,11 +666,13 @@ def _collect_exchange(start_date: str, end_date: str, *, retries: int,
             if total >= 250 and (idx % 250 == 0 or idx == total):
                 logger.info("[%s] 采集进度 %d/%d 天（当前 %s，已收集有效 %d 天）",
                             tag, idx, total, day, len(frames))
-    logger.info("[%s] 本批抓取结束：交易日 %d 天，有效汇总行 %d 天，接口异常 沪%d / 深%d 次%s%s",
+    logger.info("[%s] 本批抓取结束：交易日 %d 天，有效汇总行 %d 天，接口异常 沪%d / 深%d 次%s%s%s",
                 tag, total, len(frames), sse_fail, szse_fail,
                 f"（深交所 {szse_cached} 天复用库内已有原值）" if szse_cached else "",
                 f"（备用 akshare 源成功 沪{sse_fb_n}/深{szse_fb_n} 次）"
-                if (sse_fb_n or szse_fb_n) else "")
+                if (sse_fb_n or szse_fb_n) else "",
+                f"（失败冷却跳过 沪{sse_skip_n}/深{szse_skip_n} 天）"
+                if (sse_skip_n or szse_skip_n) else "")
     if empty_sse or empty_szse:
         logger.warning(
             "[%s] 官方返回无有效行的交易日：沪 %d 天%s、深 %d 天%s（不记接口失败，不写脏行）",

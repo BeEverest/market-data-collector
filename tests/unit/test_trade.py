@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from pathlib import Path
 
 import pandas as pd
@@ -1020,6 +1021,98 @@ class TestAShareMCCollector:
         data2, err2, _, _ = tc._fetch_exchange_with_fallback(
             "20261225", lambda ymd: None, bak_boom, retries=1, retry_interval=0)
         assert data2 is None and err2 is None
+
+
+    def test_exchange_failure_sets_cooldown_and_skips_followup(self, monkeypatch, db_path):
+        """深交所主/备源均失败后写入冷却：冷却期内后续采集直接跳过深交所，不再撞击也不重复记失败。"""
+        from market_data.collectors import trade as tc
+        storage.init_schema(db_path)
+        monkeypatch.setattr(tc, "trade_dates_between", lambda s, e: ["2026-12-25"])
+        monkeypatch.setattr(tc, "_fetch_sse_daily_raw", lambda ymd: {
+            "sse_amount": 5570.6, "sse_volume": 386.86,
+            "sse_float_mv": 563457.39, "sse_total_mv": 623373.42})
+        calls = {"primary": 0, "backup": 0}
+
+        def boom(*a, **k):
+            calls["primary"] += 1
+            raise ConnectionError("[Errno 101] Network is unreachable")
+
+        def bak_boom(*a, **k):
+            calls["backup"] += 1
+            raise RuntimeError("akshare blocked")
+
+        monkeypatch.setattr(tc, "_fetch_szse_summary_raw", boom)
+        monkeypatch.setattr(tc, "_fetch_szse_summary_ak", bak_boom)
+        mon = _FakeMonitor()
+        raw = tc.collect_trade(
+            sources=["exchange"], start_date="2026-12-25", end_date="2026-12-25",
+            retries=1, retry_interval=0, monitor=mon, db_path=db_path)
+        ex = raw["exchange"].iloc[0]
+        assert ex["sse_amount"] == pytest.approx(5570.6)
+        assert ex.get("szse_amount") is None
+        assert calls == {"primary": 1, "backup": 1}
+        key = tc.EXCHANGE_COOLDOWN_META_KEYS["szse"]
+        until = int(float(storage.get_meta(db_path, key)))
+        assert until > int(time.time()) + tc.EXCHANGE_FAIL_COOLDOWN_SECONDS - 60
+        failed = [r for r in mon.records
+                  if r.get("interface_key") == "trade.szse_summary" and r.get("status") == "failed"]
+        assert len(failed) == 1
+
+        # 冷却期内再次采集：深交所不发任何请求、不再记失败；上交所仍正常采集
+        mon2 = _FakeMonitor()
+        raw2 = tc.collect_trade(
+            sources=["exchange"], start_date="2026-12-25", end_date="2026-12-25",
+            retries=1, retry_interval=0, monitor=mon2, db_path=db_path)
+        assert calls == {"primary": 1, "backup": 1}
+        assert raw2["exchange"].iloc[0]["sse_amount"] == pytest.approx(5570.6)
+        assert not [r for r in mon2.records if r.get("interface_key") == "trade.szse_summary"]
+        assert [r for r in mon2.records if r.get("interface_key") == "trade.sse_deal_daily"
+                and r.get("status") == "success"]
+
+    def test_exchange_cooldown_expires_and_retries(self, monkeypatch, db_path):
+        """冷却到期后恢复请求；成功时不新增冷却。"""
+        from market_data.collectors import trade as tc
+        storage.init_schema(db_path)
+        key = tc.EXCHANGE_COOLDOWN_META_KEYS["szse"]
+        storage.set_meta(db_path, key, str(int(time.time()) - 5))
+        monkeypatch.setattr(tc, "trade_dates_between", lambda s, e: ["2026-12-25"])
+        monkeypatch.setattr(tc, "_fetch_sse_daily_raw", lambda ymd: {
+            "sse_amount": 5570.6, "sse_volume": 386.86,
+            "sse_float_mv": 563457.39, "sse_total_mv": 623373.42})
+        called = []
+        monkeypatch.setattr(tc, "_fetch_szse_summary_raw", lambda ymd: (
+            called.append(ymd) or {
+                "szse_amount": 659121898224.9, "szse_float_mv": 29999999999999.0,
+                "szse_total_mv": 35451196872286.58}))
+        monkeypatch.setattr(tc, "_fetch_szse_summary_ak",
+                            lambda ymd: (_ for _ in ()).throw(AssertionError("不应调用备用源")))
+        raw = tc.collect_trade(
+            sources=["exchange"], start_date="2026-12-25", end_date="2026-12-25",
+            retries=1, retry_interval=0, db_path=db_path)
+        assert called == ["20261225"]
+        assert raw["exchange"].iloc[0]["szse_amount"] == pytest.approx(659121898224.9)
+        # 冷却截止时间未被延长（仍是已过期的旧值）
+        assert int(float(storage.get_meta(db_path, key))) < int(time.time())
+
+    def test_exchange_cooldown_survives_restart_via_meta(self, monkeypatch, db_path):
+        """冷却状态存 meta：新进程（重新调用函数）仍读取冷却并跳过。"""
+        from market_data.collectors import trade as tc
+        storage.init_schema(db_path)
+        until = int(time.time()) + 1800
+        storage.set_meta(db_path, tc.EXCHANGE_COOLDOWN_META_KEYS["szse"], str(until))
+        monkeypatch.setattr(tc, "trade_dates_between", lambda s, e: ["2026-12-25"])
+        monkeypatch.setattr(tc, "_fetch_sse_daily_raw", lambda ymd: {
+            "sse_amount": 5570.6, "sse_volume": 386.86,
+            "sse_float_mv": 563457.39, "sse_total_mv": 623373.42})
+        monkeypatch.setattr(tc, "_fetch_szse_summary_raw",
+                            lambda ymd: (_ for _ in ()).throw(AssertionError("冷却期不应请求深交所")))
+        monkeypatch.setattr(tc, "_fetch_szse_summary_ak",
+                            lambda ymd: (_ for _ in ()).throw(AssertionError("冷却期不应请求深交所备用源")))
+        raw = tc.collect_trade(
+            sources=["exchange"], start_date="2026-12-25", end_date="2026-12-25",
+            retries=1, retry_interval=0, db_path=db_path)
+        assert raw["exchange"].iloc[0].get("szse_amount") is None
+        assert raw["exchange"].iloc[0]["sse_amount"] == pytest.approx(5570.6)
 
 
 class TestTradeCharts:

@@ -16,6 +16,21 @@ function taskDeleteBtn(t){
   const attrs = taskDeletable(t) ? '' : ` disabled title="最近 ${TASK_DELETE_KEEP_DAYS} 天内任务不可删除"`;
   return `<button class="btn btn-sm" data-act="task-delete" data-id="${esc(t.id)}"${attrs}>删除</button>`;
 }
+function taskForceStopBtn(t){
+  if(!t || !['queued','running'].includes(t.status)) return '';
+  return `<button class="btn btn-sm btn-danger" data-act="task-force-stop" data-id="${esc(t.id)}" title="立即停止任务并释放任务队列">强制停止</button>`;
+}
+function exchangeCooldownBar(){
+  const cds = (State.TASK_STATE.cooldowns||[]).filter(c=>c && c.active);
+  if(!cds.length) return '';
+  const items = cds.map(c=>`${esc(c.name||c.market)}${c.until_text?'（参考至 '+esc(c.until_text)+'）':''}`).join('、');
+  return `<div class="exchange-cooldown-bar" data-exchange-cooldown>
+    <i class="ti ti-alert-triangle"></i>
+    <span>交易所采集失败冷却中：${items}。冷却期间采集会跳过该市场请求，<b>需手动恢复</b>后才会重新请求。</span>
+    <span style="flex:1"></span>
+    ${cds.map(c=>`<button class="btn btn-sm btn-danger" data-act="exchange-cooldown-recover" data-market="${esc(c.market)}">手动恢复${esc(c.name||c.market)}</button>`).join(' ')}
+  </div>`;
+}
 function stopTaskTimer(){ if(State.TASK_TIMER){ clearInterval(State.TASK_TIMER); State.TASK_TIMER=null; } }
 function startTaskTimer(){
   stopTaskTimer();
@@ -46,8 +61,13 @@ async function loadTasks(opts){
   q.set('page', String(State.TASK_STATE.page));
   q.set('page_size', String(State.TASK_STATE.pageSize));
   try{
-    const res = await api('/api/tasks?'+q.toString());
+    const [res, cd] = await Promise.all([
+      api('/api/tasks?'+q.toString()),
+      // 交易所采集失败冷却状态（需手动恢复）；旧后端/接口异常时不影响列表
+      api('/api/tasks/exchange-cooldown').catch(()=>({cooldowns:[]})),
+    ]);
     State.TASK_STATE.tasks = res.tasks||[];
+    State.TASK_STATE.cooldowns = (cd && cd.cooldowns)||[];
     State.TASK_STATE.counts = res.counts||{};
     State.TASK_STATE.running = !!res.running;
     State.TASK_STATE.total = res.total||0;
@@ -102,7 +122,7 @@ async function openTaskDetail(id){
   byId('modalRoot').innerHTML = `<div class="modal-mask"><div class="modal-box" style="max-width:860px">
     <div class="modal-head"><i class="ti ti-list-check" style="color:var(--blue)"></i>任务详情</div>
     <div class="modal-body">${body}</div>
-    <div class="modal-foot">${taskDeleteBtn(t)}<button class="btn btn-sm" data-act="modal-cancel">关闭</button></div>
+    <div class="modal-foot">${taskForceStopBtn(t)}${taskDeleteBtn(t)}<button class="btn btn-sm" data-act="modal-cancel">关闭</button></div>
   </div></div>`;
   byId('modalRoot')._onOk = null;
   // 运行中的任务每 2 秒自动刷新详情，能看着步骤一步步往前走

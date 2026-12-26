@@ -95,7 +95,7 @@ const State = {
 
   /* ---------------- 任务中心 ---------------- */
   TASK_STATE: {tasks:[], counts:{}, running:false, filter:'all',
-               page:1, pages:1, total:0, pageSize:20},
+               page:1, pages:1, total:0, pageSize:20, cooldowns:[]},
   TASK_TIMER: null,
   TASK_DETAIL_TIMER: null, TASK_DETAIL_ID: null,
 
@@ -674,6 +674,21 @@ function taskDeleteBtn(t){
   const attrs = taskDeletable(t) ? '' : ` disabled title="最近 ${TASK_DELETE_KEEP_DAYS} 天内任务不可删除"`;
   return `<button class="btn btn-sm" data-act="task-delete" data-id="${esc(t.id)}"${attrs}>删除</button>`;
 }
+function taskForceStopBtn(t){
+  if(!t || !['queued','running'].includes(t.status)) return '';
+  return `<button class="btn btn-sm btn-danger" data-act="task-force-stop" data-id="${esc(t.id)}" title="立即停止任务并释放任务队列">强制停止</button>`;
+}
+function exchangeCooldownBar(){
+  const cds = (State.TASK_STATE.cooldowns||[]).filter(c=>c && c.active);
+  if(!cds.length) return '';
+  const items = cds.map(c=>`${esc(c.name||c.market)}${c.until_text?'（参考至 '+esc(c.until_text)+'）':''}`).join('、');
+  return `<div class="exchange-cooldown-bar" data-exchange-cooldown>
+    <i class="ti ti-alert-triangle"></i>
+    <span>交易所采集失败冷却中：${items}。冷却期间采集会跳过该市场请求，<b>需手动恢复</b>后才会重新请求。</span>
+    <span style="flex:1"></span>
+    ${cds.map(c=>`<button class="btn btn-sm btn-danger" data-act="exchange-cooldown-recover" data-market="${esc(c.market)}">手动恢复${esc(c.name||c.market)}</button>`).join(' ')}
+  </div>`;
+}
 function stopTaskTimer(){ if(State.TASK_TIMER){ clearInterval(State.TASK_TIMER); State.TASK_TIMER=null; } }
 function startTaskTimer(){
   stopTaskTimer();
@@ -704,8 +719,13 @@ async function loadTasks(opts){
   q.set('page', String(State.TASK_STATE.page));
   q.set('page_size', String(State.TASK_STATE.pageSize));
   try{
-    const res = await api('/api/tasks?'+q.toString());
+    const [res, cd] = await Promise.all([
+      api('/api/tasks?'+q.toString()),
+      // 交易所采集失败冷却状态（需手动恢复）；旧后端/接口异常时不影响列表
+      api('/api/tasks/exchange-cooldown').catch(()=>({cooldowns:[]})),
+    ]);
     State.TASK_STATE.tasks = res.tasks||[];
+    State.TASK_STATE.cooldowns = (cd && cd.cooldowns)||[];
     State.TASK_STATE.counts = res.counts||{};
     State.TASK_STATE.running = !!res.running;
     State.TASK_STATE.total = res.total||0;
@@ -760,7 +780,7 @@ async function openTaskDetail(id){
   byId('modalRoot').innerHTML = `<div class="modal-mask"><div class="modal-box" style="max-width:860px">
     <div class="modal-head"><i class="ti ti-list-check" style="color:var(--blue)"></i>任务详情</div>
     <div class="modal-body">${body}</div>
-    <div class="modal-foot">${taskDeleteBtn(t)}<button class="btn btn-sm" data-act="modal-cancel">关闭</button></div>
+    <div class="modal-foot">${taskForceStopBtn(t)}${taskDeleteBtn(t)}<button class="btn btn-sm" data-act="modal-cancel">关闭</button></div>
   </div></div>`;
   byId('modalRoot')._onOk = null;
   // 运行中的任务每 2 秒自动刷新详情，能看着步骤一步步往前走
@@ -3803,7 +3823,8 @@ const VIEWS = {
       stepCell(t),
       `<button class="btn btn-sm" data-act="task-detail" data-id="${esc(t.id)}">详情</button> `
       + (['queued','running'].includes(t.status)
-          ? `<button class="btn btn-sm" data-act="task-cancel" data-id="${esc(t.id)}">取消</button>`
+          ? `<button class="btn btn-sm" data-act="task-cancel" data-id="${esc(t.id)}">取消</button> `
+            + taskForceStopBtn(t)
           // 编排任务如果卡在某一具体步骤，可以只续跑失败那一节点；其余任务只能重头重跑
           : `<button class="btn btn-sm" data-act="task-retry" data-mode="restart" data-id="${esc(t.id)}">重跑</button> `
             + (canResume(t)
@@ -3827,6 +3848,7 @@ const VIEWS = {
       </div>`;
     return `<div class="card"><div class="card-header"><h3><i class="ti ti-list-check" style="color:var(--blue)"></i> 任务队列</h3>
           <span class="sub">单 worker 串行执行 · ${T.running?'有任务运行中':'空闲'}</span></div><div class="card-body">
+        ${exchangeCooldownBar()}
         <div class="ctl-params" style="margin-bottom:12px">
           ${fbtn('all','全部')}${fbtn('collect','采集任务')}${fbtn('process','数据处理')}${fbtn('flow','编排任务')}${fbtn('running','进行中')}${fbtn('failed','失败')}
           <span style="flex:1"></span>
@@ -7134,6 +7156,31 @@ function handleAction(act, btn, e){
       postJSON('/api/tasks/'+encodeURIComponent(btn.dataset.id)+'/cancel', {})
         .then(r=>{ toast(r.reason||'已请求取消','ok'); loadTasks(); })
         .catch(e=>toast('取消失败：'+e.message,'err'));
+      break;
+    }
+    case 'task-force-stop': {
+      const id = btn.dataset.id;
+      // 详情弹窗打开时停掉 2s 自动刷新，避免把确认弹窗刷掉；确认后如需再打开详情
+      const reopen = State.TASK_DETAIL_ID === id;
+      stopTaskDetailTimer();
+      modal('强制停止任务', `确认强制停止任务 <code>${esc(id)}</code>？<br>将立即把任务置为已取消并释放任务队列，后续排队任务可继续执行；已写入的数据不会回滚，正在阻塞的外部请求可能稍后才结束。`, ()=>{
+        postJSON('/api/tasks/'+encodeURIComponent(id)+'/force-stop', {})
+          .then(r=>{
+            toast(r.reason||'已强制停止','ok'); loadTasks();
+            if(reopen) openTaskDetail(id);
+          })
+          .catch(e=>toast('强制停止失败：'+e.message,'err'));
+      }, '强制停止');
+      break;
+    }
+    case 'exchange-cooldown-recover': {
+      const market = btn.dataset.market || 'all';
+      const label = market==='szse' ? '深交所' : (market==='sse' ? '上交所' : '交易所');
+      modal('手动恢复采集', `确认解除${esc(label)}的采集失败冷却？<br>解除后下次采集（定时或手动）会重新请求${esc(label)}；若网络仍不可达，会再次失败并重新进入冷却。`, ()=>{
+        postJSON('/api/tasks/exchange-cooldown/recover', {market})
+          .then(r=>{ toast(r.reason||'已手动恢复','ok'); loadTasks(); })
+          .catch(e=>toast('恢复失败：'+e.message,'err'));
+      }, '手动恢复');
       break;
     }
     case 'task-retry': {

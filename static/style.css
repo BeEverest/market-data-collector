@@ -800,3 +800,8 @@ body,.app-shell,.layout,.main,#views{background:var(--bg)!important;color:var(--
   font-size:10.5px;font-weight:650;line-height:1.65;color:#1d4ed8;background:#eaf1fd;
   border:1px solid #cfe0fc;white-space:normal;vertical-align:middle;max-width:100%;box-sizing:border-box}
 .macro-kpi b{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-variant-numeric:tabular-nums;font-weight:750}
+
+/* 任务中心：交易所采集失败冷却提示条（进入冷却后需手动恢复） */
+.exchange-cooldown-bar{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;padding:8px 11px;border-radius:6px;font-size:12px;line-height:1.6;background:#fff6e8;border:1px solid #f5d8aa;color:#a35f10}
+.exchange-cooldown-bar .ti{font-size:15px;flex:none}
+.exchange-cooldown-bar b{font-weight:700}

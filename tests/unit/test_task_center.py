@@ -150,6 +150,120 @@ class TestCancel:
             center.cancel("nope")
 
 
+class TestForceStop:
+    def test_force_stop_queued_task(self, center):
+        """排队中的强制停止与取消等价：直接取消且永不执行。"""
+        gate = threading.Event()
+        running = center.submit(TaskSpec(kind="collect_full",
+                                         runner=lambda h: gate.wait(3) and "ok"))
+        assert wait_for(lambda: center.get(running)["status"] == STATUS_RUNNING)
+        waiting = center.submit(TaskSpec(kind="collect_full", runner=lambda h: "never"))
+        assert center.get(waiting)["status"] == STATUS_QUEUED
+
+        result = center.force_stop(waiting)
+        assert result["ok"] is True
+        assert result["task"]["status"] == STATUS_CANCELLED
+        assert "强制停止" in (result["task"]["error"] or "")
+        gate.set()
+        assert wait_for(lambda: center.get(running)["status"] == STATUS_SUCCESS)
+        assert center.get(waiting)["result"] in (None, "")
+
+    def test_force_stop_running_releases_queue_and_keeps_cancelled(self, center):
+        """运行中强制停止：立即取消、释放队列（后续任务不等旧线程结束即可执行），旧线程不得改写状态。"""
+        started = threading.Event()
+        release = threading.Event()
+
+        def blocked_runner(handle):
+            started.set()
+            release.wait(5)      # 模拟卡住的外部请求（C 层等待，不被立即打断）
+            return "旧任务结果"
+
+        first = center.submit(TaskSpec(kind="collect_full", runner=blocked_runner))
+        assert started.wait(3)
+        assert wait_for(lambda: center.get(first)["status"] == STATUS_RUNNING)
+        old_worker = center._worker
+        second = center.submit(TaskSpec(kind="derived_recompute", runner=lambda h: "新任务结果"))
+        assert center.get(second)["status"] == STATUS_QUEUED
+
+        result = center.force_stop(first)
+        assert result["ok"] is True
+        assert result["task"]["status"] == STATUS_CANCELLED
+        assert "强制停止" in (result["task"]["error"] or "")
+        assert center._worker is not old_worker and center._worker.is_alive()
+
+        # 后续任务不需等旧线程结束即可执行成功
+        assert wait_for(lambda: center.get(second)["status"] == STATUS_SUCCESS, timeout=3)
+        assert center.get(second)["result"] == "新任务结果"
+
+        # 旧线程任其结束：不得把「已取消」覆盖成成功或失败
+        release.set()
+        assert wait_for(lambda: not old_worker.is_alive(), timeout=3)
+        final = center.get(first)
+        assert final["status"] == STATUS_CANCELLED
+        assert "强制停止" in (final["error"] or "")
+        assert final["result"] in (None, "")
+
+    def test_force_stop_injects_cancelled_into_python_loop(self, center):
+        """纯 Python 循环任务会被异步注入 TaskCancelled 尽快结束（阻塞 IO 返回后生效）。"""
+        def loop_runner(handle):
+            while True:
+                time.sleep(0.01)
+
+        task_id = center.submit(TaskSpec(kind="process_batch", runner=loop_runner))
+        assert wait_for(lambda: center.get(task_id)["status"] == STATUS_RUNNING)
+        old_worker = center._worker
+        result = center.force_stop(task_id)
+        assert result["ok"] is True and result["task"]["status"] == STATUS_CANCELLED
+        assert wait_for(lambda: not old_worker.is_alive(), timeout=3)
+        assert center.get(task_id)["status"] == STATUS_CANCELLED
+        # 停止后任务中心仍可正常工作
+        next_id = center.submit(TaskSpec(kind="derived_recompute", runner=lambda h: "next"))
+        assert wait_for(lambda: center.get(next_id)["status"] == STATUS_SUCCESS, timeout=3)
+
+    def test_force_stop_old_thread_logs_do_not_leak_to_new_task(self, center):
+        """强制停止后旧线程仍短暂存活，其日志不能串进新任务的 logs。"""
+        import logging
+
+        logger = logging.getLogger("test.task_center.force_stop")
+        started = threading.Event()
+        release = threading.Event()
+
+        def old_runner(handle):
+            started.set()
+            release.wait(5)
+            logger.warning("旧任务-迟到日志")
+            return "旧"
+
+        def new_runner(handle):
+            logger.warning("新任务日志")
+            return "新"
+
+        first = center.submit(TaskSpec(kind="collect_full", runner=old_runner))
+        assert started.wait(3)
+        old_worker = center._worker
+        second = center.submit(TaskSpec(kind="derived_recompute", runner=new_runner))
+        assert center.force_stop(first)["ok"] is True
+        assert wait_for(lambda: center.get(second)["status"] == STATUS_SUCCESS, timeout=3)
+        new_logs = [str(item.get("message")) for item in (center.get(second)["logs"] or [])]
+        assert any("新任务日志" in m for m in new_logs)
+        release.set()
+        assert wait_for(lambda: not old_worker.is_alive(), timeout=3)
+        time.sleep(0.05)
+        new_logs = [str(item.get("message")) for item in (center.get(second)["logs"] or [])]
+        assert not any("旧任务" in m for m in new_logs)
+
+    def test_force_stop_finished_task_is_noop(self, center):
+        task_id = center.submit(TaskSpec(kind="derived_recompute", runner=lambda h: "ok"))
+        assert wait_for(lambda: center.get(task_id)["status"] == STATUS_SUCCESS)
+        result = center.force_stop(task_id)
+        assert result["ok"] is False and "已结束" in result["reason"]
+        assert center.get(task_id)["status"] == STATUS_SUCCESS
+
+    def test_force_stop_unknown_task_raises(self, center):
+        with pytest.raises(KeyError):
+            center.force_stop("nope")
+
+
 class TestDelete:
     @staticmethod
     def _seed_finished(db_path, task_id, days_ago):

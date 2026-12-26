@@ -245,7 +245,8 @@ const VIEWS = {
       stepCell(t),
       `<button class="btn btn-sm" data-act="task-detail" data-id="${esc(t.id)}">详情</button> `
       + (['queued','running'].includes(t.status)
-          ? `<button class="btn btn-sm" data-act="task-cancel" data-id="${esc(t.id)}">取消</button>`
+          ? `<button class="btn btn-sm" data-act="task-cancel" data-id="${esc(t.id)}">取消</button> `
+            + taskForceStopBtn(t)
           // 编排任务如果卡在某一具体步骤，可以只续跑失败那一节点；其余任务只能重头重跑
           : `<button class="btn btn-sm" data-act="task-retry" data-mode="restart" data-id="${esc(t.id)}">重跑</button> `
             + (canResume(t)
@@ -269,6 +270,7 @@ const VIEWS = {
       </div>`;
     return `<div class="card"><div class="card-header"><h3><i class="ti ti-list-check" style="color:var(--blue)"></i> 任务队列</h3>
           <span class="sub">单 worker 串行执行 · ${T.running?'有任务运行中':'空闲'}</span></div><div class="card-body">
+        ${exchangeCooldownBar()}
         <div class="ctl-params" style="margin-bottom:12px">
           ${fbtn('all','全部')}${fbtn('collect','采集任务')}${fbtn('process','数据处理')}${fbtn('flow','编排任务')}${fbtn('running','进行中')}${fbtn('failed','失败')}
           <span style="flex:1"></span>

@@ -90,7 +90,7 @@ const State = {
 
   /* ---------------- 任务中心 ---------------- */
   TASK_STATE: {tasks:[], counts:{}, running:false, filter:'all',
-               page:1, pages:1, total:0, pageSize:20},
+               page:1, pages:1, total:0, pageSize:20, cooldowns:[]},
   TASK_TIMER: null,
   TASK_DETAIL_TIMER: null, TASK_DETAIL_ID: null,
 

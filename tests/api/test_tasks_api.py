@@ -606,3 +606,85 @@ class TestOrchestrationResume:
         assert h.steps[1]["status"] == "success"
         # derived 记为 skipped（不计成功），trade 成功 → 编排 2 步：成功 1 步
         assert "编排 2 步" in text and "成功 1 步" in text
+
+
+class TestTaskForceStopApi:
+    def test_force_stop_unknown_task_404(self, client):
+        assert client.post("/api/tasks/nope/force-stop").status_code == 404
+
+    def test_force_stop_finished_task_returns_not_ok(self, client):
+        task_id = client.post("/api/tasks", json={"kind": "derived_recompute"}).json()["task_id"]
+        wait_task(client, task_id)
+        r = client.post(f"/api/tasks/{task_id}/force-stop")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["ok"] is False and "已结束" in body["reason"]
+        assert client.get(f"/api/tasks/{task_id}").json()["status"] == "success"
+
+    def test_force_stop_running_task_releases_queue(self, client, monkeypatch):
+        import threading
+
+        started = threading.Event()
+        release = threading.Event()
+
+        def slow(*a, **k):
+            started.set()
+            release.wait(5)
+            return 99
+
+        monkeypatch.setattr(tasks, "_recompute_derived", slow)
+        first = client.post("/api/tasks", json={"kind": "derived_recompute"}).json()["task_id"]
+        assert started.wait(3), "首个任务应进入运行"
+        try:
+            r = client.post(f"/api/tasks/{first}/force-stop")
+            assert r.status_code == 200
+            body = r.json()
+            assert body["ok"] is True
+            assert body["task"]["status"] == "cancelled"
+            assert "强制停止" in (body["task"]["error"] or "")
+
+            # 队列已释放：新任务不等旧线程结束即可成功
+            monkeypatch.setattr(tasks, "_recompute_derived", lambda *a, **k: 7)
+            second = client.post("/api/tasks", json={"kind": "derived_recompute"}).json()["task_id"]
+            done = wait_task(client, second)
+            assert done["status"] == "success"
+            assert client.get(f"/api/tasks/{first}").json()["status"] == "cancelled"
+        finally:
+            release.set()
+
+
+class TestExchangeCooldownApi:
+    def test_cooldown_status_and_manual_recover(self, client, db_path):
+        from market_data.collectors.trade import EXCHANGE_COOLDOWN_META_KEYS
+
+        storage.init_schema(db_path)
+        for m in ("sse", "szse"):
+            storage.set_meta(db_path, EXCHANGE_COOLDOWN_META_KEYS[m], str(int(time.time()) + 600))
+
+        data = client.get("/api/tasks/exchange-cooldown").json()
+        assert data["any_active"] is True and data["manual_recovery"] is True
+        by = {c["market"]: c for c in data["cooldowns"]}
+        assert by["sse"]["active"] is True and by["sse"]["name"] == "上交所"
+        assert by["szse"]["active"] is True and by["szse"]["name"] == "深交所"
+        assert by["szse"]["until_text"]
+
+        r = client.post("/api/tasks/exchange-cooldown/recover", json={"market": "szse"})
+        assert r.status_code == 200
+        body = r.json()
+        assert body["ok"] is True and body["cleared"] == ["szse"]
+        assert "深交所" in body["reason"]
+        remain = {c["market"]: c["active"] for c in body["cooldowns"]}
+        assert remain == {"sse": True, "szse": False}
+
+        # 重复恢复（已不在冷却）返回空 cleared，不报错
+        r2 = client.post("/api/tasks/exchange-cooldown/recover", json={"market": "szse"})
+        assert r2.status_code == 200 and r2.json()["cleared"] == []
+        assert "不在冷却中" in r2.json()["reason"]
+
+        r3 = client.post("/api/tasks/exchange-cooldown/recover", json={"market": "bogus"})
+        assert r3.status_code == 400
+
+    def test_cooldown_default_inactive(self, client):
+        data = client.get("/api/tasks/exchange-cooldown").json()
+        assert data["any_active"] is False
+        assert [c["active"] for c in data["cooldowns"]] == [False, False]

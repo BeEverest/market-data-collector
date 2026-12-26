@@ -22,12 +22,15 @@
 - **状态机**：`queued → running → success / failed / cancelled`，每次流转都落库。
 - **取消**：排队中的任务可直接移出队列；已开始的采集任务在检查点抛 `TaskCancelled` 终止
   （采集按代码逐个执行，检查点放在每个代码/接口之后）。
+- **强制停止**：与取消不同，不等检查点——立即写 `cancelled`、放弃当前 worker 线程并向其注入
+  `TaskCancelled`，同时启动新 worker 接管后续排队任务；旧线程之后不再改写任务状态。
 - **留痕**：任务执行期间的日志被截获存进 `task_run.logs`（最近 500 条），详情页可直接复盘。
 
 任务记录写库失败不影响任务本身执行，只降级为「无历史」。
 """
 from __future__ import annotations
 
+import ctypes
 import json
 import logging
 import queue
@@ -123,11 +126,15 @@ class TaskHandle:
 class _TaskLogHandler(logging.Handler):
     """把任务执行期间的日志截获到任务记录（同时仍会流向 root handler）。"""
 
-    def __init__(self, sink: list):
+    def __init__(self, sink: list, thread_id: int | None = None):
         super().__init__()
         self.sink = sink
+        self.thread_id = thread_id
 
     def emit(self, record: logging.LogRecord):
+        # 强制停止后旧任务线程可能短暂存活，只截获本任务线程的日志，避免串进新任务
+        if self.thread_id is not None and threading.get_ident() != self.thread_id:
+            return
         try:
             self.sink.append({
                 "time": datetime.now().strftime("%H:%M:%S"),
@@ -155,6 +162,8 @@ class TaskCenter:
         self._worker: threading.Thread | None = None
         self._running_id: str | None = None
         self.running = threading.Event()
+        # 被强制停止的任务：旧线程退出时不得再改写 status/error（防止覆盖「已取消」）
+        self._forced: set[str] = set()
 
     # ---------------- 单例 ----------------
     @classmethod
@@ -193,31 +202,61 @@ class TaskCenter:
         return task_id
 
     def _ensure_worker(self) -> None:
-        if self._worker and self._worker.is_alive():
-            return
-        self._worker = threading.Thread(target=self._loop, daemon=True, name="task-center")
-        self._worker.start()
+        with self._lock:
+            if self._worker and self._worker.is_alive():
+                return
+            worker = threading.Thread(target=self._loop, daemon=True, name="task-center")
+            self._worker = worker
+        worker.start()
 
     # ---------------- 执行 ----------------
     def _loop(self) -> None:
+        me = threading.current_thread()
         while True:
+            with self._lock:
+                # 被强制停止后放弃的旧 worker 不能再取新任务，否则会和接管的新 worker 并发执行
+                if self._worker is not me:
+                    return
             task_id = self._queue.get()
-            spec = self._specs.get(task_id)
-            if spec is None:
-                continue
-            if self.is_cancelled(task_id):
-                self._finish(task_id, STATUS_CANCELLED, error="排队期间被取消")
-                self._clear_cancelled(task_id)
-                continue
-            self._execute(task_id, spec)
+            taken = task_id
+            try:
+                with self._lock:
+                    if self._worker is not me:
+                        self._queue.put(task_id)   # 交还队列，由新 worker 处理
+                        return
+                    spec = self._specs.get(task_id)
+                if spec is None:
+                    continue
+                if self.is_cancelled(task_id):
+                    self._finish(task_id, STATUS_CANCELLED, error="排队期间被取消")
+                    self._clear_cancelled(task_id)
+                    with self._lock:
+                        self._specs.pop(task_id, None)
+                    continue
+                self._execute(task_id, spec)
+            except TaskCancelled:
+                # 异步注入可能落在取任务之后、执行之前：尚未开始或被强停的任务按状态归还
+                task = self.get(taken)
+                if task and task["status"] == STATUS_QUEUED and not self.is_cancelled(taken):
+                    self._queue.put(taken)
+                return
+
+    def _is_owner(self, task_id: str, me: threading.Thread) -> bool:
+        """当前线程是否仍是该任务的合法执行者（强制停止后旧线程不再是）。"""
+        with self._lock:
+            if task_id in self._forced:
+                return False
+            return self._worker is me and self._running_id == task_id
 
     def _execute(self, task_id: str, spec: TaskSpec) -> None:
+        me = threading.current_thread()
         logs: list[dict] = []
-        handler = _TaskLogHandler(logs)
+        handler = _TaskLogHandler(logs, thread_id=me.ident)
         root = logging.getLogger()
         root.addHandler(handler)
         started = time.perf_counter()
-        self._running_id = task_id
+        with self._lock:
+            self._running_id = task_id
         self.running.set()
         self._write(task_id, spec, status=STATUS_RUNNING, start_at=_now())
         try:
@@ -226,24 +265,34 @@ class TaskCenter:
                                  ) if spec.runner else None
             elapsed = int((time.perf_counter() - started) * 1000)
             # 注意用 is None 判断：0 行也是有效结果，不能被 `or ""` 吞掉
-            self._finish(task_id, STATUS_SUCCESS,
-                         result="" if result is None else str(result),
-                         duration_ms=elapsed, logs=logs)
+            if self._is_owner(task_id, me):
+                self._finish(task_id, STATUS_SUCCESS,
+                             result="" if result is None else str(result),
+                             duration_ms=elapsed, logs=logs)
         except TaskCancelled as exc:
             elapsed = int((time.perf_counter() - started) * 1000)
-            self._finish(task_id, STATUS_CANCELLED, error=str(exc),
-                         duration_ms=elapsed, logs=logs)
+            if self._is_owner(task_id, me):
+                self._finish(task_id, STATUS_CANCELLED, error=str(exc),
+                             duration_ms=elapsed, logs=logs)
         except Exception as exc:  # noqa: BLE001 - 任何异常都要落库，不能吞掉任务状态
             elapsed = int((time.perf_counter() - started) * 1000)
             logger.exception("任务执行失败：%s", task_id)
-            self._finish(task_id, STATUS_FAILED, error=f"{type(exc).__name__}: {exc}",
-                         duration_ms=elapsed, logs=logs)
+            if self._is_owner(task_id, me):
+                self._finish(task_id, STATUS_FAILED, error=f"{type(exc).__name__}: {exc}",
+                             duration_ms=elapsed, logs=logs)
         finally:
-            root.removeHandler(handler)
-            self._running_id = None
-            self.running.clear()
+            try:
+                root.removeHandler(handler)
+            except Exception:  # noqa: BLE001 - 清理失败不能阻断后续状态收尾
+                pass
             with self._lock:
+                owned = self._worker is me and self._running_id == task_id
+                if owned:
+                    self._running_id = None
                 self._specs.pop(task_id, None)
+                self._forced.discard(task_id)
+            if owned:
+                self.running.clear()
             self._clear_cancelled(task_id)
 
     # ---------------- 查询 / 操作 ----------------
@@ -308,6 +357,65 @@ class TaskCenter:
         return {"ok": True,
                 "reason": "已请求取消；数据处理任务会在下一步骤前终止，采集任务会跑完当前批次",
                 "task": self.get(task_id)}
+
+    def force_stop(self, task_id: str) -> dict:
+        """强制停止任务：不等检查点，立即结束任务并释放任务队列。
+
+        与 cancel 的区别：cancel 只对运行中任务打标记、由任务在检查点自行终止
+        （无检查点的采集任务可能跑完整批才停）；force_stop 适用于卡住/必须立即
+        腾出队列的场景：
+          - 排队中：直接置 cancelled（不会执行）；
+          - 运行中：立即写 cancelled，放弃当前 worker 并向旧线程注入 TaskCancelled，
+            启动新 worker 接管后续排队任务。旧线程之后不再改写任务状态，已写入的
+            数据不会回滚；若旧线程正阻塞在外部请求中，需等该请求返回后才真正退出。
+        """
+        task = self.get(task_id)
+        if not task:
+            raise KeyError(task_id)
+        if task["status"] in (STATUS_SUCCESS, STATUS_FAILED, STATUS_CANCELLED):
+            return {"ok": False, "reason": "任务已结束", "task": task}
+        self._mark_cancelled(task_id)
+        if task["status"] == STATUS_QUEUED:
+            self._finish(task_id, STATUS_CANCELLED, error="排队期间被强制停止")
+            with self._lock:
+                self._specs.pop(task_id, None)
+            return {"ok": True, "reason": "已强制停止（排队中，尚未执行）", "task": self.get(task_id)}
+
+        with self._lock:
+            worker = self._worker if self._running_id == task_id else None
+            if worker is not None:
+                self._forced.add(task_id)
+                # 先放弃当前 worker，旧线程收尾时看到 owner 已变，不会覆盖新状态
+                self._worker = None
+                self._running_id = None
+        if worker is not None:
+            self.running.clear()
+        self._finish(task_id, STATUS_CANCELLED, error="被用户强制停止")
+        if worker is None:
+            return {"ok": True, "reason": "任务已标记为取消（不在当前执行线程中）",
+                    "task": self.get(task_id)}
+        self._abort_thread(worker)
+        self._ensure_worker()
+        return {"ok": True, "reason": "已强制停止，后续待执行任务继续运行",
+                "task": self.get(task_id)}
+
+    @staticmethod
+    def _abort_thread(worker: threading.Thread) -> None:
+        """向旧 worker 线程异步注入 TaskCancelled，促使其尽快退出。
+
+        异步异常在下一次 Python 字节码执行时生效：阻塞中的网络/IO 调用返回后才会抛出。
+        它只是加速释放，不承担界面状态与队列恢复（那由放弃 worker + 新 worker 保证）。
+        """
+        tid = worker.ident
+        if not tid:
+            return
+        try:
+            res = ctypes.pythonapi.PyThreadState_SetAsyncExc(
+                ctypes.c_ulong(tid), ctypes.py_object(TaskCancelled))
+            if res > 1:  # 异常状态异常时回滚，避免影响其它线程
+                ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(tid), None)
+        except Exception:  # noqa: BLE001 - 注入失败只退化为旧线程跑完自行退出
+            logger.debug("向任务执行线程 %s 注入取消异常失败", tid, exc_info=True)
 
     def delete(self, task_id: str) -> dict:
         """删除任务留痕：只删已结束任务，运行/排队中的任务必须先取消。

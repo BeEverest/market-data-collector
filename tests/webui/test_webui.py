@@ -341,6 +341,7 @@ def _reset_server_singletons():
     with tc._lock:
         tc._specs.clear()
         tc._running_id = None
+        tc._forced.clear()
     tc.running.clear()
     TaskCenter._cancelled.clear()
 
@@ -4946,6 +4947,75 @@ class TestTaskCenterPage:
         page.click('[data-act="modal-ok"]')
         page.wait_for_function("""(id) => !State.TASK_STATE.tasks.some(t => t.id === id)""",
                                arg=old_id, timeout=15000)
+        assert page._js_errors == []
+
+    def test_task_center_exchange_cooldown_bar_and_manual_recover(self, page):
+        """交易所采集失败冷却提示条：显示需手动恢复，点击手动恢复后清除对应市场冷却。"""
+        from market_data.collectors.trade import EXCHANGE_COOLDOWN_META_KEYS
+
+        cfg = json.loads(Path(api_state.CONFIG_PATH).read_text(encoding="utf-8"))
+        db = cfg["storage"]["db_path"]
+        storage.set_meta(db, EXCHANGE_COOLDOWN_META_KEYS["sse"], str(int(time.time()) + 600))
+        storage.set_meta(db, EXCHANGE_COOLDOWN_META_KEYS["szse"], str(int(time.time()) + 600))
+        try:
+            _switch(page, "tasks")
+            page.wait_for_selector(".exchange-cooldown-bar", timeout=10000)
+            bar_text = page.locator(".exchange-cooldown-bar").inner_text()
+            assert "深交所" in bar_text and "上交所" in bar_text and "需手动恢复" in bar_text
+            assert page.locator('[data-act="exchange-cooldown-recover"][data-market="szse"]').count() == 1
+
+            page.click('[data-act="exchange-cooldown-recover"][data-market="szse"]')
+            page.wait_for_selector(".modal-box", timeout=5000)
+            assert "手动恢复" in page.locator(".modal-box").inner_text()
+            assert "深交所" in page.locator(".modal-box").inner_text()
+            page.click('[data-act="modal-ok"]')
+            page.wait_for_function("""() => {
+              const c = (State.TASK_STATE.cooldowns||[]).find(x => x.market === 'szse');
+              return c && c.active === false;
+            }""", timeout=10000)
+            assert page.locator('[data-act="exchange-cooldown-recover"][data-market="szse"]').count() == 0
+            assert page.locator('[data-act="exchange-cooldown-recover"][data-market="sse"]').count() == 1
+            assert storage.get_meta(db, EXCHANGE_COOLDOWN_META_KEYS["szse"]) == ""
+        finally:
+            for key in EXCHANGE_COOLDOWN_META_KEYS.values():
+                storage.set_meta(db, key, "")
+        assert page._js_errors == []
+
+    def test_task_center_force_stop_button_and_confirm(self, page):
+        """任务中心运行中任务显示「强制停止」按钮，点击先弹二次确认（不直接执行）。"""
+        _switch(page, "tasks")
+        page.wait_for_selector('[data-act="task-refresh"]', timeout=10000)
+        page.evaluate("""() => {
+          stopTaskTimer();
+          State.TASK_STATE.tasks = [{
+            id:'fake_running_1', kind:'derived_recompute', category:'process',
+            name:'宏观指标重算', trigger:'manual', status:'running',
+            queued_at:'2026-12-26 15:00:00', start_at:'2026-12-26 15:00:01',
+            end_at:null, duration_ms:null, result:null, error:null, steps:[]
+          }];
+          State.TASK_STATE.running = true;
+          rerenderView('tasks');
+        }""")
+        btn = page.locator('[data-act="task-force-stop"][data-id="fake_running_1"]')
+        assert btn.count() == 1 and btn.is_enabled()
+        btn.click()
+        page.wait_for_selector(".modal-box", timeout=5000)
+        modal_text = page.locator(".modal-box").inner_text()
+        assert "强制停止任务" in modal_text and "fake_running_1" in modal_text
+        assert "释放任务队列" in modal_text
+        page.click('[data-act="modal-cancel"]')
+        page.wait_for_selector(".modal-box", state="detached", timeout=5000)
+        # 已结束/成功任务不显示强制停止按钮
+        page.evaluate("""() => {
+          State.TASK_STATE.tasks = [{
+            id:'fake_done_1', kind:'derived_recompute', category:'process',
+            name:'宏观指标重算', trigger:'manual', status:'success',
+            queued_at:'2026-12-26 15:00:00', start_at:'2026-12-26 15:00:01',
+            end_at:'2026-12-26 15:00:02', duration_ms:1000, result:'ok', error:null, steps:[]
+          }];
+          rerenderView('tasks');
+        }""")
+        assert page.locator('[data-act="task-force-stop"][data-id="fake_done_1"]').count() == 0
         assert page._js_errors == []
 
     def test_task_center_filter_buttons(self, page):

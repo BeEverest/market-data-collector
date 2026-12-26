@@ -1387,6 +1387,31 @@ function handleAction(act, btn, e){
         .catch(e=>toast('取消失败：'+e.message,'err'));
       break;
     }
+    case 'task-force-stop': {
+      const id = btn.dataset.id;
+      // 详情弹窗打开时停掉 2s 自动刷新，避免把确认弹窗刷掉；确认后如需再打开详情
+      const reopen = State.TASK_DETAIL_ID === id;
+      stopTaskDetailTimer();
+      modal('强制停止任务', `确认强制停止任务 <code>${esc(id)}</code>？<br>将立即把任务置为已取消并释放任务队列，后续排队任务可继续执行；已写入的数据不会回滚，正在阻塞的外部请求可能稍后才结束。`, ()=>{
+        postJSON('/api/tasks/'+encodeURIComponent(id)+'/force-stop', {})
+          .then(r=>{
+            toast(r.reason||'已强制停止','ok'); loadTasks();
+            if(reopen) openTaskDetail(id);
+          })
+          .catch(e=>toast('强制停止失败：'+e.message,'err'));
+      }, '强制停止');
+      break;
+    }
+    case 'exchange-cooldown-recover': {
+      const market = btn.dataset.market || 'all';
+      const label = market==='szse' ? '深交所' : (market==='sse' ? '上交所' : '交易所');
+      modal('手动恢复采集', `确认解除${esc(label)}的采集失败冷却？<br>解除后下次采集（定时或手动）会重新请求${esc(label)}；若网络仍不可达，会再次失败并重新进入冷却。`, ()=>{
+        postJSON('/api/tasks/exchange-cooldown/recover', {market})
+          .then(r=>{ toast(r.reason||'已手动恢复','ok'); loadTasks(); })
+          .catch(e=>toast('恢复失败：'+e.message,'err'));
+      }, '手动恢复');
+      break;
+    }
     case 'task-retry': {
       const mode = btn.dataset.mode === 'resume' ? 'resume' : 'restart';
       postJSON('/api/tasks/'+encodeURIComponent(btn.dataset.id)+'/retry?mode='+mode, {})

@@ -51,6 +51,38 @@ def api_tasks(category: str | None = None, status: str | None = None,
     result.update({"counts": runtime.TASK_CENTER.counts(), "running": runtime.TASK_CENTER.is_busy()})
     return result
 
+@router.get("/api/tasks/exchange-cooldown")
+def api_exchange_cooldown():
+    """交易所采集失败冷却状态（进入冷却后需手动恢复，不会自动到期）。"""
+    from market_data.collectors import trade as trade_collector
+
+    db = runtime._db_path(runtime._cfg())
+    cooldowns = trade_collector.exchange_cooldown_status(db)
+    return {"cooldowns": cooldowns, "any_active": any(c["active"] for c in cooldowns),
+            "manual_recovery": True}
+
+@router.post("/api/tasks/exchange-cooldown/recover")
+def api_exchange_cooldown_recover(payload: dict | None = None):
+    """手动恢复交易所采集：清除指定市场（sse / szse / all）的失败冷却标记。"""
+    payload = payload or {}
+    market = str(payload.get("market") or "all").strip().lower()
+    if market not in ("all", "sse", "szse"):
+        raise HTTPException(status_code=400, detail="market 只能是 sse、szse 或 all")
+    db = runtime._db_path(runtime._cfg())
+    if db is None:
+        raise HTTPException(status_code=503, detail="未配置数据库")
+    from market_data.collectors import trade as trade_collector
+
+    cleared = trade_collector.reset_exchange_cooldown(db, market)
+    labels = {"sse": "上交所", "szse": "深交所"}
+    name = "、".join(labels.get(m, m) for m in cleared)
+    return {
+        "ok": True, "cleared": cleared,
+        "reason": (f"已手动恢复{name}采集；下次采集将重新请求" if cleared
+                   else "该市场当前不在冷却中"),
+        "cooldowns": trade_collector.exchange_cooldown_status(db),
+    }
+
 @router.get("/api/tasks/{task_id}")
 def api_task(task_id: str):
     task = runtime.TASK_CENTER.get(task_id)
@@ -76,6 +108,14 @@ def api_task_create(payload: dict | None = None):
 def api_task_cancel(task_id: str):
     try:
         return runtime.TASK_CENTER.cancel(task_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="任务不存在")
+
+@router.post("/api/tasks/{task_id}/force-stop")
+def api_task_force_stop(task_id: str):
+    """强制停止任务：立即置为已取消并释放任务队列（不等任务检查点）。"""
+    try:
+        return runtime.TASK_CENTER.force_stop(task_id)
     except KeyError:
         raise HTTPException(status_code=404, detail="任务不存在")
 

@@ -1,6 +1,6 @@
 """派生指标计算（数据处理模块）。
 
-只读取宏观观测表（及国债原始表），按确认口径计算 17 项指标；所有规则为纯函数，便于单测。
+只读取宏观观测表（及国债原始表），按确认口径计算 18 项指标；所有规则为纯函数，便于单测。
 关键口径：
   - 进出口同比：官方累计出口+累计进口，对比去年同月累计（TRADE_CUM_TOTAL）
   - 人民币贷款当月新增：RMB_LOAN 余额差分
@@ -20,6 +20,7 @@ GROUPS = {
     "B": "B. 货币与信用",
     "C": "C. 存贷款与储备",
     "D": "D. 辅助宏观",
+    "E": "E. 景气与库存",
 }
 
 # 1 万盎司 = 10^4 盎司 × 31.1034768 克/盎司 ÷ 10^6 克/吨 = 0.311034768 吨
@@ -86,6 +87,11 @@ INDICATORS: dict[str, dict] = {
         "name": "黄金当月新增", "group": "C", "unit": "吨",
         "formula": "(黄金储备当月−上月)万盎司 × 31.1034768 ÷ 100（1万盎司=0.311034768吨）",
     },
+    # ---- E. 景气与库存 ----
+    "PMI_SCISSORS": {
+        "name": "PMI剪刀差", "group": "E", "unit": "百分点",
+        "formula": "制造业新订单指数 PMI_NEW_ORDERS − 制造业产成品库存指数 PMI_INVENTORY（当月同有值才产出）",
+    },
     # ---- v3.2 辅助宏观派生（v3.5 起改为按交易日计算；展示/辅助解释，不参与四票与仓位）----
     "BUFFETT_RATIO": {
         "name": "巴菲特指标", "group": "D", "unit": "%",
@@ -127,6 +133,7 @@ DERIVED_SOURCE_CODES: dict[str, set[str]] = {
     "HH_DEPOSIT_NEW_YOY": {"HH_DEPOSIT"},
     "RMB_LOAN_NEW": {"RMB_LOAN"},
     "GOLD_NEW_TON": {"GOLD_RESERVE"},
+    "PMI_SCISSORS": {"PMI_NEW_ORDERS", "PMI_INVENTORY"},
     "BUFFETT_RATIO": {"A_SHARE_MC", "CN_GDP"},
     "REAL_RATE": {"CPI"},
     "REAL_RATE_US": {"US_CPI"},
@@ -329,6 +336,8 @@ def compute_derived(macro_df: pd.DataFrame, computed_at: str | None = None,
         "loan": _values(macro_df, "RMB_LOAN"),
         "gold": _values(macro_df, "GOLD_RESERVE"),
     }
+    pmi_new = _values(macro_df, "PMI_NEW_ORDERS")
+    pmi_inv = _values(macro_df, "PMI_INVENTORY")
     yoy = {
         "retail": _yoy(macro_df, "RETAIL_SALES"),
         "cpi": _yoy(macro_df, "CPI"),
@@ -407,6 +416,10 @@ def compute_derived(macro_df: pd.DataFrame, computed_at: str | None = None,
             # 过滤一次性口径重述（2015-06 等），避免把存量重估当成当月增持
             if abs(gold_add_ton) < GOLD_MAX_MONTHLY_ADD_TON:
                 emit("GOLD_NEW_TON", d, gold_add_ton)
+
+        # E. 景气与库存：PMI剪刀差 = 制造业新订单指数 − 制造业产成品库存指数
+        if d in pmi_new and d in pmi_inv:
+            emit("PMI_SCISSORS", d, pmi_new[d] - pmi_inv[d])
 
     # D. 辅助宏观改为日频（v3.5）：在下方按交易日逐日计算，不再产出月度行
 

@@ -84,6 +84,24 @@ def _seed_data(root: Path) -> tuple[Path, dict]:
             "数值": round(1.0 - i * 0.5, 2), "单位": "%", "同比(%)": None, "环比(%)": None,
             "数据源": "国家统计局（akshare 封装）", "采集时间": "2026-11-26 10:00:00",
         })
+    # 景气与库存（图13–图17）：产成品存货 / 规上工业增加值 / 综合与制造业PMI分项 / 产能利用率
+    for i, month in enumerate(months):
+        for code, name, unit, value in [
+            ("FINISHED_INV_YOY", "产成品存货同比", "%", round(8.0 + i * 0.3, 2)),
+            ("IA_YOY", "规上工业增加值同比增长", "%", round(5.0 + i * 0.1, 2)),
+            ("IA_CUM_YOY", "规上工业增加值累计增长", "%", round(5.5 + i * 0.05, 2)),
+            ("PMI_COMPOSITE", "综合PMI产出指数", "指数", round(50.0 + i * 0.1, 2)),
+            ("PMI_MFG", "制造业PMI", "指数", round(49.4 + i * 0.05, 2)),
+            ("PMI_NONMFG", "非制造业PMI", "指数", round(50.3 - i * 0.03, 2)),
+            ("PMI_NEW_ORDERS", "制造业新订单指数", "指数", round(49.0 + i * 0.2, 2)),
+            ("PMI_INVENTORY", "制造业产成品库存指数", "指数", round(48.6 + i * 0.05, 2)),
+            ("CAPACITY_UTIL_CUM", "工业产能利用率累计值", "%", round(74.0 + (i % 4) * 0.3, 2)),
+        ]:
+            macro_rows.append({
+                "指标代码": code, "指标名称": name, "日期": month, "数值": value,
+                "单位": unit, "同比(%)": None, "环比(%)": None,
+                "数据源": "国家统计局（akshare 封装）", "采集时间": "2026-11-26 10:00:00",
+            })
     # 去年同月贷款余额，供图5「人民币贷款当月新增同比」（余额同比）计算
     for m in range(1, 13):
         month = f"2025-{m:02d}"
@@ -134,6 +152,7 @@ def _seed_data(root: Path) -> tuple[Path, dict]:
             ("RMB_LOAN_NEW", 100.0 if i % 2 else -100.0),
             ("HH_DEPOSIT_NEW_YOY", 50.0 if i % 2 else -50.0),
             ("GOLD_NEW_TON", 2.0 if i % 2 else -2.0),
+            ("PMI_SCISSORS", round(0.4 + i * 0.15, 2)),
         ]:
             derived_rows.append({
                 "code": code, "name": code, "date": month, "value": value, "unit": "%",
@@ -183,10 +202,10 @@ def _seed_data(root: Path) -> tuple[Path, dict]:
             "securities_balance": 500.0, "financing_to_float_mv": 2.3,
             "financing_buy_pct": 8.5, "debt_investors": 500000,
             "up_count": 2200, "down_count": 1800, "flat_count": 200,
-            # 国债收益率（图3）：中美各 4 个期限，单位 %
-            "cn_1y": 1.15 + i * 0.01, "cn_5y": 1.30 + i * 0.01,
+            # 国债收益率（图3/图4）：中美各 5 个期限（1/2/5/10/30 年），单位 %
+            "cn_1y": 1.15 + i * 0.01, "cn_2y": 1.22 + i * 0.01, "cn_5y": 1.30 + i * 0.01,
             "cn_10y": 1.55 + i * 0.01, "cn_30y": 2.05 + i * 0.01,
-            "us_1y": 4.60 + i * 0.03, "us_5y": 4.75 + i * 0.04,
+            "us_1y": 4.60 + i * 0.03, "us_2y": 4.70 + i * 0.03, "us_5y": 4.75 + i * 0.04,
             "us_10y": 4.90 + i * 0.05, "us_30y": 5.25 + i * 0.06,
             "source_set": "测试", "computed_at": "2026-11-26 10:00:00",
         })
@@ -1013,6 +1032,67 @@ class TestWebPage:
         assert pairs[LATEST_MONTH] == pytest.approx(TRADE_YOY_LAST, abs=1e-4)
         assert page._js_errors == []
 
+    def test_macro_new_prosperity_charts_render(self, page):
+        """中国宏观图13–图17：产成品存货 / 规上工业增加值 / PMI / PMI剪刀差（双轴）/ 产能利用率。"""
+        _switch(page, "dashmacro")
+        _chart(page, "finished_inventory")
+        out = page.evaluate("""() => {
+          const read = id => {
+            const dom = document.querySelector(`[data-chart-card="${id}"] .chart-box`);
+            const ins = dom && echarts.getInstanceByDom(dom);
+            if (!ins) return null;
+            const o = ins.getOption();
+            const s0 = (o.series || [])[0] || {};
+            const ml = (s0.markLine || {}).data || [];
+            return {
+              title: (document.querySelector(`[data-chart-card="${id}"] h3`)?.textContent || '').trim(),
+              yAxes: (o.yAxis || []).map(a => a.name),
+              series: (o.series || []).map(s => ({
+                name: s.name, type: s.type, showSymbol: s.showSymbol,
+                points: (s.data || []).length,
+                markY: ((s.markLine || {}).data || []).map(d => d.yAxis),
+              })),
+              s0MarkY: ml.map(d => d.yAxis),
+            };
+          };
+          return {
+            count: document.querySelectorAll('#v-dashmacro [data-chart-card]').length,
+            inv: read('finished_inventory'),
+            ia: read('industrial_value'),
+            pmi: read('pmi'),
+            scissors: read('pmi_scissors'),
+            cap: read('capacity_utilization'),
+          };
+        }""")
+        assert out["count"] == 17
+        inv = out["inv"]
+        assert inv["title"] == "图13：产成品存货同比"
+        assert inv["yAxes"] == ["产成品存货同比 (%)"]
+        assert [x["name"] for x in inv["series"]] == ["产成品存货同比"]
+        assert inv["series"][0]["type"] == "line" and inv["series"][0]["points"] >= 2
+        ia = out["ia"]
+        assert ia["title"] == "图14：规上工业增加值"
+        assert [x["name"] for x in ia["series"]] == ["规上工业增加值同比增长", "规上工业增加值累计增长"]
+        assert all(x["points"] >= 2 for x in ia["series"])
+        pmi = out["pmi"]
+        assert pmi["title"] == "图15：PMI"
+        assert [x["name"] for x in pmi["series"]] == ["综合PMI产出指数", "制造业PMI", "非制造业PMI"]
+        assert pmi["s0MarkY"] == [50]  # 50 荣枯线挂在首条序列一次
+        sc = out["scissors"]
+        assert sc["title"] == "图16：PMI剪刀差"
+        assert sc["yAxes"] == ["PMI 分项指数", "剪刀差 (百分点)"]
+        assert [x["name"] for x in sc["series"]] == [
+            "制造业新订单指数", "制造业产成品库存指数", "PMI剪刀差（新订单 − 产成品库存）"]
+        assert sc["series"][2]["type"] == "bar"
+        # 双轴参考线：50 线挂左轴首条序列、0 线挂右轴柱系列
+        assert sc["series"][0]["markY"] == [50]
+        assert sc["series"][2]["markY"] == [0]
+        cap = out["cap"]
+        assert cap["title"] == "图17：工业产能利用率累计值"
+        assert [x["name"] for x in cap["series"]] == ["工业产能利用率累计值"]
+        assert cap["series"][0]["showSymbol"] is True
+        assert page._js_errors == []
+
     def test_macro_fai_investment_chart_zero_warning_line(self, page):
         """中国宏观新增图3固定资产投资额：图序顺延、单轴自适应非 0 起点、0 轴红色警戒线。"""
         _switch(page, "dashmacro")
@@ -1041,12 +1121,14 @@ class TestWebPage:
             canvas: !!dom.querySelector('canvas'),
           };
         }""")
-        assert info["count"] == 12
+        assert info["count"] == 17
         assert info["ids"][:4] == ["gdp_trade", "import_export", "fai_investment", "price"]
         assert info["titles"][2] == "图3：固定资产投资额"
         assert info["titles"][3].startswith("图4：")
-        assert info["titles"][-2].startswith("图11：")
-        assert info["titles"][-1].startswith("图12：")
+        assert info["titles"][10].startswith("图11：")
+        assert info["titles"][11].startswith("图12：")
+        assert info["titles"][15].startswith("图16：")
+        assert info["titles"][16].startswith("图17：")
         assert info["seriesName"] == "固定资产投资额累计增长"
         assert info["seriesType"] == "line" and info["data"] >= 2
         assert info["yName"] == "累计增长 (%)"
@@ -3386,7 +3468,7 @@ class TestDashboardNewViews:
         page.wait_for_function(
             """() => {
                  const cards = [...document.querySelectorAll('#v-dashbond [data-chart-card]')];
-                 if (cards.length !== 3) return false;
+                 if (cards.length !== 4) return false;
                  return cards.every(card => {
                    const dom = card.querySelector('.chart-box');
                    const ins = dom && echarts.getInstanceByDom(dom);
@@ -3448,13 +3530,15 @@ class TestDashboardNewViews:
                 cn: pick('trade_bond_cn'),
                 us: pick('trade_bond_us'),
                 spread: pick('trade_bond_spread'),
+                usSpread: pick('trade_bond_us_spread'),
               };
             }"""
         )
         assert detail["cards"] == [
-            "trade_bond_cn", "trade_bond_us", "trade_bond_spread"], detail["cards"]
+            "trade_bond_cn", "trade_bond_us", "trade_bond_spread", "trade_bond_us_spread"], detail["cards"]
         cn, us, spread = detail["cn"], detail["us"], detail["spread"]
-        assert cn and us and spread
+        us_spread = detail["usSpread"]
+        assert cn and us and spread and us_spread
         # 每张图只有 1 个 Y 轴（中国 / 美国各自独立）
         assert cn["axisCount"] == 1 and cn["axisNames"] == ["中国国债 (%)"], cn["axisNames"]
         assert us["axisCount"] == 1 and us["axisNames"] == ["美国国债 (%)"], us["axisNames"]
@@ -3501,6 +3585,50 @@ class TestDashboardNewViews:
         assert "最新利差（美 − 中，按已选期限）" in latest_strip
         assert "1年" in latest_strip and "3.47%" in latest_strip
         assert "10年" in latest_strip and "3.39%" in latest_strip
+        # 第四张图：美债 10Y−2Y 利差（固定展示，单轴单线 %，不随期限多选隐藏）
+        assert us_spread["axisCount"] == 1 and us_spread["axisNames"] == ["美债10Y−2Y利差 (%)"], us_spread["axisNames"]
+        assert us_spread["axisScales"] == [True] and us_spread["axisIntervals"] == [None]
+        assert dict(us_spread["series"]) == {"美债 10Y−2Y 利差": 0}, us_spread["series"]
+        assert "%" in us_spread["tooltip"]
+        assert "图4：美国国债 10Y−2Y 利差" in us_spread["titleText"]
+        assert page._js_errors == []
+
+    def test_us_bond_10y_2y_spread_inversion_mark_area_and_tooltip(self, page):
+        """图4 美债 10Y−2Y 利差：负值区间画 0 分界虚线 + 倒挂浅红区域，tooltip 展示 10Y/2Y 分项。"""
+        _switch(page, "dashbond")
+        out = page.evaluate("""() => {
+          const node = document.createElement('div');
+          node.style.cssText = 'width:640px;height:360px;position:absolute;left:-9999px;top:0';
+          document.body.appendChild(node);
+          const chart = {
+            id:'trade_bond_us_spread', layout:'trade_bond_yield',
+            y_axes:[{name:'美债10Y−2Y利差 (%)', position:'left'}],
+            series:[{name:'美债 10Y−2Y 利差', type:'line', y_axis_index:0, color:'#2563eb',
+                     data:[['2026-11-30', 0.33], ['2026-12-01', -0.20]],
+                     parts:[['2026-11-30', 4.93, 4.60], ['2026-12-01', 4.70, 4.90]]}],
+          };
+          const ins = renderChartNode(node, chart, null, {fullRange:true});
+          const o = ins.getOption();
+          const s = (o.series || [])[0] || {};
+          const tt = Array.isArray(o.tooltip) ? o.tooltip[0] : o.tooltip;
+          const tip = String(tt.formatter([
+            {seriesName:'美债 10Y−2Y 利差', value:-0.2, dataIndex:1, color:'#2563eb'},
+          ]));
+          const res = {
+            markLine: ((s.markLine || {}).data || []).map(d => d.yAxis),
+            areaLen: ((s.markArea || {}).data || []).length,
+            areaTop: s.markArea?.data?.[0]?.[0]?.yAxis,
+            areaBottom: s.markArea?.data?.[0]?.[1]?.yAxis,
+            yScale: (o.yAxis || [])[0]?.scale,
+            tip,
+          };
+          ins.dispose(); node.remove();
+          return res;
+        }""")
+        assert out["markLine"] == [0], out
+        assert out["areaLen"] == 1 and out["areaTop"] == 0 and out["areaBottom"] == -0.2, out
+        assert out["yScale"] is True
+        assert "10 年期美债 4.7% − 2 年期美债 4.9%" in out["tip"], out["tip"]
         assert page._js_errors == []
 
     def test_bond_extrema_markers_per_series_in_range(self, page):
@@ -3557,12 +3685,13 @@ class TestDashboardNewViews:
         _switch(page, "dashbond")
         page.wait_for_function("""() => {
              const cards = [...document.querySelectorAll('#v-dashbond [data-chart-card]')];
-             if (cards.length !== 3) return false;
+             if (cards.length !== 4) return false;
              return cards.every(card => {
                const dom = card.querySelector('.chart-box');
                const ins = dom && echarts.getInstanceByDom(dom);
                const series = ins ? (ins.getOption().series || []) : [];
-               return series.length >= 2 &&
+               const need = card.dataset.chartCard === 'trade_bond_us_spread' ? 1 : 2;
+               return series.length >= need &&
                  series.every(s => (s.markPoint && s.markPoint.data || []).length === 2);
              });
            }""", timeout=20000)
@@ -3678,7 +3807,7 @@ class TestDashboardNewViews:
         view = page.locator("#v-dashbond")
         page.wait_for_function("""() => {
              const cards = [...document.querySelectorAll('#v-dashbond [data-chart-card]')];
-             if (cards.length !== 3) return false;
+             if (cards.length !== 4) return false;
              const sp = document.querySelector('#v-dashbond [data-chart-card="trade_bond_spread"]');
              const strip = sp && sp.querySelector('[data-bond-spread-latest]');
              const dom = sp && sp.querySelector('.chart-box');
@@ -3778,7 +3907,7 @@ class TestDashboardNewViews:
         # 展开下拉
         picker.locator('[data-act="bond-term-toggle"]').click()
         assert menu.is_visible()
-        assert picker.locator("[data-bond-term]").count() == 8
+        assert picker.locator("[data-bond-term]").count() == 10
         assert picker.locator("[data-bond-term]:checked").count() == 4
         assert "1年 / 10年" in picker.locator("[data-bond-term-label]").inner_text()
 

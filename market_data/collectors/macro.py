@@ -62,6 +62,28 @@ NBS_FAI_IFACE = "nbs_fai_cum_yoy"
 NBS_FAI_PATH = "固定资产投资 (不含农户)>固定资产投资概况"
 NBS_FAI_NAME = "固定资产投资额累计增长"
 
+# 景气与库存（国家统计局通用接口，月度）：
+#   产成品存货同比 / 规上工业增加值（同比+累计）/ 综合PMI产出指数 / 制造业PMI 新订单+产成品库存；
+#   工业产能利用率累计值走季度数据（官方新站自 2021Q1 起）。
+NBS_FINISHED_INV_IFACE = "nbs_finished_inventory"
+NBS_IND_VA_IFACE = "nbs_industrial_value_added"
+NBS_PMI_COMP_IFACE = "nbs_pmi_composite"
+NBS_PMI_MFG_IFACE = "nbs_pmi_manufacturing"
+NBS_CAPACITY_IFACE = "nbs_capacity_utilization"
+# (接口名, kind, path, period, 是否季度, ((系列代码, 统计局宽表行名), ...))
+NBS_PROSPERITY_SPECS: tuple[tuple[str, str, str, str, bool, tuple[tuple[str, str], ...]], ...] = (
+    (NBS_FINISHED_INV_IFACE, "月度数据", "工业>工业企业主要经济指标", "2001-", False,
+     (("FINISHED_INV_YOY", "产成品存货增减(%)"),)),
+    (NBS_IND_VA_IFACE, "月度数据", "工业>规上工业增加值增长速度", "2000-", False,
+     (("IA_YOY", "规上工业增加值_同比增长(%)"), ("IA_CUM_YOY", "规上工业增加值累计增长(%)"))),
+    (NBS_PMI_COMP_IFACE, "月度数据", "采购经理指数>综合PMI产出指数", "2015-", False,
+     (("PMI_COMPOSITE", "综合PMI产出指数(%)"),)),
+    (NBS_PMI_MFG_IFACE, "月度数据", "采购经理指数>制造业采购经理指数", "2005-", False,
+     (("PMI_NEW_ORDERS", "新订单指数(%)"), ("PMI_INVENTORY", "产成品库存指数(%)"))),
+    (NBS_CAPACITY_IFACE, "季度数据", "工业>工业产能利用率>按三大门类分工业产能利用率",
+     "2021-", True, (("CAPACITY_UTIL_CUM", "工业产能利用率_累计值(%)"),)),
+)
+
 # 接口键 -> 中文名称，用于监控报告
 IFACE_NAMES = {
     "macro_china_money_supply": "货币供应量 M0/M1/M2",
@@ -78,6 +100,11 @@ IFACE_NAMES = {
     "macro_china_foreign_exchange_gold": "央行黄金储备",
     "macro_china_gdp": "中国GDP（季度绝对值）",
     NBS_FAI_IFACE: "国家统计局：固定资产投资额累计增长",
+    NBS_FINISHED_INV_IFACE: "国家统计局：产成品存货同比",
+    NBS_IND_VA_IFACE: "国家统计局：规上工业增加值增长速度",
+    NBS_PMI_COMP_IFACE: "国家统计局：综合PMI产出指数",
+    NBS_PMI_MFG_IFACE: "国家统计局：制造业PMI新订单/产成品库存",
+    NBS_CAPACITY_IFACE: "国家统计局：工业产能利用率累计值",
     "em_usa_gdp": "美国GDP季调环比(东财)",
     "em_usa_cpi_yoy": "美国CPI同比(东财)",
     "em_usa_core_cpi_yoy": "美国核心CPI同比(东财)",
@@ -109,6 +136,13 @@ CATALOG: list[dict] = [
     {"code": "GOLD_RESERVE", "name": "央行黄金储备", "iface": "macro_china_foreign_exchange_gold", "unit": "万盎司", "granularity": "月度", "source": "国家外汇管理局（akshare 封装）"},
     {"code": "CN_GDP", "name": "中国GDP(季度绝对值)", "iface": "macro_china_gdp", "unit": "亿元", "granularity": "季度", "source": NBS},
     {"code": "FAI_CUM_YOY", "name": "固定资产投资额累计增长", "iface": NBS_FAI_IFACE, "unit": "%", "granularity": "月度", "source": NBS},
+    {"code": "FINISHED_INV_YOY", "name": "产成品存货同比", "iface": NBS_FINISHED_INV_IFACE, "unit": "%", "granularity": "月度", "source": NBS},
+    {"code": "IA_YOY", "name": "规上工业增加值同比增长", "iface": NBS_IND_VA_IFACE, "unit": "%", "granularity": "月度", "source": NBS},
+    {"code": "IA_CUM_YOY", "name": "规上工业增加值累计增长", "iface": NBS_IND_VA_IFACE, "unit": "%", "granularity": "月度", "source": NBS},
+    {"code": "PMI_COMPOSITE", "name": "综合PMI产出指数", "iface": NBS_PMI_COMP_IFACE, "unit": "指数", "granularity": "月度", "source": NBS},
+    {"code": "PMI_NEW_ORDERS", "name": "制造业新订单指数", "iface": NBS_PMI_MFG_IFACE, "unit": "指数", "granularity": "月度", "source": NBS},
+    {"code": "PMI_INVENTORY", "name": "制造业产成品库存指数", "iface": NBS_PMI_MFG_IFACE, "unit": "指数", "granularity": "月度", "source": NBS},
+    {"code": "CAPACITY_UTIL_CUM", "name": "工业产能利用率累计值", "iface": NBS_CAPACITY_IFACE, "unit": "%", "granularity": "季度", "source": NBS},
     {"code": "US_GDP", "name": "美国GDP季调环比", "iface": "em_usa_gdp", "unit": "%", "granularity": "季度", "source": US_EM_SOURCE},
     {"code": "US_CPI", "name": "美国CPI同比", "iface": "em_usa_cpi_yoy", "unit": "%", "granularity": "月度", "source": US_EM_SOURCE},
     {"code": "US_CORE_CPI", "name": "美国核心CPI同比", "iface": "em_usa_core_cpi_yoy", "unit": "%", "granularity": "月度", "source": US_EM_SOURCE},
@@ -177,15 +211,19 @@ def _normalize_month(value) -> str:
     return s
 
 
+_CN_QUARTER = {"一": 1, "二": 2, "三": 3, "四": 4}
+
+
 def _normalize_quarter(value) -> str:
-    """把 2026年第1-3季度 / 2025年第1-4季度 映射为季末月 YYYY-MM。"""
+    """把 2026年第1-3季度 / 2026年第1季度 / 2026年第三季度 映射为季末月 YYYY-MM。"""
     s = "" if value is None else str(value).strip()
     m = re.search(r"(\d{4})\s*年第\s*1-(\d)\s*季度", s)
     if m:
         return f"{m.group(1)}-{int(m.group(2)) * 3:02d}"
-    m = re.search(r"(\d{4})\s*年第\s*(\d)\s*季度", s)
+    m = re.search(r"(\d{4})\s*年第\s*([一二三四1-4])\s*季度", s)
     if m:
-        return f"{m.group(1)}-{int(m.group(2)) * 3:02d}"
+        q = _CN_QUARTER.get(m.group(2)) or int(m.group(2))
+        return f"{m.group(1)}-{q * 3:02d}"
     return _normalize_month(s)
 
 
@@ -247,6 +285,58 @@ def _fetch_nbs_fai_cum_yoy() -> pd.DataFrame:
 
 # 统计局固定资产投资走独立抓取函数（通用接口需传 kind/path/period，无参 _fetch 不能直调）
 CUSTOM_FETCHERS[NBS_FAI_IFACE] = _fetch_nbs_fai_cum_yoy
+
+
+def _parse_nbs_wide(raw: pd.DataFrame, rows: tuple[tuple[str, str], ...],
+                    *, quarterly: bool = False) -> pd.DataFrame:
+    """统计局宽表（行=指标名，列=YYYY年M月 / YYYY年第N季度）→ 长表「系列/月份/数值」。
+
+    rows 给 (目标代码, 宽表行名)；行名按去空白后精确匹配，找不到的行跳过不报错。
+    月度列归一成 YYYY-MM，季度列映射为季末月（YYYY-03/06/09/12）；缺值跳过。
+    """
+    cols = ["系列", "月份", "数值"]
+    if raw is None or getattr(raw, "empty", True):
+        return pd.DataFrame(columns=cols)
+    index = {re.sub(r"\s+", "", str(lbl)): lbl for lbl in raw.index}
+    out: list[tuple[str, str, float]] = []
+    norm = _normalize_quarter if quarterly else _normalize_month
+    for code, row_name in rows:
+        lbl = index.get(re.sub(r"\s+", "", row_name))
+        if lbl is None:
+            continue
+        for col, val in raw.loc[lbl].items():
+            month = norm(col)
+            if not re.match(r"^\d{4}-\d{2}$", month or ""):
+                continue
+            num = _to_float(val)
+            if num is None:
+                continue
+            out.append((code, month, num))
+    if not out:
+        return pd.DataFrame(columns=cols)
+    frame = pd.DataFrame(out, columns=cols)
+    return (frame.drop_duplicates(["系列", "月份"], keep="last")
+            .sort_values(["系列", "月份"]).reset_index(drop=True))
+
+
+def _nbs_wide_fetcher(kind: str, path: str, period: str, rows: tuple[tuple[str, str], ...],
+                      *, quarterly: bool = False) -> Callable[[], pd.DataFrame]:
+    """构造一个国家统计局通用接口抓取函数（按宽表行名解析为长表）。"""
+    def _call() -> pd.DataFrame:
+        import akshare as ak
+
+        fn = getattr(ak, "macro_china_nbs_nation", None)
+        if fn is None:
+            raise RuntimeError("akshare 缺少 macro_china_nbs_nation 接口")
+        raw = fn(kind=kind, path=path, period=period)
+        return _parse_nbs_wide(raw, rows, quarterly=quarterly)
+
+    return _call
+
+
+for _iface, _kind, _path, _period, _quarterly, _rows in NBS_PROSPERITY_SPECS:
+    CUSTOM_FETCHERS[_iface] = _nbs_wide_fetcher(
+        _kind, _path, _period, _rows, quarterly=_quarterly)
 
 
 def _fetch(ak, fn_name: str, *, monitor=None, retries: int = 1,
@@ -681,6 +771,30 @@ def collect_macro(
     if not fai.empty:
         for _, r in fai.iterrows():
             add("FAI_CUM_YOY", NBS_FAI_NAME, r["月份"], r["数值"], "%", source=NBS)
+
+    # ============ 景气与库存（国家统计局）：产成品存货 / 规上工业增加值 / 综合PMI /
+    #              制造业PMI 新订单与产成品库存 / 工业产能利用率累计值 ============
+    prosperity_specs = {
+        NBS_FINISHED_INV_IFACE: {("FINISHED_INV_YOY", "产成品存货同比", "%")},
+        NBS_IND_VA_IFACE: {("IA_YOY", "规上工业增加值同比增长", "%"),
+                           ("IA_CUM_YOY", "规上工业增加值累计增长", "%")},
+        NBS_PMI_COMP_IFACE: {("PMI_COMPOSITE", "综合PMI产出指数", "指数")},
+        NBS_PMI_MFG_IFACE: {("PMI_NEW_ORDERS", "制造业新订单指数", "指数"),
+                            ("PMI_INVENTORY", "制造业产成品库存指数", "指数")},
+        NBS_CAPACITY_IFACE: {("CAPACITY_UTIL_CUM", "工业产能利用率累计值", "%")},
+    }
+    logger.info("  ├ 统计局：产成品存货 / 规上工业增加值 / 综合PMI / 制造业PMI分项 / 产能利用率")
+    for iface, _kind, _path, _period, _quarterly, _rows in NBS_PROSPERITY_SPECS:
+        d = fetch(iface)
+        if d.empty:
+            continue
+        meta = {code: (name, unit) for code, name, unit in prosperity_specs[iface]}
+        for _, r in d.iterrows():
+            code = str(r.get("系列", ""))
+            if code not in meta:
+                continue
+            name, unit = meta[code]
+            add(code, name, r["月份"], r["数值"], unit, source=NBS)
 
     logger.info("  ├ 美国宏观：东财 RPT_ECONOMICVALUE_USA")
     # ============ 美国 GDP / CPI / 核心CPI / 核心PPI / 非农 / 失业率 / 利率 ============

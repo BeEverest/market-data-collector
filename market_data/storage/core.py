@@ -573,16 +573,18 @@ def _init_schema_impl(path: str | Path) -> None:
                 ON trade_risk_premium_percentile(series_code, trade_date);
             CREATE INDEX IF NOT EXISTS idx_tpct_date ON trade_risk_premium_percentile(trade_date DESC);
 
-            -- 国债收益率：中/美各 1、5、10、30 年期，采集层原样落库，不在本项目二次计算。
+            -- 国债收益率：中/美各 1、2、5、10、30 年期，采集层原样落库，不在本项目二次计算。
             -- 三个数据源按交易日合并为一行，缺的期限列留 NULL（不做跨日插值/回填）。
             CREATE TABLE IF NOT EXISTS trade_bond_yield_raw (
                 biz_key TEXT PRIMARY KEY,
                 trade_date TEXT NOT NULL,
                 cn_1y REAL,
+                cn_2y REAL,
                 cn_5y REAL,
                 cn_10y REAL,
                 cn_30y REAL,
                 us_1y REAL,
+                us_2y REAL,
                 us_5y REAL,
                 us_10y REAL,
                 us_30y REAL,
@@ -663,8 +665,8 @@ def _init_schema_impl(path: str | Path) -> None:
                 turnover_rate REAL,
                 debt_investors REAL,
                 active_investors REAL,
-                cn_1y REAL, cn_5y REAL, cn_10y REAL, cn_30y REAL,
-                us_1y REAL, us_5y REAL, us_10y REAL, us_30y REAL,
+                cn_1y REAL, cn_2y REAL, cn_5y REAL, cn_10y REAL, cn_30y REAL,
+                us_1y REAL, us_2y REAL, us_5y REAL, us_10y REAL, us_30y REAL,
                 up_count INTEGER,
                 down_count INTEGER,
                 flat_count INTEGER,
@@ -866,9 +868,12 @@ def _init_schema_impl(path: str | Path) -> None:
         _ensure_column(conn, "trade_observation", "risk_premium", "REAL")
         _ensure_column(conn, "trade_observation", "active_investors", "REAL")
         _ensure_column(conn, "trade_observation", "turnover_rate", "REAL")
-        for _col in ("cn_1y", "cn_5y", "cn_10y", "cn_30y",
-                     "us_1y", "us_5y", "us_10y", "us_30y"):
+        for _col in ("cn_1y", "cn_2y", "cn_5y", "cn_10y", "cn_30y",
+                     "us_1y", "us_2y", "us_5y", "us_10y", "us_30y"):
             _ensure_column(conn, "trade_observation", _col, "REAL")
+        # 2026-12-26：国债收益率新增 2 年期（中美各 1 列）
+        for _col in ("cn_2y", "us_2y"):
+            _ensure_column(conn, "trade_bond_yield_raw", _col, "REAL")
         for _col in ("risk_premium", "ratio", "close", "ma70", "avg",
                      "upper1std", "lower1std", "upper2std", "lower2std"):
             _ensure_column(conn, "trade_risk_premium_raw", _col, "REAL")

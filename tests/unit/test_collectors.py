@@ -29,8 +29,57 @@ class TestNormalizeQuarter:
         assert macro._normalize_quarter("2025年第4季度") == "2025-12"
         assert macro._normalize_quarter("2026年第1季度") == "2026-03"
 
+    def test_chinese_quarter_names(self):
+        assert macro._normalize_quarter("2026年第三季度") == "2026-09"
+        assert macro._normalize_quarter("2021年第一季度") == "2021-03"
+        assert macro._normalize_quarter("2026年第二季度") == "2026-06"
+        assert macro._normalize_quarter("2025年第四季度") == "2025-12"
+
     def test_falls_back_to_month(self):
         assert macro._normalize_quarter("2026-10") == "2026-10"
+
+
+class TestNbsProsperity:
+    """景气与库存 7 指标：国家统计局宽表按行名解析（去空白匹配）+ 季度中文列名→季末月。"""
+
+    def test_parse_nbs_wide_monthly_and_quarterly(self):
+        raw = pd.DataFrame(
+            {"2026年11月": [49.4, 48.9], "2026年10月": [49.0, None],
+             "2026年9月": [49.8, 48.5]},
+            index=["新订单指数(%)", "产成品库存指数(%)"],
+        )
+        out = macro._parse_nbs_wide(raw, (("PMI_NEW_ORDERS", "新订单指数(%)"),
+                                          ("PMI_INVENTORY", "产成品库存指数(%)")))
+        assert list(out.columns) == ["系列", "月份", "数值"]
+        new_orders = out[out["系列"] == "PMI_NEW_ORDERS"]
+        inv = out[out["系列"] == "PMI_INVENTORY"]
+        assert list(zip(new_orders["月份"], new_orders["数值"])) == [
+            ("2026-09", 49.8), ("2026-10", 49.0), ("2026-11", 49.4)]
+        # 缺值月份跳过，不补 0 / 不插值
+        assert list(zip(inv["月份"], inv["数值"])) == [("2026-09", 48.5), ("2026-11", 48.9)]
+
+        q_raw = pd.DataFrame(
+            {"2026年第三季度": [73.2], "2026年第二季度": [73.5]},
+            index=["工业产能利用率_累计值(%)"],
+        )
+        q = macro._parse_nbs_wide(
+            q_raw, (("CAPACITY_UTIL_CUM", "工业产能利用率_累计值(%)"),), quarterly=True)
+        assert list(zip(q["月份"], q["数值"])) == [("2026-06", 73.5), ("2026-09", 73.2)]
+
+    def test_parse_nbs_wide_missing_row_or_empty(self):
+        raw = pd.DataFrame({"2026年11月": [1.0]}, index=["其他指标(%)"])
+        assert macro._parse_nbs_wide(
+            raw, (("FINISHED_INV_YOY", "产成品存货增减(%)"),)).empty
+        assert macro._parse_nbs_wide(None, (("X", "Y"),)).empty
+
+    def test_fetchers_registered_with_catalog_and_monitor_names(self):
+        for iface, _kind, _path, _period, _quarterly, _rows in macro.NBS_PROSPERITY_SPECS:
+            assert iface in macro.CUSTOM_FETCHERS
+            assert iface in macro.IFACE_NAMES
+            assert iface in set(macro.CODE_TO_IFACE.values())
+        assert macro.CODE_TO_IFACE["FINISHED_INV_YOY"] == macro.NBS_FINISHED_INV_IFACE
+        assert macro.CODE_TO_IFACE["IA_YOY"] == macro.NBS_IND_VA_IFACE
+        assert macro.CODE_TO_IFACE["CAPACITY_UTIL_CUM"] == macro.NBS_CAPACITY_IFACE
 
 
 class TestToFloat:
@@ -88,10 +137,12 @@ class TestNbsFaiCumYoy:
 class TestCatalog:
     def test_codes_are_unique_and_complete(self):
         codes = [item["code"] for item in macro.catalog()]
-        assert len(codes) == len(set(codes)) == 53   # A_SHARE_MC 已改为日交易采集
+        assert len(codes) == len(set(codes)) == 60   # A_SHARE_MC 已改为日交易采集；+7 景气与库存
         for code in ("M2", "CN_GDP", "FAI_CUM_YOY", "US_GDP", "US_CORE_CPI", "US_CORE_PPI_YOY",
                      "US_RATE_UPPER", "US_RATE_LOWER", "US_UNEMPLOYMENT_RATE",
-                     "AMAC_FUND_NUM", "AMAC_NAV_TOTAL", "AMAC_SHARE_TOTAL"):
+                     "AMAC_FUND_NUM", "AMAC_NAV_TOTAL", "AMAC_SHARE_TOTAL",
+                     "FINISHED_INV_YOY", "IA_YOY", "IA_CUM_YOY", "PMI_COMPOSITE",
+                     "PMI_NEW_ORDERS", "PMI_INVENTORY", "CAPACITY_UTIL_CUM"):
             assert code in codes
 
     def test_amac_items_grouped_as_fund_industry(self):

@@ -12,7 +12,7 @@
   - 涨跌家数 = 快照涨跌幅 >0 / <0 / =0 的股票家数
   - 沪深300风险溢价率 = 韭圈儿 FED 差值直采（1/PE_TTM − 10Y国债收益率）
   - 融资保证金比例 = 政策阶梯常量（按交易日匹配生效值）
-  - 国债收益率（中/美各 1/5/10/30 年）= 采集层直取，计算层仅透传，不做二次派生
+  - 国债收益率（中/美各 1/2/5/10/30 年）= 采集层直取，计算层仅透传，不做二次派生
 """
 from __future__ import annotations
 
@@ -45,13 +45,15 @@ GROUPS = {
     "C": "C. 国债收益率",
 }
 
-# 国债收益率 8 项：中/美各 1、5、10、30 年期。采集层原样落库，计算层只透传，不做任何派生。
+# 国债收益率 10 项：中/美各 1、2、5、10、30 年期。采集层原样落库，计算层只透传，不做任何派生。
 BOND_YIELD_CODES = {
     "cn_1y":  ("CN_BOND_1Y",  "中国国债收益率1年",  "中债国债收益率曲线(1年)，直取"),
+    "cn_2y":  ("CN_BOND_2Y",  "中国国债收益率2年",  "东财中美国债收益率(中国2年)，直取（中债曲线无2年列）"),
     "cn_5y":  ("CN_BOND_5Y",  "中国国债收益率5年",  "中债国债收益率曲线(5年)，直取"),
     "cn_10y": ("CN_BOND_10Y", "中国国债收益率10年", "中债国债收益率曲线(10年)，直取"),
     "cn_30y": ("CN_BOND_30Y", "中国国债收益率30年", "中债国债收益率曲线(30年)，直取"),
     "us_1y":  ("US_BOND_1Y",  "美国国债收益率1年",  "新浪美国国债(1年)收盘，直取；仅 2023-01 起有值"),
+    "us_2y":  ("US_BOND_2Y",  "美国国债收益率2年",  "东财中美国债收益率(美国2年)，直取"),
     "us_5y":  ("US_BOND_5Y",  "美国国债收益率5年",  "美国国债收益率(5年)，直取"),
     "us_10y": ("US_BOND_10Y", "美国国债收益率10年", "美国国债收益率(10年)，直取"),
     "us_30y": ("US_BOND_30Y", "美国国债收益率30年", "美国国债收益率(30年)，直取"),
@@ -107,7 +109,8 @@ OUTPUT_COLUMNS = [
     "margin_financing_ratio", "margin_balance", "financing_balance",
     "securities_balance", "financing_to_float_mv", "financing_buy_pct", "turnover_rate",
     "debt_investors", "active_investors",
-    "cn_1y", "cn_5y", "cn_10y", "cn_30y", "us_1y", "us_5y", "us_10y", "us_30y",
+    "cn_1y", "cn_2y", "cn_5y", "cn_10y", "cn_30y",
+    "us_1y", "us_2y", "us_5y", "us_10y", "us_30y",
     "up_count", "down_count", "flat_count", "source_set",
 ]
 
@@ -154,7 +157,7 @@ def compute_trade(exchange_row: dict | None, margin_row: dict | None,
     breadth_row               : MCP 市场宽度原始行（快照缺失时兜底涨跌家数）
     congestion_row            : 乐咕大盘拥挤度原始行（快照缺失时兜底成交集中度）
     risk_row                  : 韭圈儿 FED 风险溢价原始行（数据源直采值）
-    bond_row                  : 国债收益率原始行（中/美各 1/5/10/30 年，直取透传）
+    bond_row                  : 国债收益率原始行（中/美各 1/2/5/10/30 年，直取透传）
     """
     ex = exchange_row or {}
     mg = margin_row or {}

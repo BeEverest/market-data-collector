@@ -357,6 +357,7 @@ function axisOpt(ax,i){
 const MACRO_CHART_IDS = new Set([
   'gdp_trade','import_export','fai_investment','price','credit','money_gap','loan_new_chart','hh_deposit','gold','m2_market',  // 中国宏观 10 图
   'buffett', 'trade_real_rate',  // 中国宏观图11 巴菲特指标 + 图12 中美实际利率（统一两位小数 %）
+  'finished_inventory','industrial_value','pmi','pmi_scissors','capacity_utilization',  // 中国宏观图13–图17 景气与库存
   'us_gdp','us_prices','us_employment','us_rates',                                                           // 美国宏观 4 图
 ]);
 // 轴名里的单位：优先取括号内（「同比 (%)」→ %、「非农就业人数 (千人)」→ 千人）；
@@ -571,8 +572,8 @@ const CHART_EXTREMA_RULES = {
 };
 /* 利差图顶部「最新利差」条：按前端已筛选的期限序列取区间最后一个有效点，
    与图内曲线同源（随期限多选 / 日期区间重绘自动更新）。 */
-const BOND_SPREAD_LABELS = {'1y':'1年','5y':'5年','10y':'10年','30y':'30年'};
-const BOND_SPREAD_COLORS = {'1y':'#2563eb','5y':'#16a36a','10y':'#ea8c28','30y':'#8056d8'};
+const BOND_SPREAD_LABELS = {'1y':'1年','2y':'2年','5y':'5年','10y':'10年','30y':'30年'};
+const BOND_SPREAD_COLORS = {'1y':'#2563eb','2y':'#c026d3','5y':'#16a36a','10y':'#ea8c28','30y':'#8056d8'};
 function bondSpreadLatestHtml(series){
   const list = series || [];
   const chips = list.map(s=>{
@@ -609,9 +610,12 @@ function renderChartNode(node, chart, months, opts){
     || chart.id==='trade_bond' || chart.id==='trade_bond_cn' || chart.id==='trade_bond_us'
     || chart.id==='trade_bond_spread';
   const isBondSpread = isBond && (chart.id==='trade_bond_spread' || chart.layout==='trade_bond_spread');
-  // 利差图 tooltip 分项：后端 series.parts = [日期, 美债收益率, 中债收益率]，按 序列名|日期 建索引
+  // 图4 美债 10Y−2Y 期限利差：也是利差图（有 parts 分项 / 负值倒挂），但与中美利差用不同分项文案
+  const isUsSpread = isBond && chart.id==='trade_bond_us_spread';
+  const isSpreadChart = isBondSpread || isUsSpread;
+  // 利差图 tooltip 分项：后端 series.parts = [日期, 一边收益率, 另一边收益率]（中美=[美,中]、10Y−2Y=[10Y,2Y]），按 序列名|日期 建索引
   const bondSpreadParts = new Map();
-  if(isBondSpread){
+  if(isSpreadChart){
     (chart.series||[]).forEach(s=>(s.parts||[]).forEach(pt=>{
       if(Array.isArray(pt) && pt.length>=3) bondSpreadParts.set(`${s.name}|${pt[0]}`, pt);
     }));
@@ -688,7 +692,8 @@ function renderChartNode(node, chart, months, opts){
     }
     return {
       name:s.name, type:s.type||'line', data, yAxisIndex:s.y_axis_index||0,
-      smooth:true, showSymbol:false, connectNulls:true,
+      smooth:true, showSymbol:!!s.markers, ...(s.markers?{symbol:'circle',symbolSize:6}:{}),
+      connectNulls:true,
       lineStyle:{width:2,color:base,...(s.dash?{type:'dashed'}:{})},
       itemStyle:{color:base},
       // 增量柱日频一年 300 根：按类目宽度取 55%，避免柱子挤成色块盖住折线；
@@ -699,19 +704,29 @@ function renderChartNode(node, chart, months, opts){
       ...(markArea ? {markArea} : {}),
     };
   });
-  // 利差图：所选期限出现负值（中美利差倒挂）时，在首条序列画 0 分界虚线
-  if(isBondSpread && series.length){
+  // 利差图：所选期限出现负值（中美利差 / 美债 10Y−2Y 倒挂）时，在首条序列画 0 分界虚线；
+  // 美债 10Y−2Y 另画 0 以下倒挂浅红区域（从 0 到区间最低值）
+  if(isSpreadChart && series.length){
     const allVals = [];
     series.forEach(s=>(s.data||[]).forEach(v=>{
       if(v==null || v==='') return;
       const n = Number(v);
       if(Number.isFinite(n)) allVals.push(n);
     }));
-    if(allVals.length && Math.min(...allVals) < 0){
+    const minVal = allVals.length ? Math.min(...allVals) : 0;
+    if(allVals.length && minVal < 0){
       series[0].markLine = {silent:true, symbol:['none','none'], animation:false,
         lineStyle:{color:'rgba(245,184,92,.7)', type:'dashed', width:1},
         label:{show:true, formatter:'0 分界线', position:'insideEndTop', color:'#f5b85c', fontSize:9},
         data:[{yAxis:0}]};
+      if(isUsSpread){
+        series[0].markArea = {silent:true, animation:false,
+          data:[[{yAxis:0, name:'倒挂区（利差 < 0）',
+                 itemStyle:{color:'rgba(229,72,77,0.08)'},
+                 label:{show:true, formatter:'倒挂区（利差 < 0）', position:'insideBottomLeft',
+                        color:'#c5282d', fontSize:9}},
+                {yAxis:minVal}]]};
+      }
     }
   }
   const maxIdx = Math.max(0,...series.map(s=>s.yAxisIndex));
@@ -819,7 +834,7 @@ function renderChartNode(node, chart, months, opts){
     tooltip.formatter = params => {
       const rows = Array.isArray(params) ? params : (params ? [params] : []);
       if(!rows.length) return '';
-      const title = esc(isBondSpread
+      const title = esc(isSpreadChart
         ? (categories[rows[0]?.dataIndex] ?? rows[0]?.axisValue ?? rows[0]?.axisValueLabel ?? '')
         : (rows[0]?.axisValueLabel ?? rows[0]?.name ?? ''));
       const body = rows.map(p=>{
@@ -827,12 +842,15 @@ function renderChartNode(node, chart, months, opts){
         const val = (raw==null||raw==='') ? '—'
           : Number(raw).toLocaleString('zh-CN',{maximumFractionDigits:3}) + ' %';
         let sub = '';
-        if(isBondSpread){
+        if(isSpreadChart){
           const date = categories[p.dataIndex] ?? title;
           const pt = bondSpreadParts.get(`${p.seriesName}|${date}`);
           if(pt){
             sub = `<div style="font-size:10px;color:#9bb0cc;margin-left:13px;margin-top:1px">`
-              + `美 ${pct3(pt[1])} − 中 ${pct3(pt[2])}</div>`;
+              + (isUsSpread
+                ? `10 年期美债 ${pct3(pt[1])} − 2 年期美债 ${pct3(pt[2])}`
+                : `美 ${pct3(pt[1])} − 中 ${pct3(pt[2])}`)
+              + `</div>`;
           }
         }
         return `<div style="margin-top:3px"><div style="display:flex;justify-content:space-between;gap:18px;align-items:center">`

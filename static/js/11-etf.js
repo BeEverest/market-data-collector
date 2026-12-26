@@ -415,8 +415,9 @@ function renderDash(){
     if(picked.length) allCharts = picked;
     else allCharts = allCharts.filter(c=>(c.mode||'current')==='current');
   }
-  // 债券维度：后端一次给全 8 条收益率序列 + 4 条同期限利差序列，前端按多选只保留勾选的（副本，不污染 DB 原数据）。
+  // 债券维度：后端一次给全 10 条收益率序列 + 5 条同期限利差序列，前端按多选只保留勾选的（副本，不污染 DB 原数据）。
   // 利差图（第三张）与顶部期限多选共用：任一国家勾选该期限（如 cn_5y 或 us_5y）即展示对应利差线。
+  // 第四张美债 10Y−2Y 利差固定展示，不随期限多选隐藏（series 名未出现在 BOND_TERM_OPTIONS 中 → 保留）。
   if(grp==='bond') allCharts = allCharts.map(c=>{
     if(c.id==='trade_bond_spread'){
       return {...c, series:(c.series||[]).filter(s=>{
@@ -477,7 +478,7 @@ function renderDash(){
   }else if(meta) meta.textContent = grp==='financing'
     ? ''
     : grp==='etf' ? `当前维度：${dimLabel} · 时间维度：${periodLabel} · 已渲染 ${list.length} 图`
-    : grp==='bond' ? `已选 ${State.bondTerms.length} 项期限（${bondTermLabel()}）· 中美各 1 图 + 利差 1 图 · ${list.reduce((n,c)=>n+(c.series?.length||0),0)} 条曲线`
+    : grp==='bond' ? `已选 ${State.bondTerms.length} 项期限（${bondTermLabel()}）· 中美各 1 图 + 中美利差 1 图 + 美债 10Y−2Y 1 图 · ${list.reduce((n,c)=>n+(c.series?.length||0),0)} 条曲线`
     : grp==='futures' ? `${State.futuresMode==='rolling'?'滚动主力':'当前主力单合约'} · 4 品种 · 每图上下双 grid · 多空单量/净仓位 + 结算价/基准指数/基差 · 已渲染 ${list.length} 图`
     : `已渲染 ${list.length} 图`;
   // ETF 顶部标签的点击由全局事件委托统一处理（见 bindEvents），

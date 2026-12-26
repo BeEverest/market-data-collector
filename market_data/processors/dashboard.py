@@ -301,6 +301,56 @@ MACRO_CHART_SPECS: list[dict[str, Any]] = [
         # 非 0 起点自适应，最小值与横轴之间留白；全负区间自动抬上限至 0 保证 0 线可见
         "adaptive_axis": True,
     },
+    {
+        "id": "finished_inventory", "title": "图13：产成品存货同比",
+        "note": "国家统计局月度「工业企业主要经济指标」→ 产成品存货增减(%)（即同比）；"
+                "Y 轴自适应非 0 起点并留白；数值可为负（去库存）",
+        "y_axes": [{"name": "产成品存货同比 (%)", "position": "left"}],
+        "adaptive_axis": True,
+    },
+    {
+        "id": "industrial_value", "title": "图14：规上工业增加值",
+        "note": "国家统计局月度「规上工业增加值增长速度」：同比增长与累计增长（%，均为实质增速）；"
+                "两线共用左轴，Y 轴自适应非 0 起点并留白；1 月不单独发布，缺月不补值",
+        "y_axes": [{"name": "规上工业增加值增速 (%)", "position": "left"}],
+        "adaptive_axis": True,
+    },
+    {
+        "id": "pmi", "title": "图15：PMI",
+        "note": "综合PMI产出指数、制造业PMI、非制造业PMI（非制造业取「非制造业商务活动指数」），单位：指数；"
+                "50 荣枯线为红色虚线（>50 扩张 / <50 收缩）；综合PMI产出指数自 2017-01 起，更早该线留空；"
+                "三条线共用左轴，Y 轴自适应非 0 起点并留白",
+        "y_axes": [{"name": "PMI 指数", "position": "left"}],
+        "mark_lines": [{"y": 50, "label": "50 荣枯线", "color": "#e5484d",
+                        "text_color": "#f87171"}],
+        "adaptive_axis": True,
+    },
+    {
+        "id": "pmi_scissors", "title": "图16：PMI剪刀差",
+        "note": "左轴（指数）：制造业新订单指数、制造业产成品库存指数，50 荣枯线（紫）；"
+                "右轴（百分点）：PMI剪刀差 = 制造业新订单指数 − 制造业产成品库存指数（派生 PMI_SCISSORS），"
+                "柱按正负着色（红=正 / 绿=负），0 分界线；左轴自适应非 0 起点并留白，右轴柱按 0 基线；"
+                "正值为订单扩张快于库存累积（需求偏强），负值为订单走弱或库存被动累积",
+        "y_axes": [
+            {"name": "PMI 分项指数", "position": "left"},
+            {"name": "剪刀差 (百分点)", "position": "right"},
+        ],
+        "mark_lines": [
+            {"y": 50, "label": "50 荣枯线", "color": "#8056d8",
+             "text_color": "#6d43c4", "axis": 0},
+            {"y": 0, "label": "0 分界线", "color": "#e5484d",
+             "text_color": "#f87171", "axis": 1},
+        ],
+        "adaptive_axis": [0],
+    },
+    {
+        "id": "capacity_utilization", "title": "图17：工业产能利用率累计值",
+        "note": "国家统计局季度数据「工业 > 工业产能利用率 > 按三大门类分工业产能利用率」→ "
+                "工业产能利用率_累计值（%），按季末月（03 / 06 / 09 / 12）落库与展示，带圆点标记；"
+                "Y 轴自适应非 0 起点并留白；官方新站该表自 2021Q1 起（2021 前不补录）",
+        "y_axes": [{"name": "产能利用率 (%)", "position": "left"}],
+        "adaptive_axis": True,
+    },
 ]
 
 # 公募基金行业维度（顶部「基金行业」Tab）：从中国宏观迁出，独立成 2 图。
@@ -572,7 +622,7 @@ def build_macro_charts(derived_df: pd.DataFrame, macro_df: pd.DataFrame,
                        index_df: pd.DataFrame, months: int | None = 60,
                        start: str | None = None, end: str | None = None,
                        daily_mc_df: pd.DataFrame | None = None) -> list[dict]:
-    """装配宏观 12 张图（含图11 巴菲特指标、图12 中美实际利率；公募基金已迁至「基金行业」维度）；months 控制展示最近 N 个月（None/0 为全部）。
+    """装配宏观 17 张图（图11 巴菲特指标、图12 中美实际利率、图13–图17 景气与库存；公募基金已迁至「基金行业」维度）；months 控制展示最近 N 个月（None/0 为全部）。
 
     start/end 为 YYYY-MM-DD（或 YYYY-MM）绝对日期区间，与 ETF/交易看板口径一致；
     任一给出即优先于 months，避免"近3年/自定义"仍被默认近一年数据限制。
@@ -614,18 +664,30 @@ def build_macro_charts(derived_df: pd.DataFrame, macro_df: pd.DataFrame,
         "buffett": _derived_pairs(derived_df, "BUFFETT_RATIO"),
         "real_rate": _derived_pairs(derived_df, "REAL_RATE"),
         "real_rate_us": _derived_pairs(derived_df, "REAL_RATE_US"),
+        "finished_inv": _macro_value(macro_df, "FINISHED_INV_YOY"),
+        "ia_yoy": _macro_value(macro_df, "IA_YOY"),
+        "ia_cum": _macro_value(macro_df, "IA_CUM_YOY"),
+        "pmi_comp": _macro_value(macro_df, "PMI_COMPOSITE"),
+        "pmi_mfg": _macro_value(macro_df, "PMI_MFG"),
+        "pmi_non": _macro_value(macro_df, "PMI_NONMFG"),
+        "pmi_new_orders": _macro_value(macro_df, "PMI_NEW_ORDERS"),
+        "pmi_inventory": _macro_value(macro_df, "PMI_INVENTORY"),
+        "pmi_scissors": _derived_pairs(derived_df, "PMI_SCISSORS"),
+        "capacity_util": _macro_value(macro_df, "CAPACITY_UTIL_CUM"),
     }
     # A股总市值已改为日交易采集：日频月末值优先，历史月份回退 macro_observation 月度观测
     use_range = bool(start or end)
     cutoff = "" if use_range else _cutoff_date(list(raw.values()), months)
 
-    def s(name, key, axis=0, chart_type="line", sign_color=False, color=None):
+    def s(name, key, axis=0, chart_type="line", sign_color=False, color=None,
+          markers=False):
         data = _slice_range(raw[key], start, end) if use_range else _slice(raw[key], cutoff)
         return {
             "name": name, "data": data,
             "y_axis_index": axis, "type": chart_type,
             **({"color_by_sign": True} if sign_color else {}),
             **({"color": color} if color else {}),
+            **({"markers": True} if markers else {}),
         }
 
     grouped = {
@@ -650,6 +712,24 @@ def build_macro_charts(derived_df: pd.DataFrame, macro_df: pd.DataFrame,
         "buffett": [s("巴菲特指标", "buffett", 0)],
         "trade_real_rate": [s("中国实际利率", "real_rate", 0, color="#2563eb"),
                             s("美国实际利率", "real_rate_us", 0, color="#ea8c28")],
+        "finished_inventory": [s("产成品存货同比", "finished_inv", 0, color="#2563eb")],
+        "industrial_value": [
+            s("规上工业增加值同比增长", "ia_yoy", 0, color="#2563eb"),
+            s("规上工业增加值累计增长", "ia_cum", 0, color="#ea8c28"),
+        ],
+        "pmi": [
+            s("综合PMI产出指数", "pmi_comp", 0, color="#8056d8"),
+            s("制造业PMI", "pmi_mfg", 0, color="#2563eb"),
+            s("非制造业PMI", "pmi_non", 0, color="#ea8c28"),
+        ],
+        "pmi_scissors": [
+            s("制造业新订单指数", "pmi_new_orders", 0, color="#2563eb"),
+            s("制造业产成品库存指数", "pmi_inventory", 0, color="#ea8c28"),
+            s("PMI剪刀差（新订单 − 产成品库存）", "pmi_scissors", 1, "bar",
+              sign_color=True),
+        ],
+        "capacity_utilization": [
+            s("工业产能利用率累计值", "capacity_util", 0, color="#16a36a", markers=True)],
     }
     return [_chart(specs[spec_id], grouped[spec_id])
             for spec_id in [x["id"] for x in MACRO_CHART_SPECS]]
@@ -1707,13 +1787,15 @@ TRADE_CHART_SPECS: list[dict[str, Any]] = [
 ]
 
 
-# 债券看板（2 图）：中国 / 美国国债收益率曲线各一张图，各自独立 Y 轴（%）。
+# 债券看板（4 图）：中国 / 美国国债收益率曲线各一张图（各自独立 Y 轴 %），
+# 中美国债利差（美 − 中）一张，美国国债 10Y−2Y 期限利差一张。
 # 期限由前端多选控制显示；Y 轴刻度步长按所选期限数值自适应、不从 0 起（前端渲染）。
 BOND_CHART_SPECS: list[dict[str, Any]] = [
     {
         "id": "trade_bond_cn", "title": "中国国债收益率曲线",
-        "note": "中国国债 1/5/10/30 年，单位 %；顶部「期限」可多选，默认展示 1 年与 10 年；"
-                "Y 轴刻度步长随所选期限数值自适应，范围自适应（不从 0 起）",
+        "note": "中国国债 1/2/5/10/30 年，单位 %；顶部「期限」可多选，默认展示 1 年与 10 年；"
+                "Y 轴刻度步长随所选期限数值自适应，范围自适应（不从 0 起）；"
+                "中国 2 年期由东财中美国债收益率接口提供（中债曲线无 2 年列）",
         "layout": "trade_bond_yield",
         "y_axes": [
             {"name": "中国国债 (%)", "position": "left"},
@@ -1721,7 +1803,7 @@ BOND_CHART_SPECS: list[dict[str, Any]] = [
     },
     {
         "id": "trade_bond_us", "title": "美国国债收益率曲线",
-        "note": "美国国债 1/5/10/30 年，单位 %；顶部「期限」可多选，默认展示 1 年与 10 年；"
+        "note": "美国国债 1/2/5/10/30 年，单位 %；顶部「期限」可多选，默认展示 1 年与 10 年；"
                 "Y 轴刻度步长随所选期限数值自适应，范围自适应（不从 0 起）；"
                 "美国 1 年期自 2023-01 起有值，更早区间该线自然留空",
         "layout": "trade_bond_yield",
@@ -1732,7 +1814,7 @@ BOND_CHART_SPECS: list[dict[str, Any]] = [
     {
         "id": "trade_bond_spread", "title": "中美国债利差（美 − 中）",
         "note": "同期限利差 = 美国国债收益率 − 中国国债收益率（%）；顶部「期限」多选与中国 / 美国图共用："
-                "任一国家勾选该期限即展示对应利差（默认 1 年 / 10 年），任一边缺值该日留空、不插值；"
+                "任一国家勾选该期限即展示对应利差（默认 1 年 / 10 年，可选 2 年），任一边缺值该日留空、不插值；"
                 "Y 轴自适应（不从 0 起）；区间出现负值（倒挂）时画 0 分界虚线；"
                 "最高 / 最低点随对应利差线标注",
         "layout": "trade_bond_yield",
@@ -1740,30 +1822,44 @@ BOND_CHART_SPECS: list[dict[str, Any]] = [
             {"name": "中美利差 (%)", "position": "left"},
         ],
     },
+    {
+        "id": "trade_bond_us_spread", "title": "图4：美国国债 10Y−2Y 利差",
+        "note": "美债期限利差 = 10 年期美债收益率 − 2 年期美债收益率（%，us_10y − us_2y）；"
+                "任一边缺值该日留空、不插值；固定展示，不随顶部「期限」多选隐藏；"
+                "Y 轴自适应非 0 起点并留白；区间出现负值（倒挂）时画 0 分界虚线并显示倒挂浅红区域",
+        "layout": "trade_bond_yield",
+        "y_axes": [
+            {"name": "美债10Y−2Y利差 (%)", "position": "left"},
+        ],
+    },
 ]
 
 # 债券图可选期限：code → (序列名, 原始列, 所属图序号：0=中国图 / 1=美国图)
 BOND_TERMS = [
     ("cn_1y", "中国国债1年", "cn_1y", 0),
+    ("cn_2y", "中国国债2年", "cn_2y", 0),
     ("cn_5y", "中国国债5年", "cn_5y", 0),
     ("cn_10y", "中国国债10年", "cn_10y", 0),
     ("cn_30y", "中国国债30年", "cn_30y", 0),
     ("us_1y", "美国国债1年", "us_1y", 1),
+    ("us_2y", "美国国债2年", "us_2y", 1),
     ("us_5y", "美国国债5年", "us_5y", 1),
     ("us_10y", "美国国债10年", "us_10y", 1),
     ("us_30y", "美国国债30年", "us_30y", 1),
 ]
 DEFAULT_BOND_TERMS = ("cn_1y", "cn_10y", "us_1y", "us_10y")
 # 利差图（第三张）：同期限利差 = 美债收益率 − 中债收益率（%）。
-# (term, 序列名, 中债列, 美债列)；配色沿用同一期限固定色（1年蓝 / 5年绿 / 10年橙 / 30年紫）。
+# (term, 序列名, 中债列, 美债列)；配色沿用同一期限固定色（1年蓝 / 2年紫红 / 5年绿 / 10年橙 / 30年紫）。
 BOND_SPREAD_TERMS = (
     ("1y", "中美利差1年", "cn_1y", "us_1y"),
+    ("2y", "中美利差2年", "cn_2y", "us_2y"),
     ("5y", "中美利差5年", "cn_5y", "us_5y"),
     ("10y", "中美利差10年", "cn_10y", "us_10y"),
     ("30y", "中美利差30年", "cn_30y", "us_30y"),
 )
 BOND_SPREAD_COLORS = {
-    "1y": "#2563eb", "5y": "#16a36a", "10y": "#ea8c28", "30y": "#8056d8",
+    "1y": "#2563eb", "2y": "#c026d3", "5y": "#16a36a",
+    "10y": "#ea8c28", "30y": "#8056d8",
 }
 
 # 股指期货看板（日交易顶部「股指期货」Tab）：IF/IH/IC/IM 四品种各一张上下双图。
@@ -2367,16 +2463,17 @@ def build_trade_charts(trade_df: pd.DataFrame, days: int | None = None,
 
 def build_bond_charts(trade_df: pd.DataFrame, months: int = 12,
                       start: str | None = None, end: str | None = None) -> list[dict]:
-    """装配债券看板：中国、美国国债收益率 + 中美国债利差（美 − 中），共 3 图。
+    """装配债券看板：中国/美国国债收益率 + 中美国债利差（美 − 中）+ 美债 10Y−2Y 利差，共 4 图。
     中美实际利率已迁至「中国宏观」图12（与宏观共用日期区间，自适应非 0 起点）。
 
     数据与日交易共用 trade_observation 宽表，日期口径也一致：
     start/end 任一给出即按精确区间过滤，优先于 months；否则按近 months 个月
-    （基于最大交易日回推，0=全部）。后端一次装配全部 8 条收益率序列（分属中美两图）
-    与 4 条同期限利差序列（第三图，美债 − 中债，任一边缺值该日留空），
-    每图各自 y_axis_index=0；前端「期限」多选只负责显示哪些，不做二次取数或插值。
-    利差序列额外带 term / color / parts（[日期, 美债, 中债]，供 tooltip 展示分项）。
-    前端对债券图 Y 轴 scale 自适应且不从 0 起，刻度步长随可见区间自适应。
+    （基于最大交易日回推，0=全部）。后端一次装配全部 10 条收益率序列（分属中美两图）
+    与 5 条同期限利差序列（第三图，美债 − 中债，任一边缺值该日留空），
+    以及美债 10Y−2Y 期限利差（第四图，us_10y − us_2y，任一边缺值该日留空）；
+    每图各自 y_axis_index=0；前端「期限」多选只负责显示哪些（第四图固定展示），不做二次取数或插值。
+    利差序列额外带 term / color / parts（中美：[日期, 美债, 中债]；美债 10Y−2Y：[日期, 10Y, 2Y]，
+    供 tooltip 展示分项）。前端对债券图 Y 轴 scale 自适应且不从 0 起，刻度步长随可见区间自适应。
     """
     if trade_df is None or trade_df.empty:
         return [_chart(spec, []) for spec in BOND_CHART_SPECS]
@@ -2422,11 +2519,30 @@ def build_bond_charts(trade_df: pd.DataFrame, months: int = 12,
             parts.append([dates[i], round(float(u), 4), round(float(c), 4)])
         return {**meta, "data": data, "parts": parts}
 
+    def us_spread_series() -> dict:
+        """美债 10Y−2Y 期限利差 = us_10y − us_2y（任一边缺值留空，不插值）。"""
+        u10 = numeric.get("us_10y")
+        u2 = numeric.get("us_2y")
+        meta = {"name": "美债 10Y−2Y 利差", "color": "#2563eb",
+                "y_axis_index": 0, "type": "line"}
+        if u10 is None or u2 is None:
+            return {**meta, "data": [], "parts": []}
+        data: list[list[Any]] = []
+        parts: list[list[Any]] = []
+        for i in range(len(dates)):
+            a, b = u10[i], u2[i]
+            if a != a or b != b:  # 任一期限缺值：该日留空，不插值
+                continue
+            data.append([dates[i], round(float(a) - float(b), 4)])
+            parts.append([dates[i], round(float(a), 4), round(float(b), 4)])
+        return {**meta, "data": data, "parts": parts}
+
     by_chart: list[list[dict]] = [[] for _ in BOND_CHART_SPECS]
     for _, name, col, chart_idx in BOND_TERMS:
         by_chart[chart_idx].append(series(name, col))
     by_chart[2] = [spread_series(term, name, cn_col, us_col)
                    for term, name, cn_col, us_col in BOND_SPREAD_TERMS]
+    by_chart[3] = [us_spread_series()]
     return [_chart(spec, rows) for spec, rows in zip(BOND_CHART_SPECS, by_chart)]
 
 

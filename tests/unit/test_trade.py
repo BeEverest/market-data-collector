@@ -278,7 +278,7 @@ class TestTradeStorage:
         assert df.iloc[0]["concentration5"] > 0
         snap = latest_snapshot(db_path)
         assert snap["coverage"]["trade_days"] == 1
-        assert len(snap["indicators"]) == 20
+        assert len(snap["indicators"]) == 22
 
     def test_recompute_ignores_truncated_snapshot(self, db_path):
         """残缺快照（实测只回补 18 只）不得覆盖乐咕集中度与东财涨跌家数。"""
@@ -969,25 +969,26 @@ def test_indicator_codes():
         "MARGIN_BALANCE", "FINANCING_BALANCE", "SECURITIES_BALANCE",
         "FINANCING_TO_FLOAT_MV", "FINANCING_BUY_PCT", "ACTIVE_INVESTORS",
         "RISK_PREMIUM", "TURNOVER_RATE",
-        "CN_BOND_1Y", "CN_BOND_5Y", "CN_BOND_10Y", "CN_BOND_30Y",
-        "US_BOND_1Y", "US_BOND_5Y", "US_BOND_10Y", "US_BOND_30Y",
+        "CN_BOND_1Y", "CN_BOND_2Y", "CN_BOND_5Y", "CN_BOND_10Y", "CN_BOND_30Y",
+        "US_BOND_1Y", "US_BOND_2Y", "US_BOND_5Y", "US_BOND_10Y", "US_BOND_30Y",
     }
 
 
 class TestBondYield:
-    """日交易 · 国债收益率：中/美各 1·5·10·30 年，采集直取、计算透传、看板双轴。"""
+    """日交易 · 国债收益率：中/美各 1·2·5·10·30 年，采集直取、计算透传、看板双轴。"""
 
     @staticmethod
     def _bond_row(**kw):
-        base = {"trade_date": "2026-12-01", "cn_1y": 1.1713, "cn_5y": 1.3075,
-                "cn_10y": 1.5626, "cn_30y": 2.0471, "us_1y": 4.7003,
-                "us_5y": 4.89, "us_10y": 5.06, "us_30y": 5.41}
+        base = {"trade_date": "2026-12-01", "cn_1y": 1.1713, "cn_2y": 1.2035,
+                "cn_5y": 1.3075, "cn_10y": 1.5626, "cn_30y": 2.0471,
+                "us_1y": 4.7003, "us_2y": 4.6234, "us_5y": 4.89,
+                "us_10y": 5.06, "us_30y": 5.41}
         base.update(kw)
         return base
 
     def test_indicators_group_and_unit(self):
-        for code in ("CN_BOND_1Y", "CN_BOND_5Y", "CN_BOND_10Y", "CN_BOND_30Y",
-                     "US_BOND_1Y", "US_BOND_5Y", "US_BOND_10Y", "US_BOND_30Y"):
+        for code in ("CN_BOND_1Y", "CN_BOND_2Y", "CN_BOND_5Y", "CN_BOND_10Y", "CN_BOND_30Y",
+                     "US_BOND_1Y", "US_BOND_2Y", "US_BOND_5Y", "US_BOND_10Y", "US_BOND_30Y"):
             meta = INDICATORS[code]
             assert meta["group"] == "C"
             assert meta["unit"] == "%"
@@ -997,15 +998,17 @@ class TestBondYield:
         rec = compute_trade(None, None, None, None, "2026-12-01",
                             bond_row=self._bond_row())
         assert rec["cn_1y"] == pytest.approx(1.1713)
+        assert rec["cn_2y"] == pytest.approx(1.2035)
         assert rec["cn_30y"] == pytest.approx(2.0471)
         assert rec["us_1y"] == pytest.approx(4.7003)
+        assert rec["us_2y"] == pytest.approx(4.6234)
         assert rec["us_30y"] == pytest.approx(5.41)
         assert "bond_yield" in rec["source_set"]
 
     def test_missing_bond_row_leaves_columns_none(self):
         rec = compute_trade(None, None, None, None, "2026-12-01")
-        for col in ("cn_1y", "cn_5y", "cn_10y", "cn_30y",
-                    "us_1y", "us_5y", "us_10y", "us_30y"):
+        for col in ("cn_1y", "cn_2y", "cn_5y", "cn_10y", "cn_30y",
+                    "us_1y", "us_2y", "us_5y", "us_10y", "us_30y"):
             assert rec[col] is None
         assert "bond_yield" not in rec["source_set"]
 
@@ -1112,8 +1115,9 @@ class TestBondYield:
         def bond_zh_us_yield_em(start_date):
             start = "2023-01-01"
             rows = [{"日期": d.strftime("%Y-%m-%d"),
-                     "美国国债收益率5年": 4.1, "美国国债收益率10年": 4.3,
-                     "美国国债收益率30年": 4.5}
+                     "中国国债收益率2年": 1.2,
+                     "美国国债收益率2年": 3.9, "美国国债收益率5年": 4.1,
+                     "美国国债收益率10年": 4.3, "美国国债收益率30年": 4.5}
                     for d in _days(start.replace("-", ""), "20261222")]
             return pd.DataFrame(rows)
 
@@ -1147,6 +1151,11 @@ class TestBondYield:
         assert out["cn_10y"].notna().sum() > 900
         assert out["us_10y"].notna().sum() > 900
         assert out.loc[out["trade_date"] == "2023-01-03", "cn_10y"].iloc[0] == pytest.approx(1.5)
+        # 2 年期：中国 2 年与美国 2 年均来自东财中美国债收益率接口
+        assert out["cn_2y"].notna().sum() > 900
+        assert out["us_2y"].notna().sum() > 900
+        first = out[out["trade_date"] == "2023-01-03"].iloc[0]
+        assert first["cn_2y"] == pytest.approx(1.2) and first["us_2y"] == pytest.approx(3.9)
 
     def test_collect_bond_china_empty_is_reported_as_partial_error(self, monkeypatch):
         """中国源空返时不再静默：监控 partial_errors / error 显式记录，美债数据仍正常。"""
@@ -1176,9 +1185,10 @@ class TestBondYield:
             "trade_turnover", "trade_financing_pct"]
         charts = build_bond_charts(df, months=0)
         assert [c["id"] for c in charts] == [
-            "trade_bond_cn", "trade_bond_us", "trade_bond_spread"]
+            "trade_bond_cn", "trade_bond_us", "trade_bond_spread", "trade_bond_us_spread"]
         assert [c["title"] for c in charts] == [
-            "中国国债收益率曲线", "美国国债收益率曲线", "中美国债利差（美 − 中）"]
+            "中国国债收益率曲线", "美国国债收益率曲线", "中美国债利差（美 − 中）",
+            "图4：美国国债 10Y−2Y 利差"]
         assert all(c["layout"] == "trade_bond_yield" for c in charts)
         assert [a["name"] for a in charts[0]["y_axes"]] == ["中国国债 (%)"]
         assert [a["name"] for a in charts[1]["y_axes"]] == ["美国国债 (%)"]
@@ -1208,10 +1218,10 @@ class TestBondYield:
         assert spread["中美利差30年"]["term"] == "30y"
         assert spread["中美利差30年"]["data"] == [
             ["2026-11-30", 3.24], ["2026-12-01", 3.36]]
-        # 空数据仍返回三张空图
+        # 空数据仍返回四张空图
         empty = build_bond_charts(pd.DataFrame(), months=0)
         assert [c["id"] for c in empty] == [
-            "trade_bond_cn", "trade_bond_us", "trade_bond_spread"]
+            "trade_bond_cn", "trade_bond_us", "trade_bond_spread", "trade_bond_us_spread"]
         assert all(c["series"] == [] for c in empty)
 
     def test_bond_spread_missing_side_day_is_gap(self):
@@ -1224,12 +1234,52 @@ class TestBondYield:
         ])
         charts = build_bond_charts(df, months=0)
         assert [c["id"] for c in charts] == [
-            "trade_bond_cn", "trade_bond_us", "trade_bond_spread"]
+            "trade_bond_cn", "trade_bond_us", "trade_bond_spread", "trade_bond_us_spread"]
         spread = {s["name"]: s for s in charts[2]["series"]}
         s10 = spread["中美利差10年"]
         assert s10["data"] == [["2026-11-30", -0.1], ["2026-12-03", 3.32]]
         assert s10["parts"] == [
             ["2026-11-30", 1.4, 1.5], ["2026-12-03", 4.84, 1.52]]
+
+
+    def test_two_year_yields_roundtrip_into_wide_table(self, base, config, db_path):
+        storage.upsert_trade_bond_yield(db_path, pd.DataFrame([{
+            "trade_date": "2026-12-01", "cn_2y": 1.2035, "us_2y": 4.6234,
+            "cn_10y": 1.5626, "us_10y": 5.06, "source": "test", "collected_at": "now",
+        }]), "rid")
+        raw = storage.read_trade_raw(db_path, "bond_yield", "2026-12-01", "2026-12-01").iloc[0]
+        assert raw["cn_2y"] == pytest.approx(1.2035) and raw["us_2y"] == pytest.approx(4.6234)
+        recompute_trade(db_path, config=config, full=False)
+        wide = storage.read_trade(db_path, "2026-12-01", "2026-12-01").iloc[0]
+        assert wide["cn_2y"] == pytest.approx(1.2035) and wide["us_2y"] == pytest.approx(4.6234)
+        # 单源缺值（None）不覆盖已有 2 年值
+        storage.upsert_trade_bond_yield(db_path, pd.DataFrame([{
+            "trade_date": "2026-12-01", "cn_2y": None, "us_2y": None,
+            "source": "test", "collected_at": "now2",
+        }]), "rid2")
+        raw = storage.read_trade_raw(db_path, "bond_yield", "2026-12-01", "2026-12-01").iloc[0]
+        assert raw["cn_2y"] == pytest.approx(1.2035) and raw["us_2y"] == pytest.approx(4.6234)
+
+    def test_bond_us_10y_2y_spread_chart(self):
+        """图4 美债 10Y−2Y 利差：us_10y − us_2y，任一边缺值留空，负值（倒挂）保留原值。"""
+        df = pd.DataFrame([
+            {"trade_date": "2026-11-30", "us_2y": 4.60, "us_10y": 4.93},
+            {"trade_date": "2026-12-01", "us_2y": None, "us_10y": 5.06},
+            {"trade_date": "2026-12-02", "us_2y": 4.80, "us_10y": None},
+            {"trade_date": "2026-12-03", "us_2y": 4.90, "us_10y": 4.70},
+        ])
+        charts = build_bond_charts(df, months=0)
+        assert [c["id"] for c in charts] == [
+            "trade_bond_cn", "trade_bond_us", "trade_bond_spread", "trade_bond_us_spread"]
+        chart = charts[3]
+        assert chart["title"] == "图4：美国国债 10Y−2Y 利差"
+        assert chart["y_axes"] == [{"name": "美债10Y−2Y利差 (%)", "position": "left"}]
+        assert len(chart["series"]) == 1
+        s = chart["series"][0]
+        assert s["name"] == "美债 10Y−2Y 利差" and s["y_axis_index"] == 0
+        assert s["data"] == [["2026-11-30", 0.33], ["2026-12-03", -0.2]]
+        assert s["parts"] == [
+            ["2026-11-30", 4.93, 4.6], ["2026-12-03", 4.7, 4.9]]
 
 
 class TestIndexFutures:

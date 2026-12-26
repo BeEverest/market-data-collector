@@ -3141,23 +3141,25 @@ function hydrateTables(){
 }
 const DASH_TITLE = {macro:'中国宏观',macro_us:'美国宏观',fund:'基金行业',etf:'ETF 维度',trade:'市场成交与两融',futures:'股指期货',bond:'债券',valuation:'估值',financing:'融资回报'};
 const DASH_SUB = {
-  macro:'12 张图 · 统一日期联动 · 含图11 巴菲特指标（80% 分界线 / 100% 警戒线 + 下方合理区间）/ 图12 中美实际利率（0 分界线）· 自适应非0起点留白',
+  macro:'17 张图 · 统一日期联动 · 含图11 巴菲特指标（80% 分界线 / 100% 警戒线 + 下方合理区间）/ 图12 中美实际利率（0 分界线）/ 图13–图17 产成品存货、规上工业增加值、PMI、PMI剪刀差、工业产能利用率 · 自适应非0起点留白',
   macro_us:'4 张图 · 东方财富美国经济数据口径 · 统一日期联动',
   fund:'2 张图 · AMAC 公募基金月度统计 · 统一日期联动',
   etf:'汇金 / 黄金 / 宽基 · 顶部标签切换 · 日/周/月时间维度 · 日期联动',
   trade:'6 张图 · 图1–图6 共用所选日期区间 · 图5/图6 所选区间 10/50/90 分位线',
   futures:'4 品种 × 双口径（默认当前主力单合约 / 可切滚动主力）· 多空单量/净仓位 + 结算价/基准指数/基差 · 上下双图联动 · 横轴可滚动',
-  bond:'3 张图 · 中国 / 美国国债收益率 + 中美国债利差 · 纵轴自适应 · 期限多选共用（中美实际利率已移至中国宏观图12）',
+  bond:'4 张图 · 中国 / 美国国债收益率 + 中美国债利差 + 美债 10Y−2Y 利差 · 纵轴自适应 · 期限多选共用（1/2/5/10/30 年）',
   valuation:'',
 };
-/* 债券看板期限多选：后端一次给全 8 条序列，前端只控制显示哪几条。
+/* 债券看板期限多选：后端一次给全 10 条序列，前端只控制显示哪几条。
    与 processors/dashboard.py 的 BOND_TERMS / DEFAULT_BOND_TERMS 保持一致。 */
 // 第二列与后端 series.name 完全一致，renderDash 靠它匹配并过滤序列
 const BOND_TERM_OPTIONS = [
-  ['cn_1y','中国国债1年','中国',0], ['cn_5y','中国国债5年','中国',0],
-  ['cn_10y','中国国债10年','中国',0], ['cn_30y','中国国债30年','中国',0],
-  ['us_1y','美国国债1年','美国',1], ['us_5y','美国国债5年','美国',1],
-  ['us_10y','美国国债10年','美国',1], ['us_30y','美国国债30年','美国',1],
+  ['cn_1y','中国国债1年','中国',0], ['cn_2y','中国国债2年','中国',0],
+  ['cn_5y','中国国债5年','中国',0], ['cn_10y','中国国债10年','中国',0],
+  ['cn_30y','中国国债30年','中国',0],
+  ['us_1y','美国国债1年','美国',1], ['us_2y','美国国债2年','美国',1],
+  ['us_5y','美国国债5年','美国',1], ['us_10y','美国国债10年','美国',1],
+  ['us_30y','美国国债30年','美国',1],
 ];
 const BOND_DEFAULT_TERMS = ['cn_1y','cn_10y','us_1y','us_10y'];
 const BOND_STATE_KEY = 'mdp_bond_terms';
@@ -3180,7 +3182,7 @@ function syncBondTermUi(){
   $$('[data-bond-term-label]').forEach(el=>{ el.textContent = bondTermLabel(); });
 }
 function bondTermLabel(){
-  if(State.bondTerms.length === BOND_TERM_OPTIONS.length) return '全部 8 项';
+  if(State.bondTerms.length === BOND_TERM_OPTIONS.length) return '全部 10 项';
   if(State.bondTerms.length === BOND_DEFAULT_TERMS.length
      && State.bondTerms.every(x=>BOND_DEFAULT_TERMS.includes(x))) return '1年 / 10年';
   return State.bondTerms.map(c=>BOND_TERM_OPTIONS.find(t=>t[0]===c)?.[1]||c).join('、');
@@ -3377,7 +3379,7 @@ function dashShell(grp){
     : grp==='macro_us' ? '数据来源：东方财富 RPT_ECONOMICVALUE_USA（美国经济数据）'
     : grp==='fund' ? '数据来源：中国证券投资基金业协会（AMAC）月度统计，2018 年起，缺月留空不插值'
     : grp==='futures' ? '数据来源：中金所会员持仓排名（前20合计）+ 期指日行情 + 新浪基准指数（akshare）· IF 沪深300 / IH 上证50 / IC 中证500 / IM 中证1000 · 主力合约（东财主力连续规则）；当前主力单合约取全合约表该合约完整历史，滚动主力取主力表逐日拼接'
-    : grp==='bond' ? '中国 / 美国国债收益率各一图 + 中美国债利差（美 − 中）· 1/5/10/30 年 · 单位 % · 期限多选共用 · 刻度步长自适应纵轴'
+    : grp==='bond' ? '中国 / 美国国债收益率各一图 + 中美国债利差（美 − 中）+ 美债 10Y−2Y 利差 · 1/2/5/10/30 年 · 单位 % · 期限多选共用 · 刻度步长自适应纵轴'
     : grp==='valuation' ? ''
     : grp==='trade' ? '图1–图6 共用所选日期区间 · 图5/图6 按所选区间全部样本计算 10/50/90 分位与当前百分位（融资不跨 2023-08-28 断点）' : '';
   const ctl = grp==='financing'
@@ -4296,6 +4298,7 @@ function axisOpt(ax,i){
 const MACRO_CHART_IDS = new Set([
   'gdp_trade','import_export','fai_investment','price','credit','money_gap','loan_new_chart','hh_deposit','gold','m2_market',  // 中国宏观 10 图
   'buffett', 'trade_real_rate',  // 中国宏观图11 巴菲特指标 + 图12 中美实际利率（统一两位小数 %）
+  'finished_inventory','industrial_value','pmi','pmi_scissors','capacity_utilization',  // 中国宏观图13–图17 景气与库存
   'us_gdp','us_prices','us_employment','us_rates',                                                           // 美国宏观 4 图
 ]);
 // 轴名里的单位：优先取括号内（「同比 (%)」→ %、「非农就业人数 (千人)」→ 千人）；
@@ -4510,8 +4513,8 @@ const CHART_EXTREMA_RULES = {
 };
 /* 利差图顶部「最新利差」条：按前端已筛选的期限序列取区间最后一个有效点，
    与图内曲线同源（随期限多选 / 日期区间重绘自动更新）。 */
-const BOND_SPREAD_LABELS = {'1y':'1年','5y':'5年','10y':'10年','30y':'30年'};
-const BOND_SPREAD_COLORS = {'1y':'#2563eb','5y':'#16a36a','10y':'#ea8c28','30y':'#8056d8'};
+const BOND_SPREAD_LABELS = {'1y':'1年','2y':'2年','5y':'5年','10y':'10年','30y':'30年'};
+const BOND_SPREAD_COLORS = {'1y':'#2563eb','2y':'#c026d3','5y':'#16a36a','10y':'#ea8c28','30y':'#8056d8'};
 function bondSpreadLatestHtml(series){
   const list = series || [];
   const chips = list.map(s=>{
@@ -4548,9 +4551,12 @@ function renderChartNode(node, chart, months, opts){
     || chart.id==='trade_bond' || chart.id==='trade_bond_cn' || chart.id==='trade_bond_us'
     || chart.id==='trade_bond_spread';
   const isBondSpread = isBond && (chart.id==='trade_bond_spread' || chart.layout==='trade_bond_spread');
-  // 利差图 tooltip 分项：后端 series.parts = [日期, 美债收益率, 中债收益率]，按 序列名|日期 建索引
+  // 图4 美债 10Y−2Y 期限利差：也是利差图（有 parts 分项 / 负值倒挂），但与中美利差用不同分项文案
+  const isUsSpread = isBond && chart.id==='trade_bond_us_spread';
+  const isSpreadChart = isBondSpread || isUsSpread;
+  // 利差图 tooltip 分项：后端 series.parts = [日期, 一边收益率, 另一边收益率]（中美=[美,中]、10Y−2Y=[10Y,2Y]），按 序列名|日期 建索引
   const bondSpreadParts = new Map();
-  if(isBondSpread){
+  if(isSpreadChart){
     (chart.series||[]).forEach(s=>(s.parts||[]).forEach(pt=>{
       if(Array.isArray(pt) && pt.length>=3) bondSpreadParts.set(`${s.name}|${pt[0]}`, pt);
     }));
@@ -4627,7 +4633,8 @@ function renderChartNode(node, chart, months, opts){
     }
     return {
       name:s.name, type:s.type||'line', data, yAxisIndex:s.y_axis_index||0,
-      smooth:true, showSymbol:false, connectNulls:true,
+      smooth:true, showSymbol:!!s.markers, ...(s.markers?{symbol:'circle',symbolSize:6}:{}),
+      connectNulls:true,
       lineStyle:{width:2,color:base,...(s.dash?{type:'dashed'}:{})},
       itemStyle:{color:base},
       // 增量柱日频一年 300 根：按类目宽度取 55%，避免柱子挤成色块盖住折线；
@@ -4638,19 +4645,29 @@ function renderChartNode(node, chart, months, opts){
       ...(markArea ? {markArea} : {}),
     };
   });
-  // 利差图：所选期限出现负值（中美利差倒挂）时，在首条序列画 0 分界虚线
-  if(isBondSpread && series.length){
+  // 利差图：所选期限出现负值（中美利差 / 美债 10Y−2Y 倒挂）时，在首条序列画 0 分界虚线；
+  // 美债 10Y−2Y 另画 0 以下倒挂浅红区域（从 0 到区间最低值）
+  if(isSpreadChart && series.length){
     const allVals = [];
     series.forEach(s=>(s.data||[]).forEach(v=>{
       if(v==null || v==='') return;
       const n = Number(v);
       if(Number.isFinite(n)) allVals.push(n);
     }));
-    if(allVals.length && Math.min(...allVals) < 0){
+    const minVal = allVals.length ? Math.min(...allVals) : 0;
+    if(allVals.length && minVal < 0){
       series[0].markLine = {silent:true, symbol:['none','none'], animation:false,
         lineStyle:{color:'rgba(245,184,92,.7)', type:'dashed', width:1},
         label:{show:true, formatter:'0 分界线', position:'insideEndTop', color:'#f5b85c', fontSize:9},
         data:[{yAxis:0}]};
+      if(isUsSpread){
+        series[0].markArea = {silent:true, animation:false,
+          data:[[{yAxis:0, name:'倒挂区（利差 < 0）',
+                 itemStyle:{color:'rgba(229,72,77,0.08)'},
+                 label:{show:true, formatter:'倒挂区（利差 < 0）', position:'insideBottomLeft',
+                        color:'#c5282d', fontSize:9}},
+                {yAxis:minVal}]]};
+      }
     }
   }
   const maxIdx = Math.max(0,...series.map(s=>s.yAxisIndex));
@@ -4758,7 +4775,7 @@ function renderChartNode(node, chart, months, opts){
     tooltip.formatter = params => {
       const rows = Array.isArray(params) ? params : (params ? [params] : []);
       if(!rows.length) return '';
-      const title = esc(isBondSpread
+      const title = esc(isSpreadChart
         ? (categories[rows[0]?.dataIndex] ?? rows[0]?.axisValue ?? rows[0]?.axisValueLabel ?? '')
         : (rows[0]?.axisValueLabel ?? rows[0]?.name ?? ''));
       const body = rows.map(p=>{
@@ -4766,12 +4783,15 @@ function renderChartNode(node, chart, months, opts){
         const val = (raw==null||raw==='') ? '—'
           : Number(raw).toLocaleString('zh-CN',{maximumFractionDigits:3}) + ' %';
         let sub = '';
-        if(isBondSpread){
+        if(isSpreadChart){
           const date = categories[p.dataIndex] ?? title;
           const pt = bondSpreadParts.get(`${p.seriesName}|${date}`);
           if(pt){
             sub = `<div style="font-size:10px;color:#9bb0cc;margin-left:13px;margin-top:1px">`
-              + `美 ${pct3(pt[1])} − 中 ${pct3(pt[2])}</div>`;
+              + (isUsSpread
+                ? `10 年期美债 ${pct3(pt[1])} − 2 年期美债 ${pct3(pt[2])}`
+                : `美 ${pct3(pt[1])} − 中 ${pct3(pt[2])}`)
+              + `</div>`;
           }
         }
         return `<div style="margin-top:3px"><div style="display:flex;justify-content:space-between;gap:18px;align-items:center">`
@@ -6012,8 +6032,9 @@ function renderDash(){
     if(picked.length) allCharts = picked;
     else allCharts = allCharts.filter(c=>(c.mode||'current')==='current');
   }
-  // 债券维度：后端一次给全 8 条收益率序列 + 4 条同期限利差序列，前端按多选只保留勾选的（副本，不污染 DB 原数据）。
+  // 债券维度：后端一次给全 10 条收益率序列 + 5 条同期限利差序列，前端按多选只保留勾选的（副本，不污染 DB 原数据）。
   // 利差图（第三张）与顶部期限多选共用：任一国家勾选该期限（如 cn_5y 或 us_5y）即展示对应利差线。
+  // 第四张美债 10Y−2Y 利差固定展示，不随期限多选隐藏（series 名未出现在 BOND_TERM_OPTIONS 中 → 保留）。
   if(grp==='bond') allCharts = allCharts.map(c=>{
     if(c.id==='trade_bond_spread'){
       return {...c, series:(c.series||[]).filter(s=>{
@@ -6074,7 +6095,7 @@ function renderDash(){
   }else if(meta) meta.textContent = grp==='financing'
     ? ''
     : grp==='etf' ? `当前维度：${dimLabel} · 时间维度：${periodLabel} · 已渲染 ${list.length} 图`
-    : grp==='bond' ? `已选 ${State.bondTerms.length} 项期限（${bondTermLabel()}）· 中美各 1 图 + 利差 1 图 · ${list.reduce((n,c)=>n+(c.series?.length||0),0)} 条曲线`
+    : grp==='bond' ? `已选 ${State.bondTerms.length} 项期限（${bondTermLabel()}）· 中美各 1 图 + 中美利差 1 图 + 美债 10Y−2Y 1 图 · ${list.reduce((n,c)=>n+(c.series?.length||0),0)} 条曲线`
     : grp==='futures' ? `${State.futuresMode==='rolling'?'滚动主力':'当前主力单合约'} · 4 品种 · 每图上下双 grid · 多空单量/净仓位 + 结算价/基准指数/基差 · 已渲染 ${list.length} 图`
     : `已渲染 ${list.length} 图`;
   // ETF 顶部标签的点击由全局事件委托统一处理（见 bindEvents），

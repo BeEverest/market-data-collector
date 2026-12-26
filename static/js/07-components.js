@@ -655,23 +655,25 @@ function hydrateTables(){
 }
 const DASH_TITLE = {macro:'中国宏观',macro_us:'美国宏观',fund:'基金行业',etf:'ETF 维度',trade:'市场成交与两融',futures:'股指期货',bond:'债券',valuation:'估值',financing:'融资回报'};
 const DASH_SUB = {
-  macro:'12 张图 · 统一日期联动 · 含图11 巴菲特指标（80% 分界线 / 100% 警戒线 + 下方合理区间）/ 图12 中美实际利率（0 分界线）· 自适应非0起点留白',
+  macro:'17 张图 · 统一日期联动 · 含图11 巴菲特指标（80% 分界线 / 100% 警戒线 + 下方合理区间）/ 图12 中美实际利率（0 分界线）/ 图13–图17 产成品存货、规上工业增加值、PMI、PMI剪刀差、工业产能利用率 · 自适应非0起点留白',
   macro_us:'4 张图 · 东方财富美国经济数据口径 · 统一日期联动',
   fund:'2 张图 · AMAC 公募基金月度统计 · 统一日期联动',
   etf:'汇金 / 黄金 / 宽基 · 顶部标签切换 · 日/周/月时间维度 · 日期联动',
   trade:'6 张图 · 图1–图6 共用所选日期区间 · 图5/图6 所选区间 10/50/90 分位线',
   futures:'4 品种 × 双口径（默认当前主力单合约 / 可切滚动主力）· 多空单量/净仓位 + 结算价/基准指数/基差 · 上下双图联动 · 横轴可滚动',
-  bond:'3 张图 · 中国 / 美国国债收益率 + 中美国债利差 · 纵轴自适应 · 期限多选共用（中美实际利率已移至中国宏观图12）',
+  bond:'4 张图 · 中国 / 美国国债收益率 + 中美国债利差 + 美债 10Y−2Y 利差 · 纵轴自适应 · 期限多选共用（1/2/5/10/30 年）',
   valuation:'',
 };
-/* 债券看板期限多选：后端一次给全 8 条序列，前端只控制显示哪几条。
+/* 债券看板期限多选：后端一次给全 10 条序列，前端只控制显示哪几条。
    与 processors/dashboard.py 的 BOND_TERMS / DEFAULT_BOND_TERMS 保持一致。 */
 // 第二列与后端 series.name 完全一致，renderDash 靠它匹配并过滤序列
 const BOND_TERM_OPTIONS = [
-  ['cn_1y','中国国债1年','中国',0], ['cn_5y','中国国债5年','中国',0],
-  ['cn_10y','中国国债10年','中国',0], ['cn_30y','中国国债30年','中国',0],
-  ['us_1y','美国国债1年','美国',1], ['us_5y','美国国债5年','美国',1],
-  ['us_10y','美国国债10年','美国',1], ['us_30y','美国国债30年','美国',1],
+  ['cn_1y','中国国债1年','中国',0], ['cn_2y','中国国债2年','中国',0],
+  ['cn_5y','中国国债5年','中国',0], ['cn_10y','中国国债10年','中国',0],
+  ['cn_30y','中国国债30年','中国',0],
+  ['us_1y','美国国债1年','美国',1], ['us_2y','美国国债2年','美国',1],
+  ['us_5y','美国国债5年','美国',1], ['us_10y','美国国债10年','美国',1],
+  ['us_30y','美国国债30年','美国',1],
 ];
 const BOND_DEFAULT_TERMS = ['cn_1y','cn_10y','us_1y','us_10y'];
 const BOND_STATE_KEY = 'mdp_bond_terms';
@@ -694,7 +696,7 @@ function syncBondTermUi(){
   $$('[data-bond-term-label]').forEach(el=>{ el.textContent = bondTermLabel(); });
 }
 function bondTermLabel(){
-  if(State.bondTerms.length === BOND_TERM_OPTIONS.length) return '全部 8 项';
+  if(State.bondTerms.length === BOND_TERM_OPTIONS.length) return '全部 10 项';
   if(State.bondTerms.length === BOND_DEFAULT_TERMS.length
      && State.bondTerms.every(x=>BOND_DEFAULT_TERMS.includes(x))) return '1年 / 10年';
   return State.bondTerms.map(c=>BOND_TERM_OPTIONS.find(t=>t[0]===c)?.[1]||c).join('、');
@@ -891,7 +893,7 @@ function dashShell(grp){
     : grp==='macro_us' ? '数据来源：东方财富 RPT_ECONOMICVALUE_USA（美国经济数据）'
     : grp==='fund' ? '数据来源：中国证券投资基金业协会（AMAC）月度统计，2018 年起，缺月留空不插值'
     : grp==='futures' ? '数据来源：中金所会员持仓排名（前20合计）+ 期指日行情 + 新浪基准指数（akshare）· IF 沪深300 / IH 上证50 / IC 中证500 / IM 中证1000 · 主力合约（东财主力连续规则）；当前主力单合约取全合约表该合约完整历史，滚动主力取主力表逐日拼接'
-    : grp==='bond' ? '中国 / 美国国债收益率各一图 + 中美国债利差（美 − 中）· 1/5/10/30 年 · 单位 % · 期限多选共用 · 刻度步长自适应纵轴'
+    : grp==='bond' ? '中国 / 美国国债收益率各一图 + 中美国债利差（美 − 中）+ 美债 10Y−2Y 利差 · 1/2/5/10/30 年 · 单位 % · 期限多选共用 · 刻度步长自适应纵轴'
     : grp==='valuation' ? ''
     : grp==='trade' ? '图1–图6 共用所选日期区间 · 图5/图6 按所选区间全部样本计算 10/50/90 分位与当前百分位（融资不跨 2023-08-28 断点）' : '';
   const ctl = grp==='financing'

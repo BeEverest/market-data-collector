@@ -84,8 +84,11 @@ INDEX_ROE_SPECS: tuple[tuple[str, str, str], ...] = (
 )
 SOURCE_HIGH_LOW = "乐咕乐股·新高新低统计(stock_a_high_low_statistics)"
 
-# 国债收益率期限（年）→ 落库列前缀。中美各 4 个期限，共 8 列。
-BOND_YIELD_TERMS = (1, 5, 10, 30)
+# 国债收益率期限（年）→ 落库列前缀。中美各 5 个期限（1/2/5/10/30），共 10 列。
+# 中债曲线接口 bond_china_yield 无 2 年列（仅 3月/6月/1/3/5/7/10/30 年），
+# 中国 2 年期与美国 2 年期统一由 bond_zh_us_yield_em（东财）提供。
+BOND_YIELD_TERMS = (1, 2, 5, 10, 30)
+CN_BOND_CHINA_TERMS = (1, 5, 10, 30)
 
 # 中债曲线接口（ak.bond_china_yield）单次查询跨度超过约 1 年即静默返回 0 行（不抛异常），
 # 长区间直接调用会把「上游拒绝」误判成「无数据」，进而覆盖掉历史中国国债列；
@@ -151,9 +154,9 @@ def catalog() -> list[dict]:
                    "指数 PE 11 项（metric=pe，code=标的指数代码）：科创50/创业板指/上证指数/科创综指/中证500/"
                    "中证1000/中证2000/纳斯达克100/标普500/沪深300/中证红利，risk_premium 存 PE 倍数、close 存指数收盘；"
                    "支持按任意指标单独采集（精确采集 series_codes）"},
-        {"code": "bond_yield", "name": "国债收益率（中美各 1/5/10/30 年）", "iface": "bond_china_yield+bond_zh_us_yield_em+bond_gb_us_sina",
+        {"code": "bond_yield", "name": "国债收益率（中美各 1/2/5/10/30 年）", "iface": "bond_china_yield+bond_zh_us_yield_em+bond_gb_us_sina",
          "unit": "%", "granularity": "交易日", "source": SOURCE_BOND_YIELD,
-         "fields": "中国1/5/10/30年期（中债国债收益率曲线）、美国5/10/30年期（bond_zh_us_yield_em）、美国1年期（新浪，2023-01 起）"},
+         "fields": "中国1/5/10/30年期（中债国债收益率曲线）、中国2年期与美国2/5/10/30年期（bond_zh_us_yield_em）、美国1年期（新浪，2023-01 起）"},
         {"code": "index_futures", "name": "股指期货持仓与基差（IF/IH/IC/IM）",
          "iface": "futures_rank_table_cffex+futures_daily_cffex+index_zh_daily_sina",
          "unit": "手/点", "granularity": "交易日", "source": SOURCE_INDEX_FUTURES,
@@ -917,11 +920,11 @@ def _fetch_bond_china_yield(ak, start_date: str, end_date: str, *, retries: int,
 def _collect_bond_yield(start_date: str, end_date: str, *, monitor,
                         collected_at: str, retries: int = 3,
                         retry_interval: float = 2.0) -> pd.DataFrame:
-    """采集中美国债收益率（中国/美国各 1、5、10、30 年期）。
+    """采集中美国债收益率（中国/美国各 1、2、5、10、30 年期）。
 
     三个数据源职责分明，均只取源值、不做任何派生计算：
       - 中国 1/5/10/30 年：bond_china_yield「中债国债收益率曲线」
-      - 美国 5/10/30 年：bond_zh_us_yield_em（一次返回中美两国，历史可回溯到 1990 年代）
+      - 中国 2 年 + 美国 2/5/10/30 年：bond_zh_us_yield_em（一次返回中美两国，历史可回溯到 1990 年代）
       - 美国 1 年：bond_gb_us_sina(美国1年期国债) 的 close（新浪仅 2023-01 起，更早留空）
 
     三个源按交易日合并为一行：任一源当日有值即落库，缺的期限列留 NaN，
@@ -944,7 +947,7 @@ def _collect_bond_yield(start_date: str, end_date: str, *, monitor,
             cn["trade_date"] = pd.to_datetime(cn["日期"], errors="coerce").dt.strftime("%Y-%m-%d")
             cn = cn.dropna(subset=["trade_date"])
             out = pd.DataFrame({"trade_date": cn["trade_date"]})
-            for term in BOND_YIELD_TERMS:
+            for term in CN_BOND_CHINA_TERMS:
                 col = f"{term}年"
                 out[f"cn_{term}y"] = (pd.to_numeric(cn[col], errors="coerce")
                                       if col in cn.columns else pd.NA)
@@ -972,6 +975,11 @@ def _collect_bond_yield(start_date: str, end_date: str, *, monitor,
                 col = f"美国国债收益率{term}年"
                 out[f"us_{term}y"] = (pd.to_numeric(us[col], errors="coerce")
                                       if col in us.columns else pd.NA)
+            # 中国 2 年期：中债曲线无 2 年列，由东财同一接口的「中国国债收益率2年」提供
+            if 2 in BOND_YIELD_TERMS:
+                cn2_col = "中国国债收益率2年"
+                out["cn_2y"] = (pd.to_numeric(us[cn2_col], errors="coerce")
+                                if cn2_col in us.columns else pd.NA)
             if "us_5y" in out.columns or "us_10y" in out.columns:
                 frames.append(out)
     except Exception as exc:  # noqa: BLE001
@@ -998,7 +1006,7 @@ def _collect_bond_yield(start_date: str, end_date: str, *, monitor,
 
     if not frames:
         reason = "；".join(errors) or f"区间 {start_date}~{end_date} 无国债收益率数据"
-        report(monitor, category="交易", key="trade.bond_yield", name="国债收益率(中/美 1·5·10·30年)",
+        report(monitor, category="交易", key="trade.bond_yield", name="国债收益率(中/美 1·2·5·10·30年)",
                status="failed", params={"start": start_date, "end": end_date},
                started=started, attempts=retries, rows=0, error=reason)
         logger.warning("[交易·国债] 采集失败：%s", reason)
@@ -1009,7 +1017,7 @@ def _collect_bond_yield(start_date: str, end_date: str, *, monitor,
         merged = merged.merge(f, on="trade_date", how="outer")
     merged = merged[(merged["trade_date"] >= start_date)
                     & (merged["trade_date"] <= end_date)]
-    # 某个源整段缺数时仍补齐对应列为 NaN，保持 8 列结构一致（缺值落库为 NULL）
+    # 某个源整段缺数时仍补齐对应列为 NaN，保持 10 列结构一致（缺值落库为 NULL）
     for term in BOND_YIELD_TERMS:
         for prefix in ("cn", "us"):
             col = f"{prefix}_{term}y"
@@ -1019,7 +1027,7 @@ def _collect_bond_yield(start_date: str, end_date: str, *, monitor,
     merged["source"] = SOURCE_BOND_YIELD
     merged["collected_at"] = collected_at
 
-    report(monitor, category="交易", key="trade.bond_yield", name="国债收益率(中/美 1·5·10·30年)",
+    report(monitor, category="交易", key="trade.bond_yield", name="国债收益率(中/美 1·2·5·10·30年)",
            status="success", params={"start": start_date, "end": end_date,
                                      "partial_errors": errors or None},
            started=started, attempts=retries, rows=len(merged),

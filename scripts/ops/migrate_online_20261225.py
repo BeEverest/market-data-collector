@@ -7,7 +7,8 @@
     1. 新建 ``trade_a_share_mc_raw``（A股总市值沪深日频，8 列）与索引 ``idx_tamc_date``；
     2. 新建 ``trade_index_roe_raw``（六指数 ROE_TTM 日频，8 列）与索引 ``idx_tiroe_date``；
     3. 新建 ``trade_high_low_raw``（20 日新高/新低家数日频，7 列）与索引 ``idx_thl_date``；
-    4. ``trade_observation`` 补列 ``turnover_rate REAL``（自由流通换手率，旧库 ALTER 追加在末尾）。
+    4. ``trade_observation`` 补列 ``turnover_rate REAL``（自由流通换手率）以及
+       ``cn_2y REAL`` / ``us_2y REAL``（2026-12-26 国债 2 年期新增，旧库 ALTER 追加在末尾）。
 
   **数据侧清理（仅限本次口径升级，不触碰业务原始数据）**
     5. ``derived_indicator`` 中 D 组辅助宏观已由月度升级为日频：删除
@@ -77,6 +78,9 @@ OBS_BASE_COLUMNS: dict[str, tuple[str, int, str | None, int]] = {
 }
 OBS_NEW_COLUMNS: dict[str, tuple[str, int, str | None, int]] = {
     "turnover_rate": ("REAL", 0, None, 0),
+    # 2026-12-26 后续增量新增的国债 2 年期列：一并补上，保证迁移产物与最新 init_schema 一致
+    "cn_2y": ("REAL", 0, None, 0),
+    "us_2y": ("REAL", 0, None, 0),
 }
 OBS_EXPECTED_COLUMNS = {**OBS_BASE_COLUMNS, **OBS_NEW_COLUMNS}
 
@@ -173,7 +177,7 @@ class MigrationError(RuntimeError):
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
-        description="2026-12-25 线上数据库增量变更（新增 3 张日频原始表 + turnover_rate 列）")
+        description="2026-12-25 线上数据库增量变更（新增 3 张日频原始表 + turnover_rate / cn_2y / us_2y 列）")
     p.add_argument("--db", default=str(DEFAULT_DB), help="SQLite 主库路径")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--apply", action="store_true", help="真正执行变更（默认 dry-run）")
@@ -229,7 +233,7 @@ def _index_ok(conn: sqlite3.Connection, table: str, name: str,
 
 
 def _validate_obs_existing(conn: sqlite3.Connection) -> list[str]:
-    """校验 trade_observation 既有列，返回缺失的新增列（turnover_rate）。"""
+    """校验 trade_observation 既有列，返回缺失的新增列（turnover_rate / cn_2y / us_2y）。"""
     existing = _column_map(conn, OBS_TABLE)
     for name, actual in existing.items():
         expected = OBS_EXPECTED_COLUMNS.get(name)
@@ -326,7 +330,7 @@ def checks(conn: sqlite3.Connection, before: dict[str, Any] | None = None) -> li
 
     obs = _column_map(conn, OBS_TABLE) if _table_exists(conn, OBS_TABLE) else {}
     add("obs_columns", obs == OBS_EXPECTED_COLUMNS,
-        f"{OBS_TABLE} {len(obs)} 列（期望 {len(OBS_EXPECTED_COLUMNS)} 列，含 turnover_rate REAL；"
+        f"{OBS_TABLE} {len(obs)} 列（期望 {len(OBS_EXPECTED_COLUMNS)} 列，含 turnover_rate / cn_2y / us_2y；"
         "列顺序不限）" if obs else "无列信息")
 
     for table, expected in NEW_TABLES.items():

@@ -470,7 +470,8 @@ def upsert_trade_bond_yield(path: str | Path, df: pd.DataFrame, run_id: str = ""
         return 0
     init_schema(path)
     records = []
-    cols = ("cn_1y", "cn_5y", "cn_10y", "cn_30y", "us_1y", "us_5y", "us_10y", "us_30y")
+    cols = ("cn_1y", "cn_2y", "cn_5y", "cn_10y", "cn_30y",
+            "us_1y", "us_2y", "us_5y", "us_10y", "us_30y")
     for _, r in df.iterrows():
         day = str(r.get("trade_date", ""))[:10]
         if not day:
@@ -485,15 +486,17 @@ def upsert_trade_bond_yield(path: str | Path, df: pd.DataFrame, run_id: str = ""
     with connect(path) as conn:
         conn.executemany(
             """INSERT INTO trade_bond_yield_raw(
-                biz_key, trade_date, cn_1y, cn_5y, cn_10y, cn_30y,
-                us_1y, us_5y, us_10y, us_30y, source, collected_at, run_id
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+                biz_key, trade_date, cn_1y, cn_2y, cn_5y, cn_10y, cn_30y,
+                us_1y, us_2y, us_5y, us_10y, us_30y, source, collected_at, run_id
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(biz_key) DO UPDATE SET
                 cn_1y=COALESCE(excluded.cn_1y, cn_1y),
+                cn_2y=COALESCE(excluded.cn_2y, cn_2y),
                 cn_5y=COALESCE(excluded.cn_5y, cn_5y),
                 cn_10y=COALESCE(excluded.cn_10y, cn_10y),
                 cn_30y=COALESCE(excluded.cn_30y, cn_30y),
                 us_1y=COALESCE(excluded.us_1y, us_1y),
+                us_2y=COALESCE(excluded.us_2y, us_2y),
                 us_5y=COALESCE(excluded.us_5y, us_5y),
                 us_10y=COALESCE(excluded.us_10y, us_10y),
                 us_30y=COALESCE(excluded.us_30y, us_30y),
@@ -724,9 +727,9 @@ def upsert_trade(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
             _clean(r.get("financing_buy_pct")), _clean(r.get("turnover_rate")),
             _clean(r.get("debt_investors")),
             _clean(r.get("active_investors")),
-            _clean(r.get("cn_1y")), _clean(r.get("cn_5y")),
+            _clean(r.get("cn_1y")), _clean(r.get("cn_2y")), _clean(r.get("cn_5y")),
             _clean(r.get("cn_10y")), _clean(r.get("cn_30y")),
-            _clean(r.get("us_1y")), _clean(r.get("us_5y")),
+            _clean(r.get("us_1y")), _clean(r.get("us_2y")), _clean(r.get("us_5y")),
             _clean(r.get("us_10y")), _clean(r.get("us_30y")),
             _clean(r.get("up_count")), _clean(r.get("down_count")), _clean(r.get("flat_count")),
             str(r.get("source_set", "") or ""), str(r.get("computed_at", "") or ""), run_id,
@@ -738,10 +741,11 @@ def upsert_trade(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
                 margin_financing_ratio, margin_balance, financing_balance,
                 securities_balance, financing_to_float_mv, financing_buy_pct,
                 turnover_rate, debt_investors, active_investors,
-                cn_1y, cn_5y, cn_10y, cn_30y, us_1y, us_5y, us_10y, us_30y,
+                cn_1y, cn_2y, cn_5y, cn_10y, cn_30y,
+                us_1y, us_2y, us_5y, us_10y, us_30y,
                 up_count, down_count, flat_count,
                 source_set, computed_at, run_id
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(biz_key) DO UPDATE SET
                 total_amount=excluded.total_amount, concentration5=excluded.concentration5,
                 risk_premium=excluded.risk_premium,
@@ -755,9 +759,9 @@ def upsert_trade(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
                 turnover_rate=excluded.turnover_rate,
                 debt_investors=excluded.debt_investors,
                 active_investors=excluded.active_investors,
-                cn_1y=excluded.cn_1y, cn_5y=excluded.cn_5y,
+                cn_1y=excluded.cn_1y, cn_2y=excluded.cn_2y, cn_5y=excluded.cn_5y,
                 cn_10y=excluded.cn_10y, cn_30y=excluded.cn_30y,
-                us_1y=excluded.us_1y, us_5y=excluded.us_5y,
+                us_1y=excluded.us_1y, us_2y=excluded.us_2y, us_5y=excluded.us_5y,
                 us_10y=excluded.us_10y, us_30y=excluded.us_30y,
                 up_count=excluded.up_count, down_count=excluded.down_count,
                 flat_count=excluded.flat_count, source_set=excluded.source_set,

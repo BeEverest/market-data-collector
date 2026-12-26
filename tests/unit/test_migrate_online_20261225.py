@@ -98,7 +98,7 @@ class TestOnlineIncremental20261225:
         assert code == 0 and report["action"] == "migrate" and report["ok"] is None
         assert report["missing_tables"] == [
             "trade_a_share_mc_raw", "trade_index_roe_raw", "trade_high_low_raw"]
-        assert report["missing_obs_columns"] == ["turnover_rate"]
+        assert report["missing_obs_columns"] == ["turnover_rate", "cn_2y", "us_2y"]
         assert report["missing_indexes"] == ["idx_tamc_date", "idx_tiroe_date", "idx_thl_date"]
         assert report["derived_monthly_legacy_rows"] == 2
         with _conn(db) as c:
@@ -121,7 +121,8 @@ class TestOnlineIncremental20261225:
 
         with _conn(db) as c:
             obs_cols = {r[1] for r in c.execute("PRAGMA table_info(trade_observation)")}
-            assert "turnover_rate" in obs_cols and len(obs_cols) == 29
+            assert "turnover_rate" in obs_cols and "cn_2y" in obs_cols and "us_2y" in obs_cols
+            assert len(obs_cols) == 31
             codes = {r[0]: r[1] for r in c.execute(
                 "SELECT code, date FROM derived_indicator")}
             assert codes == {

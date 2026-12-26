@@ -364,3 +364,27 @@ class TestIncrementalRecompute:
         n = tasks._recompute_derived(cfg, trigger="定时调度", run_id="run-with-no-macro")
         assert n == 0
         assert len(storage.read_derived(db)) == before
+
+
+class TestPmiScissors:
+    """E 组：PMI剪刀差 = 制造业新订单指数 − 制造业产成品库存指数（百分点）。"""
+
+    def test_pmi_scissors_emits_only_when_both_components_present(self):
+        df = pd.DataFrame([
+            _row("PMI_NEW_ORDERS", "2026-10", 49.0), _row("PMI_INVENTORY", "2026-10", 48.6),
+            _row("PMI_NEW_ORDERS", "2026-11", 49.4), _row("PMI_INVENTORY", "2026-11", 48.9),
+            _row("PMI_NEW_ORDERS", "2026-12", 49.8),  # 缺库存分项 -> 不产出
+        ])
+        out = compute_derived(df)
+        sc = out[out["code"] == "PMI_SCISSORS"]
+        assert list(zip(sc["date"], sc["value"])) == [("2026-10", 0.4), ("2026-11", 0.5)]
+        assert set(sc["unit"]) == {"百分点"}
+        assert set(sc["grp"]) == {"E. 景气与库存"}
+        assert "PMI_NEW_ORDERS" in sc["formula"].iloc[0]
+
+    def test_pmi_scissors_incremental_targets(self):
+        from market_data.processors.derived import DERIVED_SOURCE_CODES
+        assert DERIVED_SOURCE_CODES["PMI_SCISSORS"] == {"PMI_NEW_ORDERS", "PMI_INVENTORY"}
+        codes, months = incremental_targets({"PMI_INVENTORY"}, {"2026-11"})
+        assert "PMI_SCISSORS" in codes
+        assert months == {"2026-11", "2026-12", "2027-11", "2027-12"}

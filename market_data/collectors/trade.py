@@ -60,6 +60,7 @@ def _backfill_module(name: str):
 logger = logging.getLogger(__name__)
 
 SOURCE_EXCHANGE = "上交所/深交所每日概况（官方直连 JSON/XLSX）"
+SOURCE_EXCHANGE_AK = "上交所/深交所每日概况（akshare 封装）"
 SOURCE_MARGIN = "中国证券金融两融账户（akshare stock_margin_account_info）"
 SOURCE_BREADTH_SINA = "新浪财经全A快照（MCP失败降级派生）"
 SOURCE_RISK_PREMIUM = "韭圈儿·股债性价比(FED/股息溢价)"
@@ -354,6 +355,86 @@ def _fetch_szse_summary_raw(ymd: str, *, timeout: float = 20.0) -> dict | None:
     }
 
 
+def _fetch_sse_daily_ak(ymd: str) -> dict | None:
+    """备用源：akshare 封装的「上交所每日股票情况」长表（单日 URL 与官方新接口同源）。
+
+    仅官方直连失败或无数据时调用；按「单日情况」列取股票合计行，单位与官方接口一致
+    （成交金额/流通/市价总值=亿元，成交量=亿股）。结构异常/空表返回 None。
+    """
+    fn = ak_compat.resolve("stock_sse_deal_daily")
+    df = fn(date=str(ymd))
+    if df is None or df.empty or "单日情况" not in df.columns or "股票" not in df.columns:
+        return None
+    by_item = df.assign(_item=df["单日情况"].astype(str).str.strip()).set_index("_item")
+
+    def val(item: str) -> float:
+        if item not in by_item.index:
+            return float("nan")
+        return _num_clean(by_item.loc[item, "股票"])
+
+    out = {
+        "sse_amount": val("成交金额"),
+        "sse_volume": val("成交量"),
+        "sse_float_mv": val("流通市值"),
+        "sse_total_mv": val("市价总值"),
+    }
+    if pd.isna(out["sse_total_mv"]):
+        return None
+    return out
+
+
+def _fetch_szse_summary_ak(ymd: str) -> dict | None:
+    """备用源：akshare 封装的深交所「证券类别统计」xlsx（按证券类别=股票取值，单位元）。
+
+    akshare 内部使用 http://www.szse.cn（与官方直连 HTTPS 同域）；仅主源失败时调用，
+    返回字段与 `_fetch_szse_summary_raw` 完全一致，空表/无股票行返回 None。
+    """
+    fn = ak_compat.resolve("stock_szse_summary")
+    df = fn(date=str(ymd))
+    if df is None or df.empty or "证券类别" not in df.columns:
+        return None
+    matched = df[df["证券类别"].astype(str).str.strip() == "股票"]
+    if matched.empty:
+        return None
+    row = matched.iloc[0]
+    mv_yuan = _num_clean(row.get("总市值"))
+    if pd.isna(mv_yuan):
+        return None
+    return {
+        "szse_amount": _num_clean(row.get("成交金额")),
+        "szse_float_mv": _num_clean(row.get("流通市值")),
+        "szse_total_mv": mv_yuan,
+    }
+
+
+def _fetch_exchange_with_fallback(ymd: str, primary, backup, *, retries: int,
+                                  retry_interval: float):
+    """官方直连主源优先，失败（异常）或空结果时自动回退 akshare 封装备用源。
+
+    返回 (data, err, attempts, used_backup)。主源成功不打备用源；
+    主源异常且备用源也异常时，错误信息合并两者便于监控定位；主源返回空时保持空语义。
+    """
+    data, err, used = _call_with_exception_retry(
+        lambda: primary(ymd), retries=retries, retry_interval=retry_interval)
+    if data is not None:
+        return data, None, used, False
+    # 备用源只尝试 1 次（akshare 内部请求自带超时；主源已重试过，避免长区间失败耗时翻倍）
+    bdata, berr, bused = _call_with_exception_retry(
+        lambda: backup(ymd), retries=1, retry_interval=retry_interval)
+    total_used = used + bused
+    if bdata is not None:
+        return bdata, None, total_used, True
+    if err is not None:
+        if berr is not None:
+            merged = RuntimeError(
+                f"官方直连失败：{type(err).__name__}: {err}；"
+                f"备用 akshare 封装失败：{type(berr).__name__}: {berr}")
+            return None, merged, total_used, False
+        return None, err, total_used, False
+    # 主源正常返回空（非交易日/官方无数据）时，备用源的异常不升级为失败
+    return None, None, total_used, False
+
+
 def _call_with_exception_retry(fn, *, retries: int, retry_interval: float):
     """只对异常重试（空结果 None 属正常无数据，不做无意义重试）。返回 (value, err, attempts)。"""
     last_exc = None
@@ -384,7 +465,9 @@ def _collect_exchange(start_date: str, end_date: str, *, retries: int,
     - scene：exchange=交易所概况任务 / a_share_mc=专为 A股总市值 采集（日志标签区分）；
     - db_path：给出时先读库内已有深交所原值（三列齐全），当天已有完整值时不再请求深交所
       （深交所网络不可达/维护时既不误报失败，也避免半行覆盖已有深交所数据），并把已有值合入结果，
-      保证同一批的 A股总市值仍可计算；上交所侧始终按官方接口重取。
+      保证同一批的 A股总市值仍可计算；上交所侧始终按官方接口重取；
+    - 官方直连失败（含网络不可达）时自动回退备用源「上交所/深交所每日概况（akshare 封装）
+      （stock_sse_deal_daily / stock_szse_summary）」；使用备用源的记录 source 标注为备用源。
     """
     from concurrent.futures import ThreadPoolExecutor
 
@@ -430,25 +513,30 @@ def _collect_exchange(start_date: str, end_date: str, *, retries: int,
     def fetch_pair(day: str):
         ymd = day.replace("-", "")
         ts0 = time.time()
-        data, err, used = _call_with_exception_retry(
-            lambda: _fetch_sse_daily_raw(ymd), retries=max_attempts, retry_interval=retry_sleep)
+        data, err, used, sse_fb = _fetch_exchange_with_fallback(
+            ymd, _fetch_sse_daily_raw, _fetch_sse_daily_ak,
+            retries=max_attempts, retry_interval=retry_sleep)
         cached = existing_szse.get(day)
         if cached is not None:
-            return day, ymd, ts0, data, err, used, 0.0, cached, None, 0, True
+            return day, ymd, ts0, data, err, used, sse_fb, 0.0, cached, None, 0, False, True
         tz0 = time.time()
-        zdata, zerr, zused = _call_with_exception_retry(
-            lambda: _fetch_szse_summary_raw(ymd), retries=max_attempts, retry_interval=retry_sleep)
-        return day, ymd, ts0, data, err, used, tz0, zdata, zerr, zused, False
+        zdata, zerr, zused, zse_fb = _fetch_exchange_with_fallback(
+            ymd, _fetch_szse_summary_raw, _fetch_szse_summary_ak,
+            retries=max_attempts, retry_interval=retry_sleep)
+        return day, ymd, ts0, data, err, used, sse_fb, tz0, zdata, zerr, zused, zse_fb, False
 
     frames = []
     empty_sse: list[str] = []
     empty_szse: list[str] = []
-    sse_fail = szse_fail = szse_cached = 0
+    sse_fail = szse_fail = szse_cached = sse_fb_n = szse_fb_n = 0
     total = len(eff_days)
     with ThreadPoolExecutor(max_workers=4, thread_name_prefix="sse-szse-mc") as pool:
-        for idx, (day, ymd, ts0, data, err, used, tz0, zdata, zerr, zused, zcached) in enumerate(
-                pool.map(fetch_pair, eff_days), start=1):
+        for idx, (day, ymd, ts0, data, err, used, sse_fb, tz0, zdata, zerr, zused,
+                  zse_fb, zcached) in enumerate(pool.map(fetch_pair, eff_days), start=1):
             row = {"trade_date": day, "source": SOURCE_EXCHANGE, "collected_at": collected_at}
+            if sse_fb:
+                sse_fb_n += 1
+                row["source"] = SOURCE_EXCHANGE_AK
             if err is not None:
                 sse_fail += 1
                 reason = describe_failure(err, extra=f"接口=sse_deal_daily | date={ymd}")
@@ -461,10 +549,14 @@ def _collect_exchange(start_date: str, end_date: str, *, retries: int,
                 empty_sse.append(day)
             else:
                 row.update(data)
+                if sse_fb:
+                    logger.warning("[%s·上交所] %s 官方直连失败，已用备用源（akshare 封装）成功",
+                                   tag, day)
                 report(monitor, category="交易", key="trade.sse_deal_daily",
                        name="上交所每日概况" if scene == "exchange" else "上交所每日概况（供A股总市值）",
-                       status="success", params={"date": ymd}, started=ts0,
-                       attempts=used, rows=1)
+                       status="success",
+                       params=({"date": ymd, "fallback": "akshare"} if sse_fb else {"date": ymd}),
+                       started=ts0, attempts=used, rows=1)
 
             if zcached:
                 szse_cached += 1
@@ -481,19 +573,27 @@ def _collect_exchange(start_date: str, end_date: str, *, retries: int,
                 empty_szse.append(day)
             else:
                 row.update(zdata)
+                if zse_fb:
+                    szse_fb_n += 1
+                    row["source"] = SOURCE_EXCHANGE_AK
+                    logger.warning("[%s·深交所] %s 官方直连失败，已用备用源（akshare 封装）成功",
+                                   tag, day)
                 report(monitor, category="交易", key="trade.szse_summary",
                        name="深交所证券类别统计" if scene == "exchange" else "深交所证券类别统计（供A股总市值）",
-                       status="success", params={"date": ymd}, started=tz0,
-                       attempts=zused, rows=1)
+                       status="success",
+                       params=({"date": ymd, "fallback": "akshare"} if zse_fb else {"date": ymd}),
+                       started=tz0, attempts=zused, rows=1)
 
             if pd.notna(row.get("sse_amount")) or pd.notna(row.get("szse_amount")):
                 frames.append(row)
             if total >= 250 and (idx % 250 == 0 or idx == total):
                 logger.info("[%s] 采集进度 %d/%d 天（当前 %s，已收集有效 %d 天）",
                             tag, idx, total, day, len(frames))
-    logger.info("[%s] 本批抓取结束：交易日 %d 天，有效汇总行 %d 天，接口异常 沪%d / 深%d 次%s",
+    logger.info("[%s] 本批抓取结束：交易日 %d 天，有效汇总行 %d 天，接口异常 沪%d / 深%d 次%s%s",
                 tag, total, len(frames), sse_fail, szse_fail,
-                f"（深交所 {szse_cached} 天复用库内已有原值）" if szse_cached else "")
+                f"（深交所 {szse_cached} 天复用库内已有原值）" if szse_cached else "",
+                f"（备用 akshare 源成功 沪{sse_fb_n}/深{szse_fb_n} 次）"
+                if (sse_fb_n or szse_fb_n) else "")
     if empty_sse or empty_szse:
         logger.warning(
             "[%s] 官方返回无有效行的交易日：沪 %d 天%s、深 %d 天%s（不记接口失败，不写脏行）",

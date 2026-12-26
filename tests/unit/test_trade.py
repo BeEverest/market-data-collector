@@ -929,6 +929,99 @@ class TestAShareMCCollector:
         assert out["a_share_mc"]["a_share_mc"].iloc[0] == pytest.approx(expected)
 
 
+    def test_akshare_fallback_parsers(self, monkeypatch):
+        """备用源解析：akshare 上交所长表按「单日情况」取值、深交所 xlsx 取「股票」行（元）。"""
+        from market_data.collectors import trade as tc
+
+        def fake_resolve(name):
+            if name == "stock_sse_deal_daily":
+                return lambda date: pd.DataFrame([
+                    {"单日情况": "挂牌数", "股票": 2500.0},
+                    {"单日情况": "市价总值", "股票": 623373.42},
+                    {"单日情况": "流通市值", "股票": 563457.39},
+                    {"单日情况": "成交金额", "股票": 5570.6},
+                    {"单日情况": "成交量", "股票": 386.86},
+                ])
+            if name == "stock_szse_summary":
+                return lambda date: pd.DataFrame([
+                    {"证券类别": " 股票 ", "数量": 2910, "成交金额": 659121898224.9,
+                     "总市值": 35451196872286.58, "流通市值": 29999999999999.0},
+                    {"证券类别": "主板A股", "数量": 1500, "成交金额": 1.0,
+                     "总市值": 2.0, "流通市值": 3.0},
+                ])
+            raise AssertionError(name)
+
+        monkeypatch.setattr(tc.ak_compat, "resolve", fake_resolve)
+        sse = tc._fetch_sse_daily_ak("20261225")
+        assert sse == {
+            "sse_amount": pytest.approx(5570.6),
+            "sse_volume": pytest.approx(386.86),
+            "sse_float_mv": pytest.approx(563457.39),
+            "sse_total_mv": pytest.approx(623373.42),
+        }
+        szse = tc._fetch_szse_summary_ak("20261225")
+        assert szse["szse_amount"] == pytest.approx(659121898224.9)
+        assert szse["szse_total_mv"] == pytest.approx(35451196872286.58)
+        assert szse["szse_float_mv"] == pytest.approx(29999999999999.0)
+
+    def test_exchange_uses_akshare_fallback_when_direct_unreachable(self, monkeypatch, db_path):
+        """官方直连网络不可达（Errno 101）时自动回退 akshare 封装备用源并落库完整沪深数据。"""
+        from market_data.collectors import trade as tc
+
+        monkeypatch.setattr(tc, "trade_dates_between", lambda s, e: ["2026-12-25"])
+
+        def boom(*a, **k):
+            raise ConnectionError(
+                "HTTPSConnectionPool(host='www.szse.cn', port=443): "
+                "[Errno 101] Network is unreachable")
+
+        monkeypatch.setattr(tc, "_fetch_sse_daily_raw", boom)
+        monkeypatch.setattr(tc, "_fetch_szse_summary_raw", boom)
+        monkeypatch.setattr(tc, "_fetch_sse_daily_ak", lambda ymd: {
+            "sse_amount": 5570.6, "sse_volume": 386.86,
+            "sse_float_mv": 563457.39, "sse_total_mv": 623373.42})
+        monkeypatch.setattr(tc, "_fetch_szse_summary_ak", lambda ymd: {
+            "szse_amount": 659121898224.9, "szse_float_mv": 29999999999999.0,
+            "szse_total_mv": 35451196872286.58})
+        mon = _FakeMonitor()
+        raw = tc.collect_trade(
+            sources=["exchange"], start_date="2026-12-25", end_date="2026-12-25",
+            retries=1, retry_interval=0, monitor=mon, db_path=db_path)
+        ex = raw["exchange"].iloc[0]
+        assert ex["trade_date"] == "2026-12-25"
+        assert ex["source"] == tc.SOURCE_EXCHANGE_AK
+        assert ex["sse_amount"] == pytest.approx(5570.6)
+        assert ex["szse_amount"] == pytest.approx(659121898224.9)
+        assert ex["szse_total_mv"] == pytest.approx(35451196872286.58)
+        assert ex["szse_float_mv"] == pytest.approx(29999999999999.0)
+        ok = [r for r in mon.records if r.get("status") == "success"]
+        assert len(ok) == 2
+        assert all(r["params"].get("fallback") == "akshare" for r in ok)
+        assert not [r for r in mon.records if r.get("status") == "failed"]
+
+    def test_exchange_fallback_failure_combines_errors(self, monkeypatch):
+        """主源与备用源均失败时保留两侧原因，且不改写为成功。"""
+        from market_data.collectors import trade as tc
+
+        def boom(*a, **k):
+            raise ConnectionError("official network unreachable")
+
+        def bak_boom(*a, **k):
+            raise RuntimeError("akshare timeout")
+
+        data, err, used, used_bk = tc._fetch_exchange_with_fallback(
+            "20261225", boom, bak_boom, retries=1, retry_interval=0)
+        assert data is None and used_bk is False and used == 2
+        msg = str(err)
+        assert "官方直连失败" in msg and "official network unreachable" in msg
+        assert "备用 akshare 封装失败" in msg and "akshare timeout" in msg
+
+        # 主源正常返回空（非交易日/空表）时，备用源异常不升级为失败
+        data2, err2, _, _ = tc._fetch_exchange_with_fallback(
+            "20261225", lambda ymd: None, bak_boom, retries=1, retry_interval=0)
+        assert data2 is None and err2 is None
+
+
 class TestTradeCharts:
     def test_build_three_charts(self):
         df = pd.DataFrame([{

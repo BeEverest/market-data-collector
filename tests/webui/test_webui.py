@@ -1093,6 +1093,54 @@ class TestWebPage:
         assert cap["series"][0]["showSymbol"] is True
         assert page._js_errors == []
 
+    def test_macro_all_charts_show_latest_kpi_badge(self, page):
+        """中国宏观看板 17 张图标题栏均展示「最新」徽标（样例口径：1 位小数、% 紧贴数值、其它单位留空格），
+        取当前所选时间区间内各序列最后一个有效值；非中国宏观图不加该徽标。"""
+        _switch(page, "dashmacro")
+        _chart(page, "finished_inventory")
+        out = page.evaluate("""() => {
+          const cards = [...document.querySelectorAll('#v-dashmacro [data-chart-card]')];
+          const res = {};
+          cards.forEach(card => {
+            const id = card.getAttribute('data-chart-card');
+            const kpi = card.querySelector('.macro-kpi');
+            res[id] = {
+              text: kpi ? kpi.textContent.replace(/\\s+/g, ' ').trim() : '',
+              html: kpi ? kpi.innerHTML : '',
+            };
+          });
+          res.__count = cards.length;
+          res.__nonMacro = macroKpiHtml({id:'us_gdp', title:'图1：美国GDP季调环比',
+            series:[{name:'美国GDP季调环比', data:[['2026-09', 3.2]]}]});
+          res.__demo = macroKpiHtml({
+            id:'industrial_value', title:'图14：规上工业增加值',
+            series:[
+              {name:'规上工业增加值同比增长', data:[['2026-10', 5.1], ['2026-11', 4.6]]},
+              {name:'规上工业增加值累计增长', data:[['2026-10', 5.3], ['2026-11', 5.2]]},
+            ],
+          });
+          return res;
+        }""")
+        assert out["__count"] == 17
+        assert out["__nonMacro"] == ""
+        assert out["__demo"].startswith('<span class="macro-kpi"')
+        assert '>最新 同比 <b>4.6%</b> · 累计 <b>5.2%</b></span>' in out["__demo"]
+        assert len([k for k in out if not k.startswith("__")]) == 17
+        for cid, item in out.items():
+            if cid.startswith("__"):
+                continue
+            assert item["text"].startswith("最新 "), (cid, item)
+            assert item["text"] != "最新 ", (cid, item)
+        assert out["finished_inventory"]["html"] == "最新 <b>11.0%</b>（2026-10）"
+        assert out["industrial_value"]["text"].startswith("最新 同比 6.0% · 累计 6.")
+        assert out["pmi"]["text"].startswith("最新 综合 51.0 · 制造业 49.")
+        assert out["pmi_scissors"]["html"].startswith("最新 剪刀差 <b>")
+        assert "新订单 51.0 − 库存 49.1" in out["pmi_scissors"]["text"]
+        assert out["capacity_utilization"]["html"] == "最新 <b>74.6%</b>（2026Q4）"
+        assert out["fai_investment"]["html"] == "最新 <b>-4.0%</b>"
+        assert out["gdp_trade"]["html"] == "最新 GDP <b>107.1 万亿元</b> · 同比 <b>4.6%</b>"
+        assert page._js_errors == []
+
     def test_macro_fai_investment_chart_zero_warning_line(self, page):
         """中国宏观新增图3固定资产投资额：图序顺延、单轴自适应非 0 起点、0 轴红色警戒线。"""
         _switch(page, "dashmacro")

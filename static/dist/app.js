@@ -5223,6 +5223,138 @@ const VAL_CLR = {
   metric:'#5b9bff', mean:'#f5b85c', p10:'#22d3ee', p20:'#35c98b',
   p50:'#c084fc', p80:'#ff5b52', p90:'#f472b6', idx:'#ffe066',
 };
+/* 中国宏观看板 17 图标题栏「最新」徽标（对齐样例口径）：
+ * 取当前所选时间区间内各序列最后一个有效值；% 紧跟数值，其它单位前留空格；
+ * 百分比 / 指数 / 金额统一 1 位小数；缺值显示 —，不插值。 */
+const MACRO_KPI_RULES = {
+  gdp_trade: {items:[
+    {name:'GDP', label:'GDP', unit:'万亿元'},
+    {name:'GDP同比', label:'同比', unit:'%'},
+  ]},
+  import_export: {items:[
+    {name:'进口额', label:'进口', unit:'亿美元'},
+    {name:'出口额', label:'出口', unit:'亿美元'},
+    {name:'进出口同比', label:'同比', unit:'%'},
+  ]},
+  fai_investment: {items:[
+    {name:'固定资产投资额累计增长', label:'', unit:'%'},
+  ]},
+  price: {items:[
+    {name:'社零同比', label:'社零', unit:'%'},
+    {name:'CPI同比', label:'CPI', unit:'%'},
+    {name:'PPI同比', label:'PPI', unit:'%'},
+    {name:'CPI-PPI剪刀差', label:'剪刀差', unit:'百分点'},
+  ]},
+  credit: {items:[
+    {name:'社融存量同比', label:'社融', unit:'%'},
+    {name:'人民币贷款当月新增同比', label:'贷款同比', unit:'%'},
+    {name:'人民币贷款当月新增', label:'新增', unit:'亿元'},
+  ]},
+  money_gap: {items:[
+    {name:'M1同比增速', label:'M1', unit:'%'},
+    {name:'M2同比增速', label:'M2', unit:'%'},
+    {name:'M1-M2剪刀差', label:'剪刀差', unit:'百分点'},
+  ]},
+  loan_new_chart: {items:[
+    {name:'人民币存款当月新增', label:'存款新增', unit:'亿元'},
+    {name:'人民币存款当月新增同比', label:'同比', unit:'%'},
+  ]},
+  hh_deposit: {items:[
+    {name:'居民存款同比多增', label:'同比多增', unit:'亿元'},
+    {name:'居民存款余额', label:'余额', unit:'万亿元'},
+  ]},
+  gold: {items:[
+    {name:'黄金当月新增', label:'', unit:'吨'},
+  ]},
+  m2_market: {items:[
+    {name:'M2', label:'M2', unit:'万亿元'},
+    {name:'A股总市值', label:'A股市值', unit:'万亿元'},
+    {name:'A股总市值/M2', label:'市值/M2', unit:'%'},
+    {name:'上证指数', label:'上证', unit:'点'},
+  ]},
+  buffett: {items:[
+    {name:'巴菲特指标', label:'', unit:'%'},
+  ]},
+  trade_real_rate: {items:[
+    {name:'中国实际利率', label:'中国', unit:'%'},
+    {name:'美国实际利率', label:'美国', unit:'%'},
+  ]},
+  finished_inventory: {items:[
+    {name:'产成品存货同比', label:'', unit:'%', tail:'month'},
+  ]},
+  industrial_value: {items:[
+    {name:'规上工业增加值同比增长', label:'同比', unit:'%'},
+    {name:'规上工业增加值累计增长', label:'累计', unit:'%'},
+  ]},
+  pmi: {items:[
+    {name:'综合PMI产出指数', label:'综合', unit:''},
+    {name:'制造业PMI', label:'制造业', unit:''},
+    {name:'非制造业PMI', label:'非制造业', unit:''},
+  ]},
+  pmi_scissors: {special:'pmi_scissors'},
+  capacity_utilization: {items:[
+    {name:'工业产能利用率累计值', label:'', unit:'%', tail:'quarter'},
+  ]},
+};
+function macroKpiLast(series){
+  const data = series && Array.isArray(series.data) ? series.data : [];
+  for(let i=data.length-1;i>=0;i--){
+    const p = data[i];
+    if(!Array.isArray(p)) continue;
+    const raw = p[1];
+    if(raw==null || raw==='') continue;
+    const n = Number(raw);
+    if(Number.isFinite(n)) return {date:String(p[0]==null?'':p[0]), value:n};
+  }
+  return null;
+}
+function macroKpiFmt(value, unit, dec){
+  const n = Number(value);
+  if(!Number.isFinite(n)) return '—';
+  const text = n.toFixed(dec==null ? 1 : dec);
+  if(!unit) return text;
+  return unit === '%' ? text + '%' : text + ' ' + unit;
+}
+function macroQuarterLabel(dateStr){
+  const s = String(dateStr||'').slice(0,10);
+  const y = s.slice(0,4), m = Number(s.slice(5,7));
+  if(!/^\d{4}$/.test(y) || !(m>=1 && m<=12)) return '';
+  return `${y}Q${Math.ceil(m/3)}`;
+}
+function macroKpiHtml(chart){
+  const id = chart && chart.id;
+  const rule = id ? MACRO_KPI_RULES[id] : null;
+  if(!rule) return '';
+  const byName = new Map((Array.isArray(chart.series) ? chart.series : [])
+    .map(s=>[s && s.name, s]));
+  const lastOf = name => macroKpiLast(byName.get(name));
+  const title = '当前所选时间区间内各序列最后一个有效值（不插值）';
+  if(rule.special === 'pmi_scissors'){
+    const sc = lastOf('PMI剪刀差（新订单 − 产成品库存）');
+    const ord = lastOf('制造业新订单指数');
+    const inv = lastOf('制造业产成品库存指数');
+    const val = sc ? macroKpiFmt(sc.value, '百分点', 1) : '—';
+    const raw = (ord && inv)
+      ? `（新订单 ${ord.value.toFixed(1)} − 库存 ${inv.value.toFixed(1)}）` : '';
+    return `<span class="macro-kpi" data-macro-kpi="${esc(id)}" title="${title}">`
+      + `最新 剪刀差 <b>${val}</b>${raw}</span>`;
+  }
+  const parts = (rule.items || []).map(item=>{
+    const last = lastOf(item.name);
+    const label = item.label ? esc(item.label) + ' ' : '';
+    const val = last ? macroKpiFmt(last.value, item.unit, item.dec) : '—';
+    let txt = `${label}<b>${val}</b>`;
+    if(last && item.tail === 'month' && last.date) txt += `（${last.date.slice(0,7)}）`;
+    if(last && item.tail === 'quarter'){
+      const q = macroQuarterLabel(last.date);
+      if(q) txt += `（${q}）`;
+    }
+    return txt;
+  });
+  if(!parts.length) return '';
+  return `<span class="macro-kpi" data-macro-kpi="${esc(id)}" title="${title}">`
+    + `最新 ${parts.join(' · ')}</span>`;
+}
 /* 图5/图6 标题栏「当前值 · 百分位」徽标：当前值在所选时间区间全部样本中的排名百分位 */
 function tradePctKpiHtml(chart){
   const st = chart.stats || {};
@@ -5924,12 +6056,13 @@ function dashCardHtml(c){
   const rankDetail = c.layout==='etf_rank' ? `<div class="etf-daily-detail" data-detail-for="${esc(c.id)}" hidden></div>` : '';
   const subtitle = c.subtitle
     ? `<span class="futures-subtitle" title="${esc(c.subtitle)}">${esc(c.subtitle)}${c.fallback?' · 主力表同合约兜底':''}</span>` : '';
+  const macroKpi = macroKpiHtml(c);
   const pctKpi = (c.id==='trade_turnover'||c.id==='trade_financing_pct') ? tradePctKpiHtml(c) : '';
   const valKpi = c.layout==='valuation_stats' ? valuationKpiHtml(c) : '';
   // 利差图顶部「最新利差」小条（按已选期限展示区间最后有效值，随重绘由 paintBondSpreadLatest 填充）
   const spreadLatest = c.id==='trade_bond_spread'
     ? `<div class="bond-spread-latest" data-bond-spread-latest></div>` : '';
-  return `<div class="card ${wide?'wide-card':''}" data-chart-card="${esc(c.id)}" data-pair="${esc(c.pair||'')}"><div class="card-header" style="padding:9px 13px"><h3 style="font-size:12.5px">${esc(c.title)}</h3>${pctKpi}${subtitle}${c.note?`<i class="ti ti-info-circle" style="margin-left:auto;color:#8fa6c4" title="${esc(c.note)}"></i>`:''}</div>
+  return `<div class="card ${wide?'wide-card':''}" data-chart-card="${esc(c.id)}" data-pair="${esc(c.pair||'')}"><div class="card-header" style="padding:9px 13px"><h3 style="font-size:12.5px">${esc(c.title)}</h3>${macroKpi}${pctKpi}${subtitle}${c.note?`<i class="ti ti-info-circle" style="margin-left:auto;color:#8fa6c4" title="${esc(c.note)}"></i>`:''}</div>
     <div class="card-body" style="padding:6px">${valKpi}${spreadLatest}<div class="chart-box ${tall?'tall':''} ${c.layout==='etf_overlay'?'overlay':''} ${c.layout==='valuation_stats'?'val-chart':''} ${(c.layout==='trade_market_split'||c.layout==='trade_futures_split')?'tm-tall':''}"></div>${rankDetail}</div></div>${extra}`;
 }
 

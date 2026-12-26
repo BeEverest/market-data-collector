@@ -6069,6 +6069,88 @@ class TestAssetsQualityIssues:
         assert page._js_errors == []
 
 
+class TestTradeMarketCapWebUI:
+    """数据采集-日交易去掉 A股总市值 Tab；沪深市值/A股总市值改在数据处理-交易计算按日期明细展示。"""
+
+    def test_preview_trade_hides_a_share_mc_tab(self, page):
+        cfg = json.loads(Path(api_state.CONFIG_PATH).read_text(encoding="utf-8"))
+        db = cfg["storage"]["db_path"]
+        storage.upsert_trade_exchange(db, pd.DataFrame([
+            {"trade_date": "2026-10-26", "sse_amount": 5000.0, "sse_volume": 300.0,
+             "sse_float_mv": 500000.0, "sse_total_mv": 623373.42,
+             "szse_amount": 6.5e11, "szse_float_mv": 3.0e13, "szse_total_mv": 3.47e13,
+             "source": "exchange", "collected_at": "2026-10-26 18:00:00"},
+        ]), "webui_test")
+        try:
+            _switch(page, "prev-trade")
+            tabs = page.locator('#v-prev-trade .em-tab').all_inner_texts()
+            assert "交易所概况" in tabs
+            assert "A股总市值" not in tabs
+            assert page.locator('#v-prev-trade .em-tab[data-table="a_share_mc"]').count() == 0
+            ids = page.evaluate("previewCodeOptions('trade').map(o=>o.v)")
+            assert "a_share_mc" not in ids and "exchange" in ids
+            prec = page.evaluate("precCodeOptions('trade').map(o=>o.v)")
+            assert "a_share_mc" not in prec and "exchange" in prec
+            # 交易所概况表头不加 A股总市值 列
+            page.wait_for_selector('#v-prev-trade [data-preview-table="trade"] thead th', timeout=10000)
+            head = page.locator('#v-prev-trade [data-preview-table="trade"] thead').inner_text()
+            assert "沪市总市值(万亿)" in head and "深市总市值(万亿)" in head
+            assert "A股总市值" not in head
+            assert page._js_errors == []
+        finally:
+            with storage.connect(db) as conn:
+                conn.execute("DELETE FROM trade_exchange_raw WHERE trade_date='2026-10-26'")
+
+    def test_tradecalc_market_cap_date_list(self, page):
+        cfg = json.loads(Path(api_state.CONFIG_PATH).read_text(encoding="utf-8"))
+        db = cfg["storage"]["db_path"]
+        storage.upsert_trade_a_share_mc(db, pd.DataFrame([
+            {"trade_date": "2026-10-23", "sse_total_mv": 623373.42,
+             "szse_total_mv": 34707885752963.27, "a_share_mc": 970452.2775,
+             "source": "exchange", "collected_at": "2026-10-23 18:00:00"},
+            {"trade_date": "2026-10-26", "sse_total_mv": 631535.17,
+             "szse_total_mv": 35918072752474.43, "a_share_mc": 990715.8975,
+             "source": "exchange", "collected_at": "2026-10-26 18:00:00"},
+        ]), "webui_test")
+        try:
+            _switch(page, "tradecalc")
+            page.wait_for_function(
+                """() => document.querySelectorAll('#v-tradecalc [data-preview-table="mktcap"] tbody tr').length === 2""",
+                timeout=15000)
+            card = page.locator("#v-tradecalc [data-trade-mktcap-card]")
+            text = card.inner_text()
+            assert "A股总市值（沪深）" in text
+            head = card.locator("thead").inner_text()
+            for label in ("交易日期", "沪市总市值(万亿)", "深市总市值(万亿)", "A股总市值(万亿)"):
+                assert label in head, label
+            rows = card.locator('[data-preview-table="mktcap"] tbody tr')
+            first = [x.strip() for x in rows.first.locator("td").all_inner_texts()]
+            assert first[:4] == ["2026-10-26", "63.15", "35.92", "99.07"], first
+            assert card.locator("[data-mktcap-count]").inner_text().strip() == "共 2 条"
+
+            # 按日期区间筛选
+            card.locator("[data-mktcap-start]").fill("2026-10-26")
+            card.locator("[data-mktcap-end]").fill("2026-10-26")
+            card.locator('[data-act="mktcap-filter"]').click()
+            page.wait_for_function(
+                """() => document.querySelectorAll('#v-tradecalc [data-preview-table="mktcap"] tbody tr').length === 1""",
+                timeout=15000)
+            assert page.evaluate("State.PREVIEW_STATE.mktcap.total") == 1
+            assert card.locator("[data-mktcap-count]").inner_text().strip() == "共 1 条"
+
+            # 重置回全部历史
+            card.locator('[data-act="mktcap-reset"]').click()
+            page.wait_for_function(
+                """() => document.querySelectorAll('#v-tradecalc [data-preview-table="mktcap"] tbody tr').length === 2""",
+                timeout=15000)
+            assert page.evaluate("State.PREVIEW_STATE.mktcap.total") == 2
+            assert card.locator("[data-mktcap-start]").input_value() == ""
+            assert page._js_errors == []
+        finally:
+            with storage.connect(db) as conn:
+                conn.execute("DELETE FROM trade_a_share_mc_raw WHERE trade_date IN ('2026-10-23','2026-10-26')")
+
+
 class TestPremiumPercentileWebUI:
     """权益溢价与指数 PE 15 指标：完整百分位表只在交易计算页，数据预览另设「估值」宽表。"""
 

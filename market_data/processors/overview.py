@@ -34,10 +34,10 @@ _TRADE_TABLE_PREFIX = "trade_"
 _TRADE_TABLE_SUFFIX = "_raw"
 # 伴随源表写入的辅助表（不作为独立采集源，不计入交易资产分布/「其他」分组）：
 # 股指期货全合约表由 index_futures 源双写，供看板当前主力单合约视图使用。
-_TRADE_AUX_TABLES = {"trade_index_futures_contract_raw"}
 # 伴随源表写入的辅助表（不作为独立采集源，不计入交易资产分布/「其他」分组）：
-# 股指期货全合约表由 index_futures 源双写，供看板当前主力单合约视图使用。
-_TRADE_AUX_TABLES = {"trade_index_futures_contract_raw"}
+# 股指期货全合约表由 index_futures 源双写，供看板当前主力单合约视图使用；
+# A股总市值（沪深）表由交易计算从交易所概况生成，不再作为独立采集源。
+_TRADE_AUX_TABLES = {"trade_index_futures_contract_raw", "trade_a_share_mc_raw"}
 
 
 def _trade_tables(conn) -> list[tuple[str, str]]:

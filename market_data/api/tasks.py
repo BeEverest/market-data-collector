@@ -235,14 +235,19 @@ def _recompute_trade(config: dict, trigger: str = "手动", run_id: str | None =
         )
         rec["computed_at"] = _dt.now().strftime("%Y-%m-%d %H:%M:%S")
         n = storage.upsert_trade(db, pd.DataFrame([rec]), "")
+        mc_n = trade_calc.sync_a_share_mc_from_exchange(db, [trade_date])
         pct_n = trade_calc.recompute_trade_premium_percentiles(
             db, run_id="", full=False, dates=[trade_date])
-        logger.info("【交易计算】%s按日重算 %s：%d 行（权益溢价百分位 %d 行）",
-                    trigger, trade_date, n, pct_n)
+        if mc_n:
+            _refresh_aux_daily(db, trigger=trigger, since_date=trade_date)
+        logger.info("【交易计算】%s按日重算 %s：%d 行（A股总市值 %d 行 / 权益溢价百分位 %d 行）",
+                    trigger, trade_date, n, mc_n, pct_n)
         return n
     n = trade_calc.recompute_trade(db, config=config, run_id=run_id, full=full)
     pct_n = trade_calc.recompute_trade_premium_percentiles(
         db, run_id=run_id or "", full=(full or not run_id))
+    # recompute_trade 已同步刷新 A股总市值表；联动重算依赖它的辅助派生（A股总市值/M2、巴菲特指标等）
+    _refresh_aux_daily(db, trigger=trigger)
     logger.info("【交易计算】%s重算完成：%d 个交易日（权益溢价百分位 %d 行）",
                 trigger, n, pct_n)
     return n
@@ -324,7 +329,8 @@ def normalize_trade_collect_request(
 ) -> tuple[list[str] | None, list[str] | None]:
     """规范化交易精确采集的 sources 与 series_codes，返回 (sources, series_codes)。
 
-    - sources 省略/空 = 全部 8 类交易来源（TRADE_RAW_TABLES）；
+    - sources 省略/空 = 全部交易采集来源（state.TRADE_RAW_TABLES 去除 a_share_mc）；
+    - ``a_share_mc`` 已取消独立采集（由「数据处理·交易计算」从交易所概况生成），显式拒绝；
     - ``index_pe`` 仅为数据预览展示别名，不是独立采集来源：显式拒绝并提示改用
       「权益溢价与指数估值」（risk_premium）+ series_codes 勾选 8 个指数 PE；
     - 未知来源/未知指标一律报错，禁止过滤后变空回退为“全部来源”（避免误采其他指标）；
@@ -332,16 +338,21 @@ def normalize_trade_collect_request(
     """
     src = _split_code_list(sources)
     sc = _split_code_list(series_codes)
+    if src and "a_share_mc" in src:
+        raise ValueError(
+            "A股总市值不再作为独立采集源，由「数据处理·交易计算」从交易所概况生成；"
+            "请选择 exchange（交易所概况）")
     if src and "index_pe" in src:
         raise ValueError(
             "估值指数PE 仅用于数据预览展示，不是独立采集来源；"
             "请选择「权益溢价与指数估值」并勾选所需指数 PE 指标")
     if src:
-        unknown = [s for s in src if s not in state.TRADE_RAW_TABLES]
+        collectable = tuple(t for t in state.TRADE_RAW_TABLES if t != "a_share_mc")
+        unknown = [s for s in src if s not in collectable]
         if unknown:
             raise ValueError(
                 "未知交易来源：" + ", ".join(unknown)
-                + "；可选：" + "/".join(state.TRADE_RAW_TABLES))
+                + "；可选：" + "/".join(collectable))
         src = list(dict.fromkeys(src))
     if sc is not None:
         unknown = [c for c in sc if c not in RISK_PREMIUM_BY_CODE]
@@ -358,7 +369,7 @@ def normalize_trade_collect_request(
 
 
 TRADE_SOURCE_NAMES = {
-    "exchange": "交易所概况", "a_share_mc": "A股总市值", "margin": "两融账户",
+    "exchange": "交易所概况", "margin": "两融账户",
     "snapshot": "全A个股快照", "breadth": "涨跌家数", "congestion": "成交集中度",
     "risk_premium": "权益溢价与指数估值", "bond_yield": "国债收益率",
     "index_futures": "股指期货持仓与基差",
@@ -367,7 +378,7 @@ TRADE_SOURCE_NAMES = {
 
 
 def trade_job_name(sources: list[str] | None, series_codes: list[str] | None = None) -> str:
-    """精确采集任务展示名：标明具体数据源，避免单采 A股总市值 只显示笼统的「交易数据采集」。"""
+    """精确采集任务展示名：标明具体数据源，避免单采某类只显示笼统的「交易数据采集」。"""
     if series_codes:
         return f"精确采集（交易·权益溢价与指数估值 {len(series_codes)} 项）"
     src = [s for s in (sources or []) if s in TRADE_SOURCE_NAMES]
@@ -386,8 +397,8 @@ def validate_trade_collect_window(sources: list[str] | None,
 
     规则：
     - start/end 任一给定时按交易日历检查是否有交易日；
-    - 涉及交易所概况或 A股总市值时，日频支持起点为 A_SHARE_MC_EARLIEST（2010-01-01），
-      纯 A股总市值 且全部早于该起点直接报错并给出月度替代入口；
+    - 涉及交易所概况时，日频支持起点为 A_SHARE_MC_EARLIEST（2010-01-01），
+      纯交易所概况且全部早于该起点直接报错；
     - 可采交易日数超过 MAX_TRADE_PRECISION_DAYS（5000，覆盖 2010 至今全部交易日）明确报错。
     """
     from market_data.collectors.trade import (
@@ -401,24 +412,22 @@ def validate_trade_collect_window(sources: list[str] | None,
     if s > e:
         raise ValueError(f"开始日期 {s} 晚于结束日期 {e}，请调整时间区间")
     src_set = set(sources or [])
-    # 仅交易所概况/A股总市值这类纯交易日接口要求区间内有交易日；
+    # 仅交易所概况这类纯交易日接口要求区间内有交易日；
     # 其他源（如 PE/两融/国债/ROE/新高新低）按区间过滤源序列，允许传入周末边界。
-    days = trade_dates_between(s, e) if (not src_set or (src_set & {"exchange", "a_share_mc"})) else ["-"]
+    days = trade_dates_between(s, e) if (not src_set or (src_set & {"exchange"})) else ["-"]
     if not days:
         raise ValueError(f"所选区间 {s}~{e} 内无交易日（周末/节假日），请调整时间区间")
-    if not src_set or (src_set & {"exchange", "a_share_mc"}):
+    if not src_set or (src_set & {"exchange"}):
         mc_days = [d for d in days if d >= A_SHARE_MC_EARLIEST]
-        if src_set and src_set <= {"a_share_mc"} and not mc_days:
+        if src_set and src_set <= {"exchange"} and not mc_days:
             raise ValueError(
-                f"所选区间 {s}~{e} 早于日频 A股总市值支持起点（{A_SHARE_MC_EARLIEST}），"
-                "区间内没有可采集的日频交易日（系统不会自动改采其他日期）。"
-                "更早月度总市值请改用「宏观」类别精确采集月度 A_SHARE_MC；"
-                "本地已落库的日频数据不受影响")
+                f"所选区间 {s}~{e} 早于日频交易所概况支持起点（{A_SHARE_MC_EARLIEST}），"
+                "区间内没有可采集的交易日（系统不会自动改采其他日期）。")
         if len(mc_days) > MAX_TRADE_PRECISION_DAYS:
             raise ValueError(
                 f"精确采集区间跨度过大：{s}~{e} 含 {len(mc_days)} 个可采集交易日，"
                 f"超过单次上限 {MAX_TRADE_PRECISION_DAYS} 个。为避免误采其他日期，"
-                "系统不做自动截断，请分段重新精确采集（日频 A股总市值 2010 至今可一次采集）")
+                "系统不做自动截断，请分段重新精确采集（交易所概况 2010 至今可一次采集）")
 
 
 def _do_collect_trade(sources: list[str] | None = None, start: str | None = None,
@@ -446,70 +455,17 @@ def _do_collect_trade(sources: list[str] | None = None, start: str | None = None
     logger.info("%s交易原始采集开始：源=%s | 区间=%s~%s | 权益溢价/指数估值所选=%s", tag,
                 sources or "全部", start or "默认", end or "默认", rp_note)
 
-    # 纯 A股总市值 跨年长区间（如 2010 至今约 3870 交易日）：按自然年分块采集并逐年落库，
-    # 每年结束即完成幂等写入（检查点），中途重启/中断只重跑未完成年份即可，无需从头再来。
-    from market_data.collectors.trade import A_SHARE_MC_EARLIEST
-    from market_data.collectors.trade_calendar import trade_dates_between
-    yearly_mode = False
-    if sources and list(sources) == ["a_share_mc"] and start and end:
-        s10, e10 = str(start)[:10], str(end)[:10]
-        mc_days = [d for d in trade_dates_between(s10, e10) if d >= A_SHARE_MC_EARLIEST]
-        yearly_mode = len(mc_days) > 300 and s10[:4] != e10[:4]
-
-    if yearly_mode:
-        if db_path is None:
-            raise RuntimeError("A股总市值分年采集需要 SQLite 存储")
-        s10, e10 = str(start)[:10], str(end)[:10]
-        lo_y = max(int(s10[:4]), int(A_SHARE_MC_EARLIEST[:4]))
-        hi_y = int(e10[:4])
-        total_written = 0
-        mc_frames = []
-        mon_cursor = 0
-        for y in range(lo_y, hi_y + 1):
-            cs = max(s10, f"{y}-01-01")
-            ce = min(e10, f"{y}-12-31")
-            if cs > ce:
-                continue
-            part = _pipeline.collect_trade_raw(
-                config, monitor, start_date=cs, end_date=ce,
-                sources=["a_share_mc"], risk_premium_codes=None)
-            part_df = part.get("a_share_mc")
-            n = storage.upsert_trade_a_share_mc(db_path, part_df, monitor.run_id)
-            # 只落库本年新增的监控记录（游标推进，不重复写历史年份）
-            storage.append_interface_runs(db_path, monitor.records[mon_cursor:])
-            mon_cursor = len(monitor.records)
-            total_written += n
-            if part_df is not None and not part_df.empty:
-                mc_frames.append(part_df)
-            logger.info("%sA股总市值分年检查点 %d 年完成：落库 %d 行（累计 %d 行）",
-                        tag, y, n, total_written)
-        raw = {"a_share_mc": pd.concat(mc_frames, ignore_index=True) if mc_frames else pd.DataFrame()}
-        written = {"a_share_mc": total_written}
-        # 采集统计汇总记一条本次运行总量
-        try:
-            from datetime import datetime as _dt
-            storage.append_collection_stats(db_path, [{
-                "run_id": monitor.run_id, "run_type": monitor.run_type,
-                "run_date": monitor.run_date, "category": "交易", "code": "a_share_mc",
-                "name": "a_share_mc", "rows": int(total_written),
-                "collected_at": _dt.now().strftime("%Y-%m-%d %H:%M:%S"),
-            }])
-        except Exception:  # noqa: BLE001
-            logger.debug("%s记录 A股总市值统计失败", tag)
-    else:
-        raw = _pipeline.collect_trade_raw(config, monitor, start_date=start, end_date=end,
-                                          sources=sources,
-                                          risk_premium_codes=selected_codes)
-        written = _pipeline._finish_trade(monitor, raw, config,
-                                          risk_premium_codes=selected_codes)
-    # A股总市值 / 国债收益率实际落库有行时，联动刷新日频巴菲特指标与中美实际利率（仅受影响日期起）
-    aux_parts = [df for key, df in (("a_share_mc", raw.get("a_share_mc")), ("bond_yield", raw.get("bond_yield")))
-                  if df is not None and not df.empty]
-    aux_df = pd.concat(aux_parts, ignore_index=True) if aux_parts else pd.DataFrame()
-    touched_daily_aux = any(written.get(k, 0) > 0 for k in ("a_share_mc", "bond_yield"))
+    raw = _pipeline.collect_trade_raw(config, monitor, start_date=start, end_date=end,
+                                      sources=sources,
+                                      risk_premium_codes=selected_codes)
+    written = _pipeline._finish_trade(monitor, raw, config,
+                                      risk_premium_codes=selected_codes)
+    # 国债收益率实际落库有行时，联动刷新日频辅助派生（中美实际利率等，仅受影响日期起）
+    aux_df = raw.get("bond_yield")
+    touched_daily_aux = written.get("bond_yield", 0) > 0
     aux_refreshed = 0
     aux_since = None
-    if not aux_df.empty and "trade_date" in aux_df.columns:
+    if isinstance(aux_df, pd.DataFrame) and not aux_df.empty and "trade_date" in aux_df.columns:
         aux_since = str(aux_df["trade_date"].min())[:10]
     if db_path and touched_daily_aux:
         try:
@@ -537,10 +493,10 @@ def _do_collect_trade(sources: list[str] | None = None, start: str | None = None
                          f"（派生序列 {derived_n} 行 / 百分位重算 {pct_n} 行）")
     if series_codes is not None and selected_codes is None and rp_selected:
         selected_note = f"；权益溢价与指数估值 精确采集全部采集序列（百分位重算 {pct_n} 行）"
-    # 汇总只列本次实际选择的源，避免单采 A股总市值 却输出一长串其他源 0 行
+    # 汇总只列本次实际选择的源，避免单采某类却输出一长串其他源 0 行
     eff_sources = list(sources) if sources else [k for k in TRADE_SOURCE_NAMES if k in raw]
     label_map = {
-        "exchange": "交易所概况", "a_share_mc": "A股总市值", "margin": "两融",
+        "exchange": "交易所概况", "margin": "两融",
         "snapshot": "快照", "breadth": "涨跌家数", "congestion": "成交集中度",
         "risk_premium": "风险溢价与指数PE", "bond_yield": "国债",
         "index_futures": "股指期货持仓与基差",
@@ -553,7 +509,7 @@ def _do_collect_trade(sources: list[str] | None = None, start: str | None = None
                f"{' / '.join(parts)} 行，接口失败 {failed} 次{selected_note}")
     if aux_refreshed or touched_daily_aux:
         summary += f"；已联动刷新日频派生（巴菲特指标/中美实际利率）{aux_refreshed} 行（派生计算，非新增采集任务）"
-    if set(eff_sources) - {"a_share_mc", "bond_yield", "index_roe", "high_low"}:
+    if set(eff_sources) - {"bond_yield", "index_roe", "high_low"}:
         summary += "。请到数据处理·交易 Tab 计算。"
     logger.info("%s交易采集完成：%s", tag, summary)
     return summary

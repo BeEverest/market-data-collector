@@ -156,8 +156,11 @@ function renderViews(){
   });
   applyDefaultRanges();
   hydrateTables();
-  // 交易计算页的百分位表由独立接口填充，DOM 重建后按内存数据补渲染
-  if(State.curView==='tradecalc'){ renderPreviewTable('tradepct'); renderPreviewPager('tradepct'); }
+  // 交易计算页的百分位与A股总市值表由独立接口填充，DOM 重建后按内存数据补渲染
+  if(State.curView==='tradecalc'){
+    renderPreviewTable('tradepct'); renderPreviewPager('tradepct');
+    renderPreviewTable('mktcap'); renderPreviewPager('mktcap');
+  }
   // 视图 DOM 重建会清空 #logBody / 汇总卡片：从内存缓冲回放日志，并立即补一次最新状态。
   // 否则首屏 poll 已推进 seq 后日志永久空白，卡片要等下一个 15s 周期才刷新。
   replayLiveLogs();
@@ -182,10 +185,17 @@ function switchView(id, forceDash=false){
   // 默认月份（上月）交给后端回落：上月无派生数据时回落到最近有数据的月份；用户已切到其它月份则保留
   if(id==='macrocalc') setTimeout(()=>loadDerived(State.DERIVED_MONTH && State.DERIVED_MONTH!==PREV_MONTH ? State.DERIVED_MONTH : ''), 30);
   if(id==='etfcalc'){ syncEtfCalcDimTabs(byId('v-etfcalc')); setTimeout(()=>loadEtfCalc(), 30); }
-  // 交易计算页的权益溢价百分位：走独立分页接口，渲染到本页自己的表格/分页容器
-  if(id==='tradecalc') setTimeout(()=>loadPreview('tradepct').then(()=>{
-    renderPreviewTable('tradepct'); renderPreviewPager('tradepct');
-  }), 30);
+  // 交易计算页：权益溢价百分位 + A股总市值（沪深）走独立分页接口，渲染到本页自己的表格/分页容器
+  if(id==='tradecalc') setTimeout(()=>{
+    const mst = State.PREVIEW_STATE.mktcap || {};
+    Promise.all([
+      loadPreview('tradepct'),
+      loadPreview('mktcap',{page:mst.page||1,page_size:mst.size||25,start:mst.start||'',end:mst.end||'',order:mst.order||'desc'}),
+    ]).then(()=>{
+      renderPreviewTable('tradepct'); renderPreviewPager('tradepct');
+      renderPreviewTable('mktcap'); renderPreviewPager('mktcap');
+    });
+  }, 30);
   if(id.startsWith('prev-')) setTimeout(()=>loadPreview(id.replace('prev-','')).then(()=>rerenderView(id)), 30);
   if(id==='mon-timing') setTimeout(()=>loadApiTiming().then(()=>{ rerenderView(id); renderTimingTable(); }), 30);
   else if(id.startsWith('mon-')){
@@ -207,7 +217,10 @@ function rerenderView(id){
   const el = byId('v-'+id); if(!el || !VIEWS[id]) return;
   el.innerHTML = VIEWS[id]();
   hydrateTables();
-  if(id==='tradecalc'){ renderPreviewTable('tradepct'); renderPreviewPager('tradepct'); }
+  if(id==='tradecalc'){
+    renderPreviewTable('tradepct'); renderPreviewPager('tradepct');
+    renderPreviewTable('mktcap'); renderPreviewPager('mktcap');
+  }
   if(id.startsWith('dash')) renderDash();
 }
 async function refreshViewData(id){

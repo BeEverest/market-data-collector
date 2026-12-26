@@ -303,6 +303,48 @@ def _load_policy(config: dict | None) -> list[dict]:
     return policy if isinstance(policy, list) and policy else DEFAULT_MARGIN_POLICY
 
 
+def sync_a_share_mc_from_exchange(db_path: str | Path,
+                                  dates: list[str] | None = None,
+                                  run_id: str = "") -> int:
+    """由交易所概况原始表生成/刷新「A股总市值（沪深）」表（交易计算阶段执行）。
+
+    - 只在沪市市价总值(亿元)与深市总市值(元)均有效时生成一行：
+      a_share_mc(亿元) = sse_total_mv + szse_total_mv / 1e8；任一边缺失跳过，
+      不写半市场值，也不删除库内已有历史行（保留早年回填的 a_share_mc 数据）。
+    - dates 为 None 时全量扫描交易所原始表；给定时只处理指定交易日。
+    - 返回写入（幂等 upsert）的行数。
+    """
+    from ..collectors.trade import A_SHARE_MC_EARLIEST
+
+    ex = storage.read_trade_raw(db_path, "exchange")
+    if ex is None or ex.empty:
+        return 0
+    wanted = {str(d)[:10] for d in dates} if dates is not None else None
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    rows: list[dict] = []
+    for rec in ex.to_dict("records"):
+        day = str(rec.get("trade_date") or "")[:10]
+        if not day or day < A_SHARE_MC_EARLIEST:
+            continue
+        if wanted is not None and day not in wanted:
+            continue
+        sse = pd.to_numeric(rec.get("sse_total_mv"), errors="coerce")
+        szse_yuan = pd.to_numeric(rec.get("szse_total_mv"), errors="coerce")
+        if pd.isna(sse) or pd.isna(szse_yuan):
+            continue
+        rows.append({
+            "trade_date": day,
+            "sse_total_mv": float(sse),
+            "szse_total_mv": float(szse_yuan),
+            "a_share_mc": round(float(sse) + float(szse_yuan) / 1e8, 4),
+            "source": str(rec.get("source") or ""),
+            "collected_at": str(rec.get("collected_at") or now),
+        })
+    if not rows:
+        return 0
+    return storage.upsert_trade_a_share_mc(db_path, pd.DataFrame(rows), run_id)
+
+
 def recompute_trade(db_path: str | Path, config: dict | None = None, run_id: str | None = None,
                     full: bool = False) -> int:
     """从原始表重算交易指标并幂等写 trade_observation。
@@ -343,6 +385,8 @@ def recompute_trade(db_path: str | Path, config: dict | None = None, run_id: str
         logger.info("[交易计算] 无待重算交易日（run_id=%s）", run_id or "全部")
         return 0
 
+    mc_rows = sync_a_share_mc_from_exchange(db_path, sorted(dates), run_id=run_id or "")
+
     results = []
     for day in sorted(dates):
         ex_df = storage.read_trade_raw(db_path, "exchange", day, day)
@@ -370,7 +414,8 @@ def recompute_trade(db_path: str | Path, config: dict | None = None, run_id: str
         n = storage.replace_trade(db_path, out, run_id or "")
     else:
         n = storage.upsert_trade(db_path, out, run_id or "")
-    logger.info("[交易计算] 重算完成：%d 个交易日（run_id=%s）", n, run_id or "全部")
+    logger.info("[交易计算] 重算完成：%d 个交易日（run_id=%s）；A股总市值表生成/刷新 %d 行",
+                n, run_id or "全部", mc_rows)
     return n
 
 

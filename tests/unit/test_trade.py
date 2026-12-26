@@ -195,7 +195,7 @@ class TestTradeStorage:
         assert storage.get_meta(db_path, "repair_20261226_exchange_szse") == "1"
 
     def test_collect_exchange_skips_szse_when_existing_complete(self, db_path, monkeypatch):
-        """已有完整深交所原值：跳过深交所请求、复用库内值，且同批 A股总市值可算。"""
+        """已有完整深交所原值：跳过深交所请求、复用库内值；不再生成 a_share_mc 采集结果。"""
         from market_data.collectors import trade as tc
         storage.upsert_trade_exchange(db_path, pd.DataFrame([{
             "trade_date": "2010-01-04", "sse_amount": 1339.25,
@@ -211,14 +211,13 @@ class TestTradeStorage:
             raise AssertionError("深交所已有完整原值不应再请求")
 
         monkeypatch.setattr(tc, "_fetch_szse_summary_raw", _no_szse)
-        out = tc.collect_trade(sources=["exchange", "a_share_mc"], start_date="2010-01-04",
+        out = tc.collect_trade(sources=["exchange"], start_date="2010-01-04",
                                end_date="2010-01-04", retries=1, db_path=db_path)
         ex = out["exchange"].iloc[0]
         assert ex["sse_volume"] == pytest.approx(109.607)
         assert ex["szse_total_mv"] == pytest.approx(5.93e12)
-        # 深交所已有原值被合入，A股总市值仍可计算
-        assert out["a_share_mc"].iloc[0]["a_share_mc"] == pytest.approx(
-            round(182783.4 + 5.93e12 / 1e8, 4))
+        # a_share_mc 不再随采集生成，由交易计算统一从 exchange 原始表刷新
+        assert "a_share_mc" not in out
 
     def test_trade_biz_key(self):
         assert storage.trade_biz_key("2026-11-24") == "20261124"
@@ -768,25 +767,42 @@ class TestRiskPremiumCollector:
 
 
 class TestAShareMCCollector:
-    """A股总市值按交易日采集（归入日交易，替代原宏观月度 A_SHARE_MC）。"""
+    """A股总市值不再独立采集：由交易计算从交易所概况生成并写入 a_share_mc 原始表。"""
 
     def test_exchange_to_a_share_mc(self):
-        from market_data.collectors.trade import _exchange_to_a_share_mc
-        ex = pd.DataFrame([
+        from market_data.collectors import trade as tc
+        assert "a_share_mc" not in {it["code"] for it in tc.catalog()}
+        assert "a_share_mc" not in tc.SOURCES_KEYS
+        # 仅选 a_share_mc 时不会误回退采全部源
+        assert tc.collect_trade(sources=["a_share_mc"], start_date="2026-12-22",
+                                end_date="2026-12-22", retries=1) == {}
+
+    def test_sync_a_share_mc_from_exchange(self, db_path):
+        from market_data.processors.trade import sync_a_share_mc_from_exchange
+        storage.upsert_trade_exchange(db_path, pd.DataFrame([
             {"trade_date": "2026-12-22", "sse_total_mv": 631535.17,
-             "szse_total_mv": 35918072752474.43},
+             "szse_total_mv": 35918072752474.43, "source": "exchange", "collected_at": "2026-12-22 18:00:00"},
             {"trade_date": "2026-12-21", "sse_total_mv": None,
-             "szse_total_mv": None},
-        ])
-        out = _exchange_to_a_share_mc(ex, collected_at="2026-12-23 10:00:00")
-        assert len(out) == 1
-        row = out.iloc[0]
-        assert row["trade_date"] == "2026-12-22"
-        assert row["sse_total_mv"] == 631535.17
-        assert row["szse_total_mv"] == 35918072752474.43
+             "szse_total_mv": 3.0e13, "source": "exchange", "collected_at": "2026-12-21 18:00:00"},
+            {"trade_date": "2009-12-31", "sse_total_mv": 1.0, "szse_total_mv": 1.0e12},
+        ]), "r1")
+        # 保留库内已有的早年历史行（exchange 早年缺上交所总市值时不清除）
+        storage.upsert_trade_a_share_mc(db_path, pd.DataFrame([
+            {"trade_date": "2010-01-04", "sse_total_mv": 182783.4,
+             "szse_total_mv": 5.93e12, "a_share_mc": 242083.4, "source": "old"}]), "old")
+        n = sync_a_share_mc_from_exchange(db_path, None, run_id="r2")
+        assert n == 1
+        got = storage.read_trade_raw(db_path, "a_share_mc")
+        by_day = {str(r["trade_date"]): r for _, r in got.iterrows()}
+        assert set(by_day) == {"2010-01-04", "2026-12-22"}
+        row = by_day["2026-12-22"]
+        assert row["sse_total_mv"] == pytest.approx(631535.17)
+        assert row["szse_total_mv"] == pytest.approx(35918072752474.43)
         assert row["a_share_mc"] == pytest.approx(990715.90, abs=0.01)
-        assert "a_share_mc" in {it["code"] for it in trade_collector.catalog()}
-        assert "a_share_mc" in trade_collector.SOURCES_KEYS
+        assert by_day["2010-01-04"]["a_share_mc"] == pytest.approx(242083.4)
+        # 指定日期只刷新该日；重复执行幂等
+        assert sync_a_share_mc_from_exchange(db_path, ["2026-12-22"], run_id="r3") == 1
+        assert sync_a_share_mc_from_exchange(db_path, ["2026-12-21"], run_id="r4") == 0
 
     def test_a_share_mc_storage_upsert(self, tmp_path):
         db = str(tmp_path / "t.db")
@@ -900,9 +916,8 @@ class TestAShareMCCollector:
         monkeypatch.setattr(requests, "get", lambda *a, **k: _Resp(rows_empty))
         assert tc._fetch_sse_daily_raw("20211001") is None
 
-    def test_collect_a_share_mc_skips_pre_2010_and_exchange_key(self, monkeypatch):
+    def test_collect_exchange_skips_pre_2010_days(self, monkeypatch):
         from market_data.collectors import trade as tc
-        # 乱序 mock 并发调用验证线程安全与主线程按日期顺序组装
         monkeypatch.setattr(tc, "trade_dates_between",
                             lambda s, e: ["2009-12-31", "2010-01-04", "2010-01-05"])
         sse_seen, szse_seen = [], []
@@ -919,15 +934,12 @@ class TestAShareMCCollector:
 
         monkeypatch.setattr(tc, "_fetch_sse_daily_raw", fake_sse)
         monkeypatch.setattr(tc, "_fetch_szse_summary_raw", fake_szse)
-        out = tc.collect_trade(sources=["a_share_mc"], start_date="2009-12-31",
+        out = tc.collect_trade(sources=["exchange"], start_date="2009-12-31",
                                end_date="2010-01-05", retries=1)
-        # 2010 之前的交易日未发起任何外部请求，2010 两个交易日均被采集
         assert sorted(sse_seen) == ["20100104", "20100105"]
         assert sorted(szse_seen) == ["20100104", "20100105"]
-        assert "exchange" not in out
-        assert list(out["a_share_mc"]["trade_date"]) == ["2010-01-04", "2010-01-05"]
-        expected = round(182783.4 + 5.93e12 / 1e8, 4)
-        assert out["a_share_mc"]["a_share_mc"].iloc[0] == pytest.approx(expected)
+        assert list(out["exchange"]["trade_date"]) == ["2010-01-04", "2010-01-05"]
+        assert "a_share_mc" not in out
 
 
     def test_akshare_fallback_parsers(self, monkeypatch):

@@ -294,7 +294,6 @@
   "trade": {
     "sources": [
       "exchange",
-      "a_share_mc",
       "margin",
       "breadth",
       "congestion",
@@ -305,7 +304,7 @@
     ],
     "start_date": "",
     "end_date": "",
-    "_sources_help": "交易原始数据源：exchange=沪深交易所概况 / a_share_mc=A股总市值（沪深，交易日频，替代原宏观月度 A_SHARE_MC） / margin=两融账户 / breadth=涨跌家数 / congestion=成交集中度 / risk_premium=权益溢价（4 指标：万得全A/沪深300 × 风险溢价 FED/股息溢价，funddb equity-bond，4 序列长表） / bond_yield=国债收益率（中/美各1·2·5·10·30年） / index_futures=股指期货持仓与基差（中金所会员持仓排名前20合计+期指日行情+新浪指数，IF/IH/IC/IM：主力合约多空单量及增减、净仓位、期指结算价、基准指数、指数涨跌、基差；同时写入全合约每日汇总表供看板「当前主力单合约」完整历史，不单独计源）；index_futures 与 snapshot（全A个股快照）已由独立定时任务单独采集（股指期货每日 17:00 采当天、快照每日 18:00 采当天），不纳入主调度以免重复抓取，需要时可在精确采集中临时勾选；index_roe=六指数ROE_TTM（韭圈儿 metric=roe，日频） / high_low=20日新高新低（乐咕 stock_a_high_low_statistics，按日过滤）纳入日交易默认源；总览完成度预期口径也以此为准",
+    "_sources_help": "交易原始数据源：exchange=沪深交易所概况（A股总市值由交易计算从交易所概况生成，不再单独采集） / margin=两融账户 / breadth=涨跌家数 / congestion=成交集中度 / risk_premium=权益溢价（4 指标：万得全A/沪深300 × 风险溢价 FED/股息溢价，funddb equity-bond，4 序列长表） / bond_yield=国债收益率（中/美各1·2·5·10·30年） / index_futures=股指期货持仓与基差（中金所会员持仓排名前20合计+期指日行情+新浪指数，IF/IH/IC/IM：主力合约多空单量及增减、净仓位、期指结算价、基准指数、指数涨跌、基差；同时写入全合约每日汇总表供看板「当前主力单合约」完整历史，不单独计源）；index_futures 与 snapshot（全A个股快照）已由独立定时任务单独采集（股指期货每日 17:00 采当天、快照每日 18:00 采当天），不纳入主调度以免重复抓取，需要时可在精确采集中临时勾选；index_roe=六指数ROE_TTM（韭圈儿 metric=roe，日频） / high_low=20日新高新低（乐咕 stock_a_high_low_statistics，按日过滤）纳入日交易默认源；总览完成度预期口径也以此为准",
     "_date_help": "交易默认不读取 start_date/end_date，始终按最近一个已结束交易日采集；精确采集请在前端表单临时填写日期；全A个股快照支持历史日期补数（指定历史交易日走新浪历史行情主源 + 东财兜底，需库内已有快照代码清单）"
   },
   "trade_policy": {

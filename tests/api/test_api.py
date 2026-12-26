@@ -280,8 +280,11 @@ class TestReadOnlyApis:
         cfg = client.get("/api/trade/config").json()
         assert set(cfg["sources"]) == {"exchange", "margin", "snapshot"}
         assert {it["code"] for it in cfg["catalog"]} == {
-            "exchange", "a_share_mc", "margin", "snapshot", "breadth", "congestion",
+            "exchange", "margin", "snapshot", "breadth", "congestion",
             "risk_premium", "bond_yield", "index_futures", "index_roe", "high_low"}
+        # A股总市值不再独立采集，配置接口不再接受
+        rej = client.post("/api/trade/config", json={"sources": ["a_share_mc"]})
+        assert rej.status_code == 400 and "a_share_mc" in rej.json()["detail"]
 
         saved = client.post("/api/trade/config", json={
             "sources": ["exchange", "breadth", "congestion", "risk_premium", "exchange"],
@@ -419,27 +422,44 @@ class TestRetryTaskApi:
 
 
 class TestTradePrecisionAShareMC:
-    """A股总市值精确采集：前置区间校验、任务命名明确、不再静默截断或误触发其他源统计。"""
+    """A股总市值已取消独立采集：由交易计算从交易所概况生成，精确采集入口拒绝该来源。"""
 
-    def test_pre_2010_only_rejected_400_but_2019_allowed(self, client, monkeypatch):
+    def test_a_share_mc_rejected_as_independent_source(self, client, monkeypatch):
+        submitted = []
+        monkeypatch.setattr(tasks, "_submit",
+                            lambda kind, func, **kw: submitted.append(kw) or "job-x")
+        for path, payload in (
+            ("/api/collect/interface", {
+                "category": "trade", "codes": ["a_share_mc"],
+                "start": "2026-12-22", "end": "2026-12-22"}),
+            ("/api/collect/trade", {
+                "sources": ["a_share_mc"],
+                "start": "2026-12-22", "end": "2026-12-22"}),
+        ):
+            r = client.post(path, json=payload)
+            assert r.status_code == 400, path
+            detail = r.json()["detail"]
+            assert "交易计算" in detail and "exchange" in detail
+        assert submitted == []
+
+    def test_exchange_pre_2010_only_rejected_and_2019_allowed(self, client, monkeypatch):
         submitted = []
         def fake_submit(kind, func, **kwargs):
             submitted.append(kwargs)
             return "job-2019"
         monkeypatch.setattr(tasks, "_submit", fake_submit)
         r = client.post("/api/collect/interface", json={
-            "category": "trade", "codes": ["a_share_mc"],
+            "category": "trade", "codes": ["exchange"],
             "start": "2008-01-01", "end": "2008-12-31"})
         assert r.status_code == 400
         detail = r.json()["detail"]
-        assert "2010-01-01" in detail and "月度" in detail
+        assert "2010-01-01" in detail
         assert not submitted
-        # 2010 之后任意年份区间均允许（不再限制 2021-12-27 或 260 交易日）
         r2 = client.post("/api/collect/interface", json={
-            "category": "trade", "codes": ["a_share_mc"],
+            "category": "trade", "codes": ["exchange"],
             "start": "2019-01-01", "end": "2022-01-01"})
         assert r2.status_code == 200
-        assert submitted[0]["name"] == "交易数据采集（A股总市值）"
+        assert submitted[0]["name"] == "交易数据采集（交易所概况）"
 
     def test_over_5000_days_rejected_not_truncated_but_2010_to_now_ok(self, client, monkeypatch):
         submitted = []
@@ -447,40 +467,23 @@ class TestTradePrecisionAShareMC:
             submitted.append(kwargs)
             return "job-ok"
         monkeypatch.setattr(tasks, "_submit", fake_submit)
-        # 2010-01-01 至当前全部交易日一次通过（不触发 5000 上限）
         r3 = client.post("/api/collect/interface", json={
-            "category": "trade", "codes": ["a_share_mc"],
+            "category": "trade", "codes": ["exchange"],
             "start": "2010-01-01", "end": "2026-12-23"})
         assert r3.status_code == 200
-        # 超过 5000 交易日明确拒绝
         from market_data.collectors import trade_calendar
         monkeypatch.setattr(trade_calendar, "trade_dates_between",
                             lambda s, e: ["2011-01-03"] * 5001)
         r2 = client.post("/api/collect/trade", json={
-            "sources": ["a_share_mc"], "start": "2010-01-01", "end": "2030-01-01"})
+            "sources": ["exchange"], "start": "2010-01-01", "end": "2030-01-01"})
         assert r2.status_code == 400
         assert "5000" in r2.json()["detail"]
-
-    def test_partial_overlap_queues_named_job_only_for_mc(self, client, monkeypatch):
-        captured = {}
-        def fake_submit(kind, func, **kwargs):
-            captured.update({"kind": kind, "name": kwargs.get("name"), "func": func})
-            return "job-mc-1"
-        monkeypatch.setattr(tasks, "_submit", fake_submit)
-        r = client.post("/api/collect/interface", json={
-            "category": "trade", "codes": ["a_share_mc"],
-            "start": "2021-12-20", "end": "2022-01-05"})
-        assert r.status_code == 200
-        assert r.json()["job_id"] == "job-mc-1"
-        assert captured["kind"] == "collect_trade"
-        assert captured["name"] == "交易数据采集（A股总市值）"
-        assert tasks.trade_job_name(["a_share_mc"]) == "交易数据采集（A股总市值）"
 
     def test_non_trading_days_only_rejected(self, client, monkeypatch):
         from market_data.collectors import trade_calendar
         monkeypatch.setattr(trade_calendar, "trade_dates_between", lambda s, e: [])
         r = client.post("/api/collect/trade", json={
-            "sources": ["a_share_mc"], "start": "2026-12-19", "end": "2026-12-20"})
+            "sources": ["exchange"], "start": "2026-12-19", "end": "2026-12-20"})
         assert r.status_code == 400
         assert "无交易日" in r.json()["detail"]
 
@@ -829,3 +832,50 @@ class TestPerfRectification:
             head = client.head(path)
             assert head.status_code == 200, path
             assert head.content == b""
+
+
+class TestTradeMarketCapApi:
+    """数据处理·交易计算页「A股总市值（沪深）」日期明细接口与交易计算生成表。"""
+
+    def test_mktcap_list_and_units(self, client, db_path):
+        import pandas as pd
+        storage.upsert_trade_a_share_mc(db_path, pd.DataFrame([
+            {"trade_date": "2026-12-22", "sse_total_mv": 631535.17,
+             "szse_total_mv": 35918072752474.43, "a_share_mc": 990715.8975,
+             "source": "exchange", "collected_at": "t"},
+            {"trade_date": "2026-12-25", "sse_total_mv": 623373.42,
+             "szse_total_mv": 34707885752963.27, "a_share_mc": 970452.2775,
+             "source": "exchange", "collected_at": "t"},
+        ]), "r1")
+        data = client.get("/api/data/mktcap").json()
+        assert data["total"] == 2
+        assert data["columns"] == ["交易日期", "沪市总市值(万亿)", "深市总市值(万亿)", "A股总市值(万亿)"]
+        first = data["rows"][0]
+        assert first["交易日期"] == "2026-12-25"
+        assert first["沪市总市值(万亿)"] == pytest.approx(62.34)
+        assert first["深市总市值(万亿)"] == pytest.approx(34.71)
+        assert first["A股总市值(万亿)"] == pytest.approx(97.05)
+        asc = client.get("/api/data/mktcap", params={"order": "asc", "page_size": 1}).json()
+        assert asc["total"] == 2 and asc["pages"] == 2
+        assert asc["rows"][0]["交易日期"] == "2026-12-22"
+        ranged = client.get("/api/data/mktcap", params={"start": "2026-12-23", "end": "2026-12-25"}).json()
+        assert ranged["total"] == 1 and ranged["rows"][0]["交易日期"] == "2026-12-25"
+
+    def test_trade_recompute_generates_a_share_mc_from_exchange(self, client, db_path):
+        import pandas as pd
+        storage.upsert_trade_exchange(db_path, pd.DataFrame([
+            {"trade_date": "2026-12-22", "sse_amount": 5000.0, "szse_amount": 6e11,
+             "sse_total_mv": 631535.17, "szse_total_mv": 35918072752474.43,
+             "source": "exchange", "collected_at": "2026-12-22 18:00:00"},
+        ]), "r1")
+        r = client.post("/api/trade/recompute", json={"trade_date": "2026-12-22"})
+        assert r.status_code == 200
+        got = storage.read_trade_raw(db_path, "a_share_mc")
+        assert len(got) == 1
+        row = got.iloc[0]
+        assert str(row["trade_date"]) == "2026-12-22"
+        assert row["a_share_mc"] == pytest.approx(990715.90, abs=0.01)
+        # 重算接口当日返回的列表也可见
+        data = client.get("/api/data/mktcap").json()
+        assert data["total"] == 1
+        assert data["rows"][0]["A股总市值(万亿)"] == pytest.approx(99.07)

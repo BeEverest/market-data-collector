@@ -58,6 +58,7 @@ const State = {
     trade:[[],[]],
     /* 交易计算页的权益溢价百分位长表（与数据预览的 trade 表状态隔离） */
     tradepct:[[],[]],
+    mktcap:[[],[]],
     financing:[['年份','指标分类','指标名称','数值','单位','口径备注'],[]],
     files:[['文件名','大小(KB)','修改时间','操作'],[]]},
   ETF_CFG_STATE: {page:1, size:10, keyword:'', tag:''},
@@ -65,6 +66,7 @@ const State = {
     ...Object.fromEntries(['macro','etf','index','trade','files'].map(k=>
       [k,{page:1,size:25,pages:1,total:0,code:'',start:'',end:'',order:'desc',variety:''}])),
     tradepct:{page:1,size:25,pages:1,total:0,code:'premium_percentile',start:'',end:'',order:'desc',variety:''},
+    mktcap:{page:1,size:25,pages:1,total:0,code:'',start:'',end:'',order:'desc',variety:''},
     financing:{page:1,size:25,pages:1,total:0,table:'market_total',
       startYear:'',endYear:'',years:[],tables:[],title:'',columns:[],rows:[]},
   },
@@ -644,10 +646,17 @@ async function submitJob(url, payload, label){
           appendLog(`[${label}] 任务${word}（status=${st}）`, ok?'OK':'ERROR');
           toast(`${label}${word}`, ok?'ok':'err');
           await Promise.allSettled([loadStatus(), loadMonitor(), loadDashboard(true)]);
-          // 交易计算完成后，刷新本页权益溢价百分位表（由数据处理阶段自算）
-          if(State.curView==='tradecalc') loadPreview('tradepct').then(()=>{
-            renderPreviewTable('tradepct'); renderPreviewPager('tradepct');
-          });
+          // 交易计算完成后，刷新本页权益溢价百分位表与A股总市值（沪深）明细表
+          if(State.curView==='tradecalc'){
+            const mst = State.PREVIEW_STATE.mktcap || {};
+            Promise.all([
+              loadPreview('tradepct'),
+              loadPreview('mktcap',{page:mst.page||1,page_size:mst.size||25,start:mst.start||'',end:mst.end||'',order:mst.order||'desc'}),
+            ]).then(()=>{
+              renderPreviewTable('tradepct'); renderPreviewPager('tradepct');
+              renderPreviewTable('mktcap'); renderPreviewPager('mktcap');
+            });
+          }
         }
       } catch(e){ clearInterval(timer); setBusy(false); toast(`${label}查询失败：${e.message}`,'err'); }
     }, 1200);
@@ -2243,6 +2252,7 @@ async function loadPreview(kind, opts={}){
       macro:['日期','指标代码','指标名称','数值','单位','数据源','采集时间'],
       etf:['交易日期','基金代码','基金简称','份额(亿份)','单位净值(元)','净流入(亿元)','采集时间'],
       index:['交易日期','指数代码','指数名称','开盘价','最高价','最低价','收盘价','涨跌幅(%)','采集时间'],
+      mktcap:['交易日期','沪市总市值(万亿)','深市总市值(万亿)','A股总市值(万亿)'],
     };
     // 日交易各原始表列集合不同：按接口实际返回字段动态渲染，不能沿用 exchange 固定列。
     // 业务键是内部主键，不进入预览；首列保持交易日期以兼容日期排序入口。
@@ -2250,7 +2260,6 @@ async function loadPreview(kind, opts={}){
     // 这里的 fallback 只在接口没返回行时兜底，文案与后端保持一致。
     const tradeColsFallback = {
       exchange:['交易日期','沪市成交额(万亿)','沪市成交量(手)','沪市流通市值(万亿)','沪市总市值(万亿)','深市成交额(万亿)','深市流通市值(万亿)','深市总市值(万亿)','数据来源','采集时间'],
-      a_share_mc:['交易日期','沪市总市值(万亿)','深市总市值(万亿)','A股总市值(万亿)','数据来源','采集时间'],
       margin:['日期','融资余额(亿)','融券余额(亿)','融资买入额(亿)','融券卖出额(亿)','证券公司数量(家)','营业部数量(家)','个人投资者数量(万名)','机构投资者数量(家)','参与交易的投资者数量(万名)','有融资融券负债的投资者数量(万名)','担保物总价值(亿)','平均维持担保比例','数据来源','采集时间'],
       snapshot:['交易日期','代码','名称','涨跌幅(%)','成交量(手)','成交额(百万)','最新价','数据来源','采集时间'],
       breadth:['交易日期','上涨家数','下跌家数','平盘家数','数据来源','采集时间'],
@@ -2667,13 +2676,13 @@ function previewCodeOptions(kind){
   }
   if(kind==='etf') return (State.ETF_CFG.items||[]).map(x=>({v:x.code, l:`${x.code} ${x.name||''}`.trim()}));
   if(kind==='index') return (State.INDEX_CFG.items||[]).map(x=>({v:x.code, l:`${x.code} ${x.name||''}`.trim()}));
-  if(kind==='trade') return [['exchange','交易所概况'],['a_share_mc','A股总市值'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','权益溢价（7 指标）'],['index_pe','估值（指数PE）'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差'],['index_roe','指数ROE_TTM'],['high_low','20日新高新低']].map(([v,l])=>({v,l}));
+  if(kind==='trade') return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','权益溢价（7 指标）'],['index_pe','估值（指数PE）'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差'],['index_roe','指数ROE_TTM'],['high_low','20日新高新低']].map(([v,l])=>({v,l}));
   return [];
 }
 /* 精确采集代码下拉项：交易类别补充采集专用标签（预览 Tab 仍用 previewCodeOptions） */
 function precCodeOptions(kind){
   if(kind==='trade'){
-    return [['exchange','交易所概况'],['a_share_mc','A股总市值（日频 2010-01-01 起）'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','权益溢价与指数估值（22 项可选）'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差'],['index_roe','指数ROE_TTM（日频 6 指数）'],['high_low','20日新高新低（日频）']].map(([v,l])=>({v,l}));
+    return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','权益溢价与指数估值（22 项可选）'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差'],['index_roe','指数ROE_TTM（日频 6 指数）'],['high_low','20日新高新低（日频）']].map(([v,l])=>({v,l}));
   }
   return previewCodeOptions(kind);
 }
@@ -2683,7 +2692,7 @@ function precCodeOptionsHtml(kind){
   return `<option value="">全部（该类别全部）</option>` +
     opts.map(o=>`<option value="${esc(o.v)}">${esc(o.l)}</option>`).join('');
 }
-/* 日交易表名标签条：显式列出「有哪些表、当前在第几张」（含 A股总市值、指数ROE_TTM、20日新高新低）。
+/* 日交易表名标签条：显式列出「有哪些表、当前在第几张」（含指数ROE_TTM、20日新高新低；A股总市值改在数据处理-交易计算展示）。
  * 原来只有一个「选择或输入代码」输入框，不展开下拉根本看不出可选范围，
  * 也看不出当前在看哪张表。样式沿用东财数据中心的浅蓝表头配色。 */
 function tradeTableTabs(current){
@@ -3097,6 +3106,10 @@ function renderPreviewPager(kind){
   const filterBar = document.querySelector(`[data-preview-filter][data-kind="${kind}"]`);
   const cnt = filterBar?.querySelector('[data-filter-count]');
   if(cnt) cnt.textContent = `共 ${fmt(st.total)} 条`;
+  if(kind==='mktcap'){
+    const mc = document.querySelector('[data-trade-mktcap-card] [data-mktcap-count]');
+    if(mc) mc.textContent = `共 ${fmt(st.total)} 条`;
+  }
 }
 function previewGo(kind,page,size){
   const st=State.PREVIEW_STATE[kind]; if(!st) return;
@@ -3699,7 +3712,7 @@ const VIEWS = {
       + `<div class="card"><div class="card-header"><h3><i class="ti ti-list-check" style="color:var(--blue)"></i> 交易源目录（参考）</h3><span class="sub">采集层原始数据源 · 计算层据此派生 11 项交易指标</span></div><div class="card-body">
         <div class="table-responsive">${tbl(['代码','数据源名称','接口','单位','粒度','字段说明','来源'],
           cat.map(x=>[esc(x.code), esc(x.name), esc(x.iface), esc(x.unit), esc(x.granularity), esc(x.fields||'—'), esc(x.source||'—')]))}</div>
-        <div class="formula-note" style="margin-top:10px">交易原始表（exchange / a_share_mc / margin / snapshot / breadth / congestion / risk_premium / bond_yield / index_futures / index_roe / high_low）为权威数据，**永不清理**；宏观指标由计算层从原始表重算。A股总市值（A_SHARE_MC）由月度宏观采集改为日交易采集，月末值供 A股总市值/M2 与巴菲特指标派生。</div>
+        <div class="formula-note" style="margin-top:10px">交易原始表（exchange / margin / snapshot / breadth / congestion / risk_premium / bond_yield / index_futures / index_roe / high_low；A股总市值 a_share_mc 由交易计算从交易所概况生成）为权威数据，**永不清理**；宏观指标由计算层从原始表重算。A股总市值（A_SHARE_MC）由月度宏观采集改为交易计算生成，月末值供 A股总市值/M2 与巴菲特指标派生。</div>
       </div></div>`;
   },
 
@@ -3756,11 +3769,23 @@ const VIEWS = {
   tradecalc:()=>`<div class="trigger-grid">
     <div class="trigger-card"><div class="tc-head"><h3>🔁 手动重算 <small>兜底</small></h3><span class="badge bg-blue-lt">已就绪</span></div><div class="tc-body">
       <div class="tc-row"><button class="btn btn-primary btn-sm" data-act="trade-recalc-all">重新计算全部</button><label class="prec-field">按交易日 <input class="prec-input" type="date" value="${State.LAST}" style="width:130px" data-trade-recalc-date></label><button class="btn btn-sm" data-act="trade-recalc-date">重算该日</button></div>
-      <div class="tc-note"><b>计算范围</b>：读取交易原始表（exchange / a_share_mc / margin / snapshot / breadth / congestion / risk_premium / bond_yield / index_futures / index_roe / high_low），重算 11 项交易指标写入 trade_observation，并派生中证红利股息溢价率、计算权益溢价与指数估值 22 指标 × 6 窗口百分位写入 trade_risk_premium_percentile。<br>「重新计算全部」：覆盖全部有原始数据的交易日，整表替换；「重算该日」：仅覆盖所选交易日。「交易指标最新值」与「权益溢价百分位」即上述计算结果；原始表只读不改、永不清理，差分/占比分母始终基于原始值计算。</div></div></div>
+      <div class="tc-note"><b>计算范围</b>：读取交易原始表（exchange / margin / snapshot / breadth / congestion / risk_premium / bond_yield / index_futures / index_roe / high_low），重算 11 项交易指标写入 trade_observation，并派生中证红利股息溢价率、计算权益溢价与指数估值 22 指标 × 6 窗口百分位写入 trade_risk_premium_percentile；同时由交易所概况原始值生成/刷新「A股总市值（沪深）」表（a_share_mc）。<br>「重新计算全部」：覆盖全部有原始数据的交易日，整表替换；「重算该日」：仅覆盖所选交易日。「交易指标最新值」「A股总市值（沪深）」与「权益溢价百分位」即上述计算结果；原始表只读不改、永不清理，差分/占比分母始终基于原始值计算。</div></div></div>
     <div class="trigger-card"><div class="tc-head"><h3>📊 原始数据覆盖</h3></div><div class="tc-body">
       <div class="tc-row"><span class="hint">交易所概况 / 两融账户 / 全A个股快照 · 共 ${fmt(State.S.trade_rows)} 交易日</span></div>
-      <div class="tc-note">全A个股快照与股指期货持仓与基差由独立定时任务每日采集当天（快照 18:00 实时、股指期货 17:00 中金所收盘后发布），不纳入主调度；快照历史交易日可用「精确采集」指定日期走历史行情补数（新浪历史行情主源 + 东财兜底，逐股补数，需库内已有快照代码清单）；集中度与涨跌家数自采集日起累计。交易原始表：exchange / a_share_mc / margin / snapshot / breadth / congestion / risk_premium / bond_yield / index_futures（股指期货持仓与基差，IF/IH/IC/IM，2024-01-01 起）/ index_roe / high_low；其中 risk_premium 长表同时存放权益溢价 11 项（含 4 条派生 ERP）与指数 PE 11 项（含 pe_sh / pe_hs300 / pe_zzhl）。</div></div></div></div>
+      <div class="tc-note">全A个股快照与股指期货持仓与基差由独立定时任务每日采集当天（快照 18:00 实时、股指期货 17:00 中金所收盘后发布），不纳入主调度；快照历史交易日可用「精确采集」指定日期走历史行情补数（新浪历史行情主源 + 东财兜底，逐股补数，需库内已有快照代码清单）；集中度与涨跌家数自采集日起累计。交易原始表：exchange / margin / snapshot / breadth / congestion / risk_premium / bond_yield / index_futures（股指期货持仓与基差，IF/IH/IC/IM，2024-01-01 起）/ index_roe / high_low；A股总市值（沪深）不再单独采集，由交易计算从交易所概况生成并写入 a_share_mc 原始表；其中 risk_premium 长表同时存放权益溢价 11 项（含 4 条派生 ERP）与指数 PE 11 项（含 pe_sh / pe_hs300 / pe_zzhl）。</div></div></div></div>
     <div class="card"><div class="card-header"><h3><i class="ti ti-list-check" style="color:var(--blue)"></i> 交易指标最新值</h3><span class="sub">${State.LAST}</span></div><div class="card-body">${tbl(['指标代码','指标名称','最新值','单位','数据来源'],State.TRADE_LATEST)}</div></div>
+    <div class="card" data-trade-mktcap-card><div class="card-header"><h3><i class="ti ti-database" style="color:var(--blue)"></i> A股总市值（沪深）</h3><span class="sub">由交易计算从交易所概况生成 · 单位：万亿元 · 按日期明细</span></div><div class="card-body">
+      <div class="ctl-params" style="margin-bottom:10px">
+        <label class="prec-field">开始 <input class="prec-input" type="date" style="width:130px" data-mktcap-start value="${esc(State.PREVIEW_STATE.mktcap?.start||'')}"></label>
+        <span class="hint">~</span>
+        <label class="prec-field">结束 <input class="prec-input" type="date" style="width:130px" data-mktcap-end value="${esc(State.PREVIEW_STATE.mktcap?.end||'')}"></label>
+        <select class="form-select" data-mktcap-size style="width:88px">${[25,50,100].map(n=>`<option value="${n}" ${n===(State.PREVIEW_STATE.mktcap?.size||25)?'selected':''}>${n} 行/页</option>`).join('')}</select>
+        <button class="btn btn-primary btn-sm" data-act="mktcap-filter"><i class="ti ti-filter"></i> 筛选</button>
+        <button class="btn btn-sm" data-act="mktcap-reset">重置</button>
+        <span class="hint" data-mktcap-count>共 ${fmt(State.PREVIEW_STATE.mktcap?.total||0)} 条</span>
+      </div>
+      <div data-preview-table="mktcap"></div><div data-preview-pager="mktcap"></div>
+    </div></div>
     <div class="card" data-trade-pct-card><div class="card-header"><h3><i class="ti ti-chart-line" style="color:var(--green)"></i> 权益溢价百分位</h3><span class="sub">22 指标 × 6 窗口 · 逐日历史 · 悬浮查看样本天数</span></div><div class="card-body">
       <div class="ctl-params" data-preview-filter data-kind="tradepct" style="margin-bottom:10px">
         <select class="form-select" data-filter-variety title="按指标筛选" style="width:170px">
@@ -3878,8 +3903,8 @@ const VIEWS = {
       ['宏观指标（全部）', `月度 · 次月发布`, win(mw.start,mw.end), `主调度 ${mainTime} 按滚动窗口采当前月往前 ${lb} 个月（共 ${lb+1} 期），幂等 upsert；覆盖刚发布的上月数据`],
       ['ETF 基金（全部）', `日频 · 每交易日`, win(W.etf?.start,W.etf?.end), `主调度 ${mainTime}，按 etf.default_trade_days=${W.etf?.days??'—'} 采最近已结束交易日`],
       ['指数日线（全部）', `日频 · 每交易日`, win(W.index?.start,W.index?.end), `最近一个已结束交易日（start=end）`],
-      ['交易原始数据（9 类）', `日频 · 每交易日`, win(W.trade?.start,W.trade?.end), `主调度 ${mainTime} 默认采 T-1（${W.trade?.start||'—'}）的 7 类：交易所概况 / A股总市值 / 两融 / 涨跌家数 / 集中度 / 权益溢价与指数估值 / 国债收益率；股指期货与快照由下方独立任务采当天`],
-      ['　└ 交易所概况 / A股总市值 / 涨跌家数 / 集中度 / 权益溢价与指数估值 / 国债收益率', `日频 · T-1`, win(W.trade?.start,W.trade?.end), `随主调度 ${mainTime} 按最近已结束交易日采集（T-1，收盘后发布）；A股总市值由沪深交易所市价总值日频汇总，替代原宏观月度 A_SHARE_MC`],
+      ['交易原始数据（9 类）', `日频 · 每交易日`, win(W.trade?.start,W.trade?.end), `主调度 ${mainTime} 默认采 T-1（${W.trade?.start||'—'}）的 6 类：交易所概况 / 两融 / 涨跌家数 / 集中度 / 权益溢价与指数估值 / 国债收益率；股指期货与快照由下方独立任务采当天`],
+      ['　└ 交易所概况 / 涨跌家数 / 集中度 / 权益溢价与指数估值 / 国债收益率', `日频 · T-1`, win(W.trade?.start,W.trade?.end), `随主调度 ${mainTime} 按最近已结束交易日采集（T-1，收盘后发布）；A股总市值由交易计算从交易所概况汇总（沪深市价总值），替代原宏观月度 A_SHARE_MC`],
       ['　└ 股指期货持仓与基差（IF/IH/IC/IM）', `日频 · 当天`, `当天`, `独立定时任务「股指期货持仓与基差采集」${fmtTask(tradeTask('index_futures'))}（中金所当日收盘后发布，采当天单日，不再随主调度）`],
       ['　└ 两融账户', `日频 · T-1 发布偏晚`, win(W.trade?.start,W.trade?.end), `独立定时任务「两融账户采集」${fmtTask(tradeTask('margin'))}（发布偏晚，独立于主调度）`],
       ['　└ 全A个股快照', `日频 · 每交易日`, `当日 / 历史可补采`, `独立定时任务「交易数据-个股快照」${fmtTask(tradeTask('snapshot'))}采当日实时（收盘后落库）；历史日期可用「精确采集」指定 start / end 走历史行情补数（新浪主源 + 东财兜底，逐股补数，需库内已有快照代码清单），派生集中度与涨跌家数兜底`],
@@ -4119,8 +4144,11 @@ function renderViews(){
   });
   applyDefaultRanges();
   hydrateTables();
-  // 交易计算页的百分位表由独立接口填充，DOM 重建后按内存数据补渲染
-  if(State.curView==='tradecalc'){ renderPreviewTable('tradepct'); renderPreviewPager('tradepct'); }
+  // 交易计算页的百分位与A股总市值表由独立接口填充，DOM 重建后按内存数据补渲染
+  if(State.curView==='tradecalc'){
+    renderPreviewTable('tradepct'); renderPreviewPager('tradepct');
+    renderPreviewTable('mktcap'); renderPreviewPager('mktcap');
+  }
   // 视图 DOM 重建会清空 #logBody / 汇总卡片：从内存缓冲回放日志，并立即补一次最新状态。
   // 否则首屏 poll 已推进 seq 后日志永久空白，卡片要等下一个 15s 周期才刷新。
   replayLiveLogs();
@@ -4145,10 +4173,17 @@ function switchView(id, forceDash=false){
   // 默认月份（上月）交给后端回落：上月无派生数据时回落到最近有数据的月份；用户已切到其它月份则保留
   if(id==='macrocalc') setTimeout(()=>loadDerived(State.DERIVED_MONTH && State.DERIVED_MONTH!==PREV_MONTH ? State.DERIVED_MONTH : ''), 30);
   if(id==='etfcalc'){ syncEtfCalcDimTabs(byId('v-etfcalc')); setTimeout(()=>loadEtfCalc(), 30); }
-  // 交易计算页的权益溢价百分位：走独立分页接口，渲染到本页自己的表格/分页容器
-  if(id==='tradecalc') setTimeout(()=>loadPreview('tradepct').then(()=>{
-    renderPreviewTable('tradepct'); renderPreviewPager('tradepct');
-  }), 30);
+  // 交易计算页：权益溢价百分位 + A股总市值（沪深）走独立分页接口，渲染到本页自己的表格/分页容器
+  if(id==='tradecalc') setTimeout(()=>{
+    const mst = State.PREVIEW_STATE.mktcap || {};
+    Promise.all([
+      loadPreview('tradepct'),
+      loadPreview('mktcap',{page:mst.page||1,page_size:mst.size||25,start:mst.start||'',end:mst.end||'',order:mst.order||'desc'}),
+    ]).then(()=>{
+      renderPreviewTable('tradepct'); renderPreviewPager('tradepct');
+      renderPreviewTable('mktcap'); renderPreviewPager('mktcap');
+    });
+  }, 30);
   if(id.startsWith('prev-')) setTimeout(()=>loadPreview(id.replace('prev-','')).then(()=>rerenderView(id)), 30);
   if(id==='mon-timing') setTimeout(()=>loadApiTiming().then(()=>{ rerenderView(id); renderTimingTable(); }), 30);
   else if(id.startsWith('mon-')){
@@ -4170,7 +4205,10 @@ function rerenderView(id){
   const el = byId('v-'+id); if(!el || !VIEWS[id]) return;
   el.innerHTML = VIEWS[id]();
   hydrateTables();
-  if(id==='tradecalc'){ renderPreviewTable('tradepct'); renderPreviewPager('tradepct'); }
+  if(id==='tradecalc'){
+    renderPreviewTable('tradepct'); renderPreviewPager('tradepct');
+    renderPreviewTable('mktcap'); renderPreviewPager('mktcap');
+  }
   if(id.startsWith('dash')) renderDash();
 }
 async function refreshViewData(id){
@@ -6842,6 +6880,30 @@ function handleAction(act, btn, e){
       if(barHost) barHost.outerHTML = filterBar('trade');
       loadPreview('trade',{page:1,page_size:st.size,code:table,start:st.start,end:st.end,order:st.order,variety:''})
         .then(()=>{ renderPreviewTable('trade'); renderPreviewPager('trade'); });
+      break;
+    }
+    case 'mktcap-filter': {
+      const st = State.PREVIEW_STATE.mktcap; if(!st) break;
+      const card = btn.closest('[data-trade-mktcap-card]');
+      st.start = card?.querySelector('[data-mktcap-start]')?.value || '';
+      st.end = card?.querySelector('[data-mktcap-end]')?.value || '';
+      st.size = Number(card?.querySelector('[data-mktcap-size]')?.value) || st.size || 25;
+      st.page = 1;
+      loadPreview('mktcap',{page:1,page_size:st.size,start:st.start,end:st.end,order:st.order||'desc'})
+        .then(()=>{ renderPreviewTable('mktcap'); renderPreviewPager('mktcap'); toast('筛选条件已应用','ok'); });
+      break;
+    }
+    case 'mktcap-reset': {
+      const st = State.PREVIEW_STATE.mktcap; if(!st) break;
+      Object.assign(st,{page:1,start:'',end:'',order:'desc'});
+      const card = btn.closest('[data-trade-mktcap-card]');
+      if(card){
+        const sEl=card.querySelector('[data-mktcap-start]'), eEl=card.querySelector('[data-mktcap-end]');
+        if(sEl) sEl.value=''; if(eEl) eEl.value='';
+        const szEl=card.querySelector('[data-mktcap-size]'); if(szEl) szEl.value=String(st.size||25);
+      }
+      loadPreview('mktcap',{page:1,page_size:st.size||25,start:'',end:'',order:'desc'})
+        .then(()=>{ renderPreviewTable('mktcap'); renderPreviewPager('mktcap'); toast('已重置A股总市值筛选','info'); });
       break;
     }
     case 'financing-import': {

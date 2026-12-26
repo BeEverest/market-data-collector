@@ -1073,6 +1073,30 @@ function handleAction(act, btn, e){
         .then(()=>{ renderPreviewTable('trade'); renderPreviewPager('trade'); });
       break;
     }
+    case 'mktcap-filter': {
+      const st = State.PREVIEW_STATE.mktcap; if(!st) break;
+      const card = btn.closest('[data-trade-mktcap-card]');
+      st.start = card?.querySelector('[data-mktcap-start]')?.value || '';
+      st.end = card?.querySelector('[data-mktcap-end]')?.value || '';
+      st.size = Number(card?.querySelector('[data-mktcap-size]')?.value) || st.size || 25;
+      st.page = 1;
+      loadPreview('mktcap',{page:1,page_size:st.size,start:st.start,end:st.end,order:st.order||'desc'})
+        .then(()=>{ renderPreviewTable('mktcap'); renderPreviewPager('mktcap'); toast('筛选条件已应用','ok'); });
+      break;
+    }
+    case 'mktcap-reset': {
+      const st = State.PREVIEW_STATE.mktcap; if(!st) break;
+      Object.assign(st,{page:1,start:'',end:'',order:'desc'});
+      const card = btn.closest('[data-trade-mktcap-card]');
+      if(card){
+        const sEl=card.querySelector('[data-mktcap-start]'), eEl=card.querySelector('[data-mktcap-end]');
+        if(sEl) sEl.value=''; if(eEl) eEl.value='';
+        const szEl=card.querySelector('[data-mktcap-size]'); if(szEl) szEl.value=String(st.size||25);
+      }
+      loadPreview('mktcap',{page:1,page_size:st.size||25,start:'',end:'',order:'desc'})
+        .then(()=>{ renderPreviewTable('mktcap'); renderPreviewPager('mktcap'); toast('已重置A股总市值筛选','info'); });
+      break;
+    }
     case 'financing-import': {
       const f = view?.querySelector('[data-financing-file]');
       if(!f?.files?.length){ toast('请先选择融资回报模板文件（.xlsx）','warn'); break; }

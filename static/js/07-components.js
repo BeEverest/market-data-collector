@@ -161,13 +161,13 @@ function previewCodeOptions(kind){
   }
   if(kind==='etf') return (State.ETF_CFG.items||[]).map(x=>({v:x.code, l:`${x.code} ${x.name||''}`.trim()}));
   if(kind==='index') return (State.INDEX_CFG.items||[]).map(x=>({v:x.code, l:`${x.code} ${x.name||''}`.trim()}));
-  if(kind==='trade') return [['exchange','交易所概况'],['a_share_mc','A股总市值'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','权益溢价（7 指标）'],['index_pe','估值（指数PE）'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差'],['index_roe','指数ROE_TTM'],['high_low','20日新高新低']].map(([v,l])=>({v,l}));
+  if(kind==='trade') return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','权益溢价（7 指标）'],['index_pe','估值（指数PE）'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差'],['index_roe','指数ROE_TTM'],['high_low','20日新高新低']].map(([v,l])=>({v,l}));
   return [];
 }
 /* 精确采集代码下拉项：交易类别补充采集专用标签（预览 Tab 仍用 previewCodeOptions） */
 function precCodeOptions(kind){
   if(kind==='trade'){
-    return [['exchange','交易所概况'],['a_share_mc','A股总市值（日频 2010-01-01 起）'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','权益溢价与指数估值（22 项可选）'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差'],['index_roe','指数ROE_TTM（日频 6 指数）'],['high_low','20日新高新低（日频）']].map(([v,l])=>({v,l}));
+    return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','权益溢价与指数估值（22 项可选）'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差'],['index_roe','指数ROE_TTM（日频 6 指数）'],['high_low','20日新高新低（日频）']].map(([v,l])=>({v,l}));
   }
   return previewCodeOptions(kind);
 }
@@ -177,7 +177,7 @@ function precCodeOptionsHtml(kind){
   return `<option value="">全部（该类别全部）</option>` +
     opts.map(o=>`<option value="${esc(o.v)}">${esc(o.l)}</option>`).join('');
 }
-/* 日交易表名标签条：显式列出「有哪些表、当前在第几张」（含 A股总市值、指数ROE_TTM、20日新高新低）。
+/* 日交易表名标签条：显式列出「有哪些表、当前在第几张」（含指数ROE_TTM、20日新高新低；A股总市值改在数据处理-交易计算展示）。
  * 原来只有一个「选择或输入代码」输入框，不展开下拉根本看不出可选范围，
  * 也看不出当前在看哪张表。样式沿用东财数据中心的浅蓝表头配色。 */
 function tradeTableTabs(current){
@@ -591,6 +591,10 @@ function renderPreviewPager(kind){
   const filterBar = document.querySelector(`[data-preview-filter][data-kind="${kind}"]`);
   const cnt = filterBar?.querySelector('[data-filter-count]');
   if(cnt) cnt.textContent = `共 ${fmt(st.total)} 条`;
+  if(kind==='mktcap'){
+    const mc = document.querySelector('[data-trade-mktcap-card] [data-mktcap-count]');
+    if(mc) mc.textContent = `共 ${fmt(st.total)} 条`;
+  }
 }
 function previewGo(kind,page,size){
   const st=State.PREVIEW_STATE[kind]; if(!st) return;

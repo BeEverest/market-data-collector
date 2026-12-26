@@ -127,7 +127,8 @@ TRADE_RAW_AMOUNT_DIVISOR = {
 }
 
 
-# 日交易原始表清单：预览、精确采集、编排采集共用同一份，新增数据源只改这里。
+# 日交易原始表清单：预览/原始审计/读取接口共用；精确采集与编排采集不使用 a_share_mc
+#（A股总市值由交易计算从交易所概况生成，已取消独立采集入口）。
 TRADE_RAW_TABLES = ("exchange", "a_share_mc", "margin", "snapshot", "breadth",
                     "congestion", "risk_premium", "bond_yield", "index_futures",
                     "index_roe", "high_low")

@@ -487,7 +487,7 @@ def collect_trade_raw(config: dict, monitor: Monitor, *, start_date=None, end_da
 
 def _finish_trade(monitor: Monitor, raw: dict[str, pd.DataFrame], config: dict,
                   risk_premium_codes: list[str] | None = None) -> dict[str, int]:
-    """把交易原始数据写入 9 张原始表（幂等 upsert），并记录采集统计。返回各表写入行数。"""
+    """把交易原始数据写入各交易原始表（幂等 upsert），并记录采集统计。返回各表写入行数。"""
     db_path = _db_path(config)
     if not db_path:
         logger.warning("[交易] 交易原始表需 SQLite 存储，文件模式跳过")
@@ -496,8 +496,6 @@ def _finish_trade(monitor: Monitor, raw: dict[str, pd.DataFrame], config: dict,
     monitor.save()
     written = {
         "exchange": storage.upsert_trade_exchange(db_path, raw.get("exchange"), monitor.run_id),
-        "a_share_mc": storage.upsert_trade_a_share_mc(
-            db_path, raw.get("a_share_mc"), monitor.run_id),
         "margin": storage.upsert_trade_margin(db_path, raw.get("margin"), monitor.run_id),
         "snapshot": storage.upsert_trade_snapshot(db_path, raw.get("snapshot"), monitor.run_id),
         "breadth": storage.upsert_trade_breadth(db_path, raw.get("breadth"), monitor.run_id),
@@ -526,7 +524,6 @@ def _finish_trade(monitor: Monitor, raw: dict[str, pd.DataFrame], config: dict,
                          if c in {spec["code"] for spec in COLLECTED_RISK_PREMIUM_SERIES}))
     source_iface = {
         "exchange": ("trade.sse_deal_daily", "trade.szse_summary"),
-        "a_share_mc": ("trade.a_share_mc",),
         "margin": ("trade.margin_account",),
         "snapshot": ("trade.stock_snapshot",),
         "breadth": ("trade.market_breadth",),
@@ -568,8 +565,8 @@ def _finish_trade(monitor: Monitor, raw: dict[str, pd.DataFrame], config: dict,
             "collected_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         })
     storage.append_collection_stats(db_path, stat_records)
-    logger.info("[交易] 原始落库完成：交易所 %d / A股总市值 %d / 两融 %d / 快照 %d / 涨跌家数 %d / 成交集中度 %d / 风险溢价 %d / 国债 %d / 股指期货主力 %d 行 / 股指期货全合约 %d 行 / 指数ROE %d / 新高新低 %d（业务键幂等）",
-                written["exchange"], written["a_share_mc"], written["margin"], written["snapshot"],
+    logger.info("[交易] 原始落库完成：交易所 %d / 两融 %d / 快照 %d / 涨跌家数 %d / 成交集中度 %d / 风险溢价 %d / 国债 %d / 股指期货主力 %d 行 / 股指期货全合约 %d 行 / 指数ROE %d / 新高新低 %d（业务键幂等）",
+                written["exchange"], written["margin"], written["snapshot"],
                 written["breadth"], written["congestion"], written["risk_premium"],
                 written["bond_yield"], written["index_futures"],
                 written["index_futures_contracts"], written["index_roe"], written["high_low"])

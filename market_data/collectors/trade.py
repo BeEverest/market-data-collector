@@ -78,7 +78,7 @@ FUNDDB_EQUITY_BOND_API = "https://ai2.jiucaishuo.com/api/equity-bond"
 FUNDDB_INDEX_VALUATION_API = "https://ai2.jiucaishuo.com/api/index-valuation/history"
 
 RAW_KEYS = ("exchange", "margin", "snapshot")
-SOURCES_KEYS = RAW_KEYS + ("a_share_mc", "breadth", "congestion", "risk_premium",
+SOURCES_KEYS = RAW_KEYS + ("breadth", "congestion", "risk_premium",
                            "bond_yield", "index_futures", "index_roe", "high_low")
 
 # 指数 ROE_TTM 日频（韭圈儿 index-valuation metric=roe，接口本身为日频序列）
@@ -131,9 +131,6 @@ def catalog() -> list[dict]:
         {"code": "exchange", "name": "交易所每日概况", "iface": "sse_deal_daily+szse_summary",
          "unit": "亿元/元", "granularity": "交易日", "source": SOURCE_EXCHANGE,
          "fields": "成交额/成交量/流通市值/总市值（沪深股票行）"},
-        {"code": "a_share_mc", "name": "A股总市值（沪深）", "iface": "sse_deal_daily+szse_summary",
-         "unit": "亿元", "granularity": "交易日", "source": SOURCE_EXCHANGE,
-         "fields": "沪市市价总值(亿元，2021-12-27 起新接口/更早老接口 productType=12) + 深市总市值(元→亿元) = A股总市值(亿元)；按交易日采集，日频起点 2010-01-01，单次精确采集≤5000 交易日（分年检查点落库）；月末值供 A股总市值/M2 与巴菲特指标派生"},
         {"code": "index_roe", "name": "指数ROE_TTM", "iface": "index-valuation(metric=roe)",
          "unit": "%", "granularity": "交易日", "source": SOURCE_INDEX_ROE,
          "fields": "上证/沪深300/科创50/创业板指/中证红利/中证500 六指数 ROE_TTM(%)，按交易日落日频序列"},
@@ -525,7 +522,7 @@ def _call_with_exception_retry(fn, *, retries: int, retry_interval: float):
 
 def _collect_exchange(start_date: str, end_date: str, *, retries: int,
                       retry_interval: float, monitor, collected_at: str,
-                      scene: str = "exchange", db_path=None) -> pd.DataFrame:
+                      db_path=None) -> pd.DataFrame:
     """逐交易日采集沪深交易所概况原始字段（官方直连双接口，4 并发抓取 + 主线程顺序写监控）。
 
     - 按交易日历过滤周末/节假日，不再对节假日发起无效请求；
@@ -534,10 +531,9 @@ def _collect_exchange(start_date: str, end_date: str, *, retries: int,
     - 网络抓取在 4 线程池并发执行（含失败重试），监控 report 与行组装在主线程按日期升序执行，
       保证监控记录与落库结果顺序确定、线程安全；
     - 不静默截取区间尾部，超长区间由 API/调用方校验拒绝；
-    - scene：exchange=交易所概况任务 / a_share_mc=专为 A股总市值 采集（日志标签区分）；
     - db_path：给出时先读库内已有深交所原值（三列齐全），当天已有完整值时不再请求深交所
-      （深交所网络不可达/维护时既不误报失败，也避免半行覆盖已有深交所数据），并把已有值合入结果，
-      保证同一批的 A股总市值仍可计算；上交所侧始终按官方接口重取；
+      （深交所网络不可达/维护时既不误报失败，也避免半行覆盖已有深交所数据），并把已有值合入结果；
+      上交所侧始终按官方接口重取；
     - 官方直连失败（含网络不可达）时自动回退备用源「上交所/深交所每日概况（akshare 封装）
       （stock_sse_deal_daily / stock_szse_summary）」；使用备用源的记录 source 标注为备用源；
     - 某市场主/备源均失败后进入失败冷却（存 meta 键 trade.exchange_cooldown.<market>）：
@@ -546,7 +542,7 @@ def _collect_exchange(start_date: str, end_date: str, *, retries: int,
     """
     from concurrent.futures import ThreadPoolExecutor
 
-    tag = "交易·A股总市值" if scene == "a_share_mc" else "交易·交易所"
+    tag = "交易·交易所"
     day_list = trade_dates_between(start_date, end_date)
     if not day_list:
         logger.info("[%s] 区间 %s~%s 内无交易日，本次不请求外部接口", tag, start_date, end_date)
@@ -555,12 +551,12 @@ def _collect_exchange(start_date: str, end_date: str, *, retries: int,
     eff_days = [d for d in day_list if d >= A_SHARE_MC_EARLIEST]
     if len(eff_days) > MAX_TRADE_PRECISION_DAYS:
         raise ValueError(
-            f"交易所/A股总市值单次最多采集 {MAX_TRADE_PRECISION_DAYS} 个交易日，"
+            f"交易所概况单次最多采集 {MAX_TRADE_PRECISION_DAYS} 个交易日，"
             f"当前有效交易日 {len(eff_days)} 个（{eff_days[0]}~{eff_days[-1]}），请分段选择区间")
     if pre_days:
         logger.warning(
             "[%s] 区间 %s~%s 中 %d 个交易日早于日频支持起点（%s），跳过该段请求"
-            "（不计接口失败；更早月度总市值见宏观 A_SHARE_MC）",
+            "（不计接口失败；更早历史不在日交易采集范围）",
             tag, pre_days[0], pre_days[-1], len(pre_days), A_SHARE_MC_EARLIEST)
     if not eff_days:
         return pd.DataFrame()
@@ -648,7 +644,7 @@ def _collect_exchange(start_date: str, end_date: str, *, retries: int,
                 sse_fail += 1
                 reason = describe_failure(err, extra=f"接口=sse_deal_daily | date={ymd}")
                 report(monitor, category="交易", key="trade.sse_deal_daily",
-                       name="上交所每日概况" if scene == "exchange" else "上交所每日概况（供A股总市值）",
+                       name="上交所每日概况",
                        status="failed", params={"date": ymd}, started=ts0,
                        attempts=used, rows=0, error=reason)
                 logger.warning("[%s·上交所] %s 失败：%s", tag, day, reason)
@@ -665,7 +661,7 @@ def _collect_exchange(start_date: str, end_date: str, *, retries: int,
                     logger.warning("[%s·上交所] %s 官方直连失败，已用备用源（akshare 封装）成功",
                                    tag, day)
                 report(monitor, category="交易", key="trade.sse_deal_daily",
-                       name="上交所每日概况" if scene == "exchange" else "上交所每日概况（供A股总市值）",
+                       name="上交所每日概况",
                        status="success",
                        params=({"date": ymd, "fallback": "akshare"} if sse_fb else {"date": ymd}),
                        started=ts0, attempts=used, rows=1)
@@ -679,7 +675,7 @@ def _collect_exchange(start_date: str, end_date: str, *, retries: int,
                 szse_fail += 1
                 reason = describe_failure(zerr, extra=f"接口=szse_summary | date={ymd}")
                 report(monitor, category="交易", key="trade.szse_summary",
-                       name="深交所证券类别统计" if scene == "exchange" else "深交所证券类别统计（供A股总市值）",
+                       name="深交所证券类别统计",
                        status="failed", params={"date": ymd}, started=tz0,
                        attempts=zused, rows=0, error=reason)
                 logger.warning("[%s·深交所] %s 失败：%s", tag, day, reason)
@@ -698,7 +694,7 @@ def _collect_exchange(start_date: str, end_date: str, *, retries: int,
                     logger.warning("[%s·深交所] %s 官方直连失败，已用备用源（akshare 封装）成功",
                                    tag, day)
                 report(monitor, category="交易", key="trade.szse_summary",
-                       name="深交所证券类别统计" if scene == "exchange" else "深交所证券类别统计（供A股总市值）",
+                       name="深交所证券类别统计",
                        status="success",
                        params=({"date": ymd, "fallback": "akshare"} if zse_fb else {"date": ymd}),
                        started=tz0, attempts=zused, rows=1)
@@ -723,44 +719,6 @@ def _collect_exchange(start_date: str, end_date: str, *, retries: int,
     if not frames:
         return pd.DataFrame()
     return pd.DataFrame(frames)
-
-
-SZSE_YUAN_TO_YI = 1e8
-
-
-def _exchange_to_a_share_mc(ex_df: pd.DataFrame, *, collected_at: str,
-                            monitor=None) -> pd.DataFrame:
-    """从沪深交易所每日概况原值生成 A股总市值（沪深）日频采集表。
-
-    沪市「市价总值」原单位为亿元，深市「总市值」原单位为元（÷1e8 转亿元再相加）；
-    表内保留两市接口原值列与合计值 a_share_mc（亿元），与既有宏观月度 A_SHARE_MC 同口径。
-    """
-    if ex_df is None or ex_df.empty:
-        return pd.DataFrame()
-    rows = []
-    for _, r in ex_df.iterrows():
-        sse = pd.to_numeric(r.get("sse_total_mv"), errors="coerce")
-        szse_yuan = pd.to_numeric(r.get("szse_total_mv"), errors="coerce")
-        szse = szse_yuan / SZSE_YUAN_TO_YI if pd.notna(szse_yuan) else float("nan")
-        # 只在一手两市总市值均有效时落库，避免半市场值冒充「A股总市值」
-        if pd.isna(sse) or pd.isna(szse):
-            continue
-        total = float(sse) + float(szse)
-        rows.append({
-            "trade_date": str(r.get("trade_date", ""))[:10],
-            "sse_total_mv": None if pd.isna(sse) else float(sse),
-            "szse_total_mv": None if pd.isna(szse_yuan) else float(szse_yuan),
-            "a_share_mc": round(total, 4),
-            "source": SOURCE_EXCHANGE,
-            "collected_at": collected_at,
-        })
-    out = pd.DataFrame(rows)
-    if monitor is not None and not out.empty:
-        report(monitor, category="交易", key="trade.a_share_mc", name="A股总市值(沪深)",
-               status="success", params={"start": out["trade_date"].min(),
-                                         "end": out["trade_date"].max()},
-               started=time.time(), attempts=1, rows=len(out))
-    return out
 
 
 def _collect_margin(start_date: str, end_date: str, *, retries: int,
@@ -1890,12 +1848,16 @@ def collect_trade(codes: list[str] | None = None, start_date: str | None = None,
 
     codes    : 兼容接口，实际以 sources 选择原始数据源
     start/end: YYYY-MM-DD；留空时默认最近一个已结束交易日（单日）
-    sources  : 要采集的原始源列表，留空采集全部八类
+    sources  : 要采集的原始源列表，留空采集全部默认源
     """
-    selected = list(sources or codes or SOURCES_KEYS)
+    requested = sources or codes
+    selected = list(requested) if requested else list(SOURCES_KEYS)
     selected = [s for s in selected if s in SOURCES_KEYS]
     if not selected:
-        selected = list(SOURCES_KEYS)
+        if requested:
+            logger.warning("交易采集：所选来源均不在可采集清单（%s），本次不采集", requested)
+        else:
+            selected = list(SOURCES_KEYS)
 
     if not start_date and not end_date:
         start_date, end_date = _default_range()
@@ -1907,22 +1869,11 @@ def collect_trade(codes: list[str] | None = None, start_date: str | None = None,
     collected_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     result: dict[str, pd.DataFrame] = {}
-    if "exchange" in selected or "a_share_mc" in selected:
-        ex_df = _collect_exchange(
+    if "exchange" in selected:
+        result["exchange"] = _collect_exchange(
             start_date, end_date, retries=retries, retry_interval=retry_interval,
             monitor=monitor, collected_at=collected_at,
-            scene=("exchange" if "exchange" in selected else "a_share_mc"),
             db_path=db_path)
-        # 若只选了 A股总市值，复用同一份沪深原始结果生成市值表后不回传 exchange 键，避免落库统计混入交易所概况
-        result["_exchange_raw"] = ex_df
-        if "exchange" in selected:
-            result["exchange"] = ex_df
-    if "a_share_mc" in selected:
-        # 与交易所每日概况复用同一次沪深接口请求，避免重复抓取深交所（有 5~7s 节流）
-        result["a_share_mc"] = _exchange_to_a_share_mc(
-            result.pop("_exchange_raw", pd.DataFrame()), collected_at=collected_at, monitor=monitor)
-    else:
-        result.pop("_exchange_raw", None)
     if "margin" in selected:
         result["margin"] = _collect_margin(start_date, end_date, retries=retries,
                                            retry_interval=retry_interval, monitor=monitor,

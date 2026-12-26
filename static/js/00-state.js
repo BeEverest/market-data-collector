@@ -53,6 +53,7 @@ const State = {
     trade:[[],[]],
     /* 交易计算页的权益溢价百分位长表（与数据预览的 trade 表状态隔离） */
     tradepct:[[],[]],
+    mktcap:[[],[]],
     financing:[['年份','指标分类','指标名称','数值','单位','口径备注'],[]],
     files:[['文件名','大小(KB)','修改时间','操作'],[]]},
   ETF_CFG_STATE: {page:1, size:10, keyword:'', tag:''},
@@ -60,6 +61,7 @@ const State = {
     ...Object.fromEntries(['macro','etf','index','trade','files'].map(k=>
       [k,{page:1,size:25,pages:1,total:0,code:'',start:'',end:'',order:'desc',variety:''}])),
     tradepct:{page:1,size:25,pages:1,total:0,code:'premium_percentile',start:'',end:'',order:'desc',variety:''},
+    mktcap:{page:1,size:25,pages:1,total:0,code:'',start:'',end:'',order:'desc',variety:''},
     financing:{page:1,size:25,pages:1,total:0,table:'market_total',
       startYear:'',endYear:'',years:[],tables:[],title:'',columns:[],rows:[]},
   },

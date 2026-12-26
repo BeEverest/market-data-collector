@@ -454,6 +454,54 @@ def api_data_trade(code: str | None = None, start: str | None = None,
         "rows": rows,
     }
 
+TRADE_MARKET_CAP_COLUMNS = ("交易日期", "沪市总市值(万亿)", "深市总市值(万亿)", "A股总市值(万亿)")
+
+
+@router.get("/api/data/mktcap")
+def api_data_mktcap(start: str | None = None, end: str | None = None,
+                    page: int = 1, page_size: int = 25, order: str = "desc"):
+    """数据处理·交易计算页「A股总市值（沪深）」按日期明细列表。
+
+    数据来自交易计算由交易所概况生成的 trade_a_share_mc_raw 表；
+    原始存储：沪市总市值(亿元)/深市总市值(元)/A股总市值(亿元)，此处统一换算万亿元并保留 2 位小数。
+    """
+    page = max(1, page)
+    page_size = min(max(1, page_size), 100)
+    date_order = "asc" if str(order).lower() == "asc" else "desc"
+    db_path = runtime._db_path(runtime._cfg())
+    if not db_path:
+        return {"total": 0, "pages": 1, "page": page, "page_size": page_size,
+                "columns": list(TRADE_MARKET_CAP_COLUMNS), "rows": []}
+    df = storage.read_trade_raw(db_path, "a_share_mc")
+    if not df.empty:
+        df = df.copy()
+        df["trade_date"] = df["trade_date"].astype(str).str[:10]
+        if start:
+            df = df[df["trade_date"] >= str(start)[:10]]
+        if end:
+            df = df[df["trade_date"] <= str(end)[:10]]
+        df = df.sort_values("trade_date", ascending=(date_order == "asc")).reset_index(drop=True)
+    total = len(df)
+    pages = max(1, (total + page_size - 1) // page_size)
+    page = min(page, pages)
+    chunk = df.iloc[(page - 1) * page_size: page * page_size] if not df.empty else df
+    rows = []
+    for rec in dataio._frame_to_records(chunk, page_size):
+        sse = rec.get("sse_total_mv")
+        szse = rec.get("szse_total_mv")
+        mc = rec.get("a_share_mc")
+        if mc is None and sse is not None and szse is not None:
+            mc = float(sse) + float(szse) / 1e8
+        rows.append({
+            "交易日期": rec.get("trade_date") or "",
+            "沪市总市值(万亿)": None if sse is None else round(float(sse) / 1e4, 2),
+            "深市总市值(万亿)": None if szse is None else round(float(szse) / 1e12, 2),
+            "A股总市值(万亿)": None if mc is None else round(float(mc) / 1e4, 2),
+        })
+    return {"total": total, "pages": pages, "page": page, "page_size": page_size,
+            "columns": list(TRADE_MARKET_CAP_COLUMNS), "rows": rows}
+
+
 @router.get("/api/data/financing")
 def api_data_financing(table: str = "market_total", start_year: str | None = None,
                        end_year: str | None = None, page: int = 1,

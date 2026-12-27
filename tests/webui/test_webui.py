@@ -4950,7 +4950,7 @@ class TestTaskCenterPage:
         assert page._js_errors == []
 
     def test_task_center_exchange_cooldown_bar_and_manual_recover(self, page):
-        """交易所采集失败冷却提示条：显示需手动恢复，点击手动恢复后清除对应市场冷却。"""
+        """交易所采集失败冷却提示条：上交所显示需手动恢复、深交所提示到期自动恢复；点击恢复后清除冷却。"""
         from market_data.collectors.trade import EXCHANGE_COOLDOWN_META_KEYS
 
         cfg = json.loads(Path(api_state.CONFIG_PATH).read_text(encoding="utf-8"))
@@ -4962,12 +4962,16 @@ class TestTaskCenterPage:
             page.wait_for_selector(".exchange-cooldown-bar", timeout=10000)
             bar_text = page.locator(".exchange-cooldown-bar").inner_text()
             assert "深交所" in bar_text and "上交所" in bar_text and "需手动恢复" in bar_text
+            assert "自动恢复后续请求" in bar_text and "不自动重跑本次失败任务" in bar_text
             assert page.locator('[data-act="exchange-cooldown-recover"][data-market="szse"]').count() == 1
+            assert "立即恢复深交所" in page.locator(
+                '[data-act="exchange-cooldown-recover"][data-market="szse"]').inner_text()
 
             page.click('[data-act="exchange-cooldown-recover"][data-market="szse"]')
             page.wait_for_selector(".modal-box", timeout=5000)
-            assert "手动恢复" in page.locator(".modal-box").inner_text()
-            assert "深交所" in page.locator(".modal-box").inner_text()
+            modal_text = page.locator(".modal-box").inner_text()
+            assert "立即恢复" in modal_text and "深交所" in modal_text
+            assert "不会自动重跑本次失败任务" in modal_text
             page.click('[data-act="modal-ok"]')
             page.wait_for_function("""() => {
               const c = (State.TASK_STATE.cooldowns||[]).find(x => x.market === 'szse');

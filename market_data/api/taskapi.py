@@ -53,13 +53,15 @@ def api_tasks(category: str | None = None, status: str | None = None,
 
 @router.get("/api/tasks/exchange-cooldown")
 def api_exchange_cooldown():
-    """交易所采集失败冷却状态（进入冷却后需手动恢复，不会自动到期）。"""
+    """交易所采集失败冷却状态（上交所需手动恢复；深交所到参考时间自动恢复后续请求）。"""
     from market_data.collectors import trade as trade_collector
 
     db = runtime._db_path(runtime._cfg())
     cooldowns = trade_collector.exchange_cooldown_status(db)
-    return {"cooldowns": cooldowns, "any_active": any(c["active"] for c in cooldowns),
-            "manual_recovery": True}
+    return {"cooldowns": cooldowns,
+            "any_active": any(c["active"] for c in cooldowns),
+            "manual_recovery": any(c["active"] and c.get("manual_recovery") for c in cooldowns),
+            "auto_recovery": any(c["active"] and c.get("auto_recovery") for c in cooldowns)}
 
 @router.post("/api/tasks/exchange-cooldown/recover")
 def api_exchange_cooldown_recover(payload: dict | None = None):

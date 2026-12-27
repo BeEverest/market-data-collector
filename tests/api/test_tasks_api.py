@@ -663,10 +663,13 @@ class TestExchangeCooldownApi:
 
         data = client.get("/api/tasks/exchange-cooldown").json()
         assert data["any_active"] is True and data["manual_recovery"] is True
+        assert data["auto_recovery"] is True
         by = {c["market"]: c for c in data["cooldowns"]}
         assert by["sse"]["active"] is True and by["sse"]["name"] == "上交所"
+        assert by["sse"]["manual_recovery"] is True and by["sse"]["auto_recovery"] is False
         assert by["szse"]["active"] is True and by["szse"]["name"] == "深交所"
-        assert by["szse"]["until_text"]
+        assert by["szse"]["manual_recovery"] is False and by["szse"]["auto_recovery"] is True
+        assert by["szse"]["until_text"] and by["szse"]["expired"] is False
 
         r = client.post("/api/tasks/exchange-cooldown/recover", json={"market": "szse"})
         assert r.status_code == 200
@@ -684,7 +687,24 @@ class TestExchangeCooldownApi:
         r3 = client.post("/api/tasks/exchange-cooldown/recover", json={"market": "bogus"})
         assert r3.status_code == 400
 
+    def test_szse_cooldown_expires_automatically(self, client, db_path):
+        """深交所冷却到参考时间自动失效（active=false/expired=true），上交所仍视为生效。"""
+        from market_data.collectors.trade import EXCHANGE_COOLDOWN_META_KEYS
+
+        storage.init_schema(db_path)
+        past = str(int(time.time()) - 5)
+        storage.set_meta(db_path, EXCHANGE_COOLDOWN_META_KEYS["szse"], past)
+        storage.set_meta(db_path, EXCHANGE_COOLDOWN_META_KEYS["sse"], past)
+
+        data = client.get("/api/tasks/exchange-cooldown").json()
+        by = {c["market"]: c for c in data["cooldowns"]}
+        assert by["szse"]["active"] is False and by["szse"]["expired"] is True
+        assert by["szse"]["auto_recovery"] is True and by["szse"]["manual_recovery"] is False
+        assert by["sse"]["active"] is True and by["sse"]["expired"] is False
+        assert data["any_active"] is True and data["manual_recovery"] is True
+
     def test_cooldown_default_inactive(self, client):
         data = client.get("/api/tasks/exchange-cooldown").json()
         assert data["any_active"] is False
+        assert data["manual_recovery"] is False and data["auto_recovery"] is False
         assert [c["active"] for c in data["cooldowns"]] == [False, False]

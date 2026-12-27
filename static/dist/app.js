@@ -690,12 +690,19 @@ function taskForceStopBtn(t){
 function exchangeCooldownBar(){
   const cds = (State.TASK_STATE.cooldowns||[]).filter(c=>c && c.active);
   if(!cds.length) return '';
-  const items = cds.map(c=>`${esc(c.name||c.market)}${c.until_text?'（参考至 '+esc(c.until_text)+'）':''}`).join('、');
+  const items = cds.map(c=>{
+    const nm = esc(c.name||c.market);
+    if(c.auto_recovery){
+      const when = c.until_text ? `将于 ${esc(c.until_text)} 自动恢复后续请求` : '到期自动恢复后续请求';
+      return `${nm}（${when}，不自动重跑本次失败任务）`;
+    }
+    return `${nm}${c.until_text?'（参考至 '+esc(c.until_text)+'）':''}，需手动恢复`;
+  }).join('；');
   return `<div class="exchange-cooldown-bar" data-exchange-cooldown>
     <i class="ti ti-alert-triangle"></i>
-    <span>交易所采集失败冷却中：${items}。冷却期间采集会跳过该市场请求，<b>需手动恢复</b>后才会重新请求。</span>
+    <span>交易所采集失败冷却中：${items}。冷却期间采集会跳过该市场请求。</span>
     <span style="flex:1"></span>
-    ${cds.map(c=>`<button class="btn btn-sm btn-danger" data-act="exchange-cooldown-recover" data-market="${esc(c.market)}">手动恢复${esc(c.name||c.market)}</button>`).join(' ')}
+    ${cds.map(c=>`<button class="btn btn-sm ${c.auto_recovery?'':'btn-danger'}" data-act="exchange-cooldown-recover" data-market="${esc(c.market)}">${c.auto_recovery?'立即恢复':'手动恢复'}${esc(c.name||c.market)}</button>`).join(' ')}
   </div>`;
 }
 function stopTaskTimer(){ if(State.TASK_TIMER){ clearInterval(State.TASK_TIMER); State.TASK_TIMER=null; } }
@@ -7238,11 +7245,16 @@ function handleAction(act, btn, e){
     case 'exchange-cooldown-recover': {
       const market = btn.dataset.market || 'all';
       const label = market==='szse' ? '深交所' : (market==='sse' ? '上交所' : '交易所');
-      modal('手动恢复采集', `确认解除${esc(label)}的采集失败冷却？<br>解除后下次采集（定时或手动）会重新请求${esc(label)}；若网络仍不可达，会再次失败并重新进入冷却。`, ()=>{
+      const auto = market === 'szse';
+      modal(auto ? '立即恢复采集' : '手动恢复采集',
+        auto
+          ? `确认提前解除${esc(label)}的采集失败冷却？<br>解除后下次采集（定时或手动）会重新请求${esc(label)}；<b>不会自动重跑本次失败任务</b>。若网络仍不可达，会再次失败并重新进入冷却。`
+          : `确认解除${esc(label)}的采集失败冷却？<br>解除后下次采集（定时或手动）会重新请求${esc(label)}；若网络仍不可达，会再次失败并重新进入冷却。`,
+        ()=>{
         postJSON('/api/tasks/exchange-cooldown/recover', {market})
           .then(r=>{ toast(r.reason||'已手动恢复','ok'); loadTasks(); })
           .catch(e=>toast('恢复失败：'+e.message,'err'));
-      }, '手动恢复');
+      }, auto ? '立即恢复' : '手动恢复');
       break;
     }
     case 'task-retry': {

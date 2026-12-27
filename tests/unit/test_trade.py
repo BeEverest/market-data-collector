@@ -1081,13 +1081,58 @@ class TestAShareMCCollector:
         assert [r for r in mon2.records if r.get("interface_key") == "trade.sse_deal_daily"
                 and r.get("status") == "success"]
 
-    def test_exchange_cooldown_requires_manual_recovery(self, monkeypatch, db_path):
-        """冷却不会到点自动恢复：参考时间已过仍跳过；手动恢复后才重新请求，成功不新增冷却。"""
+    def test_exchange_sse_cooldown_requires_manual_recovery(self, monkeypatch, db_path):
+        """上交所冷却不会到点自动恢复：参考时间已过仍跳过；手动恢复后才重新请求，成功不新增冷却。"""
+        from market_data.collectors import trade as tc
+        storage.init_schema(db_path)
+        key = tc.EXCHANGE_COOLDOWN_META_KEYS["sse"]
+        storage.set_meta(db_path, key, str(int(time.time()) - 5))
+        monkeypatch.setattr(tc, "trade_dates_between", lambda s, e: ["2026-12-25"])
+        sse_called = []
+        monkeypatch.setattr(tc, "_fetch_sse_daily_raw", lambda ymd: (
+            sse_called.append(ymd) or {
+                "sse_amount": 5570.6, "sse_volume": 386.86,
+                "sse_float_mv": 563457.39, "sse_total_mv": 623373.42}))
+        monkeypatch.setattr(tc, "_fetch_szse_summary_raw", lambda ymd: {
+            "szse_amount": 659121898224.9, "szse_float_mv": 29999999999999.0,
+            "szse_total_mv": 35451196872286.58})
+        monkeypatch.setattr(tc, "_fetch_szse_summary_ak",
+                            lambda ymd: (_ for _ in ()).throw(AssertionError("不应调用备用源")))
+
+        # 参考时间早已过期，但未手动恢复：上交所仍被跳过，深交所不受影响
+        raw = tc.collect_trade(
+            sources=["exchange"], start_date="2026-12-25", end_date="2026-12-25",
+            retries=1, retry_interval=0, db_path=db_path)
+        assert sse_called == []
+        assert raw["exchange"].iloc[0].get("sse_amount") is None
+        assert raw["exchange"].iloc[0]["szse_amount"] == pytest.approx(659121898224.9)
+        st = {x["market"]: x for x in tc.exchange_cooldown_status(db_path)}
+        assert st["sse"]["active"] is True and st["sse"]["manual_recovery"] is True
+        assert st["sse"]["auto_recovery"] is False
+        assert st["szse"]["active"] is False
+
+        # 手动恢复后重新请求并成功
+        assert tc.reset_exchange_cooldown(db_path, "sse") == ["sse"]
+        assert tc.exchange_cooldown_status(db_path)[0]["active"] is False
+        sse_called.clear()
+        raw2 = tc.collect_trade(
+            sources=["exchange"], start_date="2026-12-25", end_date="2026-12-25",
+            retries=1, retry_interval=0, db_path=db_path)
+        assert sse_called == ["20261225"]
+        assert raw2["exchange"].iloc[0]["sse_amount"] == pytest.approx(5570.6)
+        # 成功后不重新写入冷却
+        assert storage.get_meta(db_path, key) == ""
+        assert tc.exchange_cooldown_status(db_path)[0]["active"] is False
+
+    def test_exchange_szse_cooldown_auto_recovers_without_resuming_skipped(self, monkeypatch, db_path):
+        """深交所冷却到期自动恢复后续请求，但不自动重跑/补采冷却期间跳过的日期。"""
         from market_data.collectors import trade as tc
         storage.init_schema(db_path)
         key = tc.EXCHANGE_COOLDOWN_META_KEYS["szse"]
-        storage.set_meta(db_path, key, str(int(time.time()) - 5))
-        monkeypatch.setattr(tc, "trade_dates_between", lambda s, e: ["2026-12-25"])
+        storage.set_meta(db_path, key, str(int(time.time()) + 600))
+        all_days = ("2026-12-24", "2026-12-25")
+        monkeypatch.setattr(tc, "trade_dates_between",
+                            lambda s, e: [d for d in all_days if s <= d <= e])
         monkeypatch.setattr(tc, "_fetch_sse_daily_raw", lambda ymd: {
             "sse_amount": 5570.6, "sse_volume": 386.86,
             "sse_float_mv": 563457.39, "sse_total_mv": 623373.42})
@@ -1099,27 +1144,29 @@ class TestAShareMCCollector:
         monkeypatch.setattr(tc, "_fetch_szse_summary_ak",
                             lambda ymd: (_ for _ in ()).throw(AssertionError("不应调用备用源")))
 
-        # 参考时间早已过期，但未手动恢复：深交所仍被跳过
+        # 冷却期内：深交所跳过，不请求、不记失败，仅落上交所
+        mon = _FakeMonitor()
         raw = tc.collect_trade(
-            sources=["exchange"], start_date="2026-12-25", end_date="2026-12-25",
-            retries=1, retry_interval=0, db_path=db_path)
+            sources=["exchange"], start_date="2026-12-24", end_date="2026-12-24",
+            retries=1, retry_interval=0, monitor=mon, db_path=db_path)
         assert called == []
         assert raw["exchange"].iloc[0].get("szse_amount") is None
         assert raw["exchange"].iloc[0]["sse_amount"] == pytest.approx(5570.6)
-        st = {x["market"]: x for x in tc.exchange_cooldown_status(db_path)}
-        assert st["szse"]["active"] is True and st["szse"]["manual_recovery"] is True
-        assert st["sse"]["active"] is False
+        assert not [r for r in mon.records if r.get("interface_key") == "trade.szse_summary"]
 
-        # 手动恢复后重新请求并成功
-        assert tc.reset_exchange_cooldown(db_path, "szse") == ["szse"]
-        assert tc.exchange_cooldown_status(db_path)[1]["active"] is False
-        called.clear()
+        # 模拟时间过去：冷却到期后状态自动失效（只读查询，不产生任何请求/任务）
+        storage.set_meta(db_path, key, str(int(time.time()) - 5))
+        st = {x["market"]: x for x in tc.exchange_cooldown_status(db_path)}
+        assert st["szse"]["active"] is False and st["szse"]["expired"] is True
+        assert st["szse"]["auto_recovery"] is True and st["szse"]["manual_recovery"] is False
+        assert called == []
+
+        # 新的采集任务只采集自身请求的 12-25，不会自动补跑 12-24；到期标记清空
         raw2 = tc.collect_trade(
             sources=["exchange"], start_date="2026-12-25", end_date="2026-12-25",
             retries=1, retry_interval=0, db_path=db_path)
         assert called == ["20261225"]
         assert raw2["exchange"].iloc[0]["szse_amount"] == pytest.approx(659121898224.9)
-        # 成功后不重新写入冷却
         assert storage.get_meta(db_path, key) == ""
         assert tc.exchange_cooldown_status(db_path)[1]["active"] is False
 
@@ -1132,6 +1179,9 @@ class TestAShareMCCollector:
             storage.set_meta(db_path, tc.EXCHANGE_COOLDOWN_META_KEYS[m], str(int(time.time()) + 600))
         st = {x["market"]: x for x in tc.exchange_cooldown_status(db_path)}
         assert st["sse"]["active"] and st["szse"]["active"] and st["sse"]["name"] == "上交所"
+        assert st["sse"]["manual_recovery"] is True and st["sse"]["auto_recovery"] is False
+        assert st["szse"]["auto_recovery"] is True and st["szse"]["manual_recovery"] is False
+        assert st["szse"]["until_text"] and st["szse"]["expired"] is False
         assert tc.reset_exchange_cooldown(db_path, "all") == ["sse", "szse"]
         assert tc.reset_exchange_cooldown(db_path, None) == []
         assert [x["active"] for x in tc.exchange_cooldown_status(db_path)] == [False, False]

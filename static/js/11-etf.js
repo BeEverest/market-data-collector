@@ -1429,11 +1429,16 @@ function handleAction(act, btn, e){
     case 'exchange-cooldown-recover': {
       const market = btn.dataset.market || 'all';
       const label = market==='szse' ? '深交所' : (market==='sse' ? '上交所' : '交易所');
-      modal('手动恢复采集', `确认解除${esc(label)}的采集失败冷却？<br>解除后下次采集（定时或手动）会重新请求${esc(label)}；若网络仍不可达，会再次失败并重新进入冷却。`, ()=>{
+      const auto = market === 'szse';
+      modal(auto ? '立即恢复采集' : '手动恢复采集',
+        auto
+          ? `确认提前解除${esc(label)}的采集失败冷却？<br>解除后下次采集（定时或手动）会重新请求${esc(label)}；<b>不会自动重跑本次失败任务</b>。若网络仍不可达，会再次失败并重新进入冷却。`
+          : `确认解除${esc(label)}的采集失败冷却？<br>解除后下次采集（定时或手动）会重新请求${esc(label)}；若网络仍不可达，会再次失败并重新进入冷却。`,
+        ()=>{
         postJSON('/api/tasks/exchange-cooldown/recover', {market})
           .then(r=>{ toast(r.reason||'已手动恢复','ok'); loadTasks(); })
           .catch(e=>toast('恢复失败：'+e.message,'err'));
-      }, '手动恢复');
+      }, auto ? '立即恢复' : '手动恢复');
       break;
     }
     case 'task-retry': {

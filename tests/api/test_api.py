@@ -343,6 +343,69 @@ class TestReadOnlyApis:
         assert any("文件名需符合" in e["error"] for e in bad.json()["errors"])
 
 
+class TestHighLowImport:
+    """本地新高新低数据导入接口：六项家数校验、幂等 upsert、按天预览可读。"""
+
+    def test_import_rows_and_preview(self, client, db_path):
+        rows = [
+            {"trade_date": "2026-12-23", "new_high_cnt": 85, "new_low_cnt": 479,
+             "new_high60_cnt": 56, "new_low60_cnt": 432,
+             "new_high120_cnt": 40, "new_low120_cnt": 400,
+             "source": "本地数据导入", "collected_at": "2026-12-26 00:10:00"},
+            {"trade_date": "2026-12-24", "new_high_cnt": 148, "new_low_cnt": 388,
+             "new_high60_cnt": 91, "new_low60_cnt": 342,
+             "new_high120_cnt": 70, "new_low120_cnt": 300,
+             "source": "本地数据导入", "collected_at": "2026-12-26 00:10:00"},
+        ]
+        resp = client.post("/api/import/high_low", json={"rows": rows})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["ok"] is True
+        assert data["upserted"] == 2 and data["skipped"] == 0
+        assert data["first_date"] == "2026-12-23" and data["last_date"] == "2026-12-24"
+
+        view = client.get(
+            "/api/data/trade?code=high_low&start=2026-12-23&end=2026-12-24&order=desc"
+        ).json()
+        assert view["total"] == 2
+        first = view["rows"][0]
+        assert first["交易日期"] == "2026-12-24"
+        assert (first["60日新高家数"], first["60日新低家数"]) == (91, 342)
+        assert (first["120日新高家数"], first["120日新低家数"]) == (70, 300)
+        assert first["数据来源"] == "本地数据导入"
+
+        # 同日期重复导入幂等覆盖，不新增行
+        again = client.post("/api/import/high_low", json={"rows": [{
+            **rows[1], "new_high60_cnt": 99, "new_low120_cnt": 301,
+        }]})
+        assert again.json()["upserted"] == 1
+        view2 = client.get(
+            "/api/data/trade?code=high_low&start=2026-12-23&end=2026-12-24"
+        ).json()
+        assert view2["total"] == 2
+        row24 = next(r for r in view2["rows"] if r["交易日期"] == "2026-12-24")
+        assert (row24["60日新高家数"], row24["120日新低家数"]) == (99, 301)
+
+    def test_import_validation(self, client):
+        assert client.post("/api/import/high_low", json={"rows": []}).status_code == 400
+        assert client.post("/api/import/high_low", json={}).status_code == 400
+        bad_date = client.post("/api/import/high_low", json={
+            "rows": [{"trade_date": "2026/12/25", "new_high_cnt": 1}]
+        })
+        assert bad_date.status_code == 400
+        # 非法计数行被跳过，合法行仍导入；invalid 返回原因
+        mixed = client.post("/api/import/high_low", json={"rows": [
+            {"trade_date": "2026-12-25", "new_high60_cnt": -1},
+            {"trade_date": "2026-12-25", "new_high_cnt": 205, "new_low_cnt": 2509,
+             "new_high60_cnt": 93, "new_low60_cnt": 1070,
+             "new_high120_cnt": 65, "new_low120_cnt": 970},
+        ]})
+        assert mixed.status_code == 200
+        body = mixed.json()
+        assert body["upserted"] == 1 and body["skipped"] == 1
+        assert body["invalid"] and "new_high60_cnt" in body["invalid"][0]["error"]
+
+
 class TestExportApis:
     def test_export_macro_returns_zip_and_download(self, client, base):
         files = client.post("/api/export/macro").json()["files"]

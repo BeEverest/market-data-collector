@@ -269,6 +269,73 @@ async def api_import_financing(file: UploadFile = File(...)):
     return result
 
 
+@router.post("/api/import/high_low")
+def api_import_high_low(payload: dict):
+    """人工导入 20/60/120 日新高新低原始数据（按交易日幂等 upsert）。
+
+    body：``{"rows": [{trade_date, new_high_cnt, ..., new_low120_cnt, source?, collected_at?}],
+    "source": "可选默认来源", "run_id": "可选"}``；单次最多 5000 行，校验失败的行跳过并在
+    ``invalid`` 返回原因。用于把本地已算好的历史数据导入另一实例，不触发外部采集。
+    """
+    import pandas as pd
+
+    from market_data.collectors.trade import HIGH_LOW_COUNT_COLUMNS
+
+    rows = payload.get("rows") if isinstance(payload, dict) else None
+    if not isinstance(rows, list) or not rows:
+        raise HTTPException(status_code=400, detail="rows 需为非空数组")
+    if len(rows) > 5000:
+        raise HTTPException(status_code=400, detail="单次导入不超过 5000 行")
+    db = runtime._db_path(runtime._cfg())
+    if not db:
+        raise HTTPException(status_code=400, detail="当前为文件模式，导入需要启用 SQLite 存储")
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    default_source = str(payload.get("source") or "本地数据导入")
+    run_id = str(payload.get("run_id") or f"{datetime.now():%Y%m%d_%H%M%S}_high_low_import")
+    cleaned: list[dict] = []
+    invalid: list[dict] = []
+    for idx, item in enumerate(rows):
+        if not isinstance(item, dict):
+            invalid.append({"index": idx, "error": "行需为对象"})
+            continue
+        date = str(item.get("trade_date") or "").strip()[:10]
+        try:
+            datetime.strptime(date, "%Y-%m-%d")
+        except ValueError:
+            invalid.append({"index": idx, "error": f"交易日期无效：{date!r}"})
+            continue
+        rec: dict = {
+            "trade_date": date,
+            "source": str(item.get("source") or default_source),
+            "collected_at": str(item.get("collected_at") or now),
+        }
+        bad = False
+        for col in HIGH_LOW_COUNT_COLUMNS:
+            value = item.get(col)
+            if value is None or value == "":
+                rec[col] = None
+                continue
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                invalid.append({"index": idx, "date": date,
+                                "error": f"{col} 需为非负整数：{value!r}"})
+                bad = True
+                break
+            rec[col] = value
+        if not bad:
+            cleaned.append(rec)
+    if not cleaned:
+        raise HTTPException(status_code=400,
+                            detail={"message": "没有可导入的有效行", "invalid": invalid[:20]})
+    upserted = storage.upsert_trade_high_low(db, pd.DataFrame(cleaned), run_id=run_id)
+    runtime._invalidate_dash_cache()
+    dates = [r["trade_date"] for r in cleaned]
+    logger.info("Web 导入新高新低原始数据：%d 行（%s ~ %s），跳过 %d 行",
+                upserted, min(dates), max(dates), len(invalid))
+    return {"ok": True, "upserted": upserted, "skipped": len(invalid),
+            "invalid": invalid[:20], "first_date": min(dates), "last_date": max(dates),
+            "run_id": run_id}
+
+
 @router.post("/api/collect/interface")
 def api_collect_interface(payload: dict):
     """按类别 + 指标/基金/指数代码 + 时间范围精确采集。"""

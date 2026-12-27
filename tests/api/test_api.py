@@ -661,6 +661,39 @@ class TestTradeDataPreview:
         assert "trade_date" not in row
         assert "业务键" in row
 
+    def test_high_low_daily_preview_all_windows(self, client, db_path):
+        """数据预览·20/60/120日新高新低：按天一行，六项家数中文字段齐全且顺序 20→60→120。"""
+        import pandas as pd
+        d = "2026-12-25"
+        rows = [
+            {"trade_date": d, "new_high_cnt": 205, "new_low_cnt": 2509,
+             "new_high60_cnt": 330, "new_low60_cnt": 1400,
+             "new_high120_cnt": 280, "new_low120_cnt": 900,
+             "source": "乐咕乐股·新高新低统计", "collected_at": "2026-12-26 18:00:00"},
+            {"trade_date": "2026-12-24", "new_high_cnt": 407, "new_low_cnt": 890,
+             "new_high60_cnt": 500, "new_low60_cnt": 600,
+             "new_high120_cnt": 450, "new_low120_cnt": 400,
+             "source": "乐咕乐股·新高新低统计", "collected_at": "2026-12-26 18:00:00"},
+        ]
+        storage.upsert_trade_high_low(db_path, pd.DataFrame(rows), "r")
+        raw = client.get(f"/api/trade/raw?table=high_low&start={d}&end={d}").json()
+        assert raw["total"] == 1
+        raw_row = raw["rows"][0]
+        assert raw_row["new_high_cnt"] == 205 and raw_row["new_low_cnt"] == 2509
+        assert raw_row["new_high60_cnt"] == 330 and raw_row["new_low60_cnt"] == 1400
+        assert raw_row["new_high120_cnt"] == 280 and raw_row["new_low120_cnt"] == 900
+        view = client.get("/api/data/trade?code=high_low&start=2026-12-24&end=2026-12-25&order=desc").json()
+        assert view["total"] == 2
+        first = view["rows"][0]
+        assert first["交易日期"] == d
+        assert (first["20日新高家数"], first["20日新低家数"]) == (205, 2509)
+        assert (first["60日新高家数"], first["60日新低家数"]) == (330, 1400)
+        assert (first["120日新高家数"], first["120日新低家数"]) == (280, 900)
+        keys = list(first)
+        assert keys.index("20日新低家数") < keys.index("60日新高家数") < keys.index("120日新高家数")
+        assert keys.index("120日新低家数") < keys.index("数据来源") < keys.index("采集时间")
+        assert "run_id" not in first
+
     def test_chinese_date_sortable(self, client, db_path):
         import pandas as pd
         for d in ("2026-11-20", "2026-11-24"):

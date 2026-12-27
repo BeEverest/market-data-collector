@@ -2205,7 +2205,7 @@ class TestFinishTradeStats:
         assert stats.empty or "congestion" not in set(stats.loc[stats["category"] == "交易", "code"])
 
 class TestRetainedDailySources:
-    """指数 ROE_TTM（index_roe）与 20日新高新低（high_low）迁入日交易采集。"""
+    """指数 ROE_TTM（index_roe）与 20/60/120日新高新低（high_low）迁入日交易采集。"""
 
     def test_index_roe_parse_and_upsert_idempotent(self, tmp_path):
         from market_data.collectors import trade as tc
@@ -2233,18 +2233,307 @@ class TestRetainedDailySources:
         from market_data.collectors import trade as tc
         from market_data.storage import upsert_trade_high_low, read_trade_raw
         raw = pd.DataFrame([
-            {"date": "2026-12-22", "high20": 400, "low20": 230, "high60": 999},
-            {"date": "2026-12-23", "high20": 380, "low20": 260},
+            {"date": "2026-12-22", "high20": 400, "low20": 230,
+             "high60": 999, "low60": 12, "high120": 888, "low120": 3},
+            {"date": "2026-12-23", "high20": 380, "low20": 260,
+             "high60": None, "low60": 9, "high120": 700, "low120": 4},
+            {"date": "2026-12-24", "high20": 380, "low20": 260,
+             "high60": 300, "low60": 80, "high120": 280, "low120": 40},
         ])
-        df = tc.parse_high_low_rows(raw, "2026-12-23", "2026-12-23", "2026-12-24 10:00:00")
-        assert len(df) == 1 and list(df.columns[1:3]) == ["new_high_cnt", "new_low_cnt"]
-        assert df.iloc[0]["new_high_cnt"] == 380 and df.iloc[0]["new_low_cnt"] == 260
+        df = tc.parse_high_low_rows(raw, "2026-12-23", "2026-12-24", "2026-12-24 10:00:00")
+        assert len(df) == 1
+        assert list(df.columns) == ["trade_date", "new_high_cnt", "new_low_cnt",
+                                    "new_high60_cnt", "new_low60_cnt",
+                                    "new_high120_cnt", "new_low120_cnt",
+                                    "source", "collected_at"]
+        row = df.iloc[0]
+        assert (int(row["new_high_cnt"]), int(row["new_low_cnt"])) == (380, 260)
+        assert (int(row["new_high60_cnt"]), int(row["new_low60_cnt"])) == (300, 80)
+        assert (int(row["new_high120_cnt"]), int(row["new_low120_cnt"])) == (280, 40)
         db = tmp_path / "t.db"
         assert upsert_trade_high_low(db, df, "r1") == 1
         assert upsert_trade_high_low(db, df, "r2") == 1
         got = read_trade_raw(db, "high_low")
         assert len(got) == 1 and int(got.iloc[0]["new_high_cnt"]) == 380
-        assert read_trade_raw(db, "high_low", start="2026-12-24").empty
+        assert int(got.iloc[0]["new_high60_cnt"]) == 300
+        assert int(got.iloc[0]["new_high120_cnt"]) == 280
+        assert read_trade_raw(db, "high_low", start="2026-12-25").empty
+
+    def test_old_high_low_table_gains_60_120_columns_without_row_loss(self, tmp_path):
+        """旧库只有 20 日列：init_schema 幂等补 60/120 列，旧行保留（新列为 NULL）。"""
+        import sqlite3
+        from market_data.storage import init_schema, read_trade_raw
+        db = tmp_path / "old.db"
+        conn = sqlite3.connect(db)
+        conn.execute(
+            """CREATE TABLE trade_high_low_raw (
+                biz_key TEXT PRIMARY KEY, trade_date TEXT NOT NULL,
+                new_high_cnt INTEGER, new_low_cnt INTEGER,
+                source TEXT, collected_at TEXT, run_id TEXT
+            )""")
+        conn.execute(
+            "INSERT INTO trade_high_low_raw VALUES('HL_20261222','2026-12-22',400,230,'legu','x','r')")
+        conn.commit()
+        conn.close()
+        init_schema(db)
+        got = read_trade_raw(db, "high_low")
+        assert len(got) == 1 and int(got.iloc[0]["new_high_cnt"]) == 400
+        for col in ("new_high60_cnt", "new_low60_cnt", "new_high120_cnt", "new_low120_cnt"):
+            assert col in got.columns and pd.isna(got.iloc[0][col])
+
+
+class TestHighLowSelfCalc:
+    """乐咕近期数据缺失时，用全A快照样本 + 腾讯前复权日K自算20/60/120日新高/新低。"""
+
+    def test_parse_tx_kline_payload(self):
+        from market_data.collectors import trade as tc
+        payload = {"data": {"sh600000": {"qfqday": [
+            ["2026-12-24", "10.00", "10.50", "10.70", "9.90", "1000"],
+            ["2026-12-25", "10.50", "10.80", "10.90", "10.40", "1200"],
+        ]}}}
+        rows = tc.parse_tx_kline_payload(payload, "sh600000")
+        assert rows == [("2026-12-24", 10.5, 1000.0), ("2026-12-25", 10.8, 1200.0)]
+        assert tc.parse_tx_kline_payload({"data": {}}, "sz000001") == []
+
+    def test_compute_high_low_self_window_suspended_and_no_history(self):
+        from market_data.collectors import trade as tc
+        dates = pd.bdate_range("2025-01-01", periods=130).strftime("%Y-%m-%d").tolist()
+        target = dates[-1]
+        klines = {}
+        # A：单调上升 → 20/60/120日全部新高；第 0 日尖峰在 120 日窗口外（前119日）不应干扰
+        klines["sh600001"] = [(d, float(i + 1), 100.0) for i, d in enumerate(dates)]
+        klines["sh600001"][0] = (dates[0], 999.0, 100.0)
+        # B：单调下降 → 20/60/120日全部新低；第 0 日低点在 120 日窗口外
+        klines["sz000001"] = [(d, float(130 - i), 100.0) for i, d in enumerate(dates)]
+        klines["sz000001"][0] = (dates[0], 0.01, 100.0)
+        # E：当日收盘等于前 N-1 日最高收盘（并列也计新高）
+        klines["sz000002"] = [(d, float(i + 1), 100.0) for i, d in enumerate(dates[:-1])]
+        klines["sz000002"].append((target, 129.0, 100.0))
+        # C：新股当日仅有 1 根K线，无前收 → 不参与
+        klines["sz301999"] = [(target, 30.0, 100.0)]
+        # D：当日停牌/无成交（volume=0）→ 不参与
+        klines["sh600002"] = [(d, float(i + 1), 0.0 if d == target else 100.0)
+                               for i, d in enumerate(dates)]
+        df = tc.compute_high_low_self(klines, [target], "2026-12-26 12:00:00")
+        assert len(df) == 1
+        row = df.iloc[0]
+        # A + E 为新高，B 为新低；三个窗口一致
+        assert (int(row["new_high_cnt"]), int(row["new_low_cnt"])) == (2, 1)
+        assert (int(row["new_high60_cnt"]), int(row["new_low60_cnt"])) == (2, 1)
+        assert (int(row["new_high120_cnt"]), int(row["new_low120_cnt"])) == (2, 1)
+        assert row["source"] == tc.SOURCE_HIGH_LOW_SELF
+        # 窗口按全市场交易日序列：缺少足够历史的日期不产出
+        assert tc.compute_high_low_self(klines, [dates[0]], "now").empty
+
+    def test_high_low_self_cutoff_is_30_natural_days_before_latest_trade_day(self):
+        from market_data.collectors import trade as tc
+        assert tc.high_low_self_cutoff("2026-12-25") == "2026-11-25"
+        assert tc.high_low_self_cutoff("2026-03-31") == "2026-03-01"
+
+    def test_collect_high_low_splits_legu_history_and_recent_self_calc(self, tmp_path, monkeypatch):
+        """早于自算窗口走乐咕；窗口内走自算；库内已有乐咕历史保留。"""
+        from market_data.collectors import trade as tc
+        from market_data.storage import init_schema, upsert_trade_high_low, read_trade_raw
+        db = tmp_path / "t.db"
+        init_schema(db)
+        old_legu = pd.DataFrame([{
+            "trade_date": "2026-12-15", "new_high_cnt": 599, "new_low_cnt": 95,
+            "new_high60_cnt": 700, "new_low60_cnt": 11,
+            "new_high120_cnt": 650, "new_low120_cnt": 5,
+            "source": tc.SOURCE_HIGH_LOW, "collected_at": "2026-12-24 19:24:10",
+        }])
+        assert upsert_trade_high_low(db, old_legu, "old") == 1
+        # 自算窗口起点 = 2026-12-15：12-14 走乐咕；12-15 窗口内但库内已有乐咕保留；12-16 自算
+        monkeypatch.setattr(tc, "high_low_self_cutoff", lambda: "2026-12-15")
+        monkeypatch.setattr(tc, "trade_dates_between",
+                            lambda s, e: ["2026-12-14", "2026-12-15", "2026-12-16"])
+        fresh = pd.DataFrame([{"date": "2026-12-14", "high20": 800, "low20": 50,
+                                "high60": 900, "low60": 20,
+                                "high120": 950, "low120": 10}])
+        monkeypatch.setattr(tc, "_fetch_legu_high_low", lambda r, i: fresh)
+        seen = {}
+
+        def fake_self(dates, **kwargs):
+            seen["dates"] = dates
+            return pd.DataFrame([{
+                "trade_date": dates[0], "new_high_cnt": 347, "new_low_cnt": 153,
+                "new_high60_cnt": 410, "new_low60_cnt": 60,
+                "new_high120_cnt": 390, "new_low120_cnt": 30,
+                "source": tc.SOURCE_HIGH_LOW_SELF, "collected_at": kwargs["collected_at"],
+            }]), {"rows": 1, "reason": ""}
+
+        monkeypatch.setattr(tc, "_self_calc_high_low", fake_self)
+        out = tc._collect_high_low("2026-12-14", "2026-12-16", retries=1,
+                                   retry_interval=0, monitor=None,
+                                   collected_at="2026-12-26 18:00:00", db_path=str(db))
+        assert seen["dates"] == ["2026-12-16"]
+        assert out["trade_date"].tolist() == ["2026-12-14", "2026-12-16"]
+        by_day = out.set_index("trade_date")
+        assert int(by_day.loc["2026-12-14", "new_high_cnt"]) == 800
+        assert int(by_day.loc["2026-12-14", "new_high60_cnt"]) == 900
+        assert int(by_day.loc["2026-12-14", "new_high120_cnt"]) == 950
+        assert by_day.loc["2026-12-14", "source"] == tc.SOURCE_HIGH_LOW
+        assert int(by_day.loc["2026-12-16", "new_high_cnt"]) == 347
+        assert int(by_day.loc["2026-12-16", "new_low120_cnt"]) == 30
+        assert by_day.loc["2026-12-16", "source"] == tc.SOURCE_HIGH_LOW_SELF
+        assert out.attrs["notes"] == ""
+        # 已落库且六项齐全的乐咕历史行保持原样，不被自算/新采集覆盖
+        got = read_trade_raw(db, "high_low", "2026-12-15", "2026-12-15")
+        assert int(got.iloc[0]["new_high_cnt"]) == 599
+        assert int(got.iloc[0]["new_high60_cnt"]) == 700
+        assert got.iloc[0]["source"] == tc.SOURCE_HIGH_LOW
+
+    def test_collect_high_low_incomplete_legu_row_is_backfilled_by_self(self, tmp_path, monkeypatch):
+        """旧乐咕行缺 60/120 日字段不算覆盖，窗口内由自算补全并覆盖。"""
+        from market_data.collectors import trade as tc
+        from market_data.storage import init_schema, upsert_trade_high_low, read_trade_raw
+        db = tmp_path / "t.db"
+        init_schema(db)
+        old = pd.DataFrame([{
+            "trade_date": "2026-12-15", "new_high_cnt": 599, "new_low_cnt": 95,
+            "source": tc.SOURCE_HIGH_LOW, "collected_at": "old",
+        }])
+        assert upsert_trade_high_low(db, old, "old") == 1
+        monkeypatch.setattr(tc, "high_low_self_cutoff", lambda: "2026-12-15")
+        monkeypatch.setattr(tc, "trade_dates_between", lambda s, e: ["2026-12-15"])
+        monkeypatch.setattr(tc, "_fetch_legu_high_low",
+                            lambda r, i: (_ for _ in ()).throw(AssertionError("窗口内不请求乐咕")))
+        seen = {}
+
+        def fake_self(dates, **kwargs):
+            seen["dates"] = dates
+            return pd.DataFrame([{
+                "trade_date": dates[0], "new_high_cnt": 600, "new_low_cnt": 96,
+                "new_high60_cnt": 700, "new_low60_cnt": 12,
+                "new_high120_cnt": 650, "new_low120_cnt": 5,
+                "source": tc.SOURCE_HIGH_LOW_SELF, "collected_at": kwargs["collected_at"],
+            }]), {"rows": 1, "reason": ""}
+
+        monkeypatch.setattr(tc, "_self_calc_high_low", fake_self)
+        out = tc._collect_high_low("2026-12-15", "2026-12-15", retries=1,
+                                   retry_interval=0, monitor=None,
+                                   collected_at="2026-12-26 18:00:00", db_path=str(db))
+        assert seen["dates"] == ["2026-12-15"]
+        assert int(out.iloc[0]["new_high60_cnt"]) == 700
+        # 采集落库由 pipeline._finish_trade 幂等写入，这里模拟落库并验证覆盖旧行
+        assert upsert_trade_high_low(db, out, "new") == 1
+        got = read_trade_raw(db, "high_low", "2026-12-15", "2026-12-15")
+        assert int(got.iloc[0]["new_high_cnt"]) == 600
+        assert int(got.iloc[0]["new_high120_cnt"]) == 650
+        assert got.iloc[0]["source"] == tc.SOURCE_HIGH_LOW_SELF
+
+    def test_collect_high_low_recent_window_uses_self_without_legu(self, tmp_path, monkeypatch):
+        """近30自然日窗口内只走自算，不请求乐咕接口。"""
+        from market_data.collectors import trade as tc
+        from market_data.storage import init_schema
+        db = tmp_path / "t.db"
+        init_schema(db)
+        monkeypatch.setattr(tc, "high_low_self_cutoff", lambda: "2026-11-25")
+        monkeypatch.setattr(tc, "trade_dates_between", lambda s, e: ["2026-12-25"])
+        legu_called = {"n": 0}
+
+        def boom(r, i):
+            legu_called["n"] += 1
+            raise AssertionError("近30日不应请求乐咕")
+
+        monkeypatch.setattr(tc, "_fetch_legu_high_low", boom)
+
+        def fake_self(dates, **kwargs):
+            return pd.DataFrame([{
+                "trade_date": dates[0], "new_high_cnt": 205, "new_low_cnt": 2509,
+                "new_high60_cnt": 330, "new_low60_cnt": 1400,
+                "new_high120_cnt": 280, "new_low120_cnt": 900,
+                "source": tc.SOURCE_HIGH_LOW_SELF, "collected_at": kwargs["collected_at"],
+            }]), {"rows": 1, "reason": ""}
+
+        monkeypatch.setattr(tc, "_self_calc_high_low", fake_self)
+        out = tc._collect_high_low("2026-12-25", "2026-12-25", retries=1,
+                                   retry_interval=0, monitor=None,
+                                   collected_at="2026-12-26 18:00:00", db_path=str(db))
+        assert legu_called["n"] == 0
+        assert len(out) == 1
+        assert int(out.iloc[0]["new_high_cnt"]) == 205
+        assert int(out.iloc[0]["new_low_cnt"]) == 2509
+        assert int(out.iloc[0]["new_high60_cnt"]) == 330
+        assert int(out.iloc[0]["new_low120_cnt"]) == 900
+        assert out.iloc[0]["source"] == tc.SOURCE_HIGH_LOW_SELF
+        assert out.attrs["notes"] == ""
+
+    def test_collect_high_low_legu_failure_is_explicit_in_monitor_and_notes(self, tmp_path,
+                                                                             monkeypatch, caplog):
+        """乐咕段失败：原因写入监控 params/error、日志与 df.attrs，不再静默兜底自算。"""
+        import json
+        import logging as _logging
+        from market_data.collectors import trade as tc
+        from market_data.monitoring import Monitor
+        db = tmp_path / "t.db"
+        monkeypatch.setattr(tc, "high_low_self_cutoff", lambda: "2026-12-20")
+        monkeypatch.setattr(tc, "trade_dates_between", lambda s, e: ["2026-12-10"])
+
+        def boom(r, i):
+            raise RuntimeError("legu masked")
+
+        monkeypatch.setattr(tc, "_fetch_legu_high_low", boom)
+        self_called = {"n": 0}
+
+        def fake_self(*a, **k):
+            self_called["n"] += 1
+            return tc._empty_high_low_df(), {"rows": 0, "reason": "不应走到自算"}
+
+        monkeypatch.setattr(tc, "_self_calc_high_low", fake_self)
+        mon = Monitor(tmp_path, run_type="interface")
+        with caplog.at_level(_logging.WARNING, logger=tc.__name__):
+            out = tc._collect_high_low("2026-12-10", "2026-12-10", retries=1,
+                                       retry_interval=0, monitor=mon,
+                                       collected_at="2026-12-26 18:00:00", db_path=str(db))
+        assert self_called["n"] == 0
+        assert out.empty
+        assert "乐咕接口失败" in out.attrs["notes"] and "legu masked" in out.attrs["notes"]
+        assert "legu masked" in out.attrs["legu_error"]
+        rec = mon.records[-1]
+        assert rec["status"] == "failed"
+        assert "乐咕接口失败" in rec["error"] and "legu masked" in rec["error"]
+        params = json.loads(rec["params"])
+        assert params["self_cutoff"] == "2026-12-20"
+        assert params["legu_days"] == 1 and params["self_days"] == 0
+        assert params["legu_missing_count"] == 1
+        assert "legu masked" in params["legu_error"]
+        assert "乐咕采集失败" in caplog.text or "采集失败" in caplog.text
+
+    def test_collect_high_low_self_failure_is_explicit_in_monitor_and_notes(self, tmp_path,
+                                                                             monkeypatch, caplog):
+        """自算段失败：原因写入监控 params/error、日志与 df.attrs。"""
+        import json
+        import logging as _logging
+        from market_data.collectors import trade as tc
+        from market_data.monitoring import Monitor
+        db = tmp_path / "t.db"
+        monkeypatch.setattr(tc, "high_low_self_cutoff", lambda: "2026-11-25")
+        monkeypatch.setattr(tc, "trade_dates_between", lambda s, e: ["2026-12-25"])
+        monkeypatch.setattr(tc, "_fetch_legu_high_low",
+                            lambda r, i: (_ for _ in ()).throw(AssertionError("不应请求乐咕")))
+
+        def fake_self(dates, **kwargs):
+            return tc._empty_high_low_df(), {
+                "rows": 0, "reason": "腾讯前复权日K覆盖不足：成功 10/5224 只（低于完整度闸门 4800）"}
+
+        monkeypatch.setattr(tc, "_self_calc_high_low", fake_self)
+        mon = Monitor(tmp_path, run_type="interface")
+        with caplog.at_level(_logging.WARNING, logger=tc.__name__):
+            out = tc._collect_high_low("2026-12-25", "2026-12-25", retries=1,
+                                       retry_interval=0, monitor=mon,
+                                       collected_at="2026-12-26 18:00:00", db_path=str(db))
+        assert out.empty
+        assert "自算失败：腾讯前复权日K覆盖不足" in out.attrs["notes"]
+        assert "腾讯前复权日K覆盖不足" in out.attrs["self_error"]
+        rec = mon.records[-1]
+        assert rec["status"] == "failed"
+        assert "自算失败：腾讯前复权日K覆盖不足" in rec["error"]
+        assert "腾讯前复权日K覆盖不足" in rec["error"]
+        params = json.loads(rec["params"])
+        assert params["self_days"] == 1 and params["self_missing_count"] == 1
+        assert "腾讯前复权日K覆盖不足" in params["self_error"]
+        assert "自算缺失 1 日" in caplog.text
 
 
 class TestTradeRangePercentile:

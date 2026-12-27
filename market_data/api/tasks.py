@@ -373,7 +373,7 @@ TRADE_SOURCE_NAMES = {
     "snapshot": "全A个股快照", "breadth": "涨跌家数", "congestion": "成交集中度",
     "risk_premium": "权益溢价与指数估值", "bond_yield": "国债收益率",
     "index_futures": "股指期货持仓与基差",
-    "index_roe": "指数ROE_TTM", "high_low": "20日新高新低",
+    "index_roe": "指数ROE_TTM", "high_low": "20/60/120日新高新低",
 }
 
 
@@ -500,7 +500,7 @@ def _do_collect_trade(sources: list[str] | None = None, start: str | None = None
         "snapshot": "快照", "breadth": "涨跌家数", "congestion": "成交集中度",
         "risk_premium": "风险溢价与指数PE", "bond_yield": "国债",
         "index_futures": "股指期货持仓与基差",
-        "index_roe": "指数ROE_TTM", "high_low": "20日新高新低",
+        "index_roe": "指数ROE_TTM", "high_low": "20/60/120日新高新低",
     }
     parts = [f"{label_map[k]} {written.get(k, 0)}" for k in eff_sources if k in label_map]
     if "index_futures" in eff_sources:
@@ -511,6 +511,9 @@ def _do_collect_trade(sources: list[str] | None = None, start: str | None = None
         summary += f"；已联动刷新日频派生（巴菲特指标/中美实际利率）{aux_refreshed} 行（派生计算，非新增采集任务）"
     if set(eff_sources) - {"bond_yield", "index_roe", "high_low"}:
         summary += "。请到数据处理·交易 Tab 计算。"
+    hl_note = str(getattr(raw.get("high_low"), "attrs", {}).get("notes") or "")
+    if hl_note:
+        summary += f"；20/60/120日新高新低说明：{hl_note}"
     logger.info("%s交易采集完成：%s", tag, summary)
     return summary
 

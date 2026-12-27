@@ -8,6 +8,10 @@
 - 当日/默认区间：实时 ``stock_zh_a_spot``，仅在收盘后落库，盘中/周末跳过，
   禁止把无日期时间戳的实时值错标到上一交易日。
 
+两种模式均只保留正常交易个股：剔除停牌（成交量缺失或 <= 0）与退市
+（名称含「退市」或以「退」结尾，如退市锦港/萃华退）；历史补数代码池也会先剔除
+已退市代码，避免沿用旧快照里的退市/长停代码污染全 A 快照与下游宽度指标。
+
 数据源优先级（2026-12-04 调整）：
 - 主源：新浪历史行情 ``stock_zh_a_daily``（akshare），不依赖东财域名。东财
   ``push2his.eastmoney.com`` 曾整域断连导致补数仅成功 18/5000+，污染集中度；
@@ -25,6 +29,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -56,6 +61,41 @@ _LOCAL = threading.local()
 # 默认收到 4（与天天基金净值一致），即便调用方显式传值也压到 8 以内。
 HISTORY_WORKERS_DEFAULT = 4
 HISTORY_WORKERS_MAX = 8
+
+# 退市股名称：退市整理期前缀「退市XX」或简称末尾「XX退」（A 股退市整理常见简写）
+_DELISTED_NAME_RE = re.compile(r"退市|退$")
+
+
+def is_delisted_name(name: object) -> bool:
+    """名称是否带退市标记（含「退市」或以「退」结尾）。"""
+    text = str(name or "").strip()
+    return bool(text) and bool(_DELISTED_NAME_RE.search(text))
+
+
+def is_active_snapshot_value(value: object) -> bool:
+    """个股当日行情是否有效：成交量存在且 > 0 才视为正常交易，停牌/无行情剔除。"""
+    if not isinstance(value, dict):
+        return False
+    try:
+        volume = float(value.get("volume"))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return False
+    return not pd.isna(volume) and volume > 0
+
+
+def filter_active_snapshot(df: pd.DataFrame | None) -> pd.DataFrame:
+    """过滤快照 DataFrame：只保留有成交（volume>0）且非退市名称的个股。"""
+    if df is None or df.empty:
+        return pd.DataFrame() if df is None else df
+    work = df.copy()
+    if "volume" in work.columns:
+        volume = pd.to_numeric(work["volume"], errors="coerce")
+    else:
+        volume = pd.Series(float("nan"), index=work.index)
+    keep = volume.notna() & (volume > 0)
+    if "name" in work.columns:
+        keep &= ~work["name"].map(is_delisted_name).astype(bool)
+    return work.loc[keep].reset_index(drop=True)
 
 
 def _history_workers(value: int | None) -> int:
@@ -239,12 +279,26 @@ def _collect_history(start_date: str, end_date: str, *, db_path: str | None,
     with storage.connect(db_path) as conn:
         codes = [str(r[0]) for r in conn.execute(
             "SELECT DISTINCT code FROM trade_snapshot_raw ORDER BY code")]
+        # 每个代码取最新一条非空名称，用于识别退市股（旧名称可能还是正常简称）
         name_map = {str(r["code"]): str(r["name"] or "") for r in conn.execute(
-            "SELECT code, name FROM trade_snapshot_raw WHERE name IS NOT NULL AND name!='' "
-            "GROUP BY code")}
+            "SELECT code, name FROM ("
+            " SELECT code, name, ROW_NUMBER() OVER ("
+            "  PARTITION BY code ORDER BY trade_date DESC) AS rn"
+            " FROM trade_snapshot_raw WHERE name IS NOT NULL AND name!=''"
+            ") WHERE rn=1")}
     if not codes:
         logger.warning("[交易·快照] trade_snapshot_raw 无历史代码，无法确定全 A 清单")
         meta.update(status="failed", error="trade_snapshot_raw 无历史代码，无法确定全 A 清单")
+        return pd.DataFrame(), meta
+
+    delisted = {code for code, name in name_map.items() if is_delisted_name(name)}
+    if delisted:
+        logger.info("[交易·快照] 历史补数股票池剔除退市代码 %d 只（如 %s）",
+                    len(delisted), ", ".join(sorted(delisted)[:5]))
+    codes = [code for code in codes if code not in delisted]
+    if not codes:
+        logger.warning("[交易·快照] 剔除退市代码后无可用股票代码，无法确定全 A 清单")
+        meta.update(status="failed", error="剔除退市代码后无可用股票代码，无法确定全 A 清单")
         return pd.DataFrame(), meta
 
     code_map: dict[str, list[str]] = {}
@@ -294,9 +348,17 @@ def _collect_history(start_date: str, end_date: str, *, db_path: str | None,
                 "整日丢弃不落库；请检查新浪 stock_zh_a_daily / 东财 push2his 连通性",
                 day, len(values), len(codes), min_rows, time.time() - day_started)
             continue
+        # 过滤停牌/无成交（成交量缺失或 <= 0）：停牌股不进入全A快照样本
+        active_values = {code: value for code, value in values.items()
+                         if is_active_snapshot_value(value)}
+        dropped = len(values) - len(active_values)
+        if not active_values:
+            logger.warning("[交易·快照] 历史日 %s 行情均无成交（%d 只停牌/无行情），整日不落库",
+                           day, len(values))
+            continue
         day_rows = []
         for mcp_code, db_codes in code_map.items():
-            value = values.get(mcp_code)
+            value = active_values.get(mcp_code)
             if not value:
                 continue
             for db_code in db_codes:
@@ -313,12 +375,12 @@ def _collect_history(start_date: str, end_date: str, *, db_path: str | None,
                 })
         rows.extend(day_rows)
         source_dist: dict[str, int] = {}
-        for value in values.values():
+        for value in active_values.values():
             src = value.get("_source", SOURCE_HIST)
             source_dist[src] = source_dist.get(src, 0) + 1
-        logger.info("[交易·快照] 历史日 %s 完成：成功 %d/%d 只，落库 %d 行，"
-                    "耗时 %.1fs，来源分布 %s",
-                    day, len(values), len(codes), len(day_rows),
+        logger.info("[交易·快照] 历史日 %s 完成：成功 %d/%d 只（剔除停牌/无成交 %d 只），"
+                    "落库 %d 行，耗时 %.1fs，来源分布 %s",
+                    day, len(active_values), len(codes), dropped, len(day_rows),
                     time.time() - day_started, source_dist)
     logger.info("[交易·快照] 历史补数结束：%d 个交易日共 %d 行（%s ~ %s）",
                 len(days), len(rows), start_date, end_date)
@@ -421,9 +483,15 @@ def _collect_realtime(start_date: str, end_date: str, *, retries: int,
     out["trade_date"] = trade_date
     out["source"] = SOURCE_SNAPSHOT
     out["collected_at"] = collected_at
+    raw_rows = len(out)
+    # 实时快照同样剔除停牌（成交量<=0/缺失）与退市股（名称含退市/退结尾）
+    out = filter_active_snapshot(out)
+    excluded = raw_rows - len(out)
     meta.update(params={"mode": "realtime", "snapshot_date": trade_date,
-                        "interface": "stock_zh_a_spot"})
-    logger.info("[交易·快照] 采集 %d 行（交易日 %s）", len(out), trade_date)
+                        "interface": "stock_zh_a_spot",
+                        "raw_rows": raw_rows, "excluded_rows": excluded})
+    logger.info("[交易·快照] 采集 %d 行（交易日 %s，原始 %d 行，剔除停牌/退市 %d 行）",
+                len(out), trade_date, raw_rows, excluded)
     return out, meta
 
 

@@ -6,7 +6,7 @@
   **结构变更（主交付物）**
     1. 新建 ``trade_a_share_mc_raw``（A股总市值沪深日频，8 列）与索引 ``idx_tamc_date``；
     2. 新建 ``trade_index_roe_raw``（六指数 ROE_TTM 日频，8 列）与索引 ``idx_tiroe_date``；
-    3. 新建 ``trade_high_low_raw``（20 日新高/新低家数日频，7 列）与索引 ``idx_thl_date``；
+    3. 新建 ``trade_high_low_raw``（20/60/120 日新高/新低家数日频，11 列）与索引 ``idx_thl_date``；
     4. ``trade_observation`` 补列 ``turnover_rate REAL``（自由流通换手率）以及
        ``cn_2y REAL`` / ``us_2y REAL``（2026-12-26 国债 2 年期新增，旧库 ALTER 追加在末尾）。
 
@@ -111,6 +111,10 @@ NEW_TABLES: dict[str, tuple[tuple[str, str, int, str | None, int], ...]] = {
         ("trade_date", "TEXT", 1, None, 0),
         ("new_high_cnt", "INTEGER", 0, None, 0),
         ("new_low_cnt", "INTEGER", 0, None, 0),
+        ("new_high60_cnt", "INTEGER", 0, None, 0),
+        ("new_low60_cnt", "INTEGER", 0, None, 0),
+        ("new_high120_cnt", "INTEGER", 0, None, 0),
+        ("new_low120_cnt", "INTEGER", 0, None, 0),
         ("source", "TEXT", 0, None, 0),
         ("collected_at", "TEXT", 0, None, 0),
         ("run_id", "TEXT", 0, None, 0),
@@ -153,6 +157,10 @@ CREATE TABLE IF NOT EXISTS trade_high_low_raw (
     trade_date TEXT NOT NULL,
     new_high_cnt INTEGER,
     new_low_cnt INTEGER,
+    new_high60_cnt INTEGER,
+    new_low60_cnt INTEGER,
+    new_high120_cnt INTEGER,
+    new_low120_cnt INTEGER,
     source TEXT,
     collected_at TEXT,
     run_id TEXT

@@ -512,6 +512,9 @@ def _finish_trade(monitor: Monitor, raw: dict[str, pd.DataFrame], config: dict,
         "high_low": storage.upsert_trade_high_low(
             db_path, raw.get("high_low"), monitor.run_id),
     }
+    hl_note = str(getattr(raw.get("high_low"), "attrs", {}).get("notes") or "")
+    if hl_note:
+        logger.warning("[交易] 20/60/120日新高新低采集说明：%s", hl_note)
     # 采集统计：交易按原始源类别细分。
     # 完成度口径 = 当日接口是否成功执行，而非是否有新行：两融/快照等源在回溯日
     # 数据已存在时返回 0 行（幂等未新增），但接口执行成功，仍应计入"已采集"，

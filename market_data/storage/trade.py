@@ -211,9 +211,16 @@ def upsert_trade_index_roe(path: str | Path, df: pd.DataFrame, run_id: str = "")
         )
     return len(records)
 
+HIGH_LOW_RAW_COLUMNS = (
+    "biz_key", "trade_date", "new_high_cnt", "new_low_cnt",
+    "new_high60_cnt", "new_low60_cnt", "new_high120_cnt", "new_low120_cnt",
+    "source", "collected_at", "run_id",
+)
+
+
 @_bumps_version
 def upsert_trade_high_low(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
-    """幂等写入 20日新高/新低家数原始表（业务键 HL_{YYYYMMDD}）。"""
+    """幂等写入 20/60/120 日新高/新低家数原始表（业务键 HL_{YYYYMMDD}）。"""
     if df is None or df.empty:
         return 0
     init_schema(path)
@@ -225,16 +232,21 @@ def upsert_trade_high_low(path: str | Path, df: pd.DataFrame, run_id: str = "") 
         records.append((
             trade_raw_biz_key("HL", date), date,
             _clean(r.get("new_high_cnt")), _clean(r.get("new_low_cnt")),
+            _clean(r.get("new_high60_cnt")), _clean(r.get("new_low60_cnt")),
+            _clean(r.get("new_high120_cnt")), _clean(r.get("new_low120_cnt")),
             str(r.get("source", "") or ""), str(r.get("collected_at", "") or ""), run_id,
         ))
     with connect(path) as conn:
         conn.executemany(
             """INSERT INTO trade_high_low_raw(
                 biz_key, trade_date, new_high_cnt, new_low_cnt,
+                new_high60_cnt, new_low60_cnt, new_high120_cnt, new_low120_cnt,
                 source, collected_at, run_id
-            ) VALUES(?,?,?,?,?,?,?)
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(biz_key) DO UPDATE SET
                 new_high_cnt=excluded.new_high_cnt, new_low_cnt=excluded.new_low_cnt,
+                new_high60_cnt=excluded.new_high60_cnt, new_low60_cnt=excluded.new_low60_cnt,
+                new_high120_cnt=excluded.new_high120_cnt, new_low120_cnt=excluded.new_low120_cnt,
                 source=excluded.source, collected_at=excluded.collected_at,
                 run_id=excluded.run_id""",
             records,
@@ -663,8 +675,14 @@ def read_trade_raw(path: str | Path, table: str, start: str | None = None,
                "index_roe": "trade_index_roe_raw", "high_low": "trade_high_low_raw"}
     if table not in allowed:
         return pd.DataFrame()
-    select_cols = (", ".join(INDEX_FUTURES_RAW_COLUMNS)
-                   if table == "index_futures" else "*")
+    if table == "index_futures":
+        select_cols = ", ".join(INDEX_FUTURES_RAW_COLUMNS)
+    elif table == "high_low":
+        # 旧库 ALTER 补列后物理列序会把 60/120 日列排在末尾，这里显式按
+        # 20→60→120 日 → 溯源列的顺序读取，供按天预览稳定展示。
+        select_cols = ", ".join(HIGH_LOW_RAW_COLUMNS)
+    else:
+        select_cols = "*"
     sql = f"SELECT {select_cols} FROM {allowed[table]}"
     args: list = []
     where = []

@@ -4,6 +4,7 @@ from __future__ import annotations
 import inspect
 import sys
 import types
+from datetime import datetime
 
 import pandas as pd
 
@@ -174,3 +175,85 @@ def test_history_workers_default_is_conservative():
     assert snapshot._history_workers(1) == 1
     assert snapshot._history_workers(12) == 8
     assert snapshot._history_workers(99) == 8
+
+
+def test_is_delisted_name_marks_tui_market_and_suffix():
+    assert snapshot.is_delisted_name("退市锦港")
+    assert snapshot.is_delisted_name("萃华退")
+    assert snapshot.is_delisted_name(" *ST退 ")
+    assert not snapshot.is_delisted_name("ST龙元")
+    assert not snapshot.is_delisted_name("平安银行")
+    assert not snapshot.is_delisted_name("")
+    assert not snapshot.is_delisted_name(None)
+
+
+def test_filter_active_snapshot_drops_suspended_and_delisted():
+    df = pd.DataFrame([
+        {"code": "000001", "name": "平安银行", "volume": 1000, "amount": 10000.0},
+        {"code": "000610", "name": "*ST西旅", "volume": 0, "amount": 0.0},
+        {"code": "600000", "name": "浦发银行", "volume": None, "amount": None},
+        {"code": "600190", "name": "退市锦港", "volume": 5000, "amount": 50000.0},
+    ])
+    got = snapshot.filter_active_snapshot(df)
+    assert got["code"].tolist() == ["000001"]
+    assert snapshot.filter_active_snapshot(pd.DataFrame()).empty
+    assert snapshot.filter_active_snapshot(None).empty
+
+
+def test_collect_history_excludes_delisted_codes_and_suspended_rows(monkeypatch):
+    """历史补数：代码池剔除退市股；当日停牌（volume<=0）的成功返回也过滤掉。"""
+    class _Conn:
+        def execute(self, sql):
+            if "name" in sql:
+                return [
+                    {"code": "600000", "name": "浦发银行"},
+                    {"code": "000001", "name": "平安银行"},
+                    {"code": "600190", "name": "退市锦港"},
+                ]
+            return [("600000",), ("000001",), ("600190",)]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    fetched: list[str] = []
+
+    def fake_fetch(code, day, retries=3):
+        fetched.append(code)
+        if code == "000001.SZ":
+            return {"last_price": 0.0, "volume": 0, "amount": 0.0, "pct_change": 0.0}
+        return {"last_price": 10.0, "volume": 100000, "amount": 1000000.0,
+                "pct_change": 1.0}
+
+    monkeypatch.setattr(snapshot.storage, "connect", lambda path: _Conn())
+    monkeypatch.setattr(snapshot, "fetch_history", fake_fetch)
+
+    out = _history("/tmp/x.db", "2026-12-25", "2026-12-25", min_rows=2)
+    assert "600190.SH" not in fetched
+    assert set(fetched) == {"600000.SH", "000001.SZ"}
+    assert out["code"].tolist() == ["600000"]
+    assert out.iloc[0]["name"] == "浦发银行"
+
+
+def test_collect_realtime_drops_suspended_and_delisted(monkeypatch):
+    raw = pd.DataFrame({
+        "代码": ["000001", "600000", "000610", "600190"],
+        "名称": ["平安银行", "浦发银行", "*ST西旅", "退市锦港"],
+        "涨跌幅": [1.0, -1.0, 0.0, 0.0],
+        "成交量": [100000, 200000, 0, 5000],
+        "成交额": [1000000.0, 2000000.0, 0.0, 50000.0],
+        "最新价": [10.0, 20.0, 0.0, 0.5],
+        "时间戳": ["15:30:01"] * 4,
+    })
+    monkeypatch.setattr(snapshot, "fetch_with_retry", lambda *a, **k: raw)
+
+    out, meta = snapshot._collect_realtime(
+        "2026-12-25", "2026-12-25", retries=1, retry_interval=0,
+        collected_at="2026-12-25 16:00:00", now=datetime(2026, 12, 25, 16, 0),
+    )
+    assert out["code"].tolist() == ["000001", "600000"]
+    assert meta["status"] == "success"
+    assert meta["params"]["raw_rows"] == 4
+    assert meta["params"]["excluded_rows"] == 2

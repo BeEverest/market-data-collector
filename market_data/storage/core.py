@@ -448,12 +448,16 @@ def _init_schema_impl(path: str | Path) -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_tiroe_date ON trade_index_roe_raw(trade_date DESC);
 
-            -- 20日新高/新低家数（日频）：乐咕乐股 stock_a_high_low_statistics
+            -- 20/60/120日新高/新低家数（日频）：乐咕乐股 stock_a_high_low_statistics
             CREATE TABLE IF NOT EXISTS trade_high_low_raw (
                 biz_key TEXT PRIMARY KEY,
                 trade_date TEXT NOT NULL,
                 new_high_cnt INTEGER,
                 new_low_cnt INTEGER,
+                new_high60_cnt INTEGER,
+                new_low60_cnt INTEGER,
+                new_high120_cnt INTEGER,
+                new_low120_cnt INTEGER,
                 source TEXT,
                 collected_at TEXT,
                 run_id TEXT
@@ -874,6 +878,9 @@ def _init_schema_impl(path: str | Path) -> None:
         # 2026-12-26：国债收益率新增 2 年期（中美各 1 列）
         for _col in ("cn_2y", "us_2y"):
             _ensure_column(conn, "trade_bond_yield_raw", _col, "REAL")
+        # 2026-12-27：20日新高/新低扩展为 20/60/120 日；旧库只补列，数值由后续采集回填
+        for _col in ("new_high60_cnt", "new_low60_cnt", "new_high120_cnt", "new_low120_cnt"):
+            _ensure_column(conn, "trade_high_low_raw", _col, "INTEGER")
         for _col in ("risk_premium", "ratio", "close", "ma70", "avg",
                      "upper1std", "lower1std", "upper2std", "lower2std"):
             _ensure_column(conn, "trade_risk_premium_raw", _col, "REAL")

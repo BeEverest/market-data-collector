@@ -407,6 +407,74 @@ class TestHighLowImport:
         assert body["invalid"] and "new_high60_cnt" in body["invalid"][0]["error"]
 
 
+class TestMaStatsImport:
+    """本地均线统计数据导入接口：三项占比、五项数量校验、幂等 upsert、预览可读。"""
+
+    def test_import_rows_and_preview(self, client, db_path):
+        rows = [
+            {"trade_date": "2026-12-24", "ma5_above_pct": 24.1, "ma20_above_pct": 35.9,
+             "ma60_above_pct": 24.9, "ma5_above_cnt": 1258, "ma20_above_cnt": 1872,
+             "ma60_above_cnt": 1298, "active_stock_cnt": 5212, "constituent_stock_cnt": 5224,
+             "source": "本地数据导入", "collected_at": "2026-12-29 09:00:00"},
+            {"trade_date": "2026-12-25", "ma5_above_pct": 13.9, "ma20_above_pct": 23.0,
+             "ma60_above_pct": 20.2, "ma5_above_cnt": 725, "ma20_above_cnt": 1200,
+             "ma60_above_cnt": 1055, "active_stock_cnt": 5216, "constituent_stock_cnt": 5224,
+             "source": "本地数据导入", "collected_at": "2026-12-29 09:00:00"},
+        ]
+        resp = client.post("/api/import/ma_stats", json={"rows": rows})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["ok"] is True
+        assert data["upserted"] == 2 and data["skipped"] == 0
+        assert data["first_date"] == "2026-12-24" and data["last_date"] == "2026-12-25"
+
+        view = client.get(
+            "/api/data/trade?code=ma_stats&start=2026-12-24&end=2026-12-25&order=desc"
+        ).json()
+        assert view["total"] == 2
+        first = view["rows"][0]
+        assert first["交易日期"] == "2026-12-25"
+        assert (first["5日均线上方占比(%)"], first["60日均线上方占比(%)"]) == (13.9, 20.2)
+        assert (first["5日均线上方家数(家)"], first["60日均线上方家数(家)"]) == (725, 1055)
+        assert first["当日参与统计股票数(只)"] == 5216
+        assert first["自算成分股总数(只)"] == 5224
+        assert first["数据来源"] == "本地数据导入"
+
+        # 同日期重复导入幂等覆盖，不新增行
+        again = client.post("/api/import/ma_stats", json={"rows": [{
+            **rows[1], "ma5_above_cnt": 726, "active_stock_cnt": 5217,
+        }]})
+        assert again.json()["upserted"] == 1
+        view2 = client.get(
+            "/api/data/trade?code=ma_stats&start=2026-12-24&end=2026-12-25"
+        ).json()
+        assert view2["total"] == 2
+        row25 = next(r for r in view2["rows"] if r["交易日期"] == "2026-12-25")
+        assert (row25["5日均线上方家数(家)"], row25["当日参与统计股票数(只)"]) == (726, 5217)
+
+    def test_import_validation(self, client):
+        assert client.post("/api/import/ma_stats", json={"rows": []}).status_code == 400
+        assert client.post("/api/import/ma_stats", json={}).status_code == 400
+        assert client.post("/api/import/ma_stats", json={
+            "rows": [{"trade_date": "2026/12/25", "ma5_above_pct": 13.9}]
+        }).status_code == 400
+        # 非法占比与非法数量行被跳过，合法行仍导入；invalid 返回原因
+        mixed = client.post("/api/import/ma_stats", json={"rows": [
+            {"trade_date": "2026-12-23", "ma20_above_pct": 120},
+            {"trade_date": "2026-12-24", "active_stock_cnt": -1},
+            {"trade_date": "2026-12-25", "ma5_above_pct": 13.9, "ma20_above_pct": 23.0,
+             "ma60_above_pct": 20.2, "ma5_above_cnt": 725.0, "ma20_above_cnt": 1200,
+             "ma60_above_cnt": 1055, "active_stock_cnt": 5216, "constituent_stock_cnt": 5224},
+        ]})
+        assert mixed.status_code == 200
+        body = mixed.json()
+        assert body["upserted"] == 1 and body["skipped"] == 2
+        errs = " ".join(x["error"] for x in body["invalid"])
+        assert "ma20_above_pct" in errs and "active_stock_cnt" in errs
+        raw = client.get("/api/trade/raw?table=ma_stats&start=2026-12-25&end=2026-12-25").json()
+        assert raw["rows"][0]["ma5_above_cnt"] == 725
+
+
 class TestExportApis:
     def test_export_macro_returns_zip_and_download(self, client, base):
         files = client.post("/api/export/macro").json()["files"]

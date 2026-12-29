@@ -464,6 +464,24 @@ def _init_schema_impl(path: str | Path) -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_thl_date ON trade_high_low_raw(trade_date DESC);
 
+            -- 5/20/60日均线上方占比（日频，全部A股）：乐咕乐股 get-ma-statistics
+            CREATE TABLE IF NOT EXISTS trade_ma_stats_raw (
+                biz_key TEXT PRIMARY KEY,
+                trade_date TEXT NOT NULL,
+                ma5_above_pct REAL,
+                ma20_above_pct REAL,
+                ma60_above_pct REAL,
+                ma5_above_cnt INTEGER,
+                ma20_above_cnt INTEGER,
+                ma60_above_cnt INTEGER,
+                active_stock_cnt INTEGER,
+                constituent_stock_cnt INTEGER,
+                source TEXT,
+                collected_at TEXT,
+                run_id TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_tma_date ON trade_ma_stats_raw(trade_date DESC);
+
             CREATE TABLE IF NOT EXISTS trade_margin_raw (
                 biz_key TEXT PRIMARY KEY,
                 trade_date TEXT NOT NULL,
@@ -881,6 +899,20 @@ def _init_schema_impl(path: str | Path) -> None:
         # 2026-12-27：20日新高/新低扩展为 20/60/120 日；旧库只补列，数值由后续采集回填
         for _col in ("new_high60_cnt", "new_low60_cnt", "new_high120_cnt", "new_low120_cnt"):
             _ensure_column(conn, "trade_high_low_raw", _col, "INTEGER")
+        # 2026-12-28：均线统计自算补充 5/20/60 日均线上方家数、当日参与统计股票数与自算有效成分股总数
+        # （乐咕行留空）。早期表中三列为 ma5/20/60_stock_cnt（窗口统计股票数），统一改名为
+        # ma5/20/60_above_cnt（高于均线家数）：旧列存在时重命名保留列位，再按新语义回填。
+        _ma_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(trade_ma_stats_raw)")}
+        for _old, _new in (("ma5_stock_cnt", "ma5_above_cnt"),
+                           ("ma20_stock_cnt", "ma20_above_cnt"),
+                           ("ma60_stock_cnt", "ma60_above_cnt")):
+            if _old in _ma_cols and _new not in _ma_cols:
+                conn.execute(f"ALTER TABLE trade_ma_stats_raw RENAME COLUMN {_old} TO {_new}")
+            _ensure_column(conn, "trade_ma_stats_raw", _new, "INTEGER")
+            if _old in _ma_cols and _new in _ma_cols:
+                conn.execute(f"ALTER TABLE trade_ma_stats_raw DROP COLUMN {_old}")
+        for _col in ("active_stock_cnt", "constituent_stock_cnt"):
+            _ensure_column(conn, "trade_ma_stats_raw", _col, "INTEGER")
         for _col in ("risk_premium", "ratio", "close", "ma70", "avg",
                      "upper1std", "lower1std", "upper2std", "lower2std"):
             _ensure_column(conn, "trade_risk_premium_raw", _col, "REAL")

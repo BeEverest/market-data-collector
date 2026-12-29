@@ -71,6 +71,14 @@ TRADE_RAW_COLUMNS_CN = {
     "new_low60_cnt": "60日新低家数",
     "new_high120_cnt": "120日新高家数",
     "new_low120_cnt": "120日新低家数",
+    "ma5_above_pct": "5日均线上方占比(%)",
+    "ma20_above_pct": "20日均线上方占比(%)",
+    "ma60_above_pct": "60日均线上方占比(%)",
+    "ma5_above_cnt": "5日均线上方家数(家)",
+    "ma20_above_cnt": "20日均线上方家数(家)",
+    "ma60_above_cnt": "60日均线上方家数(家)",
+    "active_stock_cnt": "当日参与统计股票数(只)",
+    "constituent_stock_cnt": "自算成分股总数(只)",
     "close_price": "收盘价",
     "top5_amount_yi": "前5%成交额(万亿)",
     "total_amount_yi": "全A成交额(万亿)",
@@ -135,7 +143,7 @@ TRADE_RAW_AMOUNT_DIVISOR = {
 #（A股总市值由交易计算从交易所概况生成，已取消独立采集入口）。
 TRADE_RAW_TABLES = ("exchange", "a_share_mc", "margin", "snapshot", "breadth",
                     "congestion", "risk_premium", "bond_yield", "index_futures",
-                    "index_roe", "high_low")
+                    "index_roe", "high_low", "ma_stats")
 
 
 # 日交易预览投资者数量字段换算除数（原值单位 人 → 目标单位 万名）。

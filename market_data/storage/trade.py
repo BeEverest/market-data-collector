@@ -253,6 +253,61 @@ def upsert_trade_high_low(path: str | Path, df: pd.DataFrame, run_id: str = "") 
         )
     return len(records)
 
+MA_STATS_RAW_COLUMNS = (
+    "biz_key", "trade_date", "ma5_above_pct", "ma20_above_pct", "ma60_above_pct",
+    "ma5_above_cnt", "ma20_above_cnt", "ma60_above_cnt",
+    "active_stock_cnt", "constituent_stock_cnt",
+    "source", "collected_at", "run_id",
+)
+
+
+@_bumps_version
+def upsert_trade_ma_statistics(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
+    """幂等写入 5/20/60 日均线上方占比原始表（业务键 MA_{YYYYMMDD}）。"""
+    if df is None or df.empty:
+        return 0
+    init_schema(path)
+    records = []
+    for _, r in df.iterrows():
+        date = str(r.get("trade_date", ""))[:10]
+        if not date:
+            continue
+        def _int_col(name: str):
+            raw = _clean(r.get(name))
+            return int(raw) if raw is not None else None
+
+        records.append((
+            trade_raw_biz_key("MA", date), date,
+            _clean(r.get("ma5_above_pct")), _clean(r.get("ma20_above_pct")),
+            _clean(r.get("ma60_above_pct")),
+            _int_col("ma5_above_cnt"), _int_col("ma20_above_cnt"),
+            _int_col("ma60_above_cnt"),
+            _int_col("active_stock_cnt"), _int_col("constituent_stock_cnt"),
+            str(r.get("source", "") or ""), str(r.get("collected_at", "") or ""), run_id,
+        ))
+    with connect(path) as conn:
+        conn.executemany(
+            """INSERT INTO trade_ma_stats_raw(
+                biz_key, trade_date, ma5_above_pct, ma20_above_pct, ma60_above_pct,
+                ma5_above_cnt, ma20_above_cnt, ma60_above_cnt,
+                active_stock_cnt, constituent_stock_cnt,
+                source, collected_at, run_id
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(biz_key) DO UPDATE SET
+                ma5_above_pct=excluded.ma5_above_pct,
+                ma20_above_pct=excluded.ma20_above_pct,
+                ma60_above_pct=excluded.ma60_above_pct,
+                ma5_above_cnt=excluded.ma5_above_cnt,
+                ma20_above_cnt=excluded.ma20_above_cnt,
+                ma60_above_cnt=excluded.ma60_above_cnt,
+                active_stock_cnt=excluded.active_stock_cnt,
+                constituent_stock_cnt=excluded.constituent_stock_cnt,
+                source=excluded.source, collected_at=excluded.collected_at,
+                run_id=excluded.run_id""",
+            records,
+        )
+    return len(records)
+
 @_bumps_version
 def upsert_trade_breadth(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
     """幂等写入东方财富 MCP 市场宽度原始表（每日涨跌家数）。"""
@@ -672,7 +727,8 @@ def read_trade_raw(path: str | Path, table: str, start: str | None = None,
                "snapshot": "trade_snapshot_raw", "breadth": "trade_breadth_raw",
                "congestion": "trade_congestion_raw", "risk_premium": "trade_risk_premium_raw",
                "bond_yield": "trade_bond_yield_raw", "index_futures": "trade_index_futures_raw",
-               "index_roe": "trade_index_roe_raw", "high_low": "trade_high_low_raw"}
+               "index_roe": "trade_index_roe_raw", "high_low": "trade_high_low_raw",
+               "ma_stats": "trade_ma_stats_raw"}
     if table not in allowed:
         return pd.DataFrame()
     if table == "index_futures":
@@ -681,6 +737,8 @@ def read_trade_raw(path: str | Path, table: str, start: str | None = None,
         # 旧库 ALTER 补列后物理列序会把 60/120 日列排在末尾，这里显式按
         # 20→60→120 日 → 溯源列的顺序读取，供按天预览稳定展示。
         select_cols = ", ".join(HIGH_LOW_RAW_COLUMNS)
+    elif table == "ma_stats":
+        select_cols = ", ".join(MA_STATS_RAW_COLUMNS)
     else:
         select_cols = "*"
     sql = f"SELECT {select_cols} FROM {allowed[table]}"
@@ -712,7 +770,8 @@ def trade_raw_dates(path: str | Path, table: str) -> list[str]:
                "snapshot": "trade_snapshot_raw", "breadth": "trade_breadth_raw",
                "congestion": "trade_congestion_raw", "risk_premium": "trade_risk_premium_raw",
                "bond_yield": "trade_bond_yield_raw", "index_futures": "trade_index_futures_raw",
-               "index_roe": "trade_index_roe_raw", "high_low": "trade_high_low_raw"}
+               "index_roe": "trade_index_roe_raw", "high_low": "trade_high_low_raw",
+               "ma_stats": "trade_ma_stats_raw"}
     if table not in allowed:
         return []
     with connect(path) as conn:

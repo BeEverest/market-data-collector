@@ -281,7 +281,8 @@ class TestReadOnlyApis:
         assert set(cfg["sources"]) == {"exchange", "margin", "snapshot"}
         assert {it["code"] for it in cfg["catalog"]} == {
             "exchange", "margin", "snapshot", "breadth", "congestion",
-            "risk_premium", "bond_yield", "index_futures", "index_roe", "high_low"}
+            "risk_premium", "bond_yield", "index_futures", "index_roe", "high_low",
+            "ma_stats"}
         # A股总市值不再独立采集，配置接口不再接受
         rej = client.post("/api/trade/config", json={"sources": ["a_share_mc"]})
         assert rej.status_code == 400 and "a_share_mc" in rej.json()["detail"]
@@ -755,6 +756,51 @@ class TestTradeDataPreview:
         keys = list(first)
         assert keys.index("20日新低家数") < keys.index("60日新高家数") < keys.index("120日新高家数")
         assert keys.index("120日新低家数") < keys.index("数据来源") < keys.index("采集时间")
+        assert "run_id" not in first
+
+    def test_ma_stats_daily_preview_one_decimal(self, client, db_path):
+        """数据预览·5/20/60日均线统计：按天一行、一位小数、中文列顺序 交易日期→5→20→60→来源→采集时间。"""
+        import pandas as pd
+        d = "2026-12-25"
+        rows = [
+            {"trade_date": d, "ma5_above_pct": 13.1, "ma20_above_pct": 25.8,
+             "ma60_above_pct": 14.4,
+             "ma5_above_cnt": 5070, "ma20_above_cnt": 5002, "ma60_above_cnt": 4821,
+             "active_stock_cnt": 5077, "constituent_stock_cnt": 5224,
+             "source": "全A快照自算·5/20/60日均线上方占比（腾讯前复权日K）",
+             "collected_at": "2026-12-26 18:00:00"},
+            {"trade_date": "2026-12-24", "ma5_above_pct": 12.0, "ma20_above_pct": 20.0,
+             "ma60_above_pct": 11.0, "source": "乐咕乐股·5/20/60日均线统计",
+             "collected_at": "2026-12-26 18:00:00"},
+        ]
+        storage.upsert_trade_ma_statistics(db_path, pd.DataFrame(rows), "r")
+        raw = client.get(f"/api/trade/raw?table=ma_stats&start={d}&end={d}").json()
+        assert raw["total"] == 1
+        assert raw["rows"][0]["ma5_above_pct"] == 13.1
+        assert raw["rows"][0]["active_stock_cnt"] == 5077
+        view = client.get(
+            "/api/data/trade?code=ma_stats&start=2026-12-24&end=2026-12-25&order=desc").json()
+        assert view["total"] == 2
+        first = view["rows"][0]
+        assert first["交易日期"] == d
+        assert first["5日均线上方占比(%)"] == 13.1
+        assert first["20日均线上方占比(%)"] == 25.8
+        assert first["60日均线上方占比(%)"] == 14.4
+        assert first["5日均线上方家数(家)"] == 5070
+        assert first["20日均线上方家数(家)"] == 5002
+        assert first["60日均线上方家数(家)"] == 4821
+        assert first["当日参与统计股票数(只)"] == 5077
+        assert first["自算成分股总数(只)"] == 5224
+        second = view["rows"][1]
+        for col in ("5日均线上方家数(家)", "20日均线上方家数(家)", "60日均线上方家数(家)",
+                    "当日参与统计股票数(只)", "自算成分股总数(只)"):
+            assert second[col] is None
+        keys = list(first)
+        assert keys.index("5日均线上方占比(%)") < keys.index("20日均线上方占比(%)") < keys.index("60日均线上方占比(%)")
+        assert keys.index("60日均线上方占比(%)") < keys.index("5日均线上方家数(家)")
+        assert keys.index("5日均线上方家数(家)") < keys.index("20日均线上方家数(家)") < keys.index("60日均线上方家数(家)")
+        assert keys.index("60日均线上方家数(家)") < keys.index("当日参与统计股票数(只)") < keys.index("自算成分股总数(只)")
+        assert keys.index("自算成分股总数(只)") < keys.index("数据来源") < keys.index("采集时间")
         assert "run_id" not in first
 
     def test_chinese_date_sortable(self, client, db_path):

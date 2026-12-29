@@ -2273,6 +2273,7 @@ class TestRetainedDailySources:
         db = tmp_path / "t.db"
         assert "trade_index_roe_raw" in IMMUTABLE_RAW_TABLES
         assert "trade_high_low_raw" in IMMUTABLE_RAW_TABLES
+        assert "trade_ma_stats_raw" in IMMUTABLE_RAW_TABLES
         assert "fundamental_monthly" not in IMMUTABLE_RAW_TABLES
         assert upsert_trade_index_roe(db, df, "r1") == 1
         assert upsert_trade_index_roe(db, df, "r2") == 1
@@ -2584,6 +2585,372 @@ class TestHighLowSelfCalc:
         assert params["self_days"] == 1 and params["self_missing_count"] == 1
         assert "腾讯前复权日K覆盖不足" in params["self_error"]
         assert "自算缺失 1 日" in caplog.text
+
+
+class TestMaStatsCollect:
+    """5/20/60日均线统计（全部A股）：乐咕解析、自算口径、共享日K取数与30自然日分界。"""
+
+    def test_ma_stats_parse_and_upsert_idempotent(self, tmp_path):
+        from market_data.collectors import trade as tc
+        from market_data.storage import upsert_trade_ma_statistics, read_trade_raw
+        raw = {"data": [
+            {"date": "2026-12-22", "value5": 73, "value10": 0, "value20": 50, "value60": 19},
+            {"date": "2026-12-23", "value5": 13.4, "value10": 0, "value20": 25, "value60": 14},
+            {"date": "2026-12-24", "value5": 0, "value10": 0, "value20": 0, "value60": 0},
+            {"date": "2026-12-25", "value5": 55, "value20": 66, "value60": None},
+            {"date": "2026-12-20", "value5": 11, "value20": 22, "value60": 33},
+        ]}
+        df = tc.parse_ma_stats_rows(raw, "2026-12-22", "2026-12-24", "2026-12-24 10:00:00")
+        assert list(df.columns) == ["trade_date", *tc.MA_STATS_COLUMNS,
+                                    *tc.MA_STATS_SELF_COUNT_COLUMNS,
+                                    "source", "collected_at"]
+        assert len(df) == 3
+        first = df.set_index("trade_date").loc["2026-12-22"]
+        assert (first["ma5_above_pct"], first["ma20_above_pct"],
+                first["ma60_above_pct"]) == (73.0, 50.0, 19.0)
+        assert first["source"] == tc.SOURCE_MA_STATS
+        # 乐咕历史行不含股票数量，两列为空
+        assert df["active_stock_cnt"].isna().all()
+        assert df["constituent_stock_cnt"].isna().all()
+        row24 = df.set_index("trade_date").loc["2026-12-24"]
+        assert (row24["ma5_above_pct"], row24["ma20_above_pct"],
+                row24["ma60_above_pct"]) == (0.0, 0.0, 0.0)
+        assert df.set_index("trade_date").loc["2026-12-23", "ma5_above_pct"] == 13.4
+        db = tmp_path / "t.db"
+        assert upsert_trade_ma_statistics(db, df, "r1") == 3
+        assert upsert_trade_ma_statistics(db, df, "r2") == 3
+        got = read_trade_raw(db, "ma_stats", "2026-12-22", "2026-12-24")
+        assert len(got) == 3
+        assert float(got.set_index("trade_date").loc["2026-12-22", "ma60_above_pct"]) == 19.0
+        assert pd.isna(got.set_index("trade_date").loc["2026-12-22", "active_stock_cnt"])
+        assert read_trade_raw(db, "ma_stats", start="2026-12-26").empty
+
+    def test_compute_ma_stats_self_definition_strict_and_insufficient_history(self):
+        from market_data.collectors import trade as tc
+        dates = pd.bdate_range("2025-01-01", periods=70).strftime("%Y-%m-%d").tolist()
+        target = dates[-1]
+        klines = {
+            # A 单调上升：5/20/60 日都高于均线
+            "sh600001": [(d, float(i + 1), 100.0) for i, d in enumerate(dates)],
+            # B 单调下降：都低于均线
+            "sz000001": [(d, float(70 - i), 100.0) for i, d in enumerate(dates)],
+            # C 恒定：收盘等于均线，严格大于不计
+            "sz000002": [(d, 10.0, 100.0) for d in dates],
+            # D 新股仅 10 日历史：5 日计入，20/60 日历史不足不计入分子但计入分母
+            "sz301999": [(d, float(i + 1), 100.0) for i, d in enumerate(dates[-10:])],
+            # E 当日停牌（volume=0）：不参与统计
+            "sh600002": [(d, float(i + 1), 0.0 if d == target else 100.0)
+                         for i, d in enumerate(dates)],
+        }
+        df = tc.compute_ma_stats_self(klines, [target], "2026-12-26 12:00:00")
+        assert len(df) == 1
+        row = df.iloc[0]
+        assert row["ma5_above_pct"] == 50.0     # A + D，分母 4
+        assert row["ma20_above_pct"] == 25.0    # 仅 A
+        assert row["ma60_above_pct"] == 25.0    # 仅 A
+        # 当日活跃（分母）4 只，停牌的 E 不计；有效成分股总数 5 只（E 其他日有成交）
+        assert row["active_stock_cnt"] == 4
+        assert row["constituent_stock_cnt"] == 5
+        # 各窗口上方家数（占比分子）：5 日 A、D 共 2 家；20/60 日仅 A 1 家（分母统一为 4）
+        assert row["ma5_above_cnt"] == 2
+        assert row["ma20_above_cnt"] == 1
+        assert row["ma60_above_cnt"] == 1
+        assert row["source"] == tc.SOURCE_MA_STATS_SELF
+        assert row["collected_at"] == "2026-12-26 12:00:00"
+        # 缺少足够交易日序列时该日不产出
+        assert tc.compute_ma_stats_self(klines, [dates[0]], "now").empty
+
+    def test_compute_ma_stats_self_rounds_one_decimal(self):
+        from market_data.collectors import trade as tc
+        dates = pd.bdate_range("2025-01-01", periods=70).strftime("%Y-%m-%d").tolist()
+        target = dates[-1]
+        klines = {
+            "sh600001": [(d, float(i + 1), 100.0) for i, d in enumerate(dates)],
+            "sz000001": [(d, float(i + 2), 100.0) for i, d in enumerate(dates)],
+            "sz000002": [(d, float(400 - i), 100.0) for i, d in enumerate(dates)],
+        }
+        df = tc.compute_ma_stats_self(klines, [target], "now")
+        row = df.iloc[0]
+        assert row["ma5_above_pct"] == 66.7
+        assert row["ma20_above_pct"] == 66.7
+        assert row["ma60_above_pct"] == 66.7
+        assert row["active_stock_cnt"] == 3
+        assert row["constituent_stock_cnt"] == 3
+        assert row["ma5_above_cnt"] == 2
+        assert row["ma20_above_cnt"] == 2
+        assert row["ma60_above_cnt"] == 2
+
+    def test_ma_stats_old_table_gets_stock_count_columns_without_data_loss(self, tmp_path):
+        """旧库 trade_ma_stats_raw 无数量列：init_schema 只补列，历史行保留、新列为空。"""
+        import sqlite3
+        from market_data.collectors import trade as tc
+        from market_data.storage import upsert_trade_ma_statistics, read_trade_raw
+        db = tmp_path / "old.db"
+        conn = sqlite3.connect(db)
+        conn.execute(
+            "CREATE TABLE trade_ma_stats_raw (biz_key TEXT PRIMARY KEY,"
+            " trade_date TEXT NOT NULL, ma5_above_pct REAL, ma20_above_pct REAL,"
+            " ma60_above_pct REAL, source TEXT, collected_at TEXT, run_id TEXT)")
+        conn.execute(
+            "INSERT INTO trade_ma_stats_raw VALUES('MA_20261215','2026-12-15',"
+            "66.7,50.1,40.2,'legu','2026-12-15 18:00:00','old')")
+        conn.commit()
+        conn.close()
+        storage.init_schema(db)
+        got = read_trade_raw(db, "ma_stats", "2026-12-15", "2026-12-15")
+        assert len(got) == 1 and float(got.iloc[0]["ma60_above_pct"]) == 40.2
+        assert pd.isna(got.iloc[0]["active_stock_cnt"])
+        new = pd.DataFrame([{
+            "trade_date": "2026-12-25", "ma5_above_pct": 13.9,
+            "ma20_above_pct": 23.0, "ma60_above_pct": 20.2,
+            "ma5_above_cnt": 5070, "ma20_above_cnt": 5002, "ma60_above_cnt": 4821,
+            "active_stock_cnt": 5077, "constituent_stock_cnt": 5224,
+            "source": tc.SOURCE_MA_STATS_SELF, "collected_at": "2026-12-28 22:00:00",
+        }])
+        assert upsert_trade_ma_statistics(db, new, "r1") == 1
+        got = read_trade_raw(db, "ma_stats", "2026-12-25", "2026-12-25")
+        assert int(got.iloc[0]["ma5_above_cnt"]) == 5070
+        assert int(got.iloc[0]["ma20_above_cnt"]) == 5002
+        assert int(got.iloc[0]["ma60_above_cnt"]) == 4821
+        assert int(got.iloc[0]["active_stock_cnt"]) == 5077
+        assert int(got.iloc[0]["constituent_stock_cnt"]) == 5224
+
+    def test_ma_stats_old_stock_cnt_columns_renamed_to_above_cnt(self, tmp_path):
+        """旧表三列为 ma*_stock_cnt（窗口统计股票数）：init_schema 改名为 ma*_above_cnt，值先保留待回填。"""
+        import sqlite3
+        from market_data.storage import init_schema, read_trade_raw
+        db = tmp_path / "old2.db"
+        conn = sqlite3.connect(db)
+        conn.execute(
+            "CREATE TABLE trade_ma_stats_raw (biz_key TEXT PRIMARY KEY,"
+            " trade_date TEXT NOT NULL, ma5_above_pct REAL, ma20_above_pct REAL,"
+            " ma60_above_pct REAL, ma5_stock_cnt INTEGER, ma20_stock_cnt INTEGER,"
+            " ma60_stock_cnt INTEGER, active_stock_cnt INTEGER, constituent_stock_cnt INTEGER,"
+            " source TEXT, collected_at TEXT, run_id TEXT)")
+        conn.execute(
+            "INSERT INTO trade_ma_stats_raw VALUES('MA_20261225','2026-12-25',13.9,23.0,"
+            "20.2,5214,5212,5205,5216,5224,'self','2026-12-25 18:00:00','r')")
+        conn.commit()
+        conn.close()
+        init_schema(db)
+        got = read_trade_raw(db, "ma_stats", "2026-12-25", "2026-12-25")
+        assert len(got) == 1
+        assert int(got.iloc[0]["ma5_above_cnt"]) == 5214
+        assert int(got.iloc[0]["ma20_above_cnt"]) == 5212
+        assert int(got.iloc[0]["ma60_above_cnt"]) == 5205
+        assert int(got.iloc[0]["active_stock_cnt"]) == 5216
+        assert int(got.iloc[0]["constituent_stock_cnt"]) == 5224
+        with sqlite3.connect(db) as conn2:
+            cols = {r[1] for r in conn2.execute("PRAGMA table_info(trade_ma_stats_raw)")}
+        assert not ({"ma5_stock_cnt", "ma20_stock_cnt", "ma60_stock_cnt"} & cols)
+
+    def test_self_klines_cache_shared_between_high_low_and_ma_stats(self, tmp_path, monkeypatch):
+        from market_data.collectors import trade as tc
+        db = tmp_path / "t.db"
+        storage.init_schema(db)
+        dates = pd.bdate_range("2025-01-01", periods=70).strftime("%Y-%m-%d").tolist()
+        codes = ["sh600001", "sz000001", "sz000002"]
+        calls: list[str] = []
+
+        def fake_tx(code, beg, end, retries=3, retry_interval=0.5):
+            calls.append(code)
+            if code == "sh600001":
+                return [(d, float(i + 1), 100.0) for i, d in enumerate(dates)]
+            if code == "sz000001":
+                return [(d, float(70 - i), 100.0) for i, d in enumerate(dates)]
+            return [(d, 10.0, 100.0) for d in dates]
+
+        monkeypatch.setattr(tc, "_snapshot_high_low_universe",
+                            lambda db_path, end: ("2025-04-10", codes, "2025-01-01"))
+        monkeypatch.setattr(tc, "_fetch_tx_kline", fake_tx)
+        monkeypatch.setattr(tc, "HIGH_LOW_MIN_KLINE_CODES", 1)
+        monkeypatch.setattr(tc, "HIGH_LOW_MIN_ACTIVE", 1)
+        cache: dict = {}
+        targets = [dates[-1]]
+        hi_df, hi_info = tc._self_calc_high_low(
+            targets, db_path=db, collected_at="now", retries=1, cache=cache)
+        first_calls = len(calls)
+        assert not hi_df.empty and first_calls > 0
+        ma_df, ma_info = tc._self_calc_ma_stats(
+            targets, db_path=db, collected_at="now", retries=1, cache=cache)
+        # 第二次命中同一任务缓存，不再请求腾讯日K
+        assert len(calls) == first_calls
+        assert not ma_df.empty and ma_info["fetched"] == len(codes)
+        assert hi_info["rows"] == 1 and ma_info["rows"] == 1
+
+    def test_collect_ma_stats_splits_legu_and_self_and_preserves_legu(self, tmp_path, monkeypatch):
+        from market_data.collectors import trade as tc
+        from market_data.storage import init_schema, upsert_trade_ma_statistics, read_trade_raw
+        db = tmp_path / "t.db"
+        init_schema(db)
+        old_legu = pd.DataFrame([{
+            "trade_date": "2026-12-15", "ma5_above_pct": 66.7,
+            "ma20_above_pct": 50.1, "ma60_above_pct": 40.2,
+            "source": tc.SOURCE_MA_STATS, "collected_at": "2026-12-24 19:24:10",
+        }])
+        assert upsert_trade_ma_statistics(db, old_legu, "old") == 1
+        monkeypatch.setattr(tc, "high_low_self_cutoff", lambda: "2026-12-15")
+        monkeypatch.setattr(tc, "trade_dates_between",
+                            lambda s, e: ["2026-12-14", "2026-12-15", "2026-12-16"])
+        monkeypatch.setattr(tc, "_fetch_legu_ma_stats", lambda r, i: [
+            {"date": "2026-12-14", "value5": 73, "value20": 50, "value60": 19}])
+        seen = {}
+
+        def fake_self(dates, **kwargs):
+            seen["dates"] = dates
+            seen["cache"] = kwargs.get("cache")
+            return pd.DataFrame([{
+                "trade_date": dates[0], "ma5_above_pct": 13.1,
+                "ma20_above_pct": 25.8, "ma60_above_pct": 14.4,
+                "ma5_above_cnt": 4990, "ma20_above_cnt": 4920, "ma60_above_cnt": 4750,
+                "active_stock_cnt": 4998, "constituent_stock_cnt": 5224,
+                "source": tc.SOURCE_MA_STATS_SELF, "collected_at": kwargs["collected_at"],
+            }]), {"rows": 1, "reason": ""}
+
+        monkeypatch.setattr(tc, "_self_calc_ma_stats", fake_self)
+        cache: dict = {}
+        out = tc._collect_ma_stats("2026-12-14", "2026-12-16", retries=1,
+                                   retry_interval=0, monitor=None,
+                                   collected_at="2026-12-26 18:00:00", db_path=str(db),
+                                   self_cache=cache)
+        assert seen["dates"] == ["2026-12-16"] and seen["cache"] is cache
+        assert out["trade_date"].tolist() == ["2026-12-14", "2026-12-16"]
+        by_day = out.set_index("trade_date")
+        assert by_day.loc["2026-12-14", "ma5_above_pct"] == 73.0
+        assert by_day.loc["2026-12-14", "source"] == tc.SOURCE_MA_STATS
+        assert by_day.loc["2026-12-16", "ma5_above_pct"] == 13.1
+        assert by_day.loc["2026-12-16", "ma60_above_pct"] == 14.4
+        assert by_day.loc["2026-12-16", "ma5_above_cnt"] == 4990
+        assert by_day.loc["2026-12-16", "ma20_above_cnt"] == 4920
+        assert by_day.loc["2026-12-16", "ma60_above_cnt"] == 4750
+        assert by_day.loc["2026-12-16", "active_stock_cnt"] == 4998
+        assert by_day.loc["2026-12-16", "constituent_stock_cnt"] == 5224
+        assert pd.isna(by_day.loc["2026-12-14", "active_stock_cnt"])
+        assert pd.isna(by_day.loc["2026-12-14", "ma5_above_cnt"])
+        assert out.attrs["notes"] == ""
+        got = read_trade_raw(db, "ma_stats", "2026-12-15", "2026-12-15")
+        assert float(got.iloc[0]["ma5_above_pct"]) == 66.7
+        assert got.iloc[0]["source"] == tc.SOURCE_MA_STATS
+
+    def test_collect_ma_stats_recent_window_uses_self_without_legu(self, tmp_path, monkeypatch):
+        from market_data.collectors import trade as tc
+        from market_data.storage import init_schema
+        db = tmp_path / "t.db"
+        init_schema(db)
+        monkeypatch.setattr(tc, "high_low_self_cutoff", lambda: "2026-11-25")
+        monkeypatch.setattr(tc, "trade_dates_between", lambda s, e: ["2026-12-25"])
+        legu_called = {"n": 0}
+
+        def boom(r, i):
+            legu_called["n"] += 1
+            raise AssertionError("近30日不应请求乐咕")
+
+        monkeypatch.setattr(tc, "_fetch_legu_ma_stats", boom)
+
+        def fake_self(dates, **kwargs):
+            return pd.DataFrame([{
+                "trade_date": dates[0], "ma5_above_pct": 13.1,
+                "ma20_above_pct": 25.8, "ma60_above_pct": 14.4,
+                "source": tc.SOURCE_MA_STATS_SELF, "collected_at": kwargs["collected_at"],
+            }]), {"rows": 1, "reason": ""}
+
+        monkeypatch.setattr(tc, "_self_calc_ma_stats", fake_self)
+        out = tc._collect_ma_stats("2026-12-25", "2026-12-25", retries=1,
+                                   retry_interval=0, monitor=None,
+                                   collected_at="2026-12-26 18:00:00", db_path=str(db))
+        assert legu_called["n"] == 0
+        assert len(out) == 1 and out.iloc[0]["ma5_above_pct"] == 13.1
+        assert out.iloc[0]["source"] == tc.SOURCE_MA_STATS_SELF
+        assert out.attrs["notes"] == ""
+
+    def test_collect_ma_stats_legu_failure_is_explicit_in_monitor_and_notes(self, tmp_path,
+                                                                             monkeypatch, caplog):
+        import logging as _logging
+        from market_data.collectors import trade as tc
+        from market_data.monitoring import Monitor
+        db = tmp_path / "t.db"
+        monkeypatch.setattr(tc, "high_low_self_cutoff", lambda: "2026-12-20")
+        monkeypatch.setattr(tc, "trade_dates_between", lambda s, e: ["2026-12-10"])
+
+        def boom(r, i):
+            raise RuntimeError("legu ma masked")
+
+        monkeypatch.setattr(tc, "_fetch_legu_ma_stats", boom)
+        self_called = {"n": 0}
+
+        def fake_self(*a, **k):
+            self_called["n"] += 1
+            return tc._empty_ma_stats_df(), {"rows": 0, "reason": "不应走到自算"}
+
+        monkeypatch.setattr(tc, "_self_calc_ma_stats", fake_self)
+        mon = Monitor(tmp_path, run_type="interface")
+        with caplog.at_level(_logging.WARNING, logger=tc.__name__):
+            out = tc._collect_ma_stats("2026-12-10", "2026-12-10", retries=1,
+                                       retry_interval=0, monitor=mon,
+                                       collected_at="2026-12-26 18:00:00", db_path=str(db))
+        assert self_called["n"] == 0
+        assert out.empty
+        assert "乐咕接口失败" in out.attrs["notes"] and "legu ma masked" in out.attrs["notes"]
+        assert "legu ma masked" in out.attrs["legu_error"]
+        rec = mon.records[-1]
+        assert rec["status"] == "failed" and rec["interface_key"] == "trade.ma_stats"
+        assert "乐咕接口失败" in rec["error"] and "legu ma masked" in rec["error"]
+        params = json.loads(rec["params"])
+        assert params["self_cutoff"] == "2026-12-20"
+        assert params["legu_days"] == 1 and params["self_days"] == 0
+        assert params["legu_missing_count"] == 1
+        assert "legu ma masked" in params["legu_error"]
+        assert "采集失败" in caplog.text
+
+    def test_collect_ma_stats_self_failure_is_explicit_in_monitor_and_notes(self, tmp_path,
+                                                                             monkeypatch, caplog):
+        import logging as _logging
+        from market_data.collectors import trade as tc
+        from market_data.monitoring import Monitor
+        db = tmp_path / "t.db"
+        monkeypatch.setattr(tc, "high_low_self_cutoff", lambda: "2026-11-25")
+        monkeypatch.setattr(tc, "trade_dates_between", lambda s, e: ["2026-12-25"])
+        monkeypatch.setattr(tc, "_fetch_legu_ma_stats",
+                            lambda r, i: (_ for _ in ()).throw(AssertionError("不应请求乐咕")))
+
+        def fake_self(dates, **kwargs):
+            return tc._empty_ma_stats_df(), {
+                "rows": 0, "reason": "腾讯前复权日K覆盖不足：成功 10/5224 只（低于完整度闸门 4800）"}
+
+        monkeypatch.setattr(tc, "_self_calc_ma_stats", fake_self)
+        mon = Monitor(tmp_path, run_type="interface")
+        with caplog.at_level(_logging.WARNING, logger=tc.__name__):
+            out = tc._collect_ma_stats("2026-12-25", "2026-12-25", retries=1,
+                                       retry_interval=0, monitor=mon,
+                                       collected_at="2026-12-26 18:00:00", db_path=str(db))
+        assert out.empty
+        assert "自算失败：腾讯前复权日K覆盖不足" in out.attrs["notes"]
+        rec = mon.records[-1]
+        assert rec["status"] == "failed" and rec["interface_key"] == "trade.ma_stats"
+        params = json.loads(rec["params"])
+        assert params["self_days"] == 1 and params["self_missing_count"] == 1
+        assert "腾讯前复权日K覆盖不足" in params["self_error"]
+        assert "自算缺失 1 日" in caplog.text
+
+    def test_finish_trade_writes_ma_stats_and_collection_stats(self, base, config, db_path, caplog):
+        from market_data.collectors import trade as tc
+        import logging as _logging
+        mon = Monitor(base, run_type="scheduled", db_path=db_path)
+        mon.records = [{"interface_key": "trade.ma_stats", "status": "success", "rows": 1}]
+        df = pd.DataFrame([{
+            "trade_date": "2026-12-25", "ma5_above_pct": 13.9,
+            "ma20_above_pct": 23.0, "ma60_above_pct": 20.2,
+            "source": tc.SOURCE_MA_STATS_SELF, "collected_at": "2026-12-26 18:00:00",
+        }])
+        df.attrs["notes"] = "乐咕未覆盖 1 个早于自算窗口的交易日"
+        with caplog.at_level(_logging.WARNING, logger=main.logger.name):
+            written = main._finish_trade(mon, {"ma_stats": df}, config)
+        assert written["ma_stats"] == 1
+        got = storage.read_trade_raw(db_path, "ma_stats")
+        assert len(got) == 1 and float(got.iloc[0]["ma5_above_pct"]) == 13.9
+        stats = storage.read_collection_stats(db_path)
+        assert "ma_stats" in set(stats.loc[stats["category"] == "交易", "code"])
+        assert "5/20/60日均线统计采集说明" in caplog.text
 
 
 class TestTradeRangePercentile:

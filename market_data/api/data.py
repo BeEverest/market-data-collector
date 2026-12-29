@@ -447,6 +447,11 @@ def api_data_trade(code: str | None = None, start: str | None = None,
                 if k in state.TRADE_RAW_COUNT_DIVISOR and isinstance(v, (int, float)):
                     # 投资者数量按「人 → 万名」换算，仅影响预览展示
                     v = round(v / state.TRADE_RAW_COUNT_DIVISOR[k], 2)
+                if (k in ("ma5_above_cnt", "ma20_above_cnt", "ma60_above_cnt",
+                          "active_stock_cnt", "constituent_stock_cnt")
+                        and isinstance(v, (int, float)) and not pd.isna(v)):
+                    # 均线统计自算股票数量：库内与空值混排时会被读成 float，预览按整数展示
+                    v = int(v)
                 item[state.TRADE_RAW_COLUMNS_CN.get(k, k)] = v
         rows.append(item)
     return {

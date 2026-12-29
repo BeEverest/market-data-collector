@@ -1605,6 +1605,7 @@ async function loadPreview(kind, opts={}){
       breadth:['交易日期','上涨家数','下跌家数','平盘家数','数据来源','采集时间'],
       index_roe:['交易日期','指数代码','指数名称','ROE_TTM(%)','数据来源','采集时间'],
       high_low:['交易日期','20日新高家数','20日新低家数','60日新高家数','60日新低家数','120日新高家数','120日新低家数','数据来源','采集时间'],
+      ma_stats:['交易日期','5日均线上方占比(%)','20日均线上方占比(%)','60日均线上方占比(%)','5日均线上方家数(家)','20日均线上方家数(家)','60日均线上方家数(家)','当日参与统计股票数(只)','自算成分股总数(只)','数据来源','采集时间'],
       congestion:['交易日期','收盘价','前5%成交额(万亿)','全A成交额(万亿)','成交集中度前5%(%)','数据来源','采集时间'],
       risk_premium:['交易日期','万得全A风险溢价(%)','万得全A股息溢价(%)','沪深300风险溢价(%)','沪深300股息溢价(%)','中证红利风险溢价(%)','中证红利股息率(%)','中证红利股息溢价(%)','万得全A收盘','沪深300收盘','中证红利收盘','数据来源','采集时间'],
       index_pe:['交易日期','科创50PE(倍)','创业板指PE(倍)','上证指数PE(倍)','科创综指PE(倍)','中证500PE(倍)','中证1000PE(倍)','中证2000PE(倍)','纳斯达克100PE(倍)','标普500PE(倍)','沪深300PE(倍)','中证红利PE(倍)','数据来源','采集时间'],
@@ -1619,8 +1620,12 @@ async function loadPreview(kind, opts={}){
     } else {
       cols = colsMap[kind] || Object.keys(res.rows?.[0]||{});
     }
-    const cellFmt = v => (typeof v==='number' ? (Number.isInteger(v)?fmt(v):v.toLocaleString('zh-CN',{maximumFractionDigits:2})) : (v==null||v===''?'—':v));
-    const picked = (res.rows||[]).map(r=>cols.map(k=>cellFmt(r[k])));
+    const cellFmt = (v,k) => {
+      if(typeof v==='number' && typeof k==='string' && k.includes('占比(%)')) return v.toFixed(1);
+      if(typeof v==='number') return Number.isInteger(v)?fmt(v):v.toLocaleString('zh-CN',{maximumFractionDigits:2});
+      return (v==null||v==='')?'—':v;
+    };
+    const picked = (res.rows||[]).map(r=>cols.map(k=>cellFmt(r[k],k)));
     State.DATA_TABS[kind] = [cols, picked];
     return res;
   } catch(e){ console.warn('loadPreview '+kind, e); }

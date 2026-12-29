@@ -85,7 +85,8 @@ FUNDDB_INDEX_VALUATION_API = "https://ai2.jiucaishuo.com/api/index-valuation/his
 
 RAW_KEYS = ("exchange", "margin", "snapshot")
 SOURCES_KEYS = RAW_KEYS + ("breadth", "congestion", "risk_premium",
-                           "bond_yield", "index_futures", "index_roe", "high_low")
+                           "bond_yield", "index_futures", "index_roe", "high_low",
+                           "ma_stats")
 
 # 指数 ROE_TTM 日频（韭圈儿 index-valuation metric=roe，接口本身为日频序列）
 SOURCE_INDEX_ROE = "韭圈儿·指数估值(metric=roe)"
@@ -129,6 +130,17 @@ HIGH_LOW_SELF_WORKERS = 12
 HIGH_LOW_FETCH_BATCH = 200
 # 120 日窗口需要前 119 个交易日收盘，回看自然日需覆盖 ~145+ 交易日（约 210 天）
 HIGH_LOW_LOOKBACK_DAYS = 210
+
+# 5/20/60日均线统计（全部A股收盘价高于均线的股票占比，0~100%，保留一位小数）。
+# 与新高新低共用 30 自然日分界与全A快照+腾讯前复权日K自算通道。
+SOURCE_MA_STATS = "乐咕乐股·5/20/60日均线统计(get-ma-statistics)"
+SOURCE_MA_STATS_SELF = "全A快照自算·5/20/60日均线上方占比（腾讯前复权日K）"
+MA_STATS_PAGE_URL = "https://www.legulegu.com/stockdata/ma-statistics"
+MA_STATS_API_URL = "https://www.legulegu.com/api/stockdata/member-ship/get-ma-statistics"
+MA_STATS_COLUMNS = ("ma5_above_pct", "ma20_above_pct", "ma60_above_pct")
+MA_STATS_WINDOWS = ((5, "ma5_above_pct"), (20, "ma20_above_pct"), (60, "ma60_above_pct"))
+MA_STATS_LEGU_UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 
 # 国债收益率期限（年）→ 落库列前缀。中美各 5 个期限（1/2/5/10/30），共 10 列。
 # 中债曲线接口 bond_china_yield 无 2 年列（仅 3月/6月/1/3/5/7/10/30 年），
@@ -175,6 +187,10 @@ def catalog() -> list[dict]:
          "unit": "家", "granularity": "交易日",
          "source": f"{SOURCE_HIGH_LOW} / 缺失日：{SOURCE_HIGH_LOW_SELF}",
          "fields": "沪深全A 20/60/120日新高与新低家数（new_high_cnt/new_low_cnt、new_high60_cnt/new_low60_cnt、new_high120_cnt/new_low120_cnt）；按交易日一行；早于近30自然日走乐咕，近30自然日用全A快照样本+腾讯前复权日K自算，已采集且字段完整的乐咕历史行保留"},
+        {"code": "ma_stats", "name": "5/20/60日均线统计", "iface": "get-ma-statistics",
+         "unit": "%", "granularity": "交易日",
+         "source": f"{SOURCE_MA_STATS} / 缺失日：{SOURCE_MA_STATS_SELF}",
+         "fields": "全部A股收盘价高于5/20/60日均线的股票数量占比（0~100%，保留一位小数；ma5_above_pct/ma20_above_pct/ma60_above_pct）；按交易日一行；剔除停牌股；早于近30自然日走乐咕，近30自然日用全A快照样本+腾讯前复权日K自算（记录高于5/20/60日均线的股票家数 ma5_above_cnt/ma20_above_cnt/ma60_above_cnt、当日参与统计股票数 active_stock_cnt（三窗口统一分母）与自算有效成分股总数 constituent_stock_cnt，乐咕历史行留空），已采集且字段完整的乐咕历史行保留"},
         {"code": "margin", "name": "两融账户", "iface": "stock_margin_account_info",
          "unit": "亿元/人", "granularity": "交易日", "source": SOURCE_MARGIN,
          "fields": "13 列：融资/融券余额、维持担保比例、有负债投资者数等"},
@@ -2089,32 +2105,45 @@ def _snapshot_high_low_universe(db_path, end_date: str) -> tuple[str, list[str],
     return snap_date, codes, earliest
 
 
-def _self_calc_high_low(target_dates: list[str], *, db_path, collected_at: str,
-                        retries: int = 3) -> tuple[pd.DataFrame, dict]:
-    """全A快照样本 + 腾讯前复权日K自算指定交易日的 20/60/120日新高/新低家数。"""
+def _fetch_self_klines(target_dates: list[str], *, db_path, retries: int = 3,
+                       tag: str = "交易·自算", cache: dict | None = None
+                       ) -> tuple[dict[str, list[tuple[str, float, float]]], list[str], dict]:
+    """全A快照代码池 + 腾讯前复权日K公共取数（新高新低/均线统计共用）。
+
+    返回 ``(klines, effective_dates, info)``；失败/缺失原因写入 ``info["reason"]``。
+    同一任务内传入同一个 ``cache`` 且取数区间一致时复用已拉取的日K，避免两个源
+    分别请求 5000+ 只股票重复触发源端限流。
+    """
     info: dict = {"mode": "self_calc", "snapshot_date": "", "universe": 0,
                   "fetched": 0, "rows": 0, "reason": ""}
     if not db_path:
         info["reason"] = "缺少 SQLite，无法读取全A快照代码清单"
-        return _empty_high_low_df(), info
+        return {}, [], info
     dates = sorted({str(d)[:10] for d in target_dates if str(d).strip()})
     if not dates:
-        return _empty_high_low_df(), info
+        return {}, [], info
     snap_date, codes, earliest = _snapshot_high_low_universe(db_path, max(dates))
     info.update(snapshot_date=snap_date, universe=len(codes))
     if not snap_date or not codes:
         info["reason"] = "全A快照无完整股票清单（可用快照需 >= 4800 行）"
-        return _empty_high_low_df(), info
+        return {}, [], info
     effective = [d for d in dates if not earliest or d >= earliest]
     if not effective:
         info["reason"] = f"待补日期均早于全A快照覆盖起点（{earliest}），保留乐咕历史"
-        return _empty_high_low_df(), info
+        return {}, [], info
     beg = (_date.fromisoformat(min(effective))
            - timedelta(days=HIGH_LOW_LOOKBACK_DAYS)).isoformat()
     end = max(effective)
-    logger.info("[交易·新高新低·自算] 启动：待补 %d 日（%s ~ %s），快照日 %s，股票清单 %d 只，"
+    cache_key = (str(db_path), beg, end)
+    if cache is not None and cache.get("key") == cache_key and cache.get("klines"):
+        cached_info = dict(cache.get("info") or {})
+        cached_info["rows"] = 0
+        cached_effective = [d for d in dates
+                            if not cache.get("earliest") or d >= cache["earliest"]]
+        return cache["klines"], cached_effective, cached_info
+    logger.info("[%s] 启动：待补 %d 日（%s ~ %s），快照日 %s，股票清单 %d 只，"
                 "日K区间 %s ~ %s，并发 %d（腾讯前复权）",
-                len(effective), effective[0], effective[-1], snap_date, len(codes),
+                tag, len(effective), effective[0], effective[-1], snap_date, len(codes),
                 beg, end, HIGH_LOW_SELF_WORKERS)
     fetch_interval = 0.5
     klines: dict[str, list[tuple[str, float, float]]] = {}
@@ -2132,8 +2161,8 @@ def _self_calc_high_low(target_dates: list[str], *, db_path, collected_at: str,
         probe_pool.shutdown(wait=True)
     if not any(probes):
         info["reason"] = "腾讯前复权日K备用域名均不可用（返回异常/无数据），放弃本次自算"
-        logger.warning("[交易·新高新低·自算] %s", info["reason"])
-        return _empty_high_low_df(), info
+        logger.warning("[%s] %s", tag, info["reason"])
+        return {}, [], info
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for b0 in range(0, len(codes), HIGH_LOW_FETCH_BATCH):
             batch = codes[b0:b0 + HIGH_LOW_FETCH_BATCH]
@@ -2151,20 +2180,39 @@ def _self_calc_high_low(target_dates: list[str], *, db_path, collected_at: str,
                     klines[code] = rows
                     batch_ok += 1
                 if done % 1000 == 0 or done == len(codes):
-                    logger.info("[交易·新高新低·自算] 日K进度 %d/%d：有数据 %d 只，耗时 %.1fs",
-                                done, len(codes), len(klines), time.time() - started)
+                    logger.info("[%s] 日K进度 %d/%d：有数据 %d 只，耗时 %.1fs",
+                                tag, done, len(codes), len(klines), time.time() - started)
             # 单批 200 只命中率不足 10% 视为被源端限流/断连，提前中止避免空转
             if batch_ok < max(1, len(batch) // 10):
                 aborted = (f"日K批次命中率过低（{batch_ok}/{len(batch)}），源端疑似限流，"
                            f"已提前中止（累计成功 {len(klines)}/{len(codes)}）")
-                logger.warning("[交易·新高新低·自算] %s", aborted)
+                logger.warning("[%s] %s", tag, aborted)
                 break
     info["fetched"] = len(klines)
     if len(klines) < HIGH_LOW_MIN_KLINE_CODES:
         info["reason"] = (f"腾讯前复权日K覆盖不足：成功 {len(klines)}/{len(codes)} 只"
                           f"（低于完整度闸门 {HIGH_LOW_MIN_KLINE_CODES}）"
                           + (f"；{aborted}" if aborted else ""))
-        logger.warning("[交易·新高新低·自算] %s，放弃本次自算", info["reason"])
+        logger.warning("[%s] %s，放弃本次自算", tag, info["reason"])
+        return {}, [], info
+    if cache is not None:
+        cache.update(key=cache_key, klines=klines, effective=effective,
+                     earliest=earliest, info=dict(info))
+    return klines, effective, info
+
+
+def _self_calc_high_low(target_dates: list[str], *, db_path, collected_at: str,
+                        retries: int = 3, cache: dict | None = None
+                        ) -> tuple[pd.DataFrame, dict]:
+    """全A快照样本 + 腾讯前复权日K自算指定交易日的 20/60/120日新高/新低家数。"""
+    info: dict = {"mode": "self_calc", "snapshot_date": "", "universe": 0,
+                  "fetched": 0, "rows": 0, "reason": ""}
+    klines, effective, fetch_info = _fetch_self_klines(
+        target_dates, db_path=db_path, retries=retries, tag="交易·新高新低·自算",
+        cache=cache)
+    info.update(fetch_info)
+    info["rows"] = 0
+    if not klines or not effective:
         return _empty_high_low_df(), info
     df = compute_high_low_self(klines, effective, collected_at,
                                min_active=HIGH_LOW_MIN_ACTIVE)
@@ -2173,9 +2221,226 @@ def _self_calc_high_low(target_dates: list[str], *, db_path, collected_at: str,
         info["reason"] = "自算未产出目标交易日数据（日K中无对应交易日或成交样本不足）"
         logger.warning("[交易·新高新低·自算] %s", info["reason"])
     else:
-        logger.info("[交易·新高新低·自算] 完成：产出 %d 日（%s ~ %s），日K成功 %d/%d 只，耗时 %.1fs",
+        logger.info("[交易·新高新低·自算] 完成：产出 %d 日（%s ~ %s），日K成功 %d/%d 只",
                     len(df), str(df["trade_date"].min()), str(df["trade_date"].max()),
-                    len(klines), len(codes), time.time() - started)
+                    len(klines), int(info.get("universe") or 0))
+    return df, info
+
+
+def _legu_ma_stats_request() -> list[dict]:
+    """乐咕 5/20/60 日均线统计接口（全部A股）：需页面会话 Cookie + 当天日期 MD5 token。"""
+    import hashlib
+    import re
+
+    session = requests.Session()
+    session.trust_env = False
+    page = session.get(MA_STATS_PAGE_URL, headers={"User-Agent": MA_STATS_LEGU_UA},
+                       timeout=30)
+    page.raise_for_status()
+    csrf = ""
+    m = re.search(r'name=["\']_csrf["\'][^>]*content=["\']([^"\']+)', page.text)
+    if m:
+        csrf = m.group(1)
+    headers = {
+        "User-Agent": MA_STATS_LEGU_UA,
+        "Referer": MA_STATS_PAGE_URL,
+        "Accept": "application/json, text/plain, */*",
+    }
+    if csrf:
+        headers["X-CSRF-TOKEN"] = csrf
+    failed: list[str] = []
+    # 乐咕 token 为当天日期 MD5；跨零点/服务器时差时尝试前后一天
+    for offset in (0, -1, 1):
+        day = (_date.today() + timedelta(days=offset)).isoformat()
+        token = hashlib.md5(day.encode("utf-8")).hexdigest()
+        resp = session.get(MA_STATS_API_URL,
+                           params={"indexCode": "all", "token": token},
+                           headers=headers, timeout=30)
+        if resp.status_code == 401:
+            failed.append(f"{day} token 401")
+            continue
+        resp.raise_for_status()
+        payload = resp.json()
+        items = payload.get("data") if isinstance(payload, dict) else payload
+        if isinstance(items, list):
+            return items
+        failed.append(f"{day} 返回缺少 data 数组")
+    raise RuntimeError("乐咕均线统计接口请求失败：" + "；".join(failed[-2:]))
+
+
+def _fetch_legu_ma_stats(retries: int, retry_interval: float) -> list[dict]:
+    """乐咕 5/20/60 日均线统计全历史序列（失败抛异常，由上层记录原因）。"""
+    attempts = max(1, retries)
+    last_exc: Exception | None = None
+    for attempt in range(attempts):
+        try:
+            items = _legu_ma_stats_request()
+            if items:
+                return items
+            last_exc = RuntimeError("乐咕均线统计接口返回空数据")
+        except Exception as exc:  # noqa: BLE001 - 重试后抛给上层记录原因
+            last_exc = exc
+        if attempt + 1 < attempts and retry_interval:
+            time.sleep(max(0.0, retry_interval))
+    if last_exc is not None:
+        raise last_exc
+    return []
+
+
+MA_STATS_WINDOW_ABOVE_COLUMNS = ("ma5_above_cnt", "ma20_above_cnt", "ma60_above_cnt")
+MA_STATS_SELF_COUNT_COLUMNS = (*MA_STATS_WINDOW_ABOVE_COLUMNS,
+                               "active_stock_cnt", "constituent_stock_cnt")
+
+
+def _empty_ma_stats_df() -> pd.DataFrame:
+    return pd.DataFrame(columns=["trade_date", *MA_STATS_COLUMNS,
+                                 *MA_STATS_SELF_COUNT_COLUMNS,
+                                 "source", "collected_at"])
+
+
+def parse_ma_stats_rows(payload, start_date: str, end_date: str,
+                        collected_at: str) -> pd.DataFrame:
+    """纯函数：乐咕均线统计 JSON → trade_ma_statistics_raw 行（全部A股 5/20/60 日占比）。"""
+    if isinstance(payload, dict):
+        payload = payload.get("data")
+    if not isinstance(payload, list) or not payload:
+        return _empty_ma_stats_df()
+    rows: dict[str, dict] = {}
+    for item in payload:
+        if not isinstance(item, dict):
+            continue
+        day = str(item.get("date") or "")[:10].replace("/", "-")
+        if len(day) != 10 or day < start_date or day > end_date:
+            continue
+        values: dict[str, float] = {}
+        valid = True
+        for window, col in MA_STATS_WINDOWS:
+            raw_v = item.get(f"value{window}")
+            if raw_v is None or raw_v == "":
+                valid = False
+                break
+            try:
+                pct = float(raw_v)
+            except (TypeError, ValueError):
+                valid = False
+                break
+            if pd.isna(pct) or pct < 0 or pct > 100:
+                valid = False
+                break
+            values[col] = round(pct, 1)
+        if not valid:
+            continue
+        rows[day] = {"trade_date": day, **values,
+                     "source": SOURCE_MA_STATS, "collected_at": collected_at}
+    cols = list(_empty_ma_stats_df().columns)
+    return pd.DataFrame([rows[d] for d in sorted(rows)], columns=cols) if rows else _empty_ma_stats_df()
+
+
+def compute_ma_stats_self(klines: dict[str, list[tuple[str, float, float]]],
+                          target_dates: list[str], collected_at: str, *,
+                          source: str = SOURCE_MA_STATS_SELF,
+                          min_active: int = 1) -> pd.DataFrame:
+    """纯函数：日K序列 → 全部A股 5/20/60 日均线上方股票占比（0~100%，1 位小数）。
+
+    口径（与乐咕 11-25~12-04 8 个交易日 24 个值校准）：
+    - 当日有成交（volume > 0）的股票参与统计（剔除停牌/退市）；
+    - 个股按自身最近 N 个有成交交易日收盘价均值计算均线（含当日，前复权）；
+    - 当日收盘价严格高于 N 日均线计入分子；不足 N 日历史的股票不计入分子；
+    - 分母为当日有成交的活跃股票总数；结果保留一位小数；
+    - 同时记录高于各窗口均线的股票家数 ``ma5_above_cnt`` / ``ma20_above_cnt`` / ``ma60_above_cnt``
+      （即各窗口占比的分子；当日有成交且自身具备 N 个交易日收盘并严格高于 N 日均线的股票数），以及
+      ``active_stock_cnt``（当日有成交、参与统计的股票数，即三窗口统一分母）与
+      ``constituent_stock_cnt``（自算有效成分股总数，即有至少一条有效日K、进入计算的股票数）。
+    """
+    if not klines or not target_dates:
+        return _empty_ma_stats_df()
+    series: dict[str, dict[str, float]] = {}
+    date_active: Counter = Counter()
+    for code, kline_rows in klines.items():
+        prices: dict[str, float] = {}
+        for row in kline_rows:
+            try:
+                day, close, volume = str(row[0])[:10], float(row[1]), float(row[2])
+            except (TypeError, ValueError, IndexError):
+                continue
+            if len(day) == 10 and close > 0 and volume > 0:
+                prices[day] = close
+                date_active[day] += 1
+        if prices:
+            series[code] = prices
+    if not series:
+        return _empty_ma_stats_df()
+    market_dates = sorted(date_active)
+    pos = {d: i for i, d in enumerate(market_dates)}
+    own: dict[str, tuple[list[str], dict[str, int]]] = {}
+    for code, prices in series.items():
+        ds = sorted(prices)
+        own[code] = (ds, {d: i for i, d in enumerate(ds)})
+    out_rows: list[dict] = []
+    for day in sorted({str(d)[:10] for d in target_dates}):
+        idx = pos.get(day)
+        if idx is None or date_active[day] < max(1, min_active):
+            continue
+        active_codes = [code for code, prices in series.items() if day in prices]
+        den = len(active_codes)
+        if not den:
+            continue
+        values: dict[str, float] = {}
+        window_counts: dict[str, int] = {}
+        valid_day = True
+        for window, col in MA_STATS_WINDOWS:
+            eligible = 0
+            num = 0
+            for code in active_codes:
+                ds, dpos = own[code]
+                j = dpos.get(day)
+                if j is None or j + 1 < window:
+                    continue
+                eligible += 1
+                window_dates = ds[j - window + 1:j + 1]
+                ma = sum(series[code][d] for d in window_dates) / window
+                if series[code][day] > ma:
+                    num += 1
+            # 任一窗口全市场都没有足够历史（如市场最早交易日）则该日均线统计无意义，不产出
+            if eligible == 0:
+                valid_day = False
+                break
+            values[col] = round(num / den * 100, 1)
+            window_counts[f"ma{window}_above_cnt"] = num
+        if not valid_day:
+            continue
+        out_rows.append({
+            "trade_date": day, **values, **window_counts,
+            "active_stock_cnt": den,
+            "constituent_stock_cnt": len(series),
+            "source": source, "collected_at": collected_at,
+        })
+    return pd.DataFrame(out_rows) if out_rows else _empty_ma_stats_df()
+
+
+def _self_calc_ma_stats(target_dates: list[str], *, db_path, collected_at: str,
+                        retries: int = 3, cache: dict | None = None
+                        ) -> tuple[pd.DataFrame, dict]:
+    """全A快照样本 + 腾讯前复权日K自算指定交易日的 5/20/60 日均线上方占比。"""
+    info: dict = {"mode": "self_calc", "snapshot_date": "", "universe": 0,
+                  "fetched": 0, "rows": 0, "reason": ""}
+    klines, effective, fetch_info = _fetch_self_klines(
+        target_dates, db_path=db_path, retries=retries, tag="交易·均线统计·自算",
+        cache=cache)
+    info.update(fetch_info)
+    info["rows"] = 0
+    if not klines or not effective:
+        return _empty_ma_stats_df(), info
+    df = compute_ma_stats_self(klines, effective, collected_at,
+                               min_active=HIGH_LOW_MIN_ACTIVE)
+    info["rows"] = len(df)
+    if df.empty:
+        info["reason"] = "自算未产出目标交易日数据（日K中无对应交易日或成交样本不足）"
+        logger.warning("[交易·均线统计·自算] %s", info["reason"])
+    else:
+        logger.info("[交易·均线统计·自算] 完成：产出 %d 日（%s ~ %s），日K成功 %d/%d 只",
+                    len(df), str(df["trade_date"].min()), str(df["trade_date"].max()),
+                    len(klines), int(info.get("universe") or 0))
     return df, info
 
 
@@ -2189,7 +2454,7 @@ def _fetch_legu_high_low(retries: int, retry_interval: float):
 
 def _collect_high_low(start_date: str, end_date: str, *, retries: int,
                       retry_interval: float, monitor, collected_at: str,
-                      db_path=None) -> pd.DataFrame:
+                      db_path=None, self_cache: dict | None = None) -> pd.DataFrame:
     """采集 20日新高/新低：早于自算窗口走乐咕，近 30 自然日走全A快照+腾讯日K自算。
 
     - 基准为最新已结束交易日，自算起点 = 基准往前 30 个自然日（含）；
@@ -2260,7 +2525,7 @@ def _collect_high_low(start_date: str, end_date: str, *, retries: int,
             try:
                 df_self, self_info = _self_calc_high_low(
                     self_targets, db_path=db_path, collected_at=collected_at,
-                    retries=retries)
+                    retries=retries, cache=self_cache)
             except Exception as exc:  # noqa: BLE001 - 自算异常记录原因
                 self_error = describe_failure(exc, extra="全A快照+腾讯日K自算")
                 logger.warning("[交易·新高新低] 自算异常：%s", self_error)
@@ -2337,6 +2602,151 @@ def _collect_high_low(start_date: str, end_date: str, *, retries: int,
                     len(df_legu), len(df_self), len(existing_legu_dates), suffix)
     return df
 
+
+def _collect_ma_stats(start_date: str, end_date: str, *, retries: int,
+                      retry_interval: float, monitor, collected_at: str,
+                      db_path=None, self_cache: dict | None = None) -> pd.DataFrame:
+    """采集 5/20/60 日均线统计：早于自算窗口走乐咕，近 30 自然日走全A快照+腾讯日K自算。
+
+    与新高新低共用同一时间分界与自算通道；仅全部A股（indexCode=all），
+    占比为收盘价高于 5/20/60 日均线的股票数量占比（0~100%，保留一位小数）。
+    """
+    started = time.time()
+    target_dates = trade_dates_between(start_date, end_date)
+    cutoff = high_low_self_cutoff()
+    legu_dates = [d for d in target_dates if d < cutoff]
+    self_dates = [d for d in target_dates if d >= cutoff]
+
+    existing_legu_dates: set[str] = set()
+    if db_path:
+        try:
+            old = storage.read_trade_raw(db_path, "ma_stats", start_date, end_date)
+            if not old.empty and "source" in old.columns:
+                mask = old["source"].astype(str).str.contains("乐咕", na=False)
+                need = list(MA_STATS_COLUMNS)
+                if all(c in old.columns for c in need):
+                    mask = mask & old[need].notna().all(axis=1)
+                else:
+                    mask = pd.Series(False, index=old.index)
+                existing_legu_dates = set(
+                    old.loc[mask, "trade_date"].astype(str).str[:10])
+        except Exception as exc:  # noqa: BLE001 - 读取历史失败不影响本次采集
+            logger.warning("[交易·均线统计] 读取已入库乐咕历史失败：%s", exc)
+    logger.info("[交易·均线统计] 口径分界：自算起点 %s（最新交易日往前 %d 自然日），"
+                "乐咕 %d 日 / 自算 %d 日", cutoff, HIGH_LOW_SELF_WINDOW_DAYS,
+                len(legu_dates), len(self_dates))
+
+    legu_error = ""
+    legu_missing: list[str] = []
+    df_legu = _empty_ma_stats_df()
+    if legu_dates:
+        try:
+            raw = _fetch_legu_ma_stats(retries, retry_interval)
+            parsed = parse_ma_stats_rows(raw, start_date, end_date, collected_at)
+            if not parsed.empty:
+                df_legu = parsed[parsed["trade_date"].astype(str).isin(set(legu_dates))]
+                df_legu = df_legu.reset_index(drop=True)
+        except Exception as exc:  # noqa: BLE001 - 乐咕失败不终止，记录原因
+            legu_error = describe_failure(exc, extra="接口=get-ma-statistics")
+            logger.warning("[交易·均线统计] 乐咕采集失败：%s", legu_error)
+        got_legu = set(df_legu["trade_date"].astype(str)) if not df_legu.empty else set()
+        covered_legu = got_legu | existing_legu_dates
+        legu_missing = [d for d in legu_dates if d not in covered_legu]
+        if legu_missing:
+            logger.warning("[交易·均线统计] 乐咕未覆盖 %d 个早于自算窗口的交易日"
+                           "（%s~%s，库内亦无历史，不再回退自算）",
+                           len(legu_missing), legu_missing[0], legu_missing[-1])
+    else:
+        logger.info("[交易·均线统计] 区间内无早于自算窗口的交易日，跳过乐咕接口")
+
+    self_preserved = [d for d in self_dates if d in existing_legu_dates]
+    self_targets = [d for d in self_dates if d not in existing_legu_dates]
+    df_self = _empty_ma_stats_df()
+    self_info: dict = {}
+    self_error = ""
+    self_missing: list[str] = []
+    if self_targets:
+        if db_path:
+            try:
+                df_self, self_info = _self_calc_ma_stats(
+                    self_targets, db_path=db_path, collected_at=collected_at,
+                    retries=retries, cache=self_cache)
+            except Exception as exc:  # noqa: BLE001 - 自算异常记录原因
+                self_error = describe_failure(exc, extra="全A快照+腾讯日K自算")
+                logger.warning("[交易·均线统计] 自算异常：%s", self_error)
+        else:
+            self_error = "缺少 SQLite，无法读取全A快照代码清单进行自算"
+            logger.warning("[交易·均线统计] %s", self_error)
+        made = set(df_self["trade_date"].astype(str)) if not df_self.empty else set()
+        self_missing = [d for d in self_targets if d not in made]
+        if self_missing:
+            reason = str(self_info.get("reason") or self_error or "自算未产出")
+            if not self_error:
+                self_error = reason
+            logger.warning("[交易·均线统计] 自算缺失 %d 日（%s~%s），原因：%s",
+                           len(self_missing), self_missing[0], self_missing[-1], reason)
+    if self_preserved:
+        logger.info("[交易·均线统计] 保留库内已采集乐咕历史 %d 日（不覆盖为自算）",
+                    len(self_preserved))
+
+    notes: list[str] = []
+    if legu_error:
+        notes.append(f"乐咕接口失败：{legu_error}")
+    if legu_missing:
+        notes.append(f"乐咕未覆盖 {len(legu_missing)} 个早于自算窗口的交易日"
+                     f"（{legu_missing[0]}~{legu_missing[-1]}）")
+    if self_error:
+        notes.append(f"自算失败：{self_error}")
+    elif self_missing:
+        notes.append(f"自算未产出 {len(self_missing)} 日（{self_missing[0]}~{self_missing[-1]}）："
+                     f"未知原因")
+    note_text = "；".join(notes)
+
+    frames = [f for f in (df_legu, df_self) if f is not None and not f.empty]
+    if frames:
+        df = (pd.concat(frames, ignore_index=True)
+              .sort_values("trade_date")
+              .drop_duplicates("trade_date", keep="first")
+              .reset_index(drop=True))
+    else:
+        df = _empty_ma_stats_df()
+    produced = set(df["trade_date"].astype(str)) if not df.empty else set()
+    covered = produced | existing_legu_dates
+    all_done = bool(target_dates) and all(d in covered for d in target_dates)
+    status = "success" if all_done else "failed"
+    error = ""
+    if status == "failed":
+        error = note_text or "所选区间内无 5/20/60日均线统计数据"
+    elif note_text:
+        error = f"采集说明：{note_text}"
+    self_reason = self_error or (str(self_info.get("reason") or "") if self_missing else "")
+    report(monitor, category="交易", key="trade.ma_stats",
+           name="5/20/60日均线统计（乐咕/全A快照自算）",
+           status=status, params={
+               "start": start_date, "end": end_date, "self_cutoff": cutoff,
+               "legu_days": len(legu_dates), "self_days": len(self_dates),
+               "legu_rows": int(len(df_legu)),
+               "self_calc_rows": int(len(df_self)),
+               "legu_missing_count": len(legu_missing),
+               "self_missing_count": len(self_missing),
+               "preserved_legu_dates": len(existing_legu_dates),
+               "legu_error": legu_error,
+               "self_error": self_reason,
+           },
+           started=started, attempts=1 if not legu_error else retries,
+           rows=len(df), error=error)
+    df.attrs["notes"] = note_text
+    df.attrs["legu_error"] = legu_error
+    df.attrs["self_error"] = self_reason
+    if status == "failed":
+        logger.warning("[交易·均线统计] 采集失败：%s", error)
+    else:
+        suffix = f"；说明：{note_text}" if note_text else ""
+        logger.info("[交易·均线统计] 完成：乐咕 %d 日 / 自算 %d 日（保留乐咕历史 %d 日）%s",
+                    len(df_legu), len(df_self), len(existing_legu_dates), suffix)
+    return df
+
+
 def collect_trade(codes: list[str] | None = None, start_date: str | None = None,
                   end_date: str | None = None, *, monitor=None, retries: int = 3,
                   retry_interval: float = 2.0, sources: list[str] | None = None,
@@ -2367,6 +2777,8 @@ def collect_trade(codes: list[str] | None = None, start_date: str | None = None,
     collected_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     result: dict[str, pd.DataFrame] = {}
+    # 同一任务内新高新低与均线统计共用一次腾讯前复权日K取数，避免重复请求 5000+ 只
+    self_klines_cache: dict = {}
     if "exchange" in selected:
         result["exchange"] = _collect_exchange(
             start_date, end_date, retries=retries, retry_interval=retry_interval,
@@ -2409,5 +2821,11 @@ def collect_trade(codes: list[str] | None = None, start_date: str | None = None,
     if "high_low" in selected:
         result["high_low"] = _collect_high_low(
             start_date, end_date, retries=retries, retry_interval=retry_interval,
-            monitor=monitor, collected_at=collected_at, db_path=db_path)
+            monitor=monitor, collected_at=collected_at, db_path=db_path,
+            self_cache=self_klines_cache)
+    if "ma_stats" in selected:
+        result["ma_stats"] = _collect_ma_stats(
+            start_date, end_date, retries=retries, retry_interval=retry_interval,
+            monitor=monitor, collected_at=collected_at, db_path=db_path,
+            self_cache=self_klines_cache)
     return result

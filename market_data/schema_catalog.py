@@ -36,7 +36,8 @@ GROUPS: list[dict] = [
             "trade_breadth_raw", "trade_congestion_raw", "trade_risk_premium_raw",
             "trade_risk_premium_percentile",
             "trade_bond_yield_raw", "trade_index_futures_raw",
-            "trade_index_futures_contract_raw", "trade_index_roe_raw", "trade_high_low_raw", "trade_observation",
+            "trade_index_futures_contract_raw", "trade_index_roe_raw", "trade_high_low_raw",
+            "trade_ma_stats_raw", "trade_observation",
         ],
     },
     {
@@ -311,6 +312,23 @@ TABLES: dict[str, dict] = {
             "new_low60_cnt": "60 日新低家数（家）",
             "new_high120_cnt": "120 日新高家数（家）",
             "new_low120_cnt": "120 日新低家数（家）",
+            "source": "数据来源",
+            "collected_at": "采集时间",
+        },
+    },
+    "trade_ma_stats_raw": {
+        "purpose": "5/20/60日均线统计（日频，保护表）：全部A股收盘价高于5/20/60日均线的股票数量占比，按交易日一行。",
+        "note": "保留全部A股 5/20/60 日均线上方占比（0~100%，保留一位小数），由日交易源 ma_stats 采集（按时间分界：早于最新交易日往前30自然日走乐咕 get-ma-statistics，近30自然日走全A快照样本+腾讯前复权日K自算；已采集且字段完整的乐咕历史行保留；乐咕与自算失败原因均写入任务结果、日志与监控），幂等 upsert，永不自动清理。自算行同时记录高于 5/20/60 日均线的股票家数（占比分子）、当日参与统计股票数（三窗口统一分母）与自算有效成分股总数；乐咕历史行（2022-11-14 ~ 2026-11-24）的这些数量列已用全A快照（2026-11-24 股票池+区间内退市代码）与腾讯前复权日K自算回溯补齐，占比仍保留乐咕原值。",
+        "columns": {
+            "trade_date": "交易日 `YYYY-MM-DD`",
+            "ma5_above_pct": "收盘价高于5日均线股票占比（%，保留一位小数）",
+            "ma20_above_pct": "收盘价高于20日均线股票占比（%，保留一位小数）",
+            "ma60_above_pct": "收盘价高于60日均线股票占比（%，保留一位小数）",
+            "ma5_above_cnt": "5日均线上方家数（当日有成交且收盘价严格高于5日均线的股票数，占比分子；仅自算行有值）",
+            "ma20_above_cnt": "20日均线上方家数（当日有成交且收盘价严格高于20日均线的股票数，占比分子；仅自算行有值）",
+            "ma60_above_cnt": "60日均线上方家数（当日有成交且收盘价严格高于60日均线的股票数，占比分子；仅自算行有值）",
+            "active_stock_cnt": "当日参与统计股票数（当日有成交、计入占比分母的股票数；仅自算行有值）",
+            "constituent_stock_cnt": "自算有效成分股总数（当日自算实际参与计算的股票数；仅自算行有值）",
             "source": "数据来源",
             "collected_at": "采集时间",
         },
@@ -740,6 +758,7 @@ TRADE_SOURCE_NAMES = {
     "a_share_mc": "A股总市值",
     "index_roe": "指数ROE_TTM",
     "high_low": "20/60/120日新高新低",
+    "ma_stats": "5/20/60日均线统计",
 }
 
 # 采集指标「交易各源覆盖」的表清单与展示顺序：宽表在前，源表按业务顺序。
@@ -759,6 +778,7 @@ TRADE_SOURCE_TABLES = [
     "trade_index_futures_raw",
     "trade_index_roe_raw",
     "trade_high_low_raw",
+    "trade_ma_stats_raw",
 ]
 
 # ---------------------------------------------------------------- 质量检查口径

@@ -20,6 +20,7 @@ from ..premium_series import (
     DEFAULT_SERIES_CODE,
     INDEX_PB_SERIES,
     INDEX_PE_SERIES,
+    INDEX_ROE_SERIES,
     PERCENTILE_WINDOWS,
     RISK_PREMIUM_BY_CODE,
     RISK_PREMIUM_SERIES,
@@ -167,6 +168,15 @@ INDEX_PB_WIDE_COLUMNS = (
     ["交易日期"] + [label for _, label in INDEX_PB_WIDE_SERIES]
     + ["数据来源", "采集时间"]
 )
+# 数据预览 · 日交易「估值（指数ROE）」宽表：一行 = 交易日，11 列 ROE_TTM(%) + 来源/时间。
+# 底层读 trade_index_roe_raw 长表（index_code 为内码，roe_ttm 为 %），与 PE/PB 宽表同构。
+INDEX_ROE_WIDE_SERIES = tuple(
+    (s["code"], f"{s['name']}ROE(%)") for s in INDEX_ROE_SERIES
+)
+INDEX_ROE_WIDE_COLUMNS = (
+    ["交易日期"] + [label for _, label in INDEX_ROE_WIDE_SERIES]
+    + ["数据来源", "采集时间"]
+)
 PREMIUM_PCT_COLUMNS = (
     ["交易日期", "指标", "当日值"]
     + [label for _, label, _, _ in PERCENTILE_WINDOWS]
@@ -249,8 +259,10 @@ def _risk_premium_wide_preview(df: pd.DataFrame, start: str | None, end: str | N
 
 def _index_valuation_wide_preview(df: pd.DataFrame, series_defs: tuple,
                                   columns: tuple, start: str | None, end: str | None,
-                                  page: int, page_size: int, date_order: str) -> dict:
-    """指数估值（PE 或 PB）长表按交易日透视为宽表，供数据预览估值页签。"""
+                                  page: int, page_size: int, date_order: str,
+                                  *, key_col: str = "series_code",
+                                  value_col: str = "risk_premium") -> dict:
+    """指数估值（PE / PB / ROE）长表按交易日透视为宽表，供数据预览估值页签。"""
     empty = {"total": 0, "pages": 1, "page": page, "page_size": page_size,
              "columns": list(columns), "rows": []}
     if df is None or df.empty or "trade_date" not in df.columns:
@@ -258,8 +270,8 @@ def _index_valuation_wide_preview(df: pd.DataFrame, series_defs: tuple,
     wanted = {code for code, _label in series_defs}
     work = df.copy()
     work["trade_date"] = work["trade_date"].astype(str).str[:10]
-    if "series_code" in work.columns:
-        work = work[work["series_code"].astype(str).isin(wanted)]
+    if key_col in work.columns:
+        work = work[work[key_col].astype(str).isin(wanted)]
     if start:
         work = work[work["trade_date"] >= str(start)[:10]]
     if end:
@@ -269,7 +281,7 @@ def _index_valuation_wide_preview(df: pd.DataFrame, series_defs: tuple,
     by_day: dict[str, dict[str, dict]] = {}
     for rec in work.to_dict("records"):
         day = str(rec.get("trade_date") or "")[:10]
-        code = str(rec.get("series_code") or "")
+        code = str(rec.get(key_col) or "")
         if not day or code not in wanted:
             continue
         slot = by_day.setdefault(day, {})
@@ -291,7 +303,7 @@ def _index_valuation_wide_preview(df: pd.DataFrame, series_defs: tuple,
         item: dict[str, object] = {"交易日期": day}
         for code, label in series_defs:
             rec = slot.get(code)
-            item[label] = None if rec is None else _num_or_none(rec.get("risk_premium"))
+            item[label] = None if rec is None else _num_or_none(rec.get(value_col))
         sources: list[str] = []
         collected: list[str] = []
         for rec in slot.values():
@@ -322,6 +334,14 @@ def _index_pb_wide_preview(df: pd.DataFrame, start: str | None, end: str | None,
     return _index_valuation_wide_preview(
         df, INDEX_PB_WIDE_SERIES, INDEX_PB_WIDE_COLUMNS, start, end,
         page, page_size, date_order)
+
+
+def _index_roe_wide_preview(df: pd.DataFrame, start: str | None, end: str | None,
+                            page: int, page_size: int, date_order: str) -> dict:
+    """指数 ROE_TTM 长表按交易日透视为宽表（11 个指数 ROE，单位 %），供数据预览「估值」页签。"""
+    return _index_valuation_wide_preview(
+        df, INDEX_ROE_WIDE_SERIES, INDEX_ROE_WIDE_COLUMNS, start, end,
+        page, page_size, date_order, key_col="index_code", value_col="roe_ttm")
 
 
 def _premium_percentile_payload(db_path, series: str | None, start: str | None,
@@ -407,6 +427,7 @@ def api_data_trade(code: str | None = None, start: str | None = None,
     `risk_premium` 把多序列长表按日透视为权益溢价宽表（7 指标 + 3 收盘）；
     `index_pe` 把同一长表按日透视为指数 PE 宽表（12 个指数 PE，倍），供「估值」页签；
     `index_pb` 把同一长表按日透视为指数 PB 宽表（12 个指数 PB，倍），供「估值」页签；
+    `index_roe` 把指数 ROE_TTM 长表按日透视为宽表（11 个指数 ROE，%），供「估值」页签；
     `premium_percentile` 读派生表（与 `/api/data/premium-percentile` 同口径）。
     """
     page = max(1, page)
@@ -428,6 +449,9 @@ def api_data_trade(code: str | None = None, start: str | None = None,
     if table == "index_pb":
         df = storage.read_trade_raw(db_path, "risk_premium")
         return _index_pb_wide_preview(df, start, end, page, page_size, date_order)
+    if table == "index_roe":
+        df = storage.read_trade_raw(db_path, "index_roe")
+        return _index_roe_wide_preview(df, start, end, page, page_size, date_order)
     df = storage.read_trade_raw(db_path, table)
     if table == "risk_premium":
         return _risk_premium_wide_preview(df, start, end, page, page_size, date_order)

@@ -296,7 +296,9 @@ TABLES: dict[str, dict] = {
     },
     "trade_index_roe_raw": {
         "purpose": "指数 ROE_TTM（日频，保护表）：韭圈儿指数估值 metric=roe，上证/沪深300/科创50/创业板指/中证红利/中证500/科创综指/中证1000/中证2000/纳斯达克100/标普500 十一指数按交易日落库（万得全A 不采 ROE）。",
-        "note": "仅保留 ROE_TTM 指标，由日交易源 index_roe 采集，幂等 upsert，永不自动清理。",
+        "note": "仅保留 ROE_TTM 指标，由日交易源 index_roe 采集，幂等 upsert，永不自动清理；"
+                "数据预览「估值（指数ROE）」按交易日透视为 11 列宽表（一行一交易日），"
+                "逐指数长表仍可由 /api/trade/raw?table=index_roe 读取。",
         "columns": {
             "trade_date": "交易日 `YYYY-MM-DD`",
             "index_code": "指数短码（sh/hs300/kc50/cyb/zzhl/zz500/kczz/zz1000/zz2000/ndx/spx）",

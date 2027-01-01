@@ -161,7 +161,7 @@ function previewCodeOptions(kind){
   }
   if(kind==='etf') return (State.ETF_CFG.items||[]).map(x=>({v:x.code, l:`${x.code} ${x.name||''}`.trim()}));
   if(kind==='index') return (State.INDEX_CFG.items||[]).map(x=>({v:x.code, l:`${x.code} ${x.name||''}`.trim()}));
-  if(kind==='trade') return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','权益溢价（7 指标）'],['index_pe','估值（指数PE）'],['index_pb','估值（指数PB）'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差'],['index_roe','指数ROE_TTM'],['high_low','20/60/120日新高新低'],['ma_stats','5/20/60日均线统计'],['hs300_dd','沪深300回撤超50%占比']].map(([v,l])=>({v,l}));
+  if(kind==='trade') return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','权益溢价（7 指标）'],['index_pe','估值（指数PE）'],['index_pb','估值（指数PB）'],['index_roe','估值（指数ROE）'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差'],['high_low','20/60/120日新高新低'],['ma_stats','5/20/60日均线统计'],['hs300_dd','沪深300回撤超50%占比']].map(([v,l])=>({v,l}));
   return [];
 }
 /* 精确采集代码下拉项：交易类别补充采集专用标签（预览 Tab 仍用 previewCodeOptions） */

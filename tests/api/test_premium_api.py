@@ -613,6 +613,23 @@ class TestIndexPbRoeCoverage:
         assert bad.status_code == 400
         assert "仅用于数据预览展示" in bad.json()["detail"]
 
+        # ROE 预览同样按交易日透视宽表（11 列，一行 = 交易日）
+        roe = client.get("/api/data/trade?code=index_roe").json()
+        assert roe["total"] == 5
+        assert roe["columns"] == [
+            "交易日期", "上证指数ROE(%)", "沪深300ROE(%)", "科创50ROE(%)",
+            "创业板指ROE(%)", "中证红利ROE(%)", "中证500ROE(%)", "科创综指ROE(%)",
+            "中证1000ROE(%)", "中证2000ROE(%)", "纳斯达克100ROE(%)", "标普500ROE(%)",
+            "数据来源", "采集时间"]
+        assert roe["rows"][0]["交易日期"] == "2026-11-22"
+        assert roe["rows"][0]["科创50ROE(%)"] == pytest.approx(14.0)
+        assert roe["rows"][0]["标普500ROE(%)"] is None
+        assert "指数估值" in roe["rows"][0]["数据来源"]
+        # 原始长表接口仍逐指数逐日返回
+        raw = client.get("/api/trade/raw?table=index_roe").json()
+        assert raw["total"] == 5
+        assert raw["rows"][0]["index_code"] == "kc50"
+
     def test_pb_and_roe_dashboard_charts_and_overview_metrics(self, client, db_path):
         _seed_premium(db_path)
         _seed_pe(db_path)

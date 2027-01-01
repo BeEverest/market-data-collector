@@ -6293,6 +6293,8 @@ class TestPremiumPercentileWebUI:
         assert "权益溢价（7 指标）" in tabs
         assert "估值（指数PE）" in tabs
         assert "估值（指数PB）" in tabs
+        assert "估值（指数ROE）" in tabs
+        assert "指数ROE_TTM" not in tabs
         assert "权益溢价百分位" not in tabs
         assert page.locator('#v-prev-trade .em-tab[data-table="premium_percentile"]').count() == 0
         assert page.locator('#v-prev-trade [data-filter-variety]').count() == 0
@@ -6340,6 +6342,25 @@ class TestPremiumPercentileWebUI:
         assert pe_cells[3] == "14.5"  # 上证指数PE
         assert pe_cells[9] == "27"
         assert pe_cells[12] == "18.5"  # 万得全APE
+        # 「估值（指数ROE）」页签：11 列 ROE_TTM(%) 宽表，按交易日一行
+        page.locator('#v-prev-trade .em-tab[data-table="index_roe"]').click()
+        page.wait_for_function(
+            """() => {
+              const t = document.querySelector('#v-prev-trade [data-preview-table="trade"]');
+              return t && t.innerText.includes('科创50ROE(%)') && t.innerText.includes('2026-10-26');
+            }""", timeout=15000)
+        roe_head = page.locator('#v-prev-trade [data-preview-table="trade"] thead').inner_text()
+        for label in ("交易日期", "上证指数ROE(%)", "沪深300ROE(%)", "科创50ROE(%)",
+                      "创业板指ROE(%)", "中证红利ROE(%)", "中证500ROE(%)", "科创综指ROE(%)",
+                      "中证1000ROE(%)", "中证2000ROE(%)", "纳斯达克100ROE(%)", "标普500ROE(%)",
+                      "数据来源", "采集时间"):
+            assert label in roe_head, label
+        roe_cells = [x.strip() for x in page.locator(
+            '#v-prev-trade [data-preview-table="trade"] tbody tr').first.locator("td").all_inner_texts()]
+        assert roe_cells[0] == "2026-10-26"
+        assert roe_cells[1] == "8.5" and roe_cells[3] == "12.5"
+        assert roe_cells[11] == "18.5"
+        assert "指数估值" in roe_cells[12]
         # 权益溢价页签不含 PE 列
         assert "PE(倍)" not in head
         assert page._js_errors == []

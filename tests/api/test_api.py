@@ -1218,8 +1218,16 @@ def test_import_index_roe_rows_and_validation(client, db_path):
     by_code = {r["index_code"]: r for r in raw["rows"]}
     assert by_code["kczz"]["roe_ttm"] == pytest.approx(5.25)
     assert by_code["sh"]["index_name"] == "上证指数"
+    # 日交易预览：按交易日透视宽表（一行一交易日，11 列指数 ROE）
     preview = client.get("/api/data/trade?code=index_roe&start=2026-12-28&end=2026-12-28").json()
-    assert preview["total"] == 2
+    assert preview["total"] == 1
+    assert preview["columns"][:3] == ["交易日期", "上证指数ROE(%)", "沪深300ROE(%)"]
+    assert len(preview["columns"]) == 14
+    prow = preview["rows"][0]
+    assert prow["交易日期"] == "2026-12-28"
+    assert prow["上证指数ROE(%)"] == pytest.approx(8.6)
+    assert prow["科创综指ROE(%)"] == pytest.approx(5.25)
+    assert prow["标普500ROE(%)"] is None
     # 幂等覆盖
     again = client.post("/api/import/index_roe", json={"rows": [{
         "trade_date": "2026-12-28", "index_code": "kczz", "roe_ttm": 5.3}]})

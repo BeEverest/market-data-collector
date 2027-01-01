@@ -553,6 +553,31 @@ class TestRetryTaskApi:
         assert callable(called["func"])
 
 
+class TestPreciseMacroCodeValidation:
+    """精确采集宏观接口：聚合项可用、未知代码 400 拒绝（不能悄悄回退全量采集）。"""
+
+    def test_amac_group_accepted_and_unknown_code_rejected(self, client, monkeypatch):
+        submitted = []
+
+        def fake_submit(kind, func, **kwargs):
+            submitted.append(kwargs)
+            return "job-macro"
+
+        monkeypatch.setattr(tasks, "_submit", fake_submit)
+        ok = client.post("/api/collect/interface", json={
+            "category": "macro", "codes": ["AMAC_FUND_GROUP"],
+            "start": "2026-11-01", "end": "2026-11-30"})
+        assert ok.status_code == 200
+        assert submitted and submitted[0]["params"]["codes"] == ["AMAC_FUND_GROUP"]
+
+        bad = client.post("/api/collect/interface", json={
+            "category": "macro", "codes": ["AMAC_FUND_GROUPX"],
+            "start": "2026-11-01", "end": "2026-11-30"})
+        assert bad.status_code == 400
+        assert "未知宏观指标代码" in bad.json()["detail"]
+        assert len(submitted) == 1
+
+
 class TestTradePrecisionAShareMC:
     """A股总市值已取消独立采集：由交易计算从交易所概况生成，精确采集入口拒绝该来源。"""
 

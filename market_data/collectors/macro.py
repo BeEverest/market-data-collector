@@ -177,6 +177,29 @@ for _item in CATALOG:
 
 CODE_TO_IFACE: dict[str, str] = {item["code"]: item["iface"] for item in CATALOG}
 
+# Web 预览/配置页把公募基金 27 项合并展示时使用的聚合标记；精确采集传入时需展开为真实指标代码。
+AMAC_GROUP_CODE = "AMAC_FUND_GROUP"
+
+
+def resolve_target_codes(codes) -> tuple[set[str] | None, set[str] | None]:
+    """把精确采集传入的宏观指标代码归一为 (输出代码集合, 需调用接口集合)。
+
+    - 未传代码 → (None, None)，采集全部宏观指标；
+    - 传聚合标记 AMAC_FUND_GROUP → 展开为全部公募基金指标代码（只调 AMAC 接口）；
+    - 含未知代码 → 抛出 ValueError，绝不回退为「采集全部接口」。
+    """
+    code_set = {str(c).strip() for c in (codes or []) if str(c).strip()}
+    if not code_set:
+        return None, None
+    if AMAC_GROUP_CODE in code_set:
+        code_set = (code_set - {AMAC_GROUP_CODE}) | {
+            item["code"] for item in CATALOG if item["iface"] == AMAC_FUND_IFACE
+        }
+    unknown = sorted(c for c in code_set if c not in CODE_TO_IFACE)
+    if unknown:
+        raise ValueError(f"未知宏观指标代码：{'、'.join(unknown)}")
+    return code_set, {CODE_TO_IFACE[c] for c in code_set}
+
 
 def catalog() -> list[dict]:
     """返回宏观指标目录（含接口名，供监控展示）。"""
@@ -855,7 +878,9 @@ def collect_macro(
     # ============ 社零环比口径校正：用统计局官方「季调后环比」覆盖未季调名义环比 ============
     # akshare 的「环比增长」是当月/上月-1（±10%季节性波动），与官方季调口径（±1%）完全不同。
     applied = 0
-    if not df.empty and (sa_mom_map is None or sa_mom_map):
+    # 社零季调环比只服务 RETAIL_SALES：精确采集其它指标（如公募基金）时不额外请求统计局。
+    has_retail = not df.empty and "RETAIL_SALES" in set(df["指标代码"].astype(str))
+    if has_retail and (sa_mom_map is None or sa_mom_map):
         try:
             if sa_mom_map is None:
                 from market_data.collectors.macro_sa_mom import fetch_sa_mom

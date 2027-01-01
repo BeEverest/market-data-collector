@@ -38,6 +38,33 @@ def _capture_collectors(monkeypatch):
     return captured
 
 
+class TestPreciseMacroAmacGroup:
+    """精确采集「公募基金行业」聚合项：只调 AMAC 接口并写入真实 AMAC 指标。"""
+
+    def test_group_code_expands_and_only_hits_amac(self, monkeypatch, range_config):
+        captured = _capture_collectors(monkeypatch)
+        monkeypatch.setattr(main, "_read_base", lambda category, cfg: pd.DataFrame())
+        monkeypatch.setattr(main, "_finish", lambda *a, **k: None)
+        monkeypatch.setattr(main, "_merge_patch", lambda base, patch, keys: patch)
+
+        main.collect_interface(range_config, "macro", ["AMAC_FUND_GROUP"],
+                               start="2026-11-01", end="2026-11-30")
+        kw = captured["collect_macro"]
+        assert kw["only"] == {main.CODE_TO_IFACE["AMAC_FUND_NUM"]}
+        assert kw["only"] == {"amac_public_fund"}
+        assert "AMAC_FUND_GROUP" not in kw["codes"]
+        assert "AMAC_NAV_TOTAL" in kw["codes"] and len(kw["codes"]) == 27
+        assert kw["start_date"] == "2026-11-01" and kw["end_date"] == "2026-11-30"
+
+    def test_unknown_macro_code_rejected(self, monkeypatch, range_config):
+        import pytest
+
+        _capture_collectors(monkeypatch)
+        with pytest.raises(ValueError, match="未知宏观指标代码"):
+            main.collect_interface(range_config, "macro", ["AMAC_FUND_GROUPX"],
+                                   start="2026-11-01", end="2026-11-30")
+
+
 class TestCollectDateOverride:
     def test_override_applies_to_all_three_categories(self, monkeypatch, range_config):
         captured = _capture_collectors(monkeypatch)

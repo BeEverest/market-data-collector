@@ -837,11 +837,17 @@ function handleAction(act, btn, e){
       const row = btn.closest('.ctl-row');
       const cat = row?.querySelector('[data-act="prec-cat"]')?.value || 'macro';
       const code = row?.querySelector('[data-prec-code]')?.value || '';
-      const codes = code ? [code] : [];
+      let codes = code ? [code] : [];
+      let label = `精确采集(${cat}${code?'·'+code:'·全部'})`;
+      if(cat==='macro' && code==='AMAC_FUND_GROUP'){
+        // 聚合项「公募基金行业」展开为全部 AMAC 指标代码，避免后端收到展示用占位符
+        codes = (State.CATALOG.macro||[]).filter(x=>x.category==='公募基金行业').map(x=>x.code);
+        if(!codes.length){ toast('未加载到公募基金指标目录，请刷新页面重试','warn'); break; }
+        label = `精确采集(宏观·公募基金行业·${codes.length}项)`;
+      }
       const start = row?.querySelector('[data-prec-start]')?.value||'';
       const end = row?.querySelector('[data-prec-end]')?.value||'';
       const payload = {category:cat,codes,start,end};
-      let label = `精确采集(${cat}${code?'·'+code:'·全部'})`;
       if(cat==='trade' && code==='risk_premium'){
         const panel = precRowPanel(row);
         const picked = precSelectedCodes(panel);

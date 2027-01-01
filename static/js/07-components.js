@@ -169,6 +169,11 @@ function precCodeOptions(kind){
   if(kind==='trade'){
     return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','权益溢价与指数估值（35 项可选）'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差'],['index_roe','指数ROE_TTM（日频 11 指数）'],['high_low','20/60/120日新高新低（日频）'],['ma_stats','5/20/60日均线统计（日频）'],['hs300_dd','沪深300回撤超50%占比（日频）']].map(([v,l])=>({v,l}));
   }
+  if(kind==='macro'){
+    // 公募基金行业在精确采集里表示「采集全部 AMAC 指标」，不沿用预览的「合并查看」文案
+    return previewCodeOptions(kind).map(o=>o.v==='AMAC_FUND_GROUP'
+      ? {...o, l:o.l.replace('合并查看','采集全部')} : o);
+  }
   return previewCodeOptions(kind);
 }
 /* 精确采集代码下拉：首项“全部”，其后为具体指标/标的（value=代码） */

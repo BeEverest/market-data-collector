@@ -64,6 +64,34 @@ class TestParseAssetStatics:
         assert macro_collector.CODE_TO_IFACE["AMAC_NAV_TOTAL"] == macro_collector.AMAC_FUND_IFACE
 
 
+class TestResolveTargetCodes:
+    """精确采集代码归一：聚合项展开为真实 AMAC 代码，未知代码拒绝而非回退全量。"""
+
+    def test_empty_means_full_scope(self):
+        assert macro_collector.resolve_target_codes([]) == (None, None)
+        assert macro_collector.resolve_target_codes(None) == (None, None)
+
+    def test_amac_group_expands_to_all_amac_codes(self):
+        codes, only = macro_collector.resolve_target_codes(["AMAC_FUND_GROUP"])
+        expected = {c["code"] for c in macro_collector.CATALOG
+                    if c["iface"] == macro_collector.AMAC_FUND_IFACE}
+        assert len(expected) == 27
+        assert codes == expected
+        assert "AMAC_FUND_GROUP" not in codes
+        assert only == {macro_collector.AMAC_FUND_IFACE}
+
+    def test_single_code_maps_to_its_iface(self):
+        codes, only = macro_collector.resolve_target_codes(["M2"])
+        assert codes == {"M2"}
+        assert only == {"macro_china_money_supply"}
+
+    def test_unknown_code_raises_instead_of_fallback(self):
+        import pytest
+
+        with pytest.raises(ValueError, match="未知宏观指标代码"):
+            macro_collector.resolve_target_codes(["NOT_A_CODE"])
+
+
 class TestCollectMacroInjection:
     def test_injected_amac_map_flows_to_output(self):
         fund_map = {

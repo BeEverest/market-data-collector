@@ -6495,6 +6495,33 @@ class TestPremiumSeriesPreciseCollectWebUI:
 
 
 
+class TestPreciseMacroAmacGroupWebUI:
+    """精确采集·宏观·公募基金行业：聚合项展开为真实 AMAC 代码，不再把占位符发给后端。"""
+
+    def test_amac_group_expands_to_real_codes(self, page):
+        _switch(page, "console")
+        row = page.locator('#v-console [data-prec-row]')
+        row.locator('[data-act="prec-cat"]').select_option("macro")
+        page.wait_for_timeout(100)
+        opt = row.locator('[data-prec-code] option[value="AMAC_FUND_GROUP"]')
+        assert opt.count() == 1
+        assert "采集全部" in opt.inner_text()
+        row.locator('[data-prec-code]').select_option("AMAC_FUND_GROUP")
+        page.evaluate("""() => { window.__precCalls = [];
+          window.submitJob = (url, payload, label) => { window.__precCalls.push({url, payload, label}); return Promise.resolve(); }; }""")
+        row.locator('[data-act="collect-prec"]').click()
+        calls = page.evaluate("window.__precCalls")
+        assert len(calls) == 1
+        payload = calls[0]["payload"]
+        assert payload["category"] == "macro"
+        assert "AMAC_FUND_GROUP" not in payload["codes"]
+        assert len(payload["codes"]) == 27
+        assert "AMAC_FUND_NUM" in payload["codes"] and "AMAC_NAV_TOTAL" in payload["codes"]
+        assert all(c.startswith("AMAC_") for c in payload["codes"])
+        assert "公募基金行业" in calls[0]["label"] and "27项" in calls[0]["label"]
+        assert page._js_errors == []
+
+
 class TestMacroTwoPeriodSnapCard:
     """宏观顶部「最近两期速览」卡片：三 Tab 各自指标组、随所选区间动态生成、点击联动高亮。"""
 

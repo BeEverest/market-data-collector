@@ -711,6 +711,13 @@ def api_collect_interface(payload: dict):
     if isinstance(raw_codes, str):
         raw_codes = [c.strip() for c in raw_codes.split(",") if c.strip()]
     codes = [str(c).strip() for c in raw_codes if str(c).strip()]
+    if category == "macro":
+        from market_data.collectors.macro import resolve_target_codes
+
+        try:
+            resolve_target_codes(codes)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     start = (payload.get("start") or "").strip() or None
     end = (payload.get("end") or "").strip() or None
     job_id = tasks._submit("collect_partial", lambda: tasks._do_collect_interface(category, codes, start, end),

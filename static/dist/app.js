@@ -2716,6 +2716,11 @@ function precCodeOptions(kind){
   if(kind==='trade'){
     return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','权益溢价与指数估值（35 项可选）'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差'],['index_roe','指数ROE_TTM（日频 11 指数）'],['high_low','20/60/120日新高新低（日频）'],['ma_stats','5/20/60日均线统计（日频）'],['hs300_dd','沪深300回撤超50%占比（日频）']].map(([v,l])=>({v,l}));
   }
+  if(kind==='macro'){
+    // 公募基金行业在精确采集里表示「采集全部 AMAC 指标」，不沿用预览的「合并查看」文案
+    return previewCodeOptions(kind).map(o=>o.v==='AMAC_FUND_GROUP'
+      ? {...o, l:o.l.replace('合并查看','采集全部')} : o);
+  }
   return previewCodeOptions(kind);
 }
 /* 精确采集代码下拉：首项“全部”，其后为具体指标/标的（value=代码） */
@@ -6946,11 +6951,17 @@ function handleAction(act, btn, e){
       const row = btn.closest('.ctl-row');
       const cat = row?.querySelector('[data-act="prec-cat"]')?.value || 'macro';
       const code = row?.querySelector('[data-prec-code]')?.value || '';
-      const codes = code ? [code] : [];
+      let codes = code ? [code] : [];
+      let label = `精确采集(${cat}${code?'·'+code:'·全部'})`;
+      if(cat==='macro' && code==='AMAC_FUND_GROUP'){
+        // 聚合项「公募基金行业」展开为全部 AMAC 指标代码，避免后端收到展示用占位符
+        codes = (State.CATALOG.macro||[]).filter(x=>x.category==='公募基金行业').map(x=>x.code);
+        if(!codes.length){ toast('未加载到公募基金指标目录，请刷新页面重试','warn'); break; }
+        label = `精确采集(宏观·公募基金行业·${codes.length}项)`;
+      }
       const start = row?.querySelector('[data-prec-start]')?.value||'';
       const end = row?.querySelector('[data-prec-end]')?.value||'';
       const payload = {category:cat,codes,start,end};
-      let label = `精确采集(${cat}${code?'·'+code:'·全部'})`;
       if(cat==='trade' && code==='risk_premium'){
         const panel = precRowPanel(row);
         const picked = precSelectedCodes(panel);

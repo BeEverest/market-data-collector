@@ -39,7 +39,7 @@ from market_data.collectors.trade import collect_trade
 from market_data.premium_series import COLLECTED_RISK_PREMIUM_SERIES
 from market_data.collectors.etf import fetch_nav, get_trade_dates
 from market_data.collectors.index import INDEX_CATALOG
-from market_data.collectors.macro import CODE_TO_IFACE
+from market_data.collectors.macro import CODE_TO_IFACE, resolve_target_codes
 from market_data.collectors.rate_limit import (
     configure as configure_rate_limit,
     configure_nav as configure_nav_rate_limit,
@@ -903,11 +903,9 @@ def collect_interface(
 
     added_macro = added_etf = added_index = 0
     if category == "macro":
-        code_set = set(codes) if codes else None
-        # 由指标代码推导需要调用的底层接口，避免无谓调用
-        only = None
-        if code_set:
-            only = {CODE_TO_IFACE[c] for c in code_set if c in CODE_TO_IFACE} or None
+        # 由指标代码推导需要调用的底层接口，避免无谓调用；
+        # 聚合代码（公募基金行业）展开为真实指标，未知代码直接报错，绝不回退全量。
+        code_set, only = resolve_target_codes(codes)
         s_date = start or config.get("macro", {}).get("start_date") or None
         patch = collect_macro(
             start_date=s_date, end_date=end or None, monitor=monitor,

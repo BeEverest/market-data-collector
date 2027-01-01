@@ -922,6 +922,8 @@ function dashShell(grp){
     : grp==='bond' ? '中国 / 美国国债收益率各一图 + 中美国债利差（美 − 中）+ 美债 10Y−2Y 利差 · 1/2/5/10/30 年 · 单位 % · 期限多选共用 · 刻度步长自适应纵轴'
     : grp==='valuation' ? ''
     : grp==='trade' ? '图1–图6 共用所选日期区间 · 图5/图6 按所选区间全部样本计算 10/50/90 分位与当前百分位（融资不跨 2023-08-28 断点）' : '';
+  const macroSnapBox = (grp==='macro'||grp==='macro_us'||grp==='fund')
+    ? '<div data-macro-snap style="margin-bottom:12px"></div>' : '';
   const ctl = grp==='financing'
     ? ''  // 融资回报为年度序列，不随日期区间/时间窗口筛选
     : `${overlay}${grp==='bond'?bondTermPicker():''}${grp==='fund'?fundTypePicker():''}
@@ -932,5 +934,5 @@ function dashShell(grp){
   return `<div class="card"><div class="card-header"><h3><i class="ti ti-chart-line" style="color:var(--blue)"></i> ${title}</h3>
       <div style="flex:1"></div><button class="btn btn-sm" data-act="dash-refresh"><i class="ti ti-refresh"></i> 刷新图表</button><span class="hint" data-dash-meta></span></div>
     <div class="card-body">${dimTabs}${valTabs}${tradeTabs}${futuresModeTabs}${flowCards}${ctl?`<div class="ctl-params" style="margin-bottom:12px">${ctl}</div>`:''}
-      <div class="grid-2 ${(grp==='trade'||grp==='futures')?'one-col':''}" data-dash-charts></div>${valNotes}</div></div>`;
+      ${macroSnapBox}<div class="grid-2 ${(grp==='trade'||grp==='futures')?'one-col':''}" data-dash-charts></div>${valNotes}</div></div>`;
 }

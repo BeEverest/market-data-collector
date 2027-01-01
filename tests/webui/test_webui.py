@@ -4656,7 +4656,7 @@ class TestDashboardNewViews:
         # 顶部第三个标签为「基金行业」
         assert [b.inner_text() for b in cn.locator(".macro-dim-tab").all()] == [
             "中国", "美国", "基金行业"]
-        _click_tab_and_wait(page, '#v-dashmacro .macro-dim-tab[data-macro-dim="fund"]', "dashfund")
+        _click_tab_and_wait(page, '#v-dashmacro_us .macro-dim-tab[data-macro-dim="fund"]', "dashfund")
         # 视图激活可能早于看板数据回填，等 DB.fund 就绪后再断言
         page.wait_for_function(
             "() => ((State.DB.fund && State.DB.fund.charts) || []).length === 2", timeout=20000)
@@ -6463,3 +6463,71 @@ class TestPremiumSeriesPreciseCollectWebUI:
         assert "权益溢价与指数估值" in calls[0]["label"] and "12项" in calls[0]["label"]
         assert page._js_errors == []
 
+
+
+class TestMacroTwoPeriodSnapCard:
+    """宏观顶部「最近两期速览」卡片：三 Tab 各自指标组、随所选区间动态生成、点击联动高亮。"""
+
+    def test_cn_snap_values_and_click_linkage(self, page):
+        _switch(page, "dashmacro")
+        view = page.locator("#v-dashmacro")
+        head = view.locator("[data-macro-snap] .card-header").inner_text()
+        assert "最近两期速览" in head and "新" in head
+        tiles = view.locator("[data-macro-snap] .macro-snap-tile")
+        assert tiles.count() == 12
+        first = tiles.first
+        assert "制造业PMI" in first.inner_text()
+        # 种子最后两期：2026-09 49.85 → 2026-10 49.90，点差 +0.05 点
+        assert "49.85" in first.inner_text() and "49.90" in first.inner_text()
+        assert "+0.05 点" in first.inner_text()
+        assert "2026-09 → 2026-10" in (first.get_attribute("title") or "")
+        # 金额类按相对变化率：出口额 4000 → 4100（+2.50%）
+        exp = next(t for t in tiles.all()
+                   if "出口额" in t.inner_text() and "亿美元" in t.inner_text())
+        assert "+2.56%" in exp.inner_text()
+        # 点击卡片 → 定位并高亮制造业 PMI 图
+        first.click()
+        page.wait_for_function(
+            """() => document.querySelector('#v-dashmacro [data-chart-card="pmi"]')
+                    ?.classList.contains('macro-snap-flash')""", timeout=10000)
+        assert page._js_errors == []
+
+    def test_us_and_fund_groups_and_range_dynamic(self, page):
+        _switch(page, "dashmacro")
+        # 改区间为 2026-01 ~ 2026-06 → 卡片两期随区间变化为 2026-05 → 2026-06
+        page.locator('#v-dashmacro [data-range-start]').fill('2026-01-01')
+        page.locator('#v-dashmacro [data-range-end]').fill('2026-06-30')
+        page.locator('#v-dashmacro [data-range-end]').dispatch_event('change')
+        page.wait_for_function(
+            """() => document.querySelector('#v-dashmacro [data-macro-snap] .macro-snap-tile')
+                    ?.title.includes('2026-05 → 2026-06')""", timeout=15000)
+        first = page.locator('#v-dashmacro [data-macro-snap] .macro-snap-tile').first
+        assert "2026-05 → 2026-06" in (first.get_attribute("title") or "")
+        assert "49.65" in first.inner_text() and "49.70" in first.inner_text()  # i=5/6
+
+        # 美国 Tab：8 张卡，美国 CPI 同比恒 3.7 → 0.00 pp
+        _click_tab_and_wait(page, '#v-dashmacro .macro-dim-tab[data-macro-dim="macro_us"]',
+                            "dashmacro_us")
+        us = page.locator('#v-dashmacro_us [data-macro-snap] .macro-snap-tile')
+        assert us.count() == 8
+        assert [t.get_attribute("data-snap-chart") for t in us.all()] == [
+            "us_gdp", "us_prices", "us_prices", "us_prices",
+            "us_employment", "us_employment", "us_rates", "us_rates"]
+        cpi = us.nth(1)
+        assert "美国CPI同比" in cpi.inner_text() and "0.00 pp" in cpi.inner_text()
+        cpi.click()
+        page.wait_for_function(
+            """() => document.querySelector('#v-dashmacro_us [data-chart-card="us_prices"]')
+                    ?.classList.contains('macro-snap-flash')""", timeout=10000)
+
+        # 基金行业 Tab：8 张卡，含规模总量与分类净值
+        _click_tab_and_wait(page, '#v-dashmacro_us .macro-dim-tab[data-macro-dim="fund"]', "dashfund")
+        fund = page.locator('#v-dashfund [data-macro-snap] .macro-snap-tile')
+        assert fund.count() == 8
+        assert "公募基金净值" in fund.first.inner_text()
+        assert "股票基金净值" in fund.nth(3).inner_text()
+        fund.first.click()
+        page.wait_for_function(
+            """() => document.querySelector('#v-dashfund [data-chart-card="amac_fund_scale"]')
+                    ?.classList.contains('macro-snap-flash')""", timeout=10000)
+        assert page._js_errors == []

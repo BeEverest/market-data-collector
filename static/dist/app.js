@@ -3469,6 +3469,8 @@ function dashShell(grp){
     : grp==='bond' ? '中国 / 美国国债收益率各一图 + 中美国债利差（美 − 中）+ 美债 10Y−2Y 利差 · 1/2/5/10/30 年 · 单位 % · 期限多选共用 · 刻度步长自适应纵轴'
     : grp==='valuation' ? ''
     : grp==='trade' ? '图1–图6 共用所选日期区间 · 图5/图6 按所选区间全部样本计算 10/50/90 分位与当前百分位（融资不跨 2023-08-28 断点）' : '';
+  const macroSnapBox = (grp==='macro'||grp==='macro_us'||grp==='fund')
+    ? '<div data-macro-snap style="margin-bottom:12px"></div>' : '';
   const ctl = grp==='financing'
     ? ''  // 融资回报为年度序列，不随日期区间/时间窗口筛选
     : `${overlay}${grp==='bond'?bondTermPicker():''}${grp==='fund'?fundTypePicker():''}
@@ -3479,7 +3481,7 @@ function dashShell(grp){
   return `<div class="card"><div class="card-header"><h3><i class="ti ti-chart-line" style="color:var(--blue)"></i> ${title}</h3>
       <div style="flex:1"></div><button class="btn btn-sm" data-act="dash-refresh"><i class="ti ti-refresh"></i> 刷新图表</button><span class="hint" data-dash-meta></span></div>
     <div class="card-body">${dimTabs}${valTabs}${tradeTabs}${futuresModeTabs}${flowCards}${ctl?`<div class="ctl-params" style="margin-bottom:12px">${ctl}</div>`:''}
-      <div class="grid-2 ${(grp==='trade'||grp==='futures')?'one-col':''}" data-dash-charts></div>${valNotes}</div></div>`;
+      ${macroSnapBox}<div class="grid-2 ${(grp==='trade'||grp==='futures')?'one-col':''}" data-dash-charts></div>${valNotes}</div></div>`;
 }
 ;
 
@@ -5469,6 +5471,122 @@ function macroKpiHtml(chart){
   return `<span class="macro-kpi" data-macro-kpi="${esc(id)}" title="${title}">`
     + `最新 ${parts.join(' · ')}</span>`;
 }
+/* ===== 宏观顶部「最近两期速览」卡片 =====
+ * 三个 Tab（中国 macro / 美国 macro_us / 基金行业 fund）各配一组指标；
+ * 指标与数值取自 renderDash 已完成区间筛选后的图表 series，因此随所选时间区间动态生成；
+ * 每个序列按自身最近两期有效点展示（不插值），点击卡片定位并高亮对应图表。
+ * 环比口径：金额/余额/总额/份额类 = (本期 − 上期) ÷ |上期| × 100%；
+ *          同比增速/累计增长/指数/景气/利率类 = 本期 − 上期（百分点 pp / 指数点）。
+ */
+const MACRO_SNAP_SPECS = {
+  macro: [
+    {chart:'pmi', series:'制造业PMI', label:'制造业PMI', unit:'', delta:'diff', diffUnit:'点'},
+    {chart:'pmi', series:'非制造业PMI', label:'非制造业PMI', unit:'', delta:'diff', diffUnit:'点'},
+    {chart:'price', series:'CPI同比', label:'CPI同比', unit:'%', delta:'diff', diffUnit:'pp'},
+    {chart:'price', series:'PPI同比', label:'PPI同比', unit:'%', delta:'diff', diffUnit:'pp'},
+    {chart:'price', series:'社零同比', label:'社零同比', unit:'%', delta:'diff', diffUnit:'pp'},
+    {chart:'industrial_value', series:'规上工业增加值同比增长', label:'规上工业增加值同比', unit:'%', delta:'diff', diffUnit:'pp'},
+    {chart:'fai_investment', series:'固定资产投资额累计增长', label:'固定资产投资累计增长', unit:'%', delta:'diff', diffUnit:'pp'},
+    {chart:'money_gap', series:'M1同比增速', label:'M1同比', unit:'%', delta:'diff', diffUnit:'pp'},
+    {chart:'money_gap', series:'M2同比增速', label:'M2同比', unit:'%', delta:'diff', diffUnit:'pp'},
+    {chart:'credit', series:'社融存量同比', label:'社融存量同比', unit:'%', delta:'diff', diffUnit:'pp'},
+    {chart:'import_export', series:'出口额', label:'出口额', unit:'亿美元', delta:'rel'},
+    {chart:'import_export', series:'进口额', label:'进口额', unit:'亿美元', delta:'rel'},
+  ],
+  macro_us: [
+    {chart:'us_gdp', series:'美国GDP季调环比', label:'美国GDP季调环比', unit:'%', delta:'diff', diffUnit:'pp'},
+    {chart:'us_prices', series:'美国CPI同比', label:'美国CPI同比', unit:'%', delta:'diff', diffUnit:'pp'},
+    {chart:'us_prices', series:'美国核心CPI同比', label:'美国核心CPI同比', unit:'%', delta:'diff', diffUnit:'pp'},
+    {chart:'us_prices', series:'美国核心PPI同比', label:'美国核心PPI同比', unit:'%', delta:'diff', diffUnit:'pp'},
+    {chart:'us_employment', series:'美国新增非农就业人数', label:'新增非农就业', unit:'千人', delta:'rel'},
+    {chart:'us_employment', series:'美国失业率', label:'美国失业率', unit:'%', delta:'diff', diffUnit:'pp'},
+    {chart:'us_rates', series:'联邦基金目标利率上限', label:'联邦基金上限', unit:'%', delta:'diff', diffUnit:'pp'},
+    {chart:'us_rates', series:'联邦基金目标利率下限', label:'联邦基金下限', unit:'%', delta:'diff', diffUnit:'pp'},
+  ],
+  fund: [
+    {chart:'amac_fund_scale', series:'公募基金净值', label:'公募基金净值', unit:'万亿元', delta:'rel'},
+    {chart:'amac_fund_scale', series:'公募基金份额', label:'公募基金份额', unit:'万亿份', delta:'rel'},
+    {chart:'amac_fund_scale', series:'公募基金数量', label:'公募基金数量', unit:'千只', delta:'rel'},
+    {chart:'amac_fund_class', series:'股票基金', valueKind:'净值', label:'股票基金净值', unit:'万亿元', delta:'rel'},
+    {chart:'amac_fund_class', series:'混合基金', valueKind:'净值', label:'混合基金净值', unit:'万亿元', delta:'rel'},
+    {chart:'amac_fund_class', series:'债券基金', valueKind:'净值', label:'债券基金净值', unit:'万亿元', delta:'rel'},
+    {chart:'amac_fund_class', series:'货币市场基金', valueKind:'净值', label:'货币基金净值', unit:'万亿元', delta:'rel'},
+    {chart:'amac_fund_class', series:'QDII基金', valueKind:'净值', label:'QDII基金净值', unit:'万亿元', delta:'rel'},
+  ],
+};
+function macroSnapLastTwo(data){
+  const pts = [];
+  for(const p of (Array.isArray(data)?data:[])){
+    if(!Array.isArray(p) || p[1]==null || p[1]==='') continue;
+    const n = Number(p[1]);
+    if(!Number.isFinite(n)) continue;
+    pts.push({date:String(p[0]==null?'':p[0]).slice(0,10), value:n});
+  }
+  if(pts.length<2) return null;
+  return {prev:pts[pts.length-2], cur:pts[pts.length-1]};
+}
+function macroSnapDate(d, isQuarter){
+  const s = String(d||'');
+  if(isQuarter && /^(\d{4})-(03|06|09|12)/.test(s)) return `${RegExp.$1}Q${Number(RegExp.$2)/3}`;
+  return s.slice(0,7) || '—';
+}
+function macroSnapNum(v){
+  return Number(v).toLocaleString('zh-CN',{minimumFractionDigits:2, maximumFractionDigits:2});
+}
+function macroSnapFocus(chartId, tileEl){
+  const view = tileEl.closest('.view') || document;
+  const card = view.querySelector(`[data-chart-card="${chartId}"]`);
+  if(!card) return;
+  card.scrollIntoView({behavior:'smooth', block:'center'});
+  card.classList.remove('macro-snap-flash');
+  void card.offsetWidth;
+  card.classList.add('macro-snap-flash');
+  clearTimeout(card._macroSnapTimer);
+  card._macroSnapTimer = setTimeout(()=>card.classList.remove('macro-snap-flash'), 2200);
+}
+function renderMacroSnap(host, charts, grp){
+  if(!host) return;
+  const specs = MACRO_SNAP_SPECS[grp];
+  if(!specs || !specs.length){ host.innerHTML=''; return; }
+  const byChart = new Map((charts||[]).map(c=>[c && c.id, c]));
+  const tiles = specs.map(sp=>{
+    const c = byChart.get(sp.chart);
+    const s = (c?.series||[]).find(x=>x && x.name===sp.series
+      && (!sp.valueKind || x.value_kind===sp.valueKind));
+    const two = macroSnapLastTwo(s?.data);
+    const isQuarter = sp.chart==='gdp_trade';
+    if(!two){
+      return `<div class="macro-snap-tile" data-snap-chart="${esc(sp.chart)}" title="${esc(sp.label)} · 当前区间有效样本不足两期，点击定位对应图表">
+        <div class="macro-snap-name"><span>${esc(sp.label)}</span><em>样本不足</em></div>
+        <div class="macro-snap-vals"><span class="prev">—</span><span class="arrow">→</span><span class="cur">—</span></div>
+        <div class="macro-snap-chg"><span class="pill flat">—</span><span class="rule">${sp.delta==='rel'?'环比%':(sp.diffUnit==='pp'?'百分点':'点差')}</span></div>
+      </div>`;
+    }
+    const diff = two.cur.value - two.prev.value;
+    const chgTxt = sp.delta==='rel'
+      ? (Math.abs(two.prev.value)>1e-12 ? `${diff/Math.abs(two.prev.value)*100>=0?'+':''}${(diff/Math.abs(two.prev.value)*100).toFixed(2)}%` : '—')
+      : `${diff>=0?'+':''}${diff.toFixed(2)} ${sp.diffUnit||'pp'}`;
+    const dir = Math.abs(diff)<1e-9 ? 'flat' : (diff>0?'up':'down');
+    const d0 = macroSnapDate(two.prev.date, isQuarter);
+    const d1 = macroSnapDate(two.cur.date, isQuarter);
+    const period = (d0 && d0!==d1) ? `${d0} → ${d1}` : (d1 || '—');
+    const title = `${period} · 点击定位到「${c?.title||sp.chart}」`;
+    return `<div class="macro-snap-tile" data-snap-chart="${esc(sp.chart)}" title="${esc(title)}">
+      <div class="macro-snap-name"><span>${esc(sp.label)}</span><em>${esc(period)}</em></div>
+      <div class="macro-snap-vals"><span class="prev">${macroSnapNum(two.prev.value)}</span><span class="arrow">→</span><span class="cur">${macroSnapNum(two.cur.value)}${sp.unit?`<small>${esc(sp.unit)}</small>`:''}</span></div>
+      <div class="macro-snap-chg"><span class="pill ${dir}">${esc(chgTxt)}</span><span class="rule">${sp.delta==='rel'?'环比%':(sp.diffUnit==='pp'?'百分点':'点差')}</span></div>
+    </div>`;
+  });
+  host.innerHTML = `<div class="card macro-snap-card">
+    <div class="card-header"><h3><i class="ti ti-chart-dots" style="color:var(--blue)"></i> 最近两期速览 <span class="tag new">新</span></h3>
+      <span class="sub">按当前所选区间 · 各指标最近两期有效值 · 环比变化 · 红涨绿跌</span></div>
+    <div class="card-body"><div class="macro-snap-grid">${tiles.join('')}</div>
+      <div class="macro-snap-note"><b>口径</b>：金额 / 余额 / 总额 / 份额类环比 = (本期 − 上期) ÷ |上期| × 100%；同比增速 / 累计增长 / 指数 / 景气 / 利率类环比 = 本期 − 上期（百分点 pp / 指数点）。各指标按自身最近两期有效样本计算、不插值；点击卡片定位并高亮对应图表。</div>
+    </div></div>`;
+  host.querySelectorAll('[data-snap-chart]').forEach(el=>{
+    el.addEventListener('click',()=>macroSnapFocus(el.dataset.snapChart, el));
+  });
+}
 /* 图5/图6 标题栏「当前值 · 百分位」徽标：当前值在所选时间区间全部样本中的排名百分位 */
 function tradePctKpiHtml(chart){
   const st = chart.stats || {};
@@ -6330,6 +6448,10 @@ function renderDash(){
   box.innerHTML = valEmpty
     ? '<div class="val-empty" data-val-empty style="padding:42px 12px;text-align:center;color:var(--muted);font-size:13px">该区间无数据，请调整日期范围</div>'
     : cardsHtml;
+  // 宏观三个 Tab 顶部「最近两期速览」卡片：按当前区间筛选后的图表序列动态生成
+  if(grp==='macro'||grp==='macro_us'||grp==='fund'){
+    renderMacroSnap(view.querySelector('[data-macro-snap]'), list, grp);
+  }
   const meta = view.querySelector('[data-dash-meta]');
   const dimLabel = ETF_DIMS.find(x=>x[0]===State.etfDim)?.[1]||'';
   const periodLabel = ETF_PERIODS.find(x=>x[0]===State.etfPeriod)?.[1]||'日';

@@ -467,6 +467,10 @@ function renderDash(){
   box.innerHTML = valEmpty
     ? '<div class="val-empty" data-val-empty style="padding:42px 12px;text-align:center;color:var(--muted);font-size:13px">该区间无数据，请调整日期范围</div>'
     : cardsHtml;
+  // 宏观三个 Tab 顶部「最近两期速览」卡片：按当前区间筛选后的图表序列动态生成
+  if(grp==='macro'||grp==='macro_us'||grp==='fund'){
+    renderMacroSnap(view.querySelector('[data-macro-snap]'), list, grp);
+  }
   const meta = view.querySelector('[data-dash-meta]');
   const dimLabel = ETF_DIMS.find(x=>x[0]===State.etfDim)?.[1]||'';
   const periodLabel = ETF_PERIODS.find(x=>x[0]===State.etfPeriod)?.[1]||'日';

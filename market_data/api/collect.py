@@ -522,6 +522,164 @@ def api_import_hs300_dd(payload: dict):
             "run_id": run_id}
 
 
+@router.post("/api/import/risk_premium")
+def api_import_risk_premium(payload: dict):
+    """人工导入权益溢价/指数 PE/PB 原始数据（幂等 upsert，可重算所选序列百分位）。
+
+    body：``{"rows": [{trade_date, series_code, risk_premium, close?, ratio?, source?, collected_at?}],
+    "source": "可选默认来源", "run_id": "可选", "recompute": true}``；单次最多 5000 行。
+    ``series_code`` 必须为 premium_series.RISK_PREMIUM_SERIES 中的已定义代码；校验失败的行跳过并在
+    ``invalid`` 返回原因。导入完成后默认重算所选序列的 6 窗口百分位（写入 trade_risk_premium_percentile）。
+    """
+    import math
+
+    import pandas as pd
+
+    from market_data.premium_series import RISK_PREMIUM_BY_CODE
+    from market_data.processors.trade import recompute_premium_percentiles_for_series
+
+    rows = payload.get("rows") if isinstance(payload, dict) else None
+    if not isinstance(rows, list) or not rows:
+        raise HTTPException(status_code=400, detail="rows 需为非空数组")
+    if len(rows) > 5000:
+        raise HTTPException(status_code=400, detail="单次导入不超过 5000 行")
+    db = runtime._db_path(runtime._cfg())
+    if not db:
+        raise HTTPException(status_code=400, detail="当前为文件模式，导入需要启用 SQLite 存储")
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    default_source = str(payload.get("source") or "本地数据导入")
+    run_id = str(payload.get("run_id") or f"{datetime.now():%Y%m%d_%H%M%S}_risk_premium_import")
+    cleaned: list[dict] = []
+    invalid: list[dict] = []
+    for idx, item in enumerate(rows):
+        if not isinstance(item, dict):
+            invalid.append({"index": idx, "error": "行需为对象"})
+            continue
+        date = str(item.get("trade_date") or "").strip()[:10]
+        try:
+            datetime.strptime(date, "%Y-%m-%d")
+        except ValueError:
+            invalid.append({"index": idx, "error": f"交易日期无效：{date!r}"})
+            continue
+        code = str(item.get("series_code") or "").strip()
+        meta = RISK_PREMIUM_BY_CODE.get(code)
+        if meta is None:
+            invalid.append({"index": idx, "date": date, "error": f"未知序列代码：{code!r}"})
+            continue
+        raw_val = item.get("risk_premium")
+        if raw_val is None or raw_val == "":
+            value = None
+        elif (isinstance(raw_val, bool) or not isinstance(raw_val, (int, float))
+              or not math.isfinite(float(raw_val))):
+            invalid.append({"index": idx, "date": date,
+                            "error": f"risk_premium 需为数字：{raw_val!r}"})
+            continue
+        else:
+            value = float(raw_val)
+        raw_close = item.get("close")
+        if raw_close is None or raw_close == "":
+            close = None
+        elif (isinstance(raw_close, bool) or not isinstance(raw_close, (int, float))
+              or not math.isfinite(float(raw_close))):
+            invalid.append({"index": idx, "date": date, "error": f"close 需为数字：{raw_close!r}"})
+            continue
+        else:
+            close = float(raw_close)
+        cleaned.append({
+            "trade_date": date, "series_code": code,
+            "series_name": str(item.get("series_name") or meta.get("name") or code),
+            "risk_premium": value, "close": close, "ratio": None,
+            "source": str(item.get("source") or default_source),
+            "collected_at": str(item.get("collected_at") or now),
+        })
+    if not cleaned:
+        raise HTTPException(status_code=400,
+                            detail={"message": "没有可导入的有效行", "invalid": invalid[:20]})
+    upserted = storage.upsert_trade_risk_premium(db, pd.DataFrame(cleaned), run_id=run_id)
+    codes = sorted({r["series_code"] for r in cleaned})
+    pct_n = 0
+    if payload.get("recompute", True):
+        pct_n = recompute_premium_percentiles_for_series(db, codes, run_id=run_id)
+    runtime._invalidate_dash_cache()
+    dates = [r["trade_date"] for r in cleaned]
+    logger.info("Web 导入权益溢价/指数估值原始数据：%d 行（%s ~ %s），跳过 %d 行，重算百分位 %d 行",
+                upserted, min(dates), max(dates), len(invalid), pct_n)
+    return {"ok": True, "upserted": upserted, "skipped": len(invalid),
+            "invalid": invalid[:20], "first_date": min(dates), "last_date": max(dates),
+            "series_codes": codes, "percentile_rows": pct_n, "run_id": run_id}
+
+
+@router.post("/api/import/index_roe")
+def api_import_index_roe(payload: dict):
+    """人工导入指数 ROE_TTM 原始数据（按 index_code + trade_date 幂等 upsert）。
+
+    body：``{"rows": [{trade_date, index_code, index_name?, roe_ttm, source?, collected_at?}],
+    "source": "可选默认来源", "run_id": "可选"}``；单次最多 5000 行。
+    ``index_code`` 必须为 premium_series.INDEX_ROE_SERIES 中的已定义内码（11 指数，不含万得全A）。
+    """
+    import math
+
+    import pandas as pd
+
+    from market_data.premium_series import INDEX_ROE_BY_CODE
+
+    rows = payload.get("rows") if isinstance(payload, dict) else None
+    if not isinstance(rows, list) or not rows:
+        raise HTTPException(status_code=400, detail="rows 需为非空数组")
+    if len(rows) > 5000:
+        raise HTTPException(status_code=400, detail="单次导入不超过 5000 行")
+    db = runtime._db_path(runtime._cfg())
+    if not db:
+        raise HTTPException(status_code=400, detail="当前为文件模式，导入需要启用 SQLite 存储")
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    default_source = str(payload.get("source") or "本地数据导入")
+    run_id = str(payload.get("run_id") or f"{datetime.now():%Y%m%d_%H%M%S}_index_roe_import")
+    cleaned: list[dict] = []
+    invalid: list[dict] = []
+    for idx, item in enumerate(rows):
+        if not isinstance(item, dict):
+            invalid.append({"index": idx, "error": "行需为对象"})
+            continue
+        date = str(item.get("trade_date") or "").strip()[:10]
+        try:
+            datetime.strptime(date, "%Y-%m-%d")
+        except ValueError:
+            invalid.append({"index": idx, "error": f"交易日期无效：{date!r}"})
+            continue
+        code = str(item.get("index_code") or "").strip()
+        meta = INDEX_ROE_BY_CODE.get(code)
+        if meta is None:
+            invalid.append({"index": idx, "date": date, "error": f"未知指数内码：{code!r}"})
+            continue
+        raw_val = item.get("roe_ttm")
+        if raw_val is None or raw_val == "":
+            value = None
+        elif (isinstance(raw_val, bool) or not isinstance(raw_val, (int, float))
+              or not math.isfinite(float(raw_val))):
+            invalid.append({"index": idx, "date": date, "error": f"roe_ttm 需为数字：{raw_val!r}"})
+            continue
+        else:
+            value = round(float(raw_val), 4)
+        cleaned.append({
+            "trade_date": date, "index_code": code,
+            "index_name": str(item.get("index_name") or meta.get("name") or code),
+            "roe_ttm": value,
+            "source": str(item.get("source") or default_source),
+            "collected_at": str(item.get("collected_at") or now),
+        })
+    if not cleaned:
+        raise HTTPException(status_code=400,
+                            detail={"message": "没有可导入的有效行", "invalid": invalid[:20]})
+    upserted = storage.upsert_trade_index_roe(db, pd.DataFrame(cleaned), run_id=run_id)
+    runtime._invalidate_dash_cache()
+    dates = [r["trade_date"] for r in cleaned]
+    logger.info("Web 导入指数 ROE 原始数据：%d 行（%s ~ %s），跳过 %d 行",
+                upserted, min(dates), max(dates), len(invalid))
+    return {"ok": True, "upserted": upserted, "skipped": len(invalid),
+            "invalid": invalid[:20], "first_date": min(dates), "last_date": max(dates),
+            "run_id": run_id}
+
+
 @router.post("/api/collect/interface")
 def api_collect_interface(payload: dict):
     """按类别 + 指标/基金/指数代码 + 时间范围精确采集。"""

@@ -88,6 +88,7 @@ def _overview_market_watch_payload(db) -> dict:
             storage.read_trade_raw(db, "risk_premium"),
             storage.read_trade_premium_percentile(db),
             storage.read_trade_raw(db, "bond_yield"),
+            storage.read_trade_raw(db, "index_roe"),
         )
         _OVERVIEW_MARKET_CACHE.update({"key": key, "data": payload})
         return payload

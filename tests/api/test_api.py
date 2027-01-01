@@ -1154,3 +1154,88 @@ class TestTradeMarketCapApi:
         data = client.get("/api/data/mktcap").json()
         assert data["total"] == 1
         assert data["rows"][0]["A股总市值(万亿)"] == pytest.approx(99.07)
+
+
+def test_import_risk_premium_rows_and_validation(client, db_path):
+    """导入 PE/PB 序列：幂等 upsert、百分位重算、非法行跳过、预览可见。"""
+    rows = [
+        {"trade_date": "2026-12-28", "series_code": "pe_wind_a", "risk_premium": 18.5,
+         "close": 5200.0, "source": "本地数据导入", "collected_at": "2026-12-29 09:00:00"},
+        {"trade_date": "2026-12-29", "series_code": "pe_wind_a", "risk_premium": 18.6,
+         "close": 5250.0, "source": "本地数据导入", "collected_at": "2026-12-29 09:00:00"},
+        {"trade_date": "2026-12-28", "series_code": "pb_kc50", "risk_premium": 6.3,
+         "close": 1300.0, "source": "本地数据导入", "collected_at": "2026-12-29 09:00:00"},
+    ]
+    resp = client.post("/api/import/risk_premium", json={"rows": rows})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["upserted"] == 3 and data["skipped"] == 0
+    assert data["percentile_rows"] == 3
+    pe = client.get("/api/data/trade?code=index_pe&start=2026-12-28&end=2026-12-29&order=desc").json()
+    assert pe["total"] == 2
+    assert pe["rows"][0]["万得全APE(倍)"] == 18.6
+    pb = client.get("/api/data/trade?code=index_pb&start=2026-12-28&end=2026-12-29&order=desc").json()
+    assert pb["rows"][0]["科创50PB(倍)"] == 6.3
+    # 幂等：同键再导入覆盖值，不新增行
+    again = client.post("/api/import/risk_premium", json={"rows": [{
+        **rows[2], "risk_premium": 6.4}]})
+    assert again.json()["upserted"] == 1
+    raw = client.get("/api/trade/raw?table=risk_premium&limit=100").json()
+    assert raw["total"] == 3
+    pct = storage.read_trade_premium_percentile(db_path)
+    assert set(pct["series_code"]) == {"pe_wind_a", "pb_kc50"}
+    # 混合非法行：未知序列、非数字值、非法日期 → 跳过并返回原因
+    mixed = client.post("/api/import/risk_premium", json={"rows": [
+        {"trade_date": "2026-12-27", "series_code": "pe_bad", "risk_premium": 1.0},
+        {"trade_date": "2026-12-26", "series_code": "pb_kc50", "risk_premium": "abc"},
+        {"trade_date": "2026-13-01", "series_code": "pb_kc50", "risk_premium": 1.0},
+        {"trade_date": "2026-12-25", "series_code": "pb_hs300", "risk_premium": 1.3,
+         "close": 3900.0},
+    ]})
+    assert mixed.status_code == 200
+    body = mixed.json()
+    assert body["upserted"] == 1 and body["skipped"] == 3
+    errs = " ".join(x["error"] for x in body["invalid"])
+    assert "未知序列代码" in errs and "risk_premium" in errs and "交易日期无效" in errs
+    assert client.post("/api/import/risk_premium", json={"rows": []}).status_code == 400
+    assert client.post("/api/import/risk_premium", json={}).status_code == 400
+
+
+def test_import_index_roe_rows_and_validation(client, db_path):
+    """导入指数 ROE：校验内码/日期/数值、幂等 upsert、预览可见。"""
+    rows = [
+        {"trade_date": "2026-12-28", "index_code": "kczz", "index_name": "科创综指",
+         "roe_ttm": 5.25, "source": "本地数据导入", "collected_at": "2026-12-29 09:00:00"},
+        {"trade_date": "2026-12-28", "index_code": "sh", "roe_ttm": 8.6,
+         "source": "本地数据导入", "collected_at": "2026-12-29 09:00:00"},
+    ]
+    resp = client.post("/api/import/index_roe", json={"rows": rows})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["upserted"] == 2 and data["skipped"] == 0
+    raw = client.get("/api/trade/raw?table=index_roe&start=2026-12-28&end=2026-12-28").json()
+    assert raw["total"] == 2
+    by_code = {r["index_code"]: r for r in raw["rows"]}
+    assert by_code["kczz"]["roe_ttm"] == pytest.approx(5.25)
+    assert by_code["sh"]["index_name"] == "上证指数"
+    preview = client.get("/api/data/trade?code=index_roe&start=2026-12-28&end=2026-12-28").json()
+    assert preview["total"] == 2
+    # 幂等覆盖
+    again = client.post("/api/import/index_roe", json={"rows": [{
+        "trade_date": "2026-12-28", "index_code": "kczz", "roe_ttm": 5.3}]})
+    assert again.json()["upserted"] == 1
+    pct = storage.read_trade_premium_percentile(db_path)
+    assert pct.empty  # ROE 不进溢价百分位表
+    # 混合非法行：wind_a 不在 ROE 指数清单、roe_ttm 非数字、非法日期
+    mixed = client.post("/api/import/index_roe", json={"rows": [
+        {"trade_date": "2026-12-27", "index_code": "wind_a", "roe_ttm": 7.0},
+        {"trade_date": "2026-12-26", "index_code": "sh", "roe_ttm": "n/a"},
+        {"trade_date": "2026-12-25", "index_code": "zz1000", "roe_ttm": 6.0},
+    ]})
+    assert mixed.status_code == 200
+    body = mixed.json()
+    assert body["upserted"] == 1 and body["skipped"] == 2
+    errs = " ".join(x["error"] for x in body["invalid"])
+    assert "未知指数内码" in errs and "roe_ttm" in errs
+    assert client.post("/api/import/index_roe", json={"rows": []}).status_code == 400
+    assert client.post("/api/import/index_roe", json={}).status_code == 400

@@ -1,4 +1,4 @@
-"""权益溢价与指数 PE（22 序列）：派生、百分位重算、接口预览与估值看板联动。"""
+"""权益溢价与指数 PE/PB（35 序列）+ ROE：派生、百分位重算、接口预览与估值看板联动。"""
 from __future__ import annotations
 
 import pandas as pd
@@ -139,31 +139,35 @@ class TestValuationWindowStats:
         self._seed_with_old(db_path)
         self._build_book(db_path)
 
-        # 近1年 + 万得全A Tab：只返回 2 张图，附带 meta
+        # 近1年 + 万得全A Tab：4 张图（2 权益溢价 + 全A PE + 全A PB），附带 meta
         near = client.get("/api/dashboard/valuation",
                           params={"months": 12, "dim": "wind_a"})
         assert near.status_code == 200
         assert near.headers.get("x-dash-cache") == "snapshot"
         d = near.json()
-        assert [c["id"] for c in d["charts"]] == ["val_wind_fed", "val_wind_dividend"]
+        assert [c["id"] for c in d["charts"]] == [
+            "val_wind_fed", "val_wind_dividend", "val_pe_wind_a", "val_pb_wind_a"]
         assert d["meta"]["dim"] == "wind_a"
         assert d["meta"]["actual"] == {
             "start": "2026-11-18", "end": "2026-11-22", "days": 5}
         assert d["meta"]["available"] == {
             "start": "2024-01-15", "end": "2026-11-22", "days": 6}
 
-        # 科技 Tab：只返回 3 张指数 PE 图（即使序列未入库也保留空图骨架）
+        # 科技 Tab：9 张图（3 PE + 3 PB + 3 ROE；即使序列未入库也保留空图骨架）
         tech = client.get("/api/dashboard/valuation",
                           params={"months": 12, "dim": "tech"}).json()
         assert [c["id"] for c in tech["charts"]] == [
-            "val_pe_kc50", "val_pe_cyb", "val_pe_kczz"]
+            "val_pe_kc50", "val_pe_cyb", "val_pe_kczz",
+            "val_pb_kc50", "val_pb_cyb", "val_pb_kczz",
+            "val_roe_kc50", "val_roe_cyb", "val_roe_kczz"]
 
         # 自定义区间 + dim：从该 Tab 的全量快照切片，stats 与 meta.actual 同步重算
         custom = client.get("/api/dashboard/valuation", params={
             "months": 12, "dim": "wind_a",
             "start": "2026-11-20", "end": "2026-11-21",
         }).json()
-        assert [c["id"] for c in custom["charts"]] == ["val_wind_fed", "val_wind_dividend"]
+        assert [c["id"] for c in custom["charts"]] == [
+            "val_wind_fed", "val_wind_dividend", "val_pe_wind_a", "val_pb_wind_a"]
         st = custom["charts"][0]["stats"]
         assert st["n"] == 2 and st["mean"] == pytest.approx(4.5)
         assert custom["meta"]["actual"] == {
@@ -204,8 +208,8 @@ class TestPremiumPercentileApi:
         # 未重算前百分位表为空
         before = client.get("/api/data/premium-percentile").json()
         assert before["total"] == 0 and before["rows"] == []
-        assert len(before["series"]) == 22
-        assert before["series"][-1] == {"code": "pe_zzhl", "name": "中证红利PE", "unit": "倍"}
+        assert len(before["series"]) == 35
+        assert before["series"][-1] == {"code": "pb_wind_a", "name": "万得全APB", "unit": "倍"}
 
         # 全量重算同时生成权益溢价百分位
         recalc = client.post("/api/trade/recompute", json={"full": True})
@@ -261,7 +265,7 @@ class TestPremiumPercentileApi:
         assert row["中证红利收盘"] == pytest.approx(5500.0)
         assert "韭圈儿" in row["数据来源"]
         # 重算后派生行会带计算时间，采集时间取当日各序列最新时间
-        assert row["采集时间"] and row["采集时间"].startswith("2026-")
+        assert row["采集时间"] and len(row["采集时间"]) == 19
         # 数据预览 tab 也能读到百分位（与独立接口同口径）
         via_trade = client.get("/api/data/trade?code=premium_percentile").json()
         assert via_trade["total"] == 35
@@ -284,15 +288,22 @@ class TestPremiumPercentileApi:
         assert pct["rows"][0]["pct_6m"] == pytest.approx(90.0)
         assert pct["rows"][0]["n_6m"] == 5
 
-        # 估值看板：17 图（原 7 + 指数 PE 10），每图带区间均值/10-20-50-80-90 分位/当前百分位；
-        # 未入库的 PE 序列返回空图，摘要仍只含已有数据的 7 指标
+        # 估值看板：42 图（权益溢价 7 + 指数 PE 12 + 指数 PB 12 + 指数 ROE 11），
+        # 每图带区间均值/10-20-50-80-90 分位/当前百分位；
+        # 未入库的 PE/PB/ROE 序列返回空图，摘要仍只含已有数据的 7 指标
         dash = client.get("/api/dashboard/valuation").json()
-        assert [c["id"] for c in dash["charts"]] == [
+        assert len(dash["charts"]) == 42
+        assert [c["id"] for c in dash["charts"]][:19] == [
             "val_hs300_fed", "val_hs300_dividend", "val_wind_fed", "val_wind_dividend",
             "val_csi_dividend_fed", "val_csi_dividend_yield", "val_csi_dividend",
             "val_pe_kc50", "val_pe_cyb", "val_pe_kczz",
             "val_pe_csi500", "val_pe_csi1000", "val_pe_csi2000",
-            "val_pe_ndx", "val_pe_spx", "val_pe_hs300", "val_pe_zzhl"]
+            "val_pe_ndx", "val_pe_spx", "val_pe_hs300", "val_pe_zzhl",
+            "val_pe_sh", "val_pe_wind_a"]
+        assert [c["id"] for c in dash["charts"]][-11:] == [
+            "val_roe_sh", "val_roe_hs300", "val_roe_kc50", "val_roe_cyb",
+            "val_roe_zzhl", "val_roe_zz500", "val_roe_kczz", "val_roe_zz1000",
+            "val_roe_zz2000", "val_roe_ndx", "val_roe_spx"]
         prem = dash["summary"]["premiums"]
         assert len(prem) == 7
         assert prem[0]["series_code"] == "hs300_fed"
@@ -374,7 +385,7 @@ class TestIndexPePreviewAndDashboard:
             "交易日期", "科创50PE(倍)", "创业板指PE(倍)", "上证指数PE(倍)",
             "科创综指PE(倍)", "中证500PE(倍)", "中证1000PE(倍)",
             "中证2000PE(倍)", "纳斯达克100PE(倍)", "标普500PE(倍)",
-            "沪深300PE(倍)", "中证红利PE(倍)",
+            "沪深300PE(倍)", "中证红利PE(倍)", "万得全APE(倍)",
             "数据来源", "采集时间"]
         row = pe["rows"][0]
         assert row["交易日期"] == "2026-11-22"
@@ -548,3 +559,86 @@ class TestIndexPePreviewAndDashboard:
         pct = storage.read_trade_premium_percentile(db_path)
         assert "pe_kc50" in set(pct["series_code"])
         assert "csi_dividend" in set(pct["series_code"])
+
+
+def _seed_pb_roe(db_path) -> None:
+    """写入 2 个 PB 序列 + 1 个 ROE 指数（5 个交易日），供 PB/ROE 补齐验证。"""
+    pb_values = {
+        "pb_kc50": ([6.0, 6.1, 6.2, 6.3, 6.4], 1300.0),
+        "pb_wind_a": ([1.5, 1.55, 1.6, 1.65, 1.7], 5000.0),
+    }
+    rows = []
+    for code, (vals, close) in pb_values.items():
+        for day, v in zip(DATES, vals):
+            rows.append({
+                "trade_date": day, "series_code": code,
+                "risk_premium": v, "ratio": None, "close": close,
+                "avg": None, "upper1std": None, "lower1std": None,
+                "upper2std": None, "lower2std": None,
+                "source": "韭圈儿·指数估值(pb)",
+                "collected_at": "2026-11-23 08:00:00",
+            })
+    storage.upsert_trade_risk_premium(db_path, pd.DataFrame(rows), "seed_pb")
+    roe_rows = [{
+        "trade_date": day, "index_code": "kc50", "index_name": "科创50",
+        "roe_ttm": 10.0 + i, "source": "韭圈儿·指数估值(metric=roe)",
+        "collected_at": "2026-11-23 08:00:00",
+    } for i, day in enumerate(DATES)]
+    storage.upsert_trade_index_roe(db_path, pd.DataFrame(roe_rows), "seed_roe")
+
+
+class TestIndexPbRoeCoverage:
+    def test_index_pb_wide_preview_and_full_a_pe(self, client, db_path):
+        _seed_premium(db_path)
+        _seed_pe(db_path)
+        _seed_pb_roe(db_path)
+        pb = client.get("/api/data/trade?code=index_pb").json()
+        assert pb["total"] == 5
+        assert pb["columns"] == [
+            "交易日期", "科创50PB(倍)", "创业板指PB(倍)", "上证指数PB(倍)",
+            "科创综指PB(倍)", "中证500PB(倍)", "中证1000PB(倍)",
+            "中证2000PB(倍)", "纳斯达克100PB(倍)", "标普500PB(倍)",
+            "沪深300PB(倍)", "中证红利PB(倍)", "万得全APB(倍)",
+            "数据来源", "采集时间"]
+        row = pb["rows"][0]
+        assert row["交易日期"] == "2026-11-22"
+        assert row["科创50PB(倍)"] == pytest.approx(6.4)
+        assert row["万得全APB(倍)"] == pytest.approx(1.7)
+        assert row["沪深300PB(倍)"] is None
+        assert "指数估值" in row["数据来源"]
+        # index_pb 不是独立采集来源，精确采集 400 拒绝
+        bad = client.post("/api/collect/interface", json={
+            "category": "trade", "codes": ["index_pb"],
+            "start": "2026-11-22", "end": "2026-11-22"})
+        assert bad.status_code == 400
+        assert "仅用于数据预览展示" in bad.json()["detail"]
+
+    def test_pb_and_roe_dashboard_charts_and_overview_metrics(self, client, db_path):
+        _seed_premium(db_path)
+        _seed_pe(db_path)
+        _seed_pb_roe(db_path)
+        dash = client.get("/api/dashboard/valuation?dim=tech").json()
+        pb_chart = next(c for c in dash["charts"] if c["id"] == "val_pb_kc50")
+        assert pb_chart["metric_label"] == "PB"
+        assert pb_chart["metric_unit"] == "倍"
+        assert [s["name"] for s in pb_chart["series"]] == ["PB", "科创50"]
+        assert pb_chart["stats"]["value"] == pytest.approx(6.4)
+        roe_chart = next(c for c in dash["charts"] if c["id"] == "val_roe_kc50")
+        assert roe_chart["metric_label"] == "ROE"
+        assert roe_chart["metric_unit"] == "%"
+        assert roe_chart["stats"]["value"] == pytest.approx(14.0)
+        # ROE 图无独立 PB/PE 收盘序列，仍按同指数收盘叠加（来自 PE/PB close）
+        assert any(s.get("y_axis_index") == 1 for s in roe_chart["series"])
+
+        # 总览主要指数估值：12 行、每行带 PE/PB(/ROE) 多个指标与百分位
+        val = client.get("/api/overview/market-watch").json()["valuation"]
+        assert len(val["items"]) == 12
+        kc50 = next(it for it in val["items"] if it["key"] == "kc50")
+        metrics = {m["metric"]: m for m in kc50["metrics"]}
+        assert set(metrics) == {"pe", "pb", "roe"}
+        assert metrics["pe"]["value"] == pytest.approx(44.0)
+        assert metrics["pb"]["value"] == pytest.approx(6.4)
+        assert metrics["roe"]["value"] == pytest.approx(14.0)
+        assert metrics["pb"]["pct_5y"] is None  # 未重算百分位
+        all_a = next(it for it in val["items"] if it["key"] == "all_a")
+        assert {m["metric"] for m in all_a["metrics"]} == {"risk_premium", "pe", "pb"}

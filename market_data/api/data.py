@@ -18,6 +18,7 @@ from ..processors import trade as trade_calc
 from ..processors.etf_change import compute_etf_changes
 from ..premium_series import (
     DEFAULT_SERIES_CODE,
+    INDEX_PB_SERIES,
     INDEX_PE_SERIES,
     PERCENTILE_WINDOWS,
     RISK_PREMIUM_BY_CODE,
@@ -149,13 +150,21 @@ PREMIUM_WIDE_COLUMNS = (
     ["交易日期"] + [label for _, label in PREMIUM_WIDE_SERIES]
     + ["万得全A收盘", "沪深300收盘", "中证红利收盘", "数据来源", "采集时间"]
 )
-# 数据预览 · 日交易「估值（指数PE）」宽表：一行 = 交易日，8 列 PE（倍）+ 来源/时间。
-# 底层与权益溢价共用 trade_risk_premium_raw 长表（series_code 为 8 个 pe_*），无新增表/列。
+# 数据预览 · 日交易「估值（指数PE）」宽表：一行 = 交易日，12 列 PE（倍）+ 来源/时间。
+# 底层与权益溢价共用 trade_risk_premium_raw 长表（series_code 为 12 个 pe_*，含万得全A），无新增表/列。
 INDEX_PE_WIDE_SERIES = tuple(
     (s["code"], f"{s['short']}({s.get('unit', '倍')})") for s in INDEX_PE_SERIES
 )
 INDEX_PE_WIDE_COLUMNS = (
     ["交易日期"] + [label for _, label in INDEX_PE_WIDE_SERIES]
+    + ["数据来源", "采集时间"]
+)
+# 数据预览 · 日交易「估值（指数PB）」宽表：一行 = 交易日，12 列 PB（倍）+ 来源/时间。
+INDEX_PB_WIDE_SERIES = tuple(
+    (s["code"], f"{s['short']}({s.get('unit', '倍')})") for s in INDEX_PB_SERIES
+)
+INDEX_PB_WIDE_COLUMNS = (
+    ["交易日期"] + [label for _, label in INDEX_PB_WIDE_SERIES]
     + ["数据来源", "采集时间"]
 )
 PREMIUM_PCT_COLUMNS = (
@@ -238,18 +247,19 @@ def _risk_premium_wide_preview(df: pd.DataFrame, start: str | None, end: str | N
             "columns": list(PREMIUM_WIDE_COLUMNS), "rows": rows}
 
 
-def _index_pe_wide_preview(df: pd.DataFrame, start: str | None, end: str | None,
-                           page: int, page_size: int, date_order: str) -> dict:
-    """指数 PE 长表按交易日透视为宽表（8 个指数 PE，单位倍），供数据预览「估值」页签。"""
+def _index_valuation_wide_preview(df: pd.DataFrame, series_defs: tuple,
+                                  columns: tuple, start: str | None, end: str | None,
+                                  page: int, page_size: int, date_order: str) -> dict:
+    """指数估值（PE 或 PB）长表按交易日透视为宽表，供数据预览估值页签。"""
     empty = {"total": 0, "pages": 1, "page": page, "page_size": page_size,
-             "columns": list(INDEX_PE_WIDE_COLUMNS), "rows": []}
+             "columns": list(columns), "rows": []}
     if df is None or df.empty or "trade_date" not in df.columns:
         return empty
-    pe_codes = {code for code, _label in INDEX_PE_WIDE_SERIES}
+    wanted = {code for code, _label in series_defs}
     work = df.copy()
     work["trade_date"] = work["trade_date"].astype(str).str[:10]
     if "series_code" in work.columns:
-        work = work[work["series_code"].astype(str).isin(pe_codes)]
+        work = work[work["series_code"].astype(str).isin(wanted)]
     if start:
         work = work[work["trade_date"] >= str(start)[:10]]
     if end:
@@ -260,7 +270,7 @@ def _index_pe_wide_preview(df: pd.DataFrame, start: str | None, end: str | None,
     for rec in work.to_dict("records"):
         day = str(rec.get("trade_date") or "")[:10]
         code = str(rec.get("series_code") or "")
-        if not day or code not in pe_codes:
+        if not day or code not in wanted:
             continue
         slot = by_day.setdefault(day, {})
         prev = slot.get(code)
@@ -279,7 +289,7 @@ def _index_pe_wide_preview(df: pd.DataFrame, start: str | None, end: str | None,
     for day in chunk:
         slot = by_day[day]
         item: dict[str, object] = {"交易日期": day}
-        for code, label in INDEX_PE_WIDE_SERIES:
+        for code, label in series_defs:
             rec = slot.get(code)
             item[label] = None if rec is None else _num_or_none(rec.get("risk_premium"))
         sources: list[str] = []
@@ -295,7 +305,23 @@ def _index_pe_wide_preview(df: pd.DataFrame, start: str | None, end: str | None,
         item["采集时间"] = max(collected) if collected else "—"
         rows.append(item)
     return {"total": total, "pages": pages, "page": page, "page_size": page_size,
-            "columns": list(INDEX_PE_WIDE_COLUMNS), "rows": rows}
+            "columns": list(columns), "rows": rows}
+
+
+def _index_pe_wide_preview(df: pd.DataFrame, start: str | None, end: str | None,
+                           page: int, page_size: int, date_order: str) -> dict:
+    """指数 PE 长表按交易日透视为宽表（12 个指数 PE，单位倍），供数据预览「估值」页签。"""
+    return _index_valuation_wide_preview(
+        df, INDEX_PE_WIDE_SERIES, INDEX_PE_WIDE_COLUMNS, start, end,
+        page, page_size, date_order)
+
+
+def _index_pb_wide_preview(df: pd.DataFrame, start: str | None, end: str | None,
+                           page: int, page_size: int, date_order: str) -> dict:
+    """指数 PB 长表按交易日透视为宽表（12 个指数 PB，单位倍），供数据预览「估值」页签。"""
+    return _index_valuation_wide_preview(
+        df, INDEX_PB_WIDE_SERIES, INDEX_PB_WIDE_COLUMNS, start, end,
+        page, page_size, date_order)
 
 
 def _premium_percentile_payload(db_path, series: str | None, start: str | None,
@@ -379,14 +405,15 @@ def api_data_trade(code: str | None = None, start: str | None = None,
     （见 state.TRADE_MARGIN_COLUMNS_CN）。
     股指期货表 `index_futures` 支持 `variety` 按品种（IF/IH/IC/IM）筛选，缺省/空=全部。
     `risk_premium` 把多序列长表按日透视为权益溢价宽表（7 指标 + 3 收盘）；
-    `index_pe` 把同一长表按日透视为指数 PE 宽表（8 个指数 PE，倍），供「估值」页签；
+    `index_pe` 把同一长表按日透视为指数 PE 宽表（12 个指数 PE，倍），供「估值」页签；
+    `index_pb` 把同一长表按日透视为指数 PB 宽表（12 个指数 PB，倍），供「估值」页签；
     `premium_percentile` 读派生表（与 `/api/data/premium-percentile` 同口径）。
     """
     page = max(1, page)
     page_size = min(max(1, page_size), 100)
     date_order = "asc" if str(order).lower() == "asc" else "desc"
     table = (code or "exchange").strip().lower()
-    preview_tables = tuple(state.TRADE_RAW_TABLES) + ("premium_percentile", "index_pe")
+    preview_tables = tuple(state.TRADE_RAW_TABLES) + ("premium_percentile", "index_pe", "index_pb")
     if table not in preview_tables:
         table = "exchange"
     db_path = runtime._db_path(runtime._cfg())
@@ -398,6 +425,9 @@ def api_data_trade(code: str | None = None, start: str | None = None,
     if table == "index_pe":
         df = storage.read_trade_raw(db_path, "risk_premium")
         return _index_pe_wide_preview(df, start, end, page, page_size, date_order)
+    if table == "index_pb":
+        df = storage.read_trade_raw(db_path, "risk_premium")
+        return _index_pb_wide_preview(df, start, end, page, page_size, date_order)
     df = storage.read_trade_raw(db_path, table)
     if table == "risk_premium":
         return _risk_premium_wide_preview(df, start, end, page, page_size, date_order)
@@ -854,8 +884,8 @@ def api_collect_trade(payload: dict | None = None):
     """精确采集交易原始数据（Web 后台任务）。
 
     body 可选 {sources:[], series_codes:[], start, end}；series_codes 仅适用于
-    「权益溢价与指数估值」（risk_premium）来源（22 项指标任意子集，省略/为空=全部 17 个采集序列）；
-    未知来源（含仅用于预览展示的 index_pe）直接 400，不回退为全部来源。
+    「权益溢价与指数估值」（risk_premium）来源（35 项指标任意子集，省略/为空=全部采集序列）；
+    未知来源（含仅用于预览展示的 index_pe / index_pb）直接 400，不回退为全部来源。
     """
     payload = payload or {}
     try:

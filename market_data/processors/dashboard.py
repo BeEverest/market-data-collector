@@ -33,6 +33,8 @@ import pandas as pd
 from .derived import _shift_month, daily_mc_monthly
 from ..premium_series import (
     DEFAULT_SERIES_CODE,
+    INDEX_ROE_BY_CODE,
+    INDEX_ROE_SERIES,
     PERCENTILE_WINDOWS,
     RISK_PREMIUM_BY_CODE,
     RISK_PREMIUM_SERIES,
@@ -69,12 +71,14 @@ BROAD_INDEX_SPECS = [
 # 宽基「指数类型」标签 → 文件名安全短码（HTTP 头不能直接放中文文件名）
 ETF_BROAD_INDEX_SLUGS = {tag: slug for tag, slug, _code in BROAD_INDEX_SPECS}
 
-# 估值页 17 张图：原有 7 张（沪深300/万得全A × 风险溢价率/股息溢价率；
-# 中证红利 × 风险溢价率/股息率/股息溢价率）+ 指数 PE 10 张（科创50/创业板指/科创综指；
-# 中证500/中证1000/中证2000；纳斯达克100/标普500；v3.2 新增 沪深300/中证红利）。
+# 估值页 42 张图：权益溢价 7 张（HS300/万得全A × 风险溢价率/股息溢价率；中证红利 ×
+# 风险溢价率/股息率/股息溢价率）+ 指数 PE 12 张 + 指数 PB 12 张 + 指数 ROE 11 张
+# （万得全A 不采 ROE）。PE/PB 来自 trade_risk_premium_raw（risk_premium 存倍数），
+# ROE 来自 trade_index_roe_raw（roe_ttm）。
 # 每图显示指标曲线、历史均值、10/20/50/80/90 分位参考线与对应指数收盘（右轴黄线）；
 # 均值与分位按所选时间区间内全部有效交易日样本计算（线性插值），切换区间即重算。
-# unit：指标单位（权益溢价为 %，指数 PE 为 倍）；dim：新增指数 PE 的看板 Tab 分组。
+# unit：指标单位（权益溢价为 %，指数 PE/PB 为 倍，ROE 为 %）；
+# dim：估值看板 Tab 分组（wind_a / hs300 / csi_dividend / sh / tech / mid / overseas）。
 VALUATION_STAT_CHARTS: tuple[tuple[str, str, str], ...] = (
     # (图表 id, 序列代码, 指标量名)
     ("val_hs300_fed", "hs300_fed", "风险溢价率"),
@@ -84,7 +88,7 @@ VALUATION_STAT_CHARTS: tuple[tuple[str, str, str], ...] = (
     ("val_csi_dividend_fed", "csi_dividend_fed", "风险溢价率"),
     ("val_csi_dividend_yield", "csi_dividend_yield", "股息率"),
     ("val_csi_dividend", "csi_dividend", "股息溢价率"),
-    # ---- 指数 PE（10 张，v3.2 新增 pe_hs300 / pe_zzhl）----
+    # ---- 指数 PE（12 张：v3.2 的 10 张 + 2027-01 补 pe_sh 上证指数 / pe_wind_a 万得全A）----
     ("val_pe_kc50", "pe_kc50", "PE"),
     ("val_pe_cyb", "pe_cyb", "PE"),
     ("val_pe_kczz", "pe_kczz", "PE"),
@@ -95,26 +99,70 @@ VALUATION_STAT_CHARTS: tuple[tuple[str, str, str], ...] = (
     ("val_pe_spx", "pe_spx", "PE"),
     ("val_pe_hs300", "pe_hs300", "PE"),
     ("val_pe_zzhl", "pe_zzhl", "PE"),
+    ("val_pe_sh", "pe_sh", "PE"),
+    ("val_pe_wind_a", "pe_wind_a", "PE"),
+    # ---- 指数 PB（12 张，与 PE 同一指数清单）----
+    ("val_pb_kc50", "pb_kc50", "PB"),
+    ("val_pb_cyb", "pb_cyb", "PB"),
+    ("val_pb_kczz", "pb_kczz", "PB"),
+    ("val_pb_csi500", "pb_csi500", "PB"),
+    ("val_pb_csi1000", "pb_csi1000", "PB"),
+    ("val_pb_csi2000", "pb_csi2000", "PB"),
+    ("val_pb_ndx", "pb_ndx", "PB"),
+    ("val_pb_spx", "pb_spx", "PB"),
+    ("val_pb_hs300", "pb_hs300", "PB"),
+    ("val_pb_zzhl", "pb_zzhl", "PB"),
+    ("val_pb_sh", "pb_sh", "PB"),
+    ("val_pb_wind_a", "pb_wind_a", "PB"),
+    # ---- 指数 ROE_TTM（11 张，万得全A 不采 ROE）----
+    ("val_roe_sh", "roe_sh", "ROE"),
+    ("val_roe_hs300", "roe_hs300", "ROE"),
+    ("val_roe_kc50", "roe_kc50", "ROE"),
+    ("val_roe_cyb", "roe_cyb", "ROE"),
+    ("val_roe_zzhl", "roe_zzhl", "ROE"),
+    ("val_roe_zz500", "roe_zz500", "ROE"),
+    ("val_roe_kczz", "roe_kczz", "ROE"),
+    ("val_roe_zz1000", "roe_zz1000", "ROE"),
+    ("val_roe_zz2000", "roe_zz2000", "ROE"),
+    ("val_roe_ndx", "roe_ndx", "ROE"),
+    ("val_roe_spx", "roe_spx", "ROE"),
 )
 
 
 # 估值导航顶部指数 Tab（与前端 VAL_DIMS 一致）：接口按 dim 只返回当前 Tab 的图
 VALUATION_DIM_KEYS: tuple[str, ...] = (
-    "wind_a", "hs300", "csi_dividend", "tech", "mid", "overseas")
+    "wind_a", "sh", "hs300", "csi_dividend", "tech", "mid", "overseas")
 _VALUATION_DIM_BY_INDEX: dict[str, str] = {
+    "上证指数": "sh",
     "沪深300": "hs300",
     "万得全A": "wind_a",
     "中证红利": "csi_dividend",
 }
 
 
+def _valuation_series_meta(series_code: str) -> dict[str, str]:
+    """估值图序列元数据：溢价/指数 PE/PB 取 RISK_PREMIUM_SERIES，ROE 取 INDEX_ROE_SERIES。
+
+    权益溢价序列无 dim 字段时按指数名归入 Tab；ROE 序列不在溢价表，内码以 ``roe_`` 前缀区分。
+    """
+    if series_code.startswith("roe_"):
+        roe = INDEX_ROE_BY_CODE.get(series_code[4:], {})
+        if roe:
+            return {"index_name": roe["name"], "unit": "%", "dim": roe["dim"]}
+    meta = RISK_PREMIUM_BY_CODE.get(series_code, {})
+    if not meta.get("dim") and meta.get("index_name"):
+        dim = _VALUATION_DIM_BY_INDEX.get(str(meta["index_name"]), "")
+        if dim:
+            meta = {**meta, "dim": dim}
+    return meta
+
+
 def _valuation_specs() -> list[dict[str, Any]]:
     specs: list[dict[str, Any]] = []
     for idx, (chart_id, series_code, metric_label) in enumerate(VALUATION_STAT_CHARTS, start=1):
-        meta = RISK_PREMIUM_BY_CODE.get(series_code, {})
+        meta = _valuation_series_meta(series_code)
         index_name = meta.get("index_name", "沪深300")
         unit = meta.get("unit", "%")
-        # 权益溢价序列源数据没有 dim 字段，按指数名归入 Tab；指数 PE 源数据已带 dim
         dim = meta.get("dim", "") or _VALUATION_DIM_BY_INDEX.get(index_name, "")
         note = (f"{metric_label}按所选时间区间内有效交易日样本计算历史均值与 20/50/80 分位参考线；"
                 f"右轴叠加{index_name}收盘点位（黄线），可与{metric_label}走势对照")
@@ -2086,21 +2134,23 @@ def valuation_payload_for_dim(payload: dict[str, Any], dim: str) -> dict[str, An
 
 def build_valuation_charts(rp_df: pd.DataFrame, pct_df: pd.DataFrame | None = None,
                            months: int = 12, start: str | None = None,
-                           end: str | None = None) -> dict:
-    """估值页：17 静态图指标（权益溢价 7 + 指数 PE 10）各一张图 + 摘要。
+                           end: str | None = None,
+                           roe_df: pd.DataFrame | None = None) -> dict:
+    """估值页：42 静态图指标（权益溢价 7 + 指数 PE 12 + 指数 PB 12 + 指数 ROE 11）各一张图 + 摘要。
 
-    注：RISK_PREMIUM_SERIES 已扩至 22 序列（v3.2 新增 pe_hs300 / pe_zzhl），指数 PE 图 8 → 10 张。
+    注：RISK_PREMIUM_SERIES 已扩至 35 序列（指数 PE 12 + 指数 PB 12 + 权益溢价 11）；
+    ROE 来自 trade_index_roe_raw（11 指数，万得全A 不采），按 ``roe_<code>`` 序列代码并入图表。
 
-    rp_df 来自 trade_risk_premium_raw（长表，含原有 15 序列与本次新增派生/采集序列），含
+    rp_df 来自 trade_risk_premium_raw（长表，含权益溢价/指数 PE/指数 PB 序列），含
     trade_date / series_code / risk_premium / avg / upper1std / lower1std /
     upper2std / lower2std / ratio / close。
     pct_df 来自 trade_risk_premium_percentile（自行计算的 6 窗口百分位）；
     未传或为空时按 rp_df 现场同口径计算（纯函数兜底，供摘要使用）。
+    roe_df 来自 trade_index_roe_raw（trade_date / index_code / roe_ttm），仅用于 ROE 图。
 
-    - 17 张图依次为：原有 7 张（沪深300/万得全A 风险溢价率与股息溢价率、中证红利风险溢价率/
-      股息率/股息溢价率）+ 10 张指数 PE（科创50/创业板指/科创综指/中证500/中证1000/中证2000/
-      纳斯达克100/标普500/沪深300/中证红利）；
-    - 每图返回指标曲线 + 对应指数收盘（右轴，前端画黄线），以及 stats
+    - 42 张图依次为：原有 7 张（沪深300/万得全A 风险溢价率与股息溢价率、中证红利风险溢价率/
+      股息率/股息溢价率）+ 12 张指数 PE + 12 张指数 PB + 11 张指数 ROE；
+    - 每图返回指标曲线 + 对应指数收盘（右轴，前端画黄线；ROE 图按同指数收盘对齐），以及 stats
       （date / n / value / mean / p10 / p20 / p50 / p80 / p90 / cur_pct / index_return）；
       index_return 含区间涨幅、最大回撤、最大涨幅、最高/最低点位；
     - 均值与 10/20/50/80/90 分位、当前百分位均按所选时间区间内有效样本计算
@@ -2144,18 +2194,56 @@ def build_valuation_charts(rp_df: pd.DataFrame, pct_df: pd.DataFrame | None = No
 
     # ---------------- 15 指标图：指标 + 指数收盘 + 区间统计 ----------------
     charts: list[dict[str, Any]] = []
+    # ROE 长表（trade_index_roe_raw）→ {内码: [(trade_date, roe_ttm), ...]}
+    roe_points: dict[str, dict[str, float]] = {}
+    if (roe_df is not None and not getattr(roe_df, "empty", True)
+            and {"trade_date", "index_code", "roe_ttm"}.issubset(roe_df.columns)):
+        for rec in roe_df.to_dict("records"):
+            day = str(rec.get("trade_date") or "")[:10]
+            code = str(rec.get("index_code") or "")
+            val = _clean_number(rec.get("roe_ttm"))
+            if len(day) != 10 or not code or val is None:
+                continue
+            roe_points.setdefault(code, {})[day] = val
+    roe_map: dict[str, list[tuple[str, float]]] = {
+        c: sorted(m.items()) for c, m in roe_points.items()
+    }
+    # 各指数收盘（按交易日）→ 供 ROE 图右轴复用同指数 PE/PB 序列的 close
+    close_by_index: dict[str, dict[str, float]] = {}
+    if "close" in raw.columns:
+        for rec in raw[["trade_date", "series_code", "close"]].to_dict("records"):
+            close = _clean_number(rec.get("close"))
+            if close is None:
+                continue
+            nm = RISK_PREMIUM_BY_CODE.get(str(rec.get("series_code") or ""), {}).get("index_name")
+            if nm:
+                close_by_index.setdefault(str(nm), {})[str(rec.get("trade_date"))[:10]] = close
+
     for chart_id, series_code, metric_label in VALUATION_STAT_CHARTS:
         spec = specs[chart_id]
-        index_name = RISK_PREMIUM_BY_CODE.get(series_code, {}).get("index_name", "沪深300")
-        sub = raw[raw["series_code"] == series_code].sort_values("trade_date")
-        if sub.empty:
-            charts.append(_valuation_chart(spec, [], _window_stats([], "", None)))
-            continue
-        view_sub, _, _, _ = _date_window(sub, months, start, end, "trade_date")
-        dates = [str(d)[:10] for d in view_sub["trade_date"]]
-        rp_vals = [_clean_number(v) for v in view_sub["risk_premium"]]
-        close_vals = ([_clean_number(v) for v in view_sub["close"]]
-                      if "close" in view_sub.columns else [None] * len(view_sub))
+        meta = _valuation_series_meta(series_code)
+        index_name = meta.get("index_name", "沪深300")
+        if series_code.startswith("roe_"):
+            pairs = roe_map.get(series_code[4:]) or []
+            if not pairs:
+                charts.append(_valuation_chart(spec, [], _window_stats([], "", None)))
+                continue
+            sub = pd.DataFrame(pairs, columns=["trade_date", "risk_premium"])
+            view_sub, _, _, _ = _date_window(sub, months, start, end, "trade_date")
+            dates = [str(d)[:10] for d in view_sub["trade_date"]]
+            rp_vals = [_clean_number(v) for v in view_sub["risk_premium"]]
+            cmap = close_by_index.get(index_name, {})
+            close_vals = [cmap.get(d) for d in dates]
+        else:
+            sub = raw[raw["series_code"] == series_code].sort_values("trade_date")
+            if sub.empty:
+                charts.append(_valuation_chart(spec, [], _window_stats([], "", None)))
+                continue
+            view_sub, _, _, _ = _date_window(sub, months, start, end, "trade_date")
+            dates = [str(d)[:10] for d in view_sub["trade_date"]]
+            rp_vals = [_clean_number(v) for v in view_sub["risk_premium"]]
+            close_vals = ([_clean_number(v) for v in view_sub["close"]]
+                          if "close" in view_sub.columns else [None] * len(view_sub))
         last_idx = next((i for i in range(len(rp_vals) - 1, -1, -1)
                          if rp_vals[i] is not None), None)
         latest_date = dates[last_idx] if last_idx is not None else (dates[-1] if dates else "")

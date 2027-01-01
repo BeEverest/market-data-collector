@@ -331,10 +331,10 @@ def normalize_trade_collect_request(
 
     - sources 省略/空 = 全部交易采集来源（state.TRADE_RAW_TABLES 去除 a_share_mc）；
     - ``a_share_mc`` 已取消独立采集（由「数据处理·交易计算」从交易所概况生成），显式拒绝；
-    - ``index_pe`` 仅为数据预览展示别名，不是独立采集来源：显式拒绝并提示改用
-      「权益溢价与指数估值」（risk_premium）+ series_codes 勾选 8 个指数 PE；
+    - ``index_pe`` / ``index_pb`` 仅为数据预览展示别名，不是独立采集来源：显式拒绝并提示改用
+      「权益溢价与指数估值」（risk_premium）+ series_codes 勾选指数 PE/PB；
     - 未知来源/未知指标一律报错，禁止过滤后变空回退为“全部来源”（避免误采其他指标）；
-    - ``series_codes`` 仅适用于 ``risk_premium`` 来源，省略/空 = 全部 15 个采集序列。
+    - ``series_codes`` 仅适用于 ``risk_premium`` 来源，省略/空 = 全部采集序列。
     """
     src = _split_code_list(sources)
     sc = _split_code_list(series_codes)
@@ -342,10 +342,10 @@ def normalize_trade_collect_request(
         raise ValueError(
             "A股总市值不再作为独立采集源，由「数据处理·交易计算」从交易所概况生成；"
             "请选择 exchange（交易所概况）")
-    if src and "index_pe" in src:
+    if src and ("index_pe" in src or "index_pb" in src):
         raise ValueError(
-            "估值指数PE 仅用于数据预览展示，不是独立采集来源；"
-            "请选择「权益溢价与指数估值」并勾选所需指数 PE 指标")
+            "估值指数PE/PB 仅用于数据预览展示，不是独立采集来源；"
+            "请选择「权益溢价与指数估值」并勾选所需指数 PE/PB 指标")
     if src:
         collectable = tuple(t for t in state.TRADE_RAW_TABLES if t != "a_share_mc")
         unknown = [s for s in src if s not in collectable]
@@ -438,8 +438,8 @@ def _do_collect_trade(sources: list[str] | None = None, start: str | None = None
                       series_codes: list[str] | str | None = None) -> str:
     """采集交易原始数据（只落库），供 Web 后台任务与定时编排调用。
 
-    series_codes 仅对「权益溢价与指数估值」来源生效：可选 20 项中任意指标子集。
-    - 采集序列：仅请求所选序列并落库（省略/为空=全部 15 个采集序列）；
+    series_codes 仅对「权益溢价与指数估值」来源生效：可选 35 项中任意指标子集。
+    - 采集序列：仅请求所选序列并落库（省略/为空=全部采集序列）；
     - 派生项（csi_dividend 与 4 条 *_fed）：不请求外部接口，按所选区间用本地原始值重算派生行；
     - 随后只重算所选序列的 6 窗口百分位（其余原始表与计算表不动）。
     """
@@ -500,7 +500,7 @@ def _do_collect_trade(sources: list[str] | None = None, start: str | None = None
     label_map = {
         "exchange": "交易所概况", "margin": "两融",
         "snapshot": "快照", "breadth": "涨跌家数", "congestion": "成交集中度",
-        "risk_premium": "风险溢价与指数PE", "bond_yield": "国债",
+        "risk_premium": "权益溢价与指数估值", "bond_yield": "国债",
         "index_futures": "股指期货持仓与基差",
         "index_roe": "指数ROE_TTM", "high_low": "20/60/120日新高新低",
         "ma_stats": "5/20/60日均线统计",

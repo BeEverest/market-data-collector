@@ -1421,18 +1421,30 @@ async function loadOverviewFlow(force){
 /* ---------- 总览「近一周 · 股指期货净持仓走势 + 主要指数估值」 ----------
  * 走 /api/overview/market-watch 独立聚合，按数据版本缓存，失败不影响上方资金流卡片。 */
 const OV_FUT_COLORS = {IF:'#5b9bff', IH:'#22d3ee', IC:'#f5b85c', IM:'#a78bfa'};
-const OV_VAL_COLORS = {risk_premium:'#f5b85c', pe:'#5b9bff'};
+const OV_VAL_COLORS = {risk_premium:'#f5b85c', pe:'#5b9bff', pb:'#35c98b', roe:'#a78bfa'};
 function ovFutSkeleton(){
   return ['四品种合计净持仓','周变动','净空最大','基差均值（最新）'].map(label=>
     `<div class="ov-kpi"><div class="ov-kpi-k">${label}</div><div class="ov-kpi-v muted-inline">—</div></div>`).join('');
 }
 function ovValTitle(it){
+  const ms = (it.metrics || [it]).filter(Boolean);
   const parts = [];
-  [['5y','近5年'],['10y','近10年'],['3y','近3年'],['1y','近1年']].forEach(([w,label])=>{
-    const v = it['pct_'+w];
-    if(v!=null && Number.isFinite(Number(v))) parts.push(`${label} ${Number(v).toFixed(2)}%`);
+  ms.forEach(m=>{
+    const ws = [];
+    [['5y','近5年'],['10y','近10年'],['3y','近3年'],['1y','近1年']].forEach(([w,label])=>{
+      const v = m['pct_'+w];
+      if(v!=null && Number.isFinite(Number(v))) ws.push(`${label} ${Number(v).toFixed(2)}%`);
+    });
+    if(ws.length) parts.push(`${m.label || m.metric_label || ''}：${ws.join(' · ')}`);
   });
-  return parts.join(' · ');
+  return parts.join(' ｜ ');
+}
+function ovValMetrics(it){
+  const ms = (Array.isArray(it.metrics) && it.metrics.length) ? it.metrics : [{
+    metric: it.metric, label: it.metric_label, unit: it.unit, value: it.value,
+    pct_5y: it.pct_5y, pct_10y: it.pct_10y, pct_3y: it.pct_3y, pct_1y: it.pct_1y,
+  }];
+  return ms;
 }
 function ovRenderValTable(val){
   const items = val?.items || [];
@@ -1440,8 +1452,10 @@ function ovRenderValTable(val){
   if(!items.length) return head + '<div class="hint" style="padding:24px 0;text-align:center">暂无数据</div>';
   const rows = items.map(it=>{
     const important = !!it.important;
-    const color = important ? '#8cc0ff' : (OV_VAL_COLORS[it.metric] || '#5b9bff');
-    const pct = it.pct_5y;
+    const ms = ovValMetrics(it);
+    const main = ms[0] || {};
+    const color = important ? '#8cc0ff' : (OV_VAL_COLORS[main.metric] || '#5b9bff');
+    const pct = main.pct_5y;
     const hasPct = pct!=null && Number.isFinite(Number(pct));
     const w = hasPct ? Math.max(0, Math.min(100, Number(pct))) : 0;
     const point = it.point==null ? '—'
@@ -1450,14 +1464,17 @@ function ovRenderValTable(val){
     const hasChg = chg!=null && Number.isFinite(Number(chg));
     const chgTxt = hasChg ? ((Number(chg)>0?'+':'') + Number(chg).toFixed(2) + '%') : '—';
     const chgCls = !hasChg ? '' : (Number(chg)>0 ? 'up' : (Number(chg)<0 ? 'down' : 'flat'));
-    const value = it.value==null ? '—' : Number(it.value).toFixed(2);
-    const unit = it.unit ? `<small>${esc(it.unit)}</small>` : '';
+    const metricHtml = ms.map(m=>{
+      const val = m.value==null ? '—' : Number(m.value).toFixed(2);
+      const u = m.unit ? `<small>${esc(m.unit)}</small>` : '';
+      return `<span class="ov-val-m"><span class="m-label">${esc(m.label || m.metric_label || '')}</span><b>${val}${u}</b></span>`;
+    }).join('');
     const title = ovValTitle(it);
     return `<div class="ov-val-row${important ? ' ov-val-important' : ''}" data-ov-val-row="${esc(it.key)}"${title ? ` title="${esc(title)}"` : ''}>
       <div class="ov-val-name">${important ? '<span class="ov-val-star">★</span>' : ''}${esc(it.name)}<span class="code">${esc(it.code)}</span></div>
       <div class="num">${point}</div>
       <div class="num ov-val-chg ${chgCls}" data-ov-val-chg>${chgTxt}</div>
-      <div class="ov-val-metric"><span class="m-label">${esc(it.metric_label||'')}</span><b>${value}${unit}</b></div>
+      <div class="ov-val-metric" data-ov-val-metric>${metricHtml}</div>
       <div class="ov-val-pct">
         <div class="ov-val-track"><span class="ov-val-fill" style="width:${w}%;background:${color}"></span>${hasPct?`<span class="ov-val-mark" style="left:${w}%;border-color:${color}"></span>`:''}</div>
         <span class="ov-val-num" style="color:${color}">${hasPct ? Number(pct).toFixed(2)+'%' : '—'}</span>
@@ -1747,7 +1764,7 @@ function paintOverviewMarketWatch(data){
   }
   const vsub = view.querySelector('[data-ov-val-sub]');
   if(vsub) vsub.textContent = val.as_of
-    ? `${val.as_of} · PE(TTM) / 风险溢价率 · 百分位为近 5 年` : '—';
+    ? `${val.as_of} · PE(TTM) / PB / ROE / 风险溢价率 · 百分位为近 5 年` : '—';
   const vtable = view.querySelector('[data-ov-val-table]');
   if(vtable) vtable.innerHTML = ovRenderValTable(val);
   const bsub = view.querySelector('[data-ov-bond-sub]');
@@ -2276,7 +2293,8 @@ async function loadPreview(kind, opts={}){
       hs300_dd:['交易日期','回撤超50%占比(%)','回撤超50%只数(家)','有效样本数(只)','沪深300收盘(点)','数据来源','采集时间'],
       congestion:['交易日期','收盘价','前5%成交额(万亿)','全A成交额(万亿)','成交集中度前5%(%)','数据来源','采集时间'],
       risk_premium:['交易日期','万得全A风险溢价(%)','万得全A股息溢价(%)','沪深300风险溢价(%)','沪深300股息溢价(%)','中证红利风险溢价(%)','中证红利股息率(%)','中证红利股息溢价(%)','万得全A收盘','沪深300收盘','中证红利收盘','数据来源','采集时间'],
-      index_pe:['交易日期','科创50PE(倍)','创业板指PE(倍)','上证指数PE(倍)','科创综指PE(倍)','中证500PE(倍)','中证1000PE(倍)','中证2000PE(倍)','纳斯达克100PE(倍)','标普500PE(倍)','沪深300PE(倍)','中证红利PE(倍)','数据来源','采集时间'],
+      index_pe:['交易日期','科创50PE(倍)','创业板指PE(倍)','上证指数PE(倍)','科创综指PE(倍)','中证500PE(倍)','中证1000PE(倍)','中证2000PE(倍)','纳斯达克100PE(倍)','标普500PE(倍)','沪深300PE(倍)','中证红利PE(倍)','万得全APE(倍)','数据来源','采集时间'],
+      index_pb:['交易日期','科创50PB(倍)','创业板指PB(倍)','上证指数PB(倍)','科创综指PB(倍)','中证500PB(倍)','中证1000PB(倍)','中证2000PB(倍)','纳斯达克100PB(倍)','标普500PB(倍)','沪深300PB(倍)','中证红利PB(倍)','万得全APB(倍)','数据来源','采集时间'],
       bond_yield:['交易日期','中国国债收益率1年(%)','中国国债收益率5年(%)','中国国债收益率10年(%)','中国国债收益率30年(%)','美国国债收益率1年(%)','美国国债收益率5年(%)','美国国债收益率10年(%)','美国国债收益率30年(%)','数据来源','采集时间'],
       index_futures:['交易日期','品种','品种名称','基准指数代码','主力合约','多单量(手)','多单增减(手)','空单量(手)','空单增减(手)','净仓位(手)','期指结算价(点)','基准指数(点)','指数涨跌(点)','基差(点)','数据来源','采集时间'],
     };
@@ -2690,13 +2708,13 @@ function previewCodeOptions(kind){
   }
   if(kind==='etf') return (State.ETF_CFG.items||[]).map(x=>({v:x.code, l:`${x.code} ${x.name||''}`.trim()}));
   if(kind==='index') return (State.INDEX_CFG.items||[]).map(x=>({v:x.code, l:`${x.code} ${x.name||''}`.trim()}));
-  if(kind==='trade') return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','权益溢价（7 指标）'],['index_pe','估值（指数PE）'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差'],['index_roe','指数ROE_TTM'],['high_low','20/60/120日新高新低'],['ma_stats','5/20/60日均线统计'],['hs300_dd','沪深300回撤超50%占比']].map(([v,l])=>({v,l}));
+  if(kind==='trade') return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','权益溢价（7 指标）'],['index_pe','估值（指数PE）'],['index_pb','估值（指数PB）'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差'],['index_roe','指数ROE_TTM'],['high_low','20/60/120日新高新低'],['ma_stats','5/20/60日均线统计'],['hs300_dd','沪深300回撤超50%占比']].map(([v,l])=>({v,l}));
   return [];
 }
 /* 精确采集代码下拉项：交易类别补充采集专用标签（预览 Tab 仍用 previewCodeOptions） */
 function precCodeOptions(kind){
   if(kind==='trade'){
-    return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','权益溢价与指数估值（22 项可选）'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差'],['index_roe','指数ROE_TTM（日频 6 指数）'],['high_low','20/60/120日新高新低（日频）'],['ma_stats','5/20/60日均线统计（日频）'],['hs300_dd','沪深300回撤超50%占比（日频）']].map(([v,l])=>({v,l}));
+    return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','权益溢价与指数估值（35 项可选）'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差'],['index_roe','指数ROE_TTM（日频 11 指数）'],['high_low','20/60/120日新高新低（日频）'],['ma_stats','5/20/60日均线统计（日频）'],['hs300_dd','沪深300回撤超50%占比（日频）']].map(([v,l])=>({v,l}));
   }
   return previewCodeOptions(kind);
 }
@@ -2715,7 +2733,7 @@ function tradeTableTabs(current){
     `<button class="em-tab ${o.v===cur?'active':''}" data-act="trade-tab" data-table="${esc(o.v)}">${esc(o.l)}</button>`
   ).join('') + `</div>`;
 }
-/* 权益溢价与指数估值（22 项）精确采集选择清单：与后端 premium_series.RISK_PREMIUM_SERIES 一致。
+/* 权益溢价与指数估值（35 项）精确采集选择清单：与后端 premium_series.RISK_PREMIUM_SERIES 一致。
    支持任意勾选/单项采集；派生项（csi_dividend 与 4 条 *_fed）勾选后只重算派生值，不请求外部接口。 */
 const PREMIUM_PICK_SERIES = [
   {code:'hs300_fed', name:'沪深300风险溢价', group:'权益溢价', type:'采集', unit:'%', src:'韭圈儿·股债性价比(equity-bond)'},
@@ -2740,6 +2758,19 @@ const PREMIUM_PICK_SERIES = [
   {code:'pe_spx', name:'标普500PE', group:'指数PE', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pe·SPX.GI)'},
   {code:'pe_hs300', name:'沪深300PE', group:'指数PE', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pe·000300.SH)'},
   {code:'pe_zzhl', name:'中证红利PE', group:'指数PE', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pe·000922.CSI)'},
+  {code:'pe_wind_a', name:'万得全APE', group:'指数PE', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pe·881001.WI)'},
+  {code:'pb_kc50', name:'科创50PB', group:'指数PB', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pb·000688.SH)'},
+  {code:'pb_cyb', name:'创业板指PB', group:'指数PB', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pb·399006.SZ)'},
+  {code:'pb_sh', name:'上证指数PB', group:'指数PB', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pb·000001.SH)'},
+  {code:'pb_kczz', name:'科创综指PB', group:'指数PB', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pb·000680.SH)'},
+  {code:'pb_csi500', name:'中证500PB', group:'指数PB', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pb·000905.SH)'},
+  {code:'pb_csi1000', name:'中证1000PB', group:'指数PB', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pb·000852.SH)'},
+  {code:'pb_csi2000', name:'中证2000PB', group:'指数PB', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pb·932000.CSI)'},
+  {code:'pb_ndx', name:'纳斯达克100PB', group:'指数PB', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pb·NDX.GI)'},
+  {code:'pb_spx', name:'标普500PB', group:'指数PB', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pb·SPX.GI)'},
+  {code:'pb_hs300', name:'沪深300PB', group:'指数PB', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pb·000300.SH)'},
+  {code:'pb_zzhl', name:'中证红利PB', group:'指数PB', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pb·000922.CSI)'},
+  {code:'pb_wind_a', name:'万得全APB', group:'指数PB', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pb·881001.WI)'},
 ];
 function precSeriesPanelHtml(){
   const item = x=>`<div class="prec-series-item">
@@ -2750,14 +2781,15 @@ function precSeriesPanelHtml(){
       <div class="prec-series-items">${PREMIUM_PICK_SERIES.filter(x=>x.group===name).map(item).join('')}</div></div>`;
   return `<div class="prec-series-panel" data-prec-series-panel hidden>
     <div class="prec-series-head">
-      <b>权益溢价与指数估值（22 项）</b>
+      <b>权益溢价与指数估值（35 项）</b>
       <span class="hint">可任意勾选单独采集；派生项仅本地重算，不请求外部接口</span>
       <label class="prec-series-all"><input type="checkbox" data-prec-series-all checked> 全选</label>
-      <span class="hint" data-prec-series-count>已选 22 / 22 项</span>
+      <span class="hint" data-prec-series-count>已选 35 / 35 项</span>
     </div>
     <div class="prec-series-groups">
       ${grp('权益溢价','权益溢价（11 项：6 采集 + 5 派生）')}
-      ${grp('指数PE','指数估值 · PE（11 项：科技 / 上证 / 中小盘 / 海外 / 沪深300 / 中证红利）')}
+      ${grp('指数PE','指数估值 · PE（12 项：科技 / 上证 / 中小盘 / 海外 / 沪深300 / 中证红利 / 万得全A）')}
+      ${grp('指数PB','指数估值 · PB（12 项：与 PE 同一指数清单）')}
     </div>
     <details class="prec-series-note">
       <summary>采集项说明（点击展开）</summary>
@@ -2768,12 +2800,16 @@ function precSeriesPanelHtml(){
           <p><code>csi_dividend_fed</code>（风险溢价率，<code>metric=premium_diff</code>）与 <code>csi_dividend_yield</code>（股息率，<code>metric=xilv</code>）来自韭圈儿「指数估值」接口，标的 000922.CSI，源历史约 2016-12-21 起。<code>csi_dividend</code>（中证红利股息溢价率）为<b>派生项</b> = 当日股息率 − 当日 cn_10y；<code>sh_fed / kc50_fed / cyb_fed / csi500_fed</code> 为决策用派生 ERP = 1/PE_TTM − cn_10y（仅 PE&gt;0 有效），勾选后仅按所选区间本地重算，不请求外部接口。</p>
         </div>
         <div>
-          <b>指数估值 · PE（11 项，单位 倍）</b>
+          <b>指数估值 · PE（12 项，单位 倍）</b>
           <p>均来自韭圈儿「指数估值」接口 <code>metric=pe</code>、<code>years2=10</code>，PE(TTM) = 指数总市值 ÷ 最近四个季度归母净利润之和；落库时 <code>risk_premium</code> 存 PE 倍数、<code>close</code> 存对应指数收盘、<code>ratio</code> 留空。</p>
-          <p>科技：<code>pe_kc50</code> 科创50（000688.SH，源自 2019-12-31）、<code>pe_cyb</code> 创业板指（399006.SZ）、<code>pe_kczz</code> 科创综指（000680.SH，源自 2025-01-20）；上证：<code>pe_sh</code>（000001.SH，需接口支持）；中小盘：<code>pe_csi500</code>（000905.SH）、<code>pe_csi1000</code>（000852.SH）、<code>pe_csi2000</code>（932000.CSI，源自 2023-08-11）；海外：<code>pe_ndx</code> 纳斯达克100（NDX.GI）、<code>pe_spx</code> 标普500（SPX.GI）；决策辅助：<code>pe_hs300</code> 沪深300（000300.SH）、<code>pe_zzhl</code> 中证红利（000922.CSI），补齐六指数辅助 PE（v3.2）。</p>
+          <p>科技：<code>pe_kc50</code> 科创50（000688.SH，源自 2019-12-31）、<code>pe_cyb</code> 创业板指（399006.SZ）、<code>pe_kczz</code> 科创综指（000680.SH，源自 2025-01-20）；上证：<code>pe_sh</code>（000001.SH）；中小盘：<code>pe_csi500</code>（000905.SH）、<code>pe_csi1000</code>（000852.SH）、<code>pe_csi2000</code>（932000.CSI，源自 2023-08-11）；海外：<code>pe_ndx</code> 纳斯达克100（NDX.GI）、<code>pe_spx</code> 标普500（SPX.GI）；决策辅助：<code>pe_hs300</code> 沪深300（000300.SH）、<code>pe_zzhl</code> 中证红利（000922.CSI）；全A：<code>pe_wind_a</code> 万得全A（881001.WI）。</p>
+        </div>
+        <div>
+          <b>指数估值 · PB（12 项，单位 倍）</b>
+          <p>均来自韭圈儿「指数估值」接口 <code>metric=pb</code>、<code>years2=10</code>，PB = 指数总市值 ÷ 最近一期归母净资产；与 PE 同一指数清单（12 指数）；落库时 <code>risk_premium</code> 存 PB 倍数、<code>close</code> 存对应指数收盘、<code>ratio</code> 留空。历史约 2017-01-03 起（科创综指 PB 自 2019-12-31、中证2000 自 2023-08-11）。</p>
         </div>
       </div>
-      <div class="prec-note-foot">操作：勾选任意项后点「采集所选」只采勾选项；行尾「采」只采该 1 项。采集完成后仅重算所选序列的 6 窗口百分位；全选/默认不传 <code>series_codes</code> 时仍采集全部 17 个采集序列。</div>
+      <div class="prec-note-foot">操作：勾选任意项后点「采集所选」只采勾选项；行尾「采」只采该 1 项。采集完成后仅重算所选序列的 6 窗口百分位；全选/默认不传 <code>series_codes</code> 时仍采集全部采集序列（30 个）。</div>
     </details>
   </div>`;
 }
@@ -3302,13 +3338,15 @@ const ETF_DIMS = [['huijin','汇金'],['gold','黄金'],['broad','宽基']];
 const ETF_PERIODS = [['day','日'],['week','周'],['month','月']];
 const MACRO_DIMS = [['macro','中国'],['macro_us','美国'],['fund','基金行业']];
 // 估值顶部指数 Tab：万得全A / 沪深300 / 中证红利 / 科技 / 中小盘 / 海外（对应图表归入各自 Tab）
-const VAL_DIMS = [['wind_a','万得全A'],['hs300','沪深300'],['csi_dividend','中证红利'],['tech','科技'],['mid','中小盘'],['overseas','海外']];
+const VAL_DIMS = [['wind_a','万得全A'],['hs300','沪深300'],['sh','上证指数'],['csi_dividend','中证红利'],['tech','科技'],['mid','中小盘'],['overseas','海外']];
 // 图归属 Tab：优先按后端 dim（指数 PE 分组），其次按 index_name，缺失时按图表 id 前缀兜底
 function valChartDim(c){
   const dim = String(c?.dim||'');
   if(dim==='all') return 'all';
-  if(dim === 'tech' || dim === 'mid' || dim === 'overseas') return dim;
+  if(dim === 'tech' || dim === 'mid' || dim === 'overseas' || dim === 'sh'
+     || dim === 'hs300' || dim === 'wind_a' || dim === 'csi_dividend') return dim;
   const nm = String(c?.index_name||'');
+  if(nm === '上证指数') return 'sh';
   if(nm === '沪深300') return 'hs300';
   if(nm === '万得全A') return 'wind_a';
   if(nm === '中证红利') return 'csi_dividend';
@@ -3416,8 +3454,10 @@ function dashShell(grp){
       <div><b>历史均值</b>：当前所选时间区间内全部有效交易日样本的算术平均，画为水平参考线。</div>
       <div><b>10 / 20 / 50 / 80 / 90 分位值</b>：把所选时间区间内的样本从小到大排序后，处于 10% / 20% / 50%（中位）/ 80% / 90% 位置的数值（线性插值，与 numpy.percentile 默认一致）；10 / 90 分位刻画区间两端极端水平。</div>
       <div><b>百分位含义</b>：对风险溢价率与股息溢价率而言，数值越高代表股票相对债券越便宜，当前值高于 80（或 90）分位即处于区间偏高（性价比优于区间内多数时间）位置，低于 20（或 10）分位则处于区间偏低位置；当前百分位按中位秩口径自算。</div>
-      <div><b>指数 PE（TTM，倍）</b>：指数整体滚动市盈率 = 指数总市值 ÷ 最近四个季度归母净利润之和（韭圈儿指数估值接口 <code>metric=pe</code>），数值越高估值越贵。顶部「科技」Tab 含科创50 / 创业板指 / 科创综指，「中小盘」Tab 含中证500 / 中证1000 / 中证2000，「海外」Tab 含纳斯达克100 / 标普500；当前百分位越高代表 PE 处于历史偏贵位置，越低代表相对历史越便宜。</div>
-      <div><b>指数收盘线（黄线，右轴）</b>：各图为对应指数收盘点位，用于与指标走势对照（各 Tab 内图号按该 Tab 顺序重编）。数据来源韭圈儿股债性价比与指数估值；历史长度因指数而异：创业板指 / 中证500 / 中证1000 / 纳斯达克100 / 标普500 自 2016-12-22 起，科创50 自 2019-12-31 起，中证2000 自 2023-08-11 起，科创综指自 2025-01-20 起；窗口历史不足按已有样本计算，均值与分位按所选时间区间重算，切换区间即刷新。</div>
+      <div><b>指数 PE（TTM，倍）</b>：指数整体滚动市盈率 = 指数总市值 ÷ 最近四个季度归母净利润之和（韭圈儿指数估值接口 <code>metric=pe</code>），数值越高估值越贵。「上证指数」Tab 含上证指数，「中小盘」Tab 含中证500 / 中证1000 / 中证2000，「科技」Tab 含科创50 / 创业板指 / 科创综指，「海外」Tab 含纳斯达克100 / 标普500；当前百分位越高代表 PE 处于历史偏贵位置，越低代表相对历史越便宜。</div>
+      <div><b>指数 PB（倍）</b>：指数整体市净率 = 指数总市值 ÷ 最近一期归母净资产（韭圈儿指数估值接口 <code>metric=pb</code>），与 PE 同一指数清单（12 指数，含万得全A）；当前百分位越高代表 PB 处于历史偏贵位置，越低代表相对历史越便宜。</div>
+      <div><b>指数 ROE（TTM，%）</b>：指数整体净资产收益率（韭圈儿指数估值接口 <code>metric=roe</code>），11 指数（万得全A 不采）；ROE 图仅展示指标曲线与历史均值/分位参考线，无百分位颜色含义。</div>
+      <div><b>指数收盘线（黄线，右轴）</b>：各图为对应指数收盘点位，用于与指标走势对照（各 Tab 内图号按该 Tab 顺序重编）。数据来源韭圈儿股债性价比与指数估值；PE/PB 历史约 2017-01-03 起（科创50 自 2019-12-31、中证2000 自 2023-08-11、科创综指 PE/ROE 自 2025-01-20），ROE 与同指数 PE 同起点；窗口历史不足按已有样本计算，均值与分位按所选时间区间重算，切换区间即刷新。</div>
     </div></div>` : '';
   // ETF 维度：四窗口资金流卡片（汇金/黄金/宽基各自取数，数据到达后由 renderDash 填充）
   const flowCards = grp==='etf' ? `<div class="etf-flow-cards" data-etf-flow-cards hidden></div>` : '';
@@ -3637,7 +3677,7 @@ const VIEWS = {
         <div class="card-header"><h3><i class="ti ti-table" style="color:var(--warn)"></i> 主要指数估值</h3><span class="sub" data-ov-val-sub>加载中…</span></div>
         <div class="card-body">
           <div class="ov-val-table" data-ov-val-table><div class="hint" style="padding:28px 0;text-align:center">加载中…</div></div>
-          <div class="ov-foot-note">全A / 沪深300 / 中证红利 使用风险溢价率（%）及百分位；其余 4 个指数使用 PE(TTM，倍) 及百分位。百分位默认近 5 年，悬浮行可看近 10 年 / 近 3 年 / 近 1 年。PE 百分位越低越便宜（蓝），风险溢价率越高越便宜（金）。</div>
+          <div class="ov-foot-note">每行一个指数，展示 PE(TTM) / PB（倍）/ ROE(TTM，%) 及全A / 沪深300 / 中证红利 的风险溢价率（%）；未采集的指标显示「—」。百分位默认近 5 年（首个指标），悬浮行可看近 10 年 / 近 3 年 / 近 1 年；PE/PB 百分位越低越便宜（蓝），风险溢价率越高越便宜（金）。</div>
         </div>
       </div>
     </div>
@@ -3783,10 +3823,10 @@ const VIEWS = {
   tradecalc:()=>`<div class="trigger-grid">
     <div class="trigger-card"><div class="tc-head"><h3>🔁 手动重算 <small>兜底</small></h3><span class="badge bg-blue-lt">已就绪</span></div><div class="tc-body">
       <div class="tc-row"><button class="btn btn-primary btn-sm" data-act="trade-recalc-all">重新计算全部</button><label class="prec-field">按交易日 <input class="prec-input" type="date" value="${State.LAST}" style="width:130px" data-trade-recalc-date></label><button class="btn btn-sm" data-act="trade-recalc-date">重算该日</button></div>
-      <div class="tc-note"><b>计算范围</b>：读取交易原始表（exchange / margin / snapshot / breadth / congestion / risk_premium / bond_yield / index_futures / index_roe / high_low / ma_stats / hs300_dd），重算 11 项交易指标写入 trade_observation，并派生中证红利股息溢价率、计算权益溢价与指数估值 22 指标 × 6 窗口百分位写入 trade_risk_premium_percentile；同时由交易所概况原始值生成/刷新「A股总市值（沪深）」表（a_share_mc）。<br>「重新计算全部」：覆盖全部有原始数据的交易日，整表替换；「重算该日」：仅覆盖所选交易日。「交易指标最新值」「A股总市值（沪深）」与「权益溢价百分位」即上述计算结果；原始表只读不改、永不清理，差分/占比分母始终基于原始值计算。</div></div></div>
+      <div class="tc-note"><b>计算范围</b>：读取交易原始表（exchange / margin / snapshot / breadth / congestion / risk_premium / bond_yield / index_futures / index_roe / high_low / ma_stats / hs300_dd），重算 11 项交易指标写入 trade_observation，并派生中证红利股息溢价率、计算权益溢价与指数估值 35 指标 × 6 窗口百分位写入 trade_risk_premium_percentile；同时由交易所概况原始值生成/刷新「A股总市值（沪深）」表（a_share_mc）。<br>「重新计算全部」：覆盖全部有原始数据的交易日，整表替换；「重算该日」：仅覆盖所选交易日。「交易指标最新值」「A股总市值（沪深）」与「权益溢价百分位」即上述计算结果；原始表只读不改、永不清理，差分/占比分母始终基于原始值计算。</div></div></div>
     <div class="trigger-card"><div class="tc-head"><h3>📊 原始数据覆盖</h3></div><div class="tc-body">
       <div class="tc-row"><span class="hint">交易所概况 / 两融账户 / 全A个股快照 · 共 ${fmt(State.S.trade_rows)} 交易日</span></div>
-      <div class="tc-note">全A个股快照与股指期货持仓与基差由独立定时任务每日采集当天（快照 18:00 实时、股指期货 17:00 中金所收盘后发布），不纳入主调度；快照历史交易日可用「精确采集」指定日期走历史行情补数（新浪历史行情主源 + 东财兜底，逐股补数，需库内已有快照代码清单）；集中度与涨跌家数自采集日起累计。交易原始表：exchange / margin / snapshot / breadth / congestion / risk_premium / bond_yield / index_futures（股指期货持仓与基差，IF/IH/IC/IM，2024-01-01 起）/ index_roe / high_low / ma_stats / hs300_dd；A股总市值（沪深）不再单独采集，由交易计算从交易所概况生成并写入 a_share_mc 原始表；其中 risk_premium 长表同时存放权益溢价 11 项（含 4 条派生 ERP）与指数 PE 11 项（含 pe_sh / pe_hs300 / pe_zzhl）。</div></div></div></div>
+      <div class="tc-note">全A个股快照与股指期货持仓与基差由独立定时任务每日采集当天（快照 18:00 实时、股指期货 17:00 中金所收盘后发布），不纳入主调度；快照历史交易日可用「精确采集」指定日期走历史行情补数（新浪历史行情主源 + 东财兜底，逐股补数，需库内已有快照代码清单）；集中度与涨跌家数自采集日起累计。交易原始表：exchange / margin / snapshot / breadth / congestion / risk_premium / bond_yield / index_futures（股指期货持仓与基差，IF/IH/IC/IM，2024-01-01 起）/ index_roe / high_low / ma_stats / hs300_dd；A股总市值（沪深）不再单独采集，由交易计算从交易所概况生成并写入 a_share_mc 原始表；其中 risk_premium 长表同时存放权益溢价 11 项（含 4 条派生 ERP）、指数 PE 12 项（含 pe_sh / pe_hs300 / pe_zzhl / pe_wind_a）与指数 PB 12 项（pb_*，与 PE 同一指数清单）；index_roe 为 11 指数 ROE_TTM（万得全A 不采）。</div></div></div></div>
     <div class="card"><div class="card-header"><h3><i class="ti ti-list-check" style="color:var(--blue)"></i> 交易指标最新值</h3><span class="sub">${State.LAST}</span></div><div class="card-body">${tbl(['指标代码','指标名称','最新值','单位','数据来源'],State.TRADE_LATEST)}</div></div>
     <div class="card" data-trade-mktcap-card><div class="card-header"><h3><i class="ti ti-database" style="color:var(--blue)"></i> A股总市值（沪深）</h3><span class="sub">由交易计算从交易所概况生成 · 单位：万亿元 · 按日期明细</span></div><div class="card-body">
       <div class="ctl-params" style="margin-bottom:10px">
@@ -3800,11 +3840,11 @@ const VIEWS = {
       </div>
       <div data-preview-table="mktcap"></div><div data-preview-pager="mktcap"></div>
     </div></div>
-    <div class="card" data-trade-pct-card><div class="card-header"><h3><i class="ti ti-chart-line" style="color:var(--green)"></i> 权益溢价百分位</h3><span class="sub">22 指标 × 6 窗口 · 逐日历史 · 悬浮查看样本天数</span></div><div class="card-body">
+      <div class="card" data-trade-pct-card><div class="card-header"><h3><i class="ti ti-chart-line" style="color:var(--green)"></i> 权益溢价百分位</h3><span class="sub">35 指标 × 6 窗口 · 逐日历史 · 悬浮查看样本天数</span></div><div class="card-body">
       <div class="ctl-params" data-preview-filter data-kind="tradepct" style="margin-bottom:10px">
         <select class="form-select" data-filter-variety title="按指标筛选" style="width:170px">
           <option value="">指标 · 全部</option>
-          ${PREMIUM_PICK_SERIES.map(x=>`<option value="${x.code}" ${x.code===(State.PREVIEW_STATE.tradepct?.variety||'')?'selected':''}>${x.group==='指数PE'?'指数估值 · ':''}${x.name}（${x.unit}）</option>`).join('')}
+          ${PREMIUM_PICK_SERIES.map(x=>`<option value="${x.code}" ${x.code===(State.PREVIEW_STATE.tradepct?.variety||'')?'selected':''}>${x.group==='指数PE'?'指数估值 · PE · ':x.group==='指数PB'?'指数估值 · PB · ':''}${x.name}（${x.unit}）</option>`).join('')}
         </select>
         <label class="prec-field">开始 <input class="prec-input" type="date" style="width:130px" data-filter-start value="${esc(State.PREVIEW_STATE.tradepct?.start||'')}"></label>
         <span class="hint">~</span>

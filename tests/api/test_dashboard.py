@@ -1379,7 +1379,7 @@ class TestTradeAmountMa20:
 
 
 class TestValuationDashboard:
-    """估值页：17 指标（权益溢价 7 + 指数 PE 10）各一图 + 区间均值与 10/20/50/80/90 分位。"""
+    """估值页：42 指标（权益溢价 7 + 指数 PE 12 + 指数 PB 12 + 指数 ROE 11）各一图 + 区间统计。"""
 
     SPEC_IDS = [
         "val_hs300_fed", "val_hs300_dividend", "val_wind_fed", "val_wind_dividend",
@@ -1387,6 +1387,14 @@ class TestValuationDashboard:
         "val_pe_kc50", "val_pe_cyb", "val_pe_kczz",
         "val_pe_csi500", "val_pe_csi1000", "val_pe_csi2000",
         "val_pe_ndx", "val_pe_spx", "val_pe_hs300", "val_pe_zzhl",
+        "val_pe_sh", "val_pe_wind_a",
+        "val_pb_kc50", "val_pb_cyb", "val_pb_kczz",
+        "val_pb_csi500", "val_pb_csi1000", "val_pb_csi2000",
+        "val_pb_ndx", "val_pb_spx", "val_pb_hs300", "val_pb_zzhl",
+        "val_pb_sh", "val_pb_wind_a",
+        "val_roe_sh", "val_roe_hs300", "val_roe_kc50", "val_roe_cyb",
+        "val_roe_zzhl", "val_roe_zz500", "val_roe_kczz", "val_roe_zz1000",
+        "val_roe_zz2000", "val_roe_ndx", "val_roe_spx",
     ]
 
     def setup_method(self):
@@ -2592,47 +2600,62 @@ class TestOverviewMarketWatch:
 
     def test_valuation_rows_order_and_metric_units(self):
         dates = ["2026-12-18", "2026-12-21"]
-        raw_rows, pct_rows = [], []
-        for idx, (_key, _name, _code, series, _metric) in enumerate(OVERVIEW_VALUATION_DEFS):
-            for j, day in enumerate(dates):
-                raw_rows.append({
-                    "trade_date": day, "series_code": series,
-                    "risk_premium": 10.0 + idx + j, "close": 1000.0 + idx * 100 + j,
-                })
-                pct_rows.append({
-                    "trade_date": day, "series_code": series, "value": 10.0,
-                    "pct_5y": 20.0 + idx, "pct_10y": 30.0 + idx,
-                    "pct_3y": 40.0 + idx, "pct_1y": 50.0 + idx,
-                })
+        raw_rows, pct_rows, roe_rows = [], [], []
+        for idx, (key, _name, _code, rp_code, pe_code, pb_code, roe_code, _imp) in \
+                enumerate(OVERVIEW_VALUATION_DEFS):
+            for offset, series in enumerate(c for c in (rp_code, pe_code, pb_code) if c):
+                base = 10.0 + idx + offset
+                for j, day in enumerate(dates):
+                    raw_rows.append({
+                        "trade_date": day, "series_code": series,
+                        "risk_premium": base + j, "close": 1000.0 + idx * 100 + j,
+                    })
+                    pct_rows.append({
+                        "trade_date": day, "series_code": series, "value": base + j,
+                        "pct_5y": 20.0 + idx, "pct_10y": 30.0 + idx,
+                        "pct_3y": 40.0 + idx, "pct_1y": 50.0 + idx,
+                    })
+            if roe_code:
+                for j, day in enumerate(dates):
+                    roe_rows.append({
+                        "trade_date": day, "index_code": roe_code,
+                        "roe_ttm": 6.0 + idx + j,
+                    })
         val = build_overview_market_watch(
-            None, pd.DataFrame(raw_rows), pd.DataFrame(pct_rows))["valuation"]
+            None, pd.DataFrame(raw_rows), pd.DataFrame(pct_rows),
+            roe_df=pd.DataFrame(roe_rows))["valuation"]
         assert val["as_of"] == "2026-12-21"
-        # 中证红利紧跟在沪深300之后，使用风险溢价率（%）；中证500/1000/2000 紧跟创业板指
         assert [it["name"] for it in val["items"]] == [
-            "全A", "沪深300", "中证红利", "科创50", "创业板指",
-            "中证500", "中证1000", "中证2000", "纳斯达克100", "标普500"]
+            "上证指数", "沪深300", "科创50", "创业板指", "科创综指", "中证500",
+            "中证1000", "中证2000", "中证红利", "纳斯达克100", "标普500", "全A"]
         assert [it["key"] for it in val["items"] if it["important"]] == [
             "kc50", "cyb", "ndx", "spx"]
-        assert len(val["items"]) == 10
-        div = val["items"][2]
-        assert div["key"] == "csi_dividend" and div["series_code"] == "csi_dividend_fed"
+        assert len(val["items"]) == 12
+        # 中证红利：风险溢价（首指标）+ PE + PB + ROE
+        div = next(it for it in val["items"] if it["key"] == "csi_dividend")
+        assert div["series_code"] == "csi_dividend_fed"
         assert div["metric"] == "risk_premium"
         assert div["metric_label"] == "风险溢价率" and div["unit"] == "%"
-        # 取最新交易日且百分比/点位保留两位
         assert div["date"] == "2026-12-21"
-        assert div["value"] == pytest.approx(13.0)
-        assert div["point"] == pytest.approx(1201.0)
-        # 最新涨幅 = (最新收盘 / 上一有效收盘 − 1) × 100：1201 / 1200 − 1
-        assert div["change_pct"] == pytest.approx(0.08)
-        assert div["pct_5y"] == pytest.approx(22.0)
-        assert div["pct_10y"] == pytest.approx(32.0)
-        assert div["pct_3y"] == pytest.approx(42.0)
-        assert div["pct_1y"] == pytest.approx(52.0)
-        pe = val["items"][3]
-        assert pe["metric"] == "pe" and pe["metric_label"] == "PE" and pe["unit"] == "倍"
-        # 缺失序列保留行，值为 None
+        assert div["point"] == pytest.approx(1801.0)
+        assert div["change_pct"] == pytest.approx(0.06)
+        assert div["pct_5y"] == pytest.approx(28.0)
+        assert div["pct_10y"] == pytest.approx(38.0)
+        assert {m["metric"] for m in div["metrics"]} == {
+            "risk_premium", "pe", "pb", "roe"}
+        # 科创50：PE/PB/ROE（无风险溢价）
+        kc50 = next(it for it in val["items"] if it["key"] == "kc50")
+        assert [m["metric"] for m in kc50["metrics"]] == ["pe", "pb", "roe"]
+        assert kc50["metrics"][0]["unit"] == "倍"
+        assert kc50["metrics"][2]["unit"] == "%"
+        # 全A：风险溢价 + PE + PB，不采 ROE
+        all_a = next(it for it in val["items"] if it["key"] == "all_a")
+        assert [m["metric"] for m in all_a["metrics"]] == ["risk_premium", "pe", "pb"]
+        # 缺失序列保留行与指标，值为 None
         empty = build_overview_market_watch(None, None, None)["valuation"]
-        assert len(empty["items"]) == 10 and empty["as_of"] == ""
+        assert len(empty["items"]) == 12 and empty["as_of"] == ""
+        assert all(m["value"] is None and m.get("pct_5y") is None
+                   for it in empty["items"] for m in it["metrics"])
         assert all(it["value"] is None and it["pct_5y"] is None for it in empty["items"])
         assert all(it["change_pct"] is None for it in empty["items"])
 
@@ -2650,7 +2673,7 @@ class TestOverviewMarketWatch:
         # 空库：返回完整结构，前端可展示占位
         empty = client.get("/api/overview/market-watch").json()
         assert empty["futures"]["dates"] == []
-        assert [it["name"] for it in empty["valuation"]["items"]][2] == "中证红利"
+        assert [it["name"] for it in empty["valuation"]["items"]][2] == "科创50"
 
         storage.upsert_trade_index_futures_contracts(
             db_path, self._futures_df(), "mw_test")

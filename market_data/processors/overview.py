@@ -256,26 +256,27 @@ OVERVIEW_FUTURES_DEFS = (
 )
 OVERVIEW_FUTURES_DAYS = 5
 
-# 主要指数估值固定行：key / 展示名 / 指数代码 / 库内序列 / 指标类型。
-# 中证红利紧跟在沪深300之后，使用风险溢价率（FED 差值）与现有序列，
-# 不再单独采集中证红利 PE；指标类型决定单位与前端配色。
-# 中证500 / 中证1000 / 中证2000 的 PE 紧跟创业板指，均已在现有序列中采集。
+# 主要指数估值：一行一个指数，同时给出 PE / PB / ROE 与（全A/沪深300/中证红利）风险溢价率。
+# 元组字段：(key, 展示名, 指数代码, 风险溢价序列, PE 序列, PB 序列, ROE 内码, 是否重要指数)。
+# ROE 内码对应 trade_index_roe_raw.index_code（万得全A 不采 ROE，为 None）。
 OVERVIEW_VALUATION_DEFS = (
-    ("all_a", "全A", "万得全A", "wind_a_fed", "risk_premium"),
-    ("hs300", "沪深300", "000300.SH", "hs300_fed", "risk_premium"),
-    ("csi_dividend", "中证红利", "000922.CSI", "csi_dividend_fed", "risk_premium"),
-    ("kc50", "科创50", "000688.SH", "pe_kc50", "pe"),
-    ("cyb", "创业板指", "399006.SZ", "pe_cyb", "pe"),
-    ("csi500", "中证500", "000905.SH", "pe_csi500", "pe"),
-    ("csi1000", "中证1000", "000852.SH", "pe_csi1000", "pe"),
-    ("csi2000", "中证2000", "932000.CSI", "pe_csi2000", "pe"),
-    ("ndx", "纳斯达克100", "NDX.GI", "pe_ndx", "pe"),
-    ("spx", "标普500", "SPX.GI", "pe_spx", "pe"),
+    ("sh", "上证指数", "000001.SH", None, "pe_sh", "pb_sh", "sh", False),
+    ("hs300", "沪深300", "000300.SH", "hs300_fed", "pe_hs300", "pb_hs300", "hs300", False),
+    ("kc50", "科创50", "000688.SH", None, "pe_kc50", "pb_kc50", "kc50", True),
+    ("cyb", "创业板指", "399006.SZ", None, "pe_cyb", "pb_cyb", "cyb", True),
+    ("kczz", "科创综指", "000680.SH", None, "pe_kczz", "pb_kczz", "kczz", False),
+    ("csi500", "中证500", "000905.SH", None, "pe_csi500", "pb_csi500", "zz500", False),
+    ("csi1000", "中证1000", "000852.SH", None, "pe_csi1000", "pb_csi1000", "zz1000", False),
+    ("csi2000", "中证2000", "932000.CSI", None, "pe_csi2000", "pb_csi2000", "zz2000", False),
+    ("csi_dividend", "中证红利", "000922.CSI", "csi_dividend_fed", "pe_zzhl", "pb_zzhl", "zzhl", False),
+    ("ndx", "纳斯达克100", "NDX.GI", None, "pe_ndx", "pb_ndx", "ndx", True),
+    ("spx", "标普500", "SPX.GI", None, "pe_spx", "pb_spx", "spx", True),
+    ("all_a", "全A", "881001.WI", "wind_a_fed", "pe_wind_a", "pb_wind_a", None, False),
 )
 # 重要指数（前端整行淡蓝填充 + 亮蓝字体 + ★ 星标，区别其它行）
 OVERVIEW_VALUATION_IMPORTANT_KEYS = frozenset({"kc50", "cyb", "ndx", "spx"})
-_METRIC_LABELS = {"risk_premium": "风险溢价率", "pe": "PE"}
-_METRIC_UNITS = {"risk_premium": "%", "pe": "倍"}
+_METRIC_LABELS = {"risk_premium": "风险溢价率", "pe": "PE", "pb": "PB", "roe": "ROE"}
+_METRIC_UNITS = {"risk_premium": "%", "pe": "倍", "pb": "倍", "roe": "%"}
 
 
 def _to_float(value) -> float | None:
@@ -415,23 +416,57 @@ def _recent_by_series(df, codes: list[str], count: int = 2) -> dict[str, list[di
     return out
 
 
-def _build_overview_valuation(risk_df, pct_df) -> dict:
-    """主要指数估值：点位 + 最新涨幅 + 估值指标（风险溢价率 % / PE 倍）+ 近 5 年百分位。
+def _build_overview_valuation(risk_df, pct_df, roe_df=None) -> dict:
+    """主要指数估值（每指数一行）：PE / PB / ROE（及 3 个指数风险溢价率）+ 点位/涨幅。
 
-    最新涨幅 = 最新收盘相对该序列上一有效收盘的涨跌幅（%）；百分位同时返回
-    近 10 年 / 近 3 年 / 近 1 年，供前端悬浮查看；缺少序列时该行保留、数值为
-    None，前端显示「—」。
+    每个指标带近 5/10/3/1 年百分位（ROE 无百分位），缺少序列时该指标 value 为 None，
+    前端显示「—」。保留顶层 ``value / metric / pct_*`` 字段（取首个指标）兼容旧调用。
     """
-    codes = [item[3] for item in OVERVIEW_VALUATION_DEFS]
+    rp_codes = [d[3] for d in OVERVIEW_VALUATION_DEFS if d[3]]
+    pe_codes = [d[4] for d in OVERVIEW_VALUATION_DEFS if d[4]]
+    pb_codes = [d[5] for d in OVERVIEW_VALUATION_DEFS if d[5]]
+    codes = rp_codes + pe_codes + pb_codes
     recent = _recent_by_series(risk_df, codes, 2)
     latest_pct = _latest_by_series(pct_df, codes)
+    roe_recent: dict[str, list[dict]] = {}
+    if (roe_df is not None and not getattr(roe_df, "empty", True)
+            and {"index_code", "trade_date"}.issubset(roe_df.columns)):
+        work = roe_df.copy()
+        work["index_code"] = work["index_code"].astype(str)
+        work["trade_date"] = work["trade_date"].astype(str).str[:10]
+        for code, grp in work.sort_values("trade_date").groupby("index_code"):
+            roe_recent[str(code)] = [row.to_dict() for _, row in grp.tail(2).iterrows()]
+
+    def pct_fields(series_code: str) -> dict:
+        pct = latest_pct.get(series_code) or {}
+        out = {}
+        for window in ("5y", "10y", "3y", "1y"):
+            val = _to_float(pct.get(f"pct_{window}"))
+            out[f"pct_{window}"] = round(val, 2) if val is not None else None
+        return out
+
+    def metric_item(metric: str, value, series_code: str, *, with_pct: bool = True) -> dict:
+        item = {
+            "metric": metric, "label": _METRIC_LABELS.get(metric, metric),
+            "unit": _METRIC_UNITS.get(metric, ""),
+            "value": round(value, 2) if value is not None else None,
+            "series_code": series_code,
+        }
+        if with_pct:
+            item.update(pct_fields(series_code))
+        return item
+
     items: list[dict] = []
     dates: list[str] = []
-    for key, name, code, series_code, metric in OVERVIEW_VALUATION_DEFS:
-        rows = recent.get(series_code) or []
-        raw = rows[-1] if rows else {}
-        prev = rows[-2] if len(rows) >= 2 else {}
-        pct = latest_pct.get(series_code) or {}
+    for key, name, code, rp_code, pe_code, pb_code, roe_code, important in OVERVIEW_VALUATION_DEFS:
+        day = ""
+        base_rows = []
+        for sc in (rp_code, pe_code, pb_code):
+            if sc and recent.get(sc):
+                base_rows = recent[sc]
+                break
+        raw = base_rows[-1] if base_rows else {}
+        prev = base_rows[-2] if len(base_rows) >= 2 else {}
         day = str(raw.get("trade_date") or "")[:10]
         if day:
             dates.append(day)
@@ -440,23 +475,41 @@ def _build_overview_valuation(risk_df, pct_df) -> dict:
         change_pct = None
         if point is not None and prev_point not in (None, 0):
             change_pct = round((point / prev_point - 1) * 100, 2)
-        value = _to_float(raw.get("risk_premium"))
-        pct_vals = {}
-        for window in ("5y", "10y", "3y", "1y"):
-            val = _to_float(pct.get(f"pct_{window}"))
-            pct_vals[window] = round(val, 2) if val is not None else None
-        items.append({
-            "key": key, "name": name, "code": code, "series_code": series_code,
-            "metric": metric, "metric_label": _METRIC_LABELS.get(metric, metric),
-            "unit": _METRIC_UNITS.get(metric, ""),
+        metrics: list[dict] = []
+        if rp_code:
+            rows = recent.get(rp_code) or []
+            val = _to_float(rows[-1].get("risk_premium")) if rows else None
+            metrics.append(metric_item("risk_premium", val, rp_code))
+        if pe_code:
+            rows = recent.get(pe_code) or []
+            val = _to_float(rows[-1].get("risk_premium")) if rows else None
+            metrics.append(metric_item("pe", val, pe_code))
+        if pb_code:
+            rows = recent.get(pb_code) or []
+            val = _to_float(rows[-1].get("risk_premium")) if rows else None
+            metrics.append(metric_item("pb", val, pb_code))
+        if roe_code:
+            rows = roe_recent.get(roe_code) or []
+            val = _to_float(rows[-1].get("roe_ttm")) if rows else None
+            metrics.append(metric_item("roe", val, f"roe_{roe_code}", with_pct=False))
+        primary = metrics[0] if metrics else {}
+        rec = {
+            "key": key, "name": name, "code": code,
             "important": key in OVERVIEW_VALUATION_IMPORTANT_KEYS,
             "date": day,
             "point": round(point, 2) if point is not None else None,
             "change_pct": change_pct,
-            "value": round(value, 2) if value is not None else None,
-            "pct_5y": pct_vals["5y"], "pct_10y": pct_vals["10y"],
-            "pct_3y": pct_vals["3y"], "pct_1y": pct_vals["1y"],
-        })
+            "metrics": metrics,
+            # 兼容顶层字段（取首个指标：风险溢价率优先，否则 PE）
+            "series_code": primary.get("series_code", ""),
+            "metric": primary.get("metric", ""),
+            "metric_label": primary.get("label", ""),
+            "unit": primary.get("unit", ""),
+            "value": primary.get("value"),
+            "pct_5y": primary.get("pct_5y"), "pct_10y": primary.get("pct_10y"),
+            "pct_3y": primary.get("pct_3y"), "pct_1y": primary.get("pct_1y"),
+        }
+        items.append(rec)
     return {"as_of": max(dates) if dates else "", "items": items}
 
 
@@ -518,10 +571,11 @@ def _build_overview_bonds(df) -> dict:
             "dates": dates, "series": series}
 
 
-def build_overview_market_watch(futures_df, risk_df, pct_df, bonds_df=None) -> dict:
+def build_overview_market_watch(futures_df, risk_df, pct_df, bonds_df=None,
+                                roe_df=None) -> dict:
     """总览「近一周股指期货净持仓 + 主要指数估值 + 10 年期中美国债收益率」聚合。"""
     return {
         "futures": _build_overview_futures(futures_df),
-        "valuation": _build_overview_valuation(risk_df, pct_df),
+        "valuation": _build_overview_valuation(risk_df, pct_df, roe_df),
         "bonds": _build_overview_bonds(bonds_df),
     }

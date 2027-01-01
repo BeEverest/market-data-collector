@@ -45,6 +45,7 @@ from .trade_calendar import last_completed_trade_day, trade_dates_between
 from market_data.monitoring import describe_failure
 from market_data.premium_series import (
     COLLECTED_RISK_PREMIUM_SERIES,
+    INDEX_ROE_SERIES,
     RISK_PREMIUM_BY_CODE,
 )
 
@@ -90,13 +91,9 @@ SOURCES_KEYS = RAW_KEYS + ("breadth", "congestion", "risk_premium",
 
 # 指数 ROE_TTM 日频（韭圈儿 index-valuation metric=roe，接口本身为日频序列）
 SOURCE_INDEX_ROE = "韭圈儿·指数估值(metric=roe)"
-INDEX_ROE_SPECS: tuple[tuple[str, str, str], ...] = (
-    ("sh", "000001.SH", "上证指数"),
-    ("hs300", "000300.SH", "沪深300"),
-    ("kc50", "000688.SH", "科创50"),
-    ("cyb", "399006.SZ", "创业板指"),
-    ("zzhl", "000922.CSI", "中证红利"),
-    ("zz500", "000905.SH", "中证500"),
+# 11 指数（不含万得全A，用户确认全A ROE 不采集）；元数据见 premium_series.INDEX_ROE_SERIES。
+INDEX_ROE_SPECS: tuple[tuple[str, str, str], ...] = tuple(
+    (s["code"], s["symbol"], s["name"]) for s in INDEX_ROE_SERIES
 )
 SOURCE_HIGH_LOW = "乐咕乐股·新高新低统计(stock_a_high_low_statistics)"
 # 采集口径按时间分界：早于自算窗口的交易日走乐咕接口（近15日只回收盘价、缺高低点字段）；
@@ -198,7 +195,7 @@ def catalog() -> list[dict]:
          "fields": "成交额/成交量/流通市值/总市值（沪深股票行）"},
         {"code": "index_roe", "name": "指数ROE_TTM", "iface": "index-valuation(metric=roe)",
          "unit": "%", "granularity": "交易日", "source": SOURCE_INDEX_ROE,
-         "fields": "上证/沪深300/科创50/创业板指/中证红利/中证500 六指数 ROE_TTM(%)，按交易日落日频序列"},
+         "fields": "上证/沪深300/科创50/创业板指/中证红利/中证500/科创综指/中证1000/中证2000/纳斯达克100/标普500 十一指数 ROE_TTM(%)，按交易日落日频序列（万得全A 不采 ROE）"},
         {"code": "high_low", "name": "20/60/120日新高新低", "iface": "stock_a_high_low_statistics",
          "unit": "家", "granularity": "交易日",
          "source": f"{SOURCE_HIGH_LOW} / 缺失日：{SOURCE_HIGH_LOW_SELF}",
@@ -223,7 +220,7 @@ def catalog() -> list[dict]:
         {"code": "congestion", "name": "成交集中度（前5%）", "iface": "legulegu api/stockdata/ashares-congestion",
          "unit": "%", "granularity": "交易日", "source": "乐咕乐股·大盘拥挤度",
          "fields": "前5%成交额/全部A股成交额/集中度（支持精确采集与历史补数）"},
-        {"code": "risk_premium", "name": "权益溢价与指数估值（22 指标）",
+        {"code": "risk_premium", "name": "权益溢价与指数估值（35 指标）",
          "iface": "funddb api/equity-bond + api/index-valuation/history",
          "unit": "% / 倍", "granularity": "交易日",
          "source": SOURCE_RISK_PREMIUM + " / " + SOURCE_INDEX_VALUATION,
@@ -231,8 +228,9 @@ def catalog() -> list[dict]:
                    "中证红利风险溢价率(metric=premium_diff)/股息率(metric=xilv)（index-valuation）；"
                    "中证红利股息溢价率由数据处理阶段派生（股息率−10年期国债收益率）；"
                    "决策派生 ERP 4 项（sh_fed / kc50_fed / cyb_fed / csi500_fed = 1/PE_TTM − cn_10y，PE>0 才生成）；"
-                   "指数 PE 11 项（metric=pe，code=标的指数代码）：科创50/创业板指/上证指数/科创综指/中证500/"
-                   "中证1000/中证2000/纳斯达克100/标普500/沪深300/中证红利，risk_premium 存 PE 倍数、close 存指数收盘；"
+                   "指数 PE 12 项（metric=pe，code=标的指数代码）：科创50/创业板指/上证指数/科创综指/中证500/"
+                   "中证1000/中证2000/纳斯达克100/标普500/沪深300/中证红利/万得全A，risk_premium 存 PE 倍数、close 存指数收盘；"
+                   "指数 PB 12 项（metric=pb，与 PE 同一指数清单）：risk_premium 存 PB 倍数、close 存指数收盘；"
                    "支持按任意指标单独采集（精确采集 series_codes）"},
         {"code": "bond_yield", "name": "国债收益率（中美各 1/2/5/10/30 年）", "iface": "bond_china_yield+bond_zh_us_yield_em+bond_gb_us_sina",
          "unit": "%", "granularity": "交易日", "source": SOURCE_BOND_YIELD,
@@ -1064,14 +1062,14 @@ def _collect_risk_premium(start_date: str, end_date: str, *, monitor,
                           series_codes: list[str] | None = None) -> pd.DataFrame:
     """直接采集权益溢价与指数 PE 采集序列（韭圈儿/投研工作台），可按 series_codes 单独采集。
 
-    17 个采集序列分属两个接口（series_codes 省略/为空 = 全部采集）：
+    30 个采集序列分属两个接口（series_codes 省略/为空 = 全部采集）：
       - equity-bond（4 序列）：`tab/code` 区分
         hs300_fed(tab=fed, code=000300.SH) / wind_a_fed(tab=fed, code=881001.WI)
         hs300_dividend(tab=dividend, code=000300.SH) / wind_a_dividend(tab=dividend, code=881001.WI)
-      - index-valuation/history（中证红利 2 序列 + 指数 PE 11 序列）：`code/metric` 区分
+      - index-valuation/history（中证红利 2 序列 + 指数 PE 12 序列 + 指数 PB 12 序列）：`code/metric` 区分
         csi_dividend_fed(metric=premium_diff) / csi_dividend_yield(metric=xilv)，code=000922.CSI；
-        指数 PE 11 序列 metric=pe（科创50/创业板指/上证指数/科创综指/中证500/中证1000/中证2000/
-        纳斯达克100/标普500/沪深300/中证红利），years2=10。
+        指数 PE 12 序列 metric=pe（科创50/创业板指/上证指数/科创综指/中证500/中证1000/中证2000/
+        纳斯达克100/标普500/沪深300/中证红利/万得全A）；指数 PB 12 序列 metric=pb（同一指数清单），years2=10。
     派生序列（csi_dividend 与 sh_fed / kc50_fed / cyb_fed / csi500_fed）不在采集层生成，由数据处理阶段按股息率/PE 与当日 cn_10y 计算并写入现有原始长表。
     每序列独立重试与监控（`trade.risk_premium.{series_code}`），单个序列失败不影响其余
     序列落库；只采集所选序列，完成度按本次所选采集序列判定（见 pipeline `all_required`）。

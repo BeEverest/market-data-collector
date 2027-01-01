@@ -425,7 +425,7 @@ def recompute_trade_premium_percentiles(db_path: str | Path, run_id: str = "",
     """数据处理阶段派生中证红利股息溢价率，并计算权益溢价 6 窗口百分位。
 
     - 先派生 csi_dividend（股息率 − cn_10y）与 4 条决策 ERP（1/PE − cn_10y，PE>0 才生成），
-      幂等写回现有原始长表；再按全部序列（权益溢价 11 + 指数 PE 9 = 20 序列）计算 6 窗口百分位。
+      幂等写回现有原始长表；再按全部序列（权益溢价 11 + 指数 PE 12 + 指数 PB 12 = 35 序列）计算 6 窗口百分位。
     - full=True 或未给 run_id：按原始长表全量重算并整表替换；
     - run_id 给定（定时增量）：只刷新本次采集写入的交易日（按 biz_key upsert）；
     - dates 指定（手动按日重算）：只刷新指定交易日。
@@ -577,7 +577,7 @@ def _finite(value):
 
 
 def latest_percentile_snapshot(db_path: str | Path) -> dict:
-    """最新交易日全部序列（20 序列：权益溢价 11 + 指数 PE 9）× 6 窗口百分位（含样本数），供交易计算页。"""
+    """最新交易日全部序列（35 序列：权益溢价 11 + 指数 PE 12 + 指数 PB 12）× 6 窗口百分位（含样本数），供交易计算页。"""
     df = storage.read_trade_premium_percentile(db_path)
     empty = {"date": "", "windows": [{"key": k, "label": PERCENTILE_WINDOW_LABELS[k]}
                                      for k, _, _, _ in PERCENTILE_WINDOWS],

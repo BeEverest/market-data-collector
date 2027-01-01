@@ -1,9 +1,10 @@
-"""指数 PE（8 序列）历史回补并重算 15 序列百分位。
+"""指数 PE/PB 历史回补并重算所选序列百分位。
 
 - 复用交易采集实现 ``collectors.trade._collect_risk_premium``；
-- 默认回补 8 个指数 PE 序列（metric=pe）：科创50 / 创业板指 / 科创综指 / 中证500 /
-  中证1000 / 中证2000 / 纳斯达克100 / 标普500，源历史约 10 年（各指数可用起点不同）；
-- ``--series`` 可指定 15 项中任意指标（含原有权益溢价序列 / 派生 csi_dividend），
+- 默认回补 12 个指数 PE（metric=pe）+ 12 个指数 PB（metric=pb）共 24 序列：
+  科创50 / 创业板指 / 上证指数 / 科创综指 / 中证500 / 中证1000 / 中证2000 /
+  纳斯达克100 / 标普500 / 沪深300 / 中证红利 / 万得全A，源历史约 10 年（各指数可用起点不同）；
+- ``--series`` 可指定任意序列（含原有权益溢价序列 / 派生 csi_dividend），
   仅采集所选采集序列；若选派生项则按区间本地重算派生行（不请求外部接口）；
 - 落库后只重算所选序列的 6 窗口百分位（按 biz_key 幂等 upsert，不动其它序列）；
 - 幂等可重复执行；不清理任何原始观测数据。
@@ -11,7 +12,7 @@
 用法（容器内）：
     docker compose exec market-data python scripts/backfill/backfill_premium_pe.py
     python3.11 scripts/backfill/backfill_premium_pe.py --db database/market_data.db
-    python3.11 scripts/backfill/backfill_premium_pe.py --series pe_kc50,pe_csi500 --no-recompute
+    python3.11 scripts/backfill/backfill_premium_pe.py --series pe_kc50,pb_kc50 --no-recompute
 """
 from __future__ import annotations
 
@@ -30,6 +31,7 @@ from market_data.collectors.trade_calendar import last_completed_trade_day
 from market_data.premium_series import (
     COLLECTED_RISK_PREMIUM_SERIES,
     CSI_DIVIDEND_PREMIUM_CODE,
+    INDEX_PB_SERIES,
     INDEX_PE_SERIES,
     RISK_PREMIUM_BY_CODE,
     RISK_PREMIUM_SERIES,
@@ -39,7 +41,8 @@ from market_data.processors.trade import (
     recompute_premium_percentiles_for_series,
 )
 
-DEFAULT_CODES = tuple(s["code"] for s in INDEX_PE_SERIES)
+DEFAULT_CODES = (tuple(s["code"] for s in INDEX_PE_SERIES)
+                 + tuple(s["code"] for s in INDEX_PB_SERIES))
 COLLECTED_CODES = {s["code"] for s in COLLECTED_RISK_PREMIUM_SERIES}
 
 
@@ -63,13 +66,13 @@ def _default_db(root: Path) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="回补指数 PE（或指定权益溢价/指数PE指标）并重算百分位")
+    ap = argparse.ArgumentParser(description="回补指数 PE/PB（或指定权益溢价/指数估值指标）并重算百分位")
     ap.add_argument("--db", default=None, help="SQLite 路径，默认取 config.json")
     ap.add_argument("--start", default="2016-01-01", help="开始交易日 YYYY-MM-DD")
     ap.add_argument("--end", default=None,
                     help="结束交易日 YYYY-MM-DD，默认最近一个已结束交易日（避免盘中未收盘值）")
     ap.add_argument("--series", default=None,
-                    help="逗号分隔指标代码，可选 15 项任意指标；默认 8 个指数 PE 序列")
+                    help="逗号分隔指标代码，可选任意序列；默认 12 个指数 PE + 12 个指数 PB")
     ap.add_argument("--retries", type=int, default=3)
     ap.add_argument("--no-recompute", action="store_true",
                     help="只落采集序列，不派生 csi_dividend / 不重算百分位")

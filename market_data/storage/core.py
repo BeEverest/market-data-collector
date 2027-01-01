@@ -560,7 +560,8 @@ def _init_schema_impl(path: str | Path) -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_tcongestion_date ON trade_congestion_raw(trade_date DESC);
 
-            -- 权益溢价与指数估值（20 序列）：权益溢价 11 序列（6 采集 + 5 派生）+ 指数 PE 9 序列（pe_*，metric=pe，risk_premium 存 PE 倍数、close 存指数收盘）。
+            -- 权益溢价与指数估值（35 序列）：权益溢价 11 序列（6 采集 + 5 派生）+ 指数 PE 12 序列（pe_*，metric=pe）
+            -- + 指数 PB 12 序列（pb_*，metric=pb）；risk_premium 存倍数、close 存指数收盘。
             -- 一行 = 一个交易日 × 一个序列；数据源已算好指标，采集层原样落库。
             CREATE TABLE IF NOT EXISTS trade_risk_premium_raw (
                 biz_key TEXT PRIMARY KEY,

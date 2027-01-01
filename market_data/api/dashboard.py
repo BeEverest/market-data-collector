@@ -149,6 +149,10 @@ class DashDataLoader:
         return self._get(("prem_pct",),
                          lambda: storage.read_trade_premium_percentile(self.db))
 
+    def index_roe(self):
+        return self._get(("index_roe",),
+                         lambda: storage.read_trade_raw(self.db, "index_roe"))
+
     def etf_period(self, period: str, months: int):
         return self._get(("etf", period, months), lambda: storage.read_etf_period(
             self.db, period, limit=None, window_months=months)[1])
@@ -298,7 +302,8 @@ def _dash_group_valuation(loader, p, db, cfg):
     rp_df = loader.risk_premium()
     payload = build_valuation_charts(rp_df, loader.premium_percentile(),
                                      months=p["months"],
-                                     start=p.get("start"), end=p.get("end"))
+                                     start=p.get("start"), end=p.get("end"),
+                                     roe_df=loader.index_roe())
     # 全历史可用范围：从完整原始表统计（不随当前窗口/区间裁剪变化），
     # 供估值页校验自定义区间上界与快捷区间锚点；启动预热期的现算路径也能拿到全量范围。
     dates: set[str] = set()
@@ -508,8 +513,8 @@ def _build_book(db, cfg):
     put("trade", _dash_group_trade(loader, {"months": 0, "days": None}, db, cfg))
     put("futures", _dash_group_futures(loader, {"months": 0}, db, cfg))
     put("bond", _dash_group_bond(loader, {"months": 0}, db, cfg))
-    # 估值：全量 15 图按顶部指数 Tab 拆成多份（dim="" 保留全量兼容旧调用），
-    # 前端带 dim 请求时只下发当前 Tab 的 2–3 图
+    # 估值：全量 42 图按顶部指数 Tab 拆成多份（dim="" 保留全量兼容旧调用），
+    # 前端带 dim 请求时只下发当前 Tab 的若干图
     val_full = _dash_group_valuation(loader, {"months": 0}, db, cfg)
     for val_dim in ("", *VALUATION_DIM_KEYS):
         put("valuation", valuation_payload_for_dim(val_full, val_dim), dim=val_dim)

@@ -754,18 +754,30 @@ async function loadOverviewFlow(force){
 /* ---------- 总览「近一周 · 股指期货净持仓走势 + 主要指数估值」 ----------
  * 走 /api/overview/market-watch 独立聚合，按数据版本缓存，失败不影响上方资金流卡片。 */
 const OV_FUT_COLORS = {IF:'#5b9bff', IH:'#22d3ee', IC:'#f5b85c', IM:'#a78bfa'};
-const OV_VAL_COLORS = {risk_premium:'#f5b85c', pe:'#5b9bff'};
+const OV_VAL_COLORS = {risk_premium:'#f5b85c', pe:'#5b9bff', pb:'#35c98b', roe:'#a78bfa'};
 function ovFutSkeleton(){
   return ['四品种合计净持仓','周变动','净空最大','基差均值（最新）'].map(label=>
     `<div class="ov-kpi"><div class="ov-kpi-k">${label}</div><div class="ov-kpi-v muted-inline">—</div></div>`).join('');
 }
 function ovValTitle(it){
+  const ms = (it.metrics || [it]).filter(Boolean);
   const parts = [];
-  [['5y','近5年'],['10y','近10年'],['3y','近3年'],['1y','近1年']].forEach(([w,label])=>{
-    const v = it['pct_'+w];
-    if(v!=null && Number.isFinite(Number(v))) parts.push(`${label} ${Number(v).toFixed(2)}%`);
+  ms.forEach(m=>{
+    const ws = [];
+    [['5y','近5年'],['10y','近10年'],['3y','近3年'],['1y','近1年']].forEach(([w,label])=>{
+      const v = m['pct_'+w];
+      if(v!=null && Number.isFinite(Number(v))) ws.push(`${label} ${Number(v).toFixed(2)}%`);
+    });
+    if(ws.length) parts.push(`${m.label || m.metric_label || ''}：${ws.join(' · ')}`);
   });
-  return parts.join(' · ');
+  return parts.join(' ｜ ');
+}
+function ovValMetrics(it){
+  const ms = (Array.isArray(it.metrics) && it.metrics.length) ? it.metrics : [{
+    metric: it.metric, label: it.metric_label, unit: it.unit, value: it.value,
+    pct_5y: it.pct_5y, pct_10y: it.pct_10y, pct_3y: it.pct_3y, pct_1y: it.pct_1y,
+  }];
+  return ms;
 }
 function ovRenderValTable(val){
   const items = val?.items || [];
@@ -773,8 +785,10 @@ function ovRenderValTable(val){
   if(!items.length) return head + '<div class="hint" style="padding:24px 0;text-align:center">暂无数据</div>';
   const rows = items.map(it=>{
     const important = !!it.important;
-    const color = important ? '#8cc0ff' : (OV_VAL_COLORS[it.metric] || '#5b9bff');
-    const pct = it.pct_5y;
+    const ms = ovValMetrics(it);
+    const main = ms[0] || {};
+    const color = important ? '#8cc0ff' : (OV_VAL_COLORS[main.metric] || '#5b9bff');
+    const pct = main.pct_5y;
     const hasPct = pct!=null && Number.isFinite(Number(pct));
     const w = hasPct ? Math.max(0, Math.min(100, Number(pct))) : 0;
     const point = it.point==null ? '—'
@@ -783,14 +797,17 @@ function ovRenderValTable(val){
     const hasChg = chg!=null && Number.isFinite(Number(chg));
     const chgTxt = hasChg ? ((Number(chg)>0?'+':'') + Number(chg).toFixed(2) + '%') : '—';
     const chgCls = !hasChg ? '' : (Number(chg)>0 ? 'up' : (Number(chg)<0 ? 'down' : 'flat'));
-    const value = it.value==null ? '—' : Number(it.value).toFixed(2);
-    const unit = it.unit ? `<small>${esc(it.unit)}</small>` : '';
+    const metricHtml = ms.map(m=>{
+      const val = m.value==null ? '—' : Number(m.value).toFixed(2);
+      const u = m.unit ? `<small>${esc(m.unit)}</small>` : '';
+      return `<span class="ov-val-m"><span class="m-label">${esc(m.label || m.metric_label || '')}</span><b>${val}${u}</b></span>`;
+    }).join('');
     const title = ovValTitle(it);
     return `<div class="ov-val-row${important ? ' ov-val-important' : ''}" data-ov-val-row="${esc(it.key)}"${title ? ` title="${esc(title)}"` : ''}>
       <div class="ov-val-name">${important ? '<span class="ov-val-star">★</span>' : ''}${esc(it.name)}<span class="code">${esc(it.code)}</span></div>
       <div class="num">${point}</div>
       <div class="num ov-val-chg ${chgCls}" data-ov-val-chg>${chgTxt}</div>
-      <div class="ov-val-metric"><span class="m-label">${esc(it.metric_label||'')}</span><b>${value}${unit}</b></div>
+      <div class="ov-val-metric" data-ov-val-metric>${metricHtml}</div>
       <div class="ov-val-pct">
         <div class="ov-val-track"><span class="ov-val-fill" style="width:${w}%;background:${color}"></span>${hasPct?`<span class="ov-val-mark" style="left:${w}%;border-color:${color}"></span>`:''}</div>
         <span class="ov-val-num" style="color:${color}">${hasPct ? Number(pct).toFixed(2)+'%' : '—'}</span>
@@ -1080,7 +1097,7 @@ function paintOverviewMarketWatch(data){
   }
   const vsub = view.querySelector('[data-ov-val-sub]');
   if(vsub) vsub.textContent = val.as_of
-    ? `${val.as_of} · PE(TTM) / 风险溢价率 · 百分位为近 5 年` : '—';
+    ? `${val.as_of} · PE(TTM) / PB / ROE / 风险溢价率 · 百分位为近 5 年` : '—';
   const vtable = view.querySelector('[data-ov-val-table]');
   if(vtable) vtable.innerHTML = ovRenderValTable(val);
   const bsub = view.querySelector('[data-ov-bond-sub]');
@@ -1609,7 +1626,8 @@ async function loadPreview(kind, opts={}){
       hs300_dd:['交易日期','回撤超50%占比(%)','回撤超50%只数(家)','有效样本数(只)','沪深300收盘(点)','数据来源','采集时间'],
       congestion:['交易日期','收盘价','前5%成交额(万亿)','全A成交额(万亿)','成交集中度前5%(%)','数据来源','采集时间'],
       risk_premium:['交易日期','万得全A风险溢价(%)','万得全A股息溢价(%)','沪深300风险溢价(%)','沪深300股息溢价(%)','中证红利风险溢价(%)','中证红利股息率(%)','中证红利股息溢价(%)','万得全A收盘','沪深300收盘','中证红利收盘','数据来源','采集时间'],
-      index_pe:['交易日期','科创50PE(倍)','创业板指PE(倍)','上证指数PE(倍)','科创综指PE(倍)','中证500PE(倍)','中证1000PE(倍)','中证2000PE(倍)','纳斯达克100PE(倍)','标普500PE(倍)','沪深300PE(倍)','中证红利PE(倍)','数据来源','采集时间'],
+      index_pe:['交易日期','科创50PE(倍)','创业板指PE(倍)','上证指数PE(倍)','科创综指PE(倍)','中证500PE(倍)','中证1000PE(倍)','中证2000PE(倍)','纳斯达克100PE(倍)','标普500PE(倍)','沪深300PE(倍)','中证红利PE(倍)','万得全APE(倍)','数据来源','采集时间'],
+      index_pb:['交易日期','科创50PB(倍)','创业板指PB(倍)','上证指数PB(倍)','科创综指PB(倍)','中证500PB(倍)','中证1000PB(倍)','中证2000PB(倍)','纳斯达克100PB(倍)','标普500PB(倍)','沪深300PB(倍)','中证红利PB(倍)','万得全APB(倍)','数据来源','采集时间'],
       bond_yield:['交易日期','中国国债收益率1年(%)','中国国债收益率5年(%)','中国国债收益率10年(%)','中国国债收益率30年(%)','美国国债收益率1年(%)','美国国债收益率5年(%)','美国国债收益率10年(%)','美国国债收益率30年(%)','数据来源','采集时间'],
       index_futures:['交易日期','品种','品种名称','基准指数代码','主力合约','多单量(手)','多单增减(手)','空单量(手)','空单增减(手)','净仓位(手)','期指结算价(点)','基准指数(点)','指数涨跌(点)','基差(点)','数据来源','采集时间'],
     };

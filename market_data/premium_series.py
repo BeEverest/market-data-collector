@@ -22,13 +22,14 @@ import calendar
 from bisect import bisect_left
 from typing import Any
 
-# 22 个序列 = 权益溢价 11 序列（6 采集 + 5 派生：csi_dividend + 4 条决策 ERP）
-# + 指数 PE 11 序列（全部采集；v3.2 新增 pe_hs300 / pe_zzhl 补齐六指数辅助 PE）。
+# 35 个序列 = 权益溢价 11 序列（6 采集 + 5 派生：csi_dividend + 4 条决策 ERP）
+# + 指数 PE 12 序列（全部采集；在 11 指数基础上补 pe_wind_a 万得全A PE）
+# + 指数 PB 12 序列（全部采集，metric=pb；与 PE 同一指数清单，risk_premium 存 PB 倍数）。
 # code 为落库/接口稳定标识，name 为任务与监控名称，short 为展示简称，unit 为指标单位。
-# origin=collect 为采集序列（17 个），origin=derived 为数据处理阶段派生序列（5 个）。
+# origin=collect 为采集序列（30 个），origin=derived 为数据处理阶段派生序列（5 个）。
 # api=equity-bond 走股债性价比接口（tab/code），api=index-valuation 走指数估值接口（code/metric）。
-# 指数 PE 序列额外带 category=index_pe、dim（估值看板 Tab：tech/mid/overseas），
-# metric=pe，源历史约 10 年（各指数自其源可用起点起）。
+# 指数 PE 序列带 category=index_pe，指数 PB 序列带 category=index_pb，metric 分别为 pe / pb；
+# 源历史约 10 年（各指数自其源可用起点起）。
 RISK_PREMIUM_SERIES: tuple[dict[str, str], ...] = (
     {"code": "hs300_fed", "name": "沪深300风险溢价率(FED差值)", "short": "沪深300风险溢价",
      "tab": "fed", "index": "000300.SH", "index_name": "沪深300",
@@ -75,7 +76,7 @@ RISK_PREMIUM_SERIES: tuple[dict[str, str], ...] = (
      "metric": "pe", "origin": "collect", "unit": "倍", "category": "index_pe", "dim": "tech"},
     {"code": "pe_sh", "name": "上证指数PE", "short": "上证指数PE",
      "index": "000001.SH", "index_name": "上证指数", "api": "index-valuation",
-     "metric": "pe", "origin": "collect", "unit": "倍", "category": "index_pe"},
+     "metric": "pe", "origin": "collect", "unit": "倍", "category": "index_pe", "dim": "sh"},
     {"code": "pe_kczz", "name": "科创综指PE", "short": "科创综指PE",
      "index": "000680.SH", "index_name": "科创综指", "api": "index-valuation",
      "metric": "pe", "origin": "collect", "unit": "倍", "category": "index_pe", "dim": "tech"},
@@ -97,20 +98,83 @@ RISK_PREMIUM_SERIES: tuple[dict[str, str], ...] = (
     # ---- v3.2 新增：沪深300 / 中证红利 PE（补齐六指数辅助 PE）----
     {"code": "pe_hs300", "name": "沪深300PE", "short": "沪深300PE",
      "index": "000300.SH", "index_name": "沪深300", "api": "index-valuation",
-     "metric": "pe", "origin": "collect", "unit": "倍", "category": "index_pe"},
+     "metric": "pe", "origin": "collect", "unit": "倍", "category": "index_pe", "dim": "hs300"},
     {"code": "pe_zzhl", "name": "中证红利PE", "short": "中证红利PE",
      "index": "000922.CSI", "index_name": "中证红利", "api": "index-valuation",
-     "metric": "pe", "origin": "collect", "unit": "倍", "category": "index_pe"},
+     "metric": "pe", "origin": "collect", "unit": "倍", "category": "index_pe", "dim": "csi_dividend"},
+    # ---- 万得全A PE（补齐 12 指数 PE 清单；万得全A 无 ROE / PB 归属同口径）----
+    {"code": "pe_wind_a", "name": "万得全APE", "short": "万得全APE",
+     "index": "881001.WI", "index_name": "万得全A", "api": "index-valuation",
+     "metric": "pe", "origin": "collect", "unit": "倍", "category": "index_pe", "dim": "wind_a"},
+    # ---- 指数 PB（12 项，全部采集）：metric=pb，risk_premium 存 PB 倍数、close 存指数收盘 ----
+    {"code": "pb_kc50", "name": "科创50PB", "short": "科创50PB",
+     "index": "000688.SH", "index_name": "科创50", "api": "index-valuation",
+     "metric": "pb", "origin": "collect", "unit": "倍", "category": "index_pb", "dim": "tech"},
+    {"code": "pb_cyb", "name": "创业板指PB", "short": "创业板指PB",
+     "index": "399006.SZ", "index_name": "创业板指", "api": "index-valuation",
+     "metric": "pb", "origin": "collect", "unit": "倍", "category": "index_pb", "dim": "tech"},
+    {"code": "pb_sh", "name": "上证指数PB", "short": "上证指数PB",
+     "index": "000001.SH", "index_name": "上证指数", "api": "index-valuation",
+     "metric": "pb", "origin": "collect", "unit": "倍", "category": "index_pb", "dim": "sh"},
+    {"code": "pb_kczz", "name": "科创综指PB", "short": "科创综指PB",
+     "index": "000680.SH", "index_name": "科创综指", "api": "index-valuation",
+     "metric": "pb", "origin": "collect", "unit": "倍", "category": "index_pb", "dim": "tech"},
+    {"code": "pb_csi500", "name": "中证500PB", "short": "中证500PB",
+     "index": "000905.SH", "index_name": "中证500", "api": "index-valuation",
+     "metric": "pb", "origin": "collect", "unit": "倍", "category": "index_pb", "dim": "mid"},
+    {"code": "pb_csi1000", "name": "中证1000PB", "short": "中证1000PB",
+     "index": "000852.SH", "index_name": "中证1000", "api": "index-valuation",
+     "metric": "pb", "origin": "collect", "unit": "倍", "category": "index_pb", "dim": "mid"},
+    {"code": "pb_csi2000", "name": "中证2000PB", "short": "中证2000PB",
+     "index": "932000.CSI", "index_name": "中证2000", "api": "index-valuation",
+     "metric": "pb", "origin": "collect", "unit": "倍", "category": "index_pb", "dim": "mid"},
+    {"code": "pb_ndx", "name": "纳斯达克100PB", "short": "纳斯达克100PB",
+     "index": "NDX.GI", "index_name": "纳斯达克100", "api": "index-valuation",
+     "metric": "pb", "origin": "collect", "unit": "倍", "category": "index_pb", "dim": "overseas"},
+    {"code": "pb_spx", "name": "标普500PB", "short": "标普500PB",
+     "index": "SPX.GI", "index_name": "标普500", "api": "index-valuation",
+     "metric": "pb", "origin": "collect", "unit": "倍", "category": "index_pb", "dim": "overseas"},
+    {"code": "pb_hs300", "name": "沪深300PB", "short": "沪深300PB",
+     "index": "000300.SH", "index_name": "沪深300", "api": "index-valuation",
+     "metric": "pb", "origin": "collect", "unit": "倍", "category": "index_pb", "dim": "hs300"},
+    {"code": "pb_zzhl", "name": "中证红利PB", "short": "中证红利PB",
+     "index": "000922.CSI", "index_name": "中证红利", "api": "index-valuation",
+     "metric": "pb", "origin": "collect", "unit": "倍", "category": "index_pb", "dim": "csi_dividend"},
+    {"code": "pb_wind_a", "name": "万得全APB", "short": "万得全APB",
+     "index": "881001.WI", "index_name": "万得全A", "api": "index-valuation",
+     "metric": "pb", "origin": "collect", "unit": "倍", "category": "index_pb", "dim": "wind_a"},
 )
 RISK_PREMIUM_BY_CODE: dict[str, dict[str, str]] = {s["code"]: s for s in RISK_PREMIUM_SERIES}
 COLLECTED_RISK_PREMIUM_SERIES: tuple[dict[str, str], ...] = tuple(
     s for s in RISK_PREMIUM_SERIES if s.get("origin", "collect") == "collect")
 DERIVED_RISK_PREMIUM_SERIES: tuple[dict[str, str], ...] = tuple(
     s for s in RISK_PREMIUM_SERIES if s.get("origin") == "derived")
-# 指数 PE 子集（11 序列）：供数据预览「估值」页签、看板分组与采集控制台 22 项清单使用。
+# 指数 PE 子集（12 序列，含万得全A）：供数据预览「指数PE」宽表、看板与精确采集清单使用。
 INDEX_PE_SERIES: tuple[dict[str, str], ...] = tuple(
     s for s in RISK_PREMIUM_SERIES if s.get("category") == "index_pe")
 INDEX_PE_BY_CODE: dict[str, dict[str, str]] = {s["code"]: s for s in INDEX_PE_SERIES}
+# 指数 PB 子集（12 序列，与 PE 同一指数清单）：metric=pb，risk_premium 存 PB 倍数。
+INDEX_PB_SERIES: tuple[dict[str, str], ...] = tuple(
+    s for s in RISK_PREMIUM_SERIES if s.get("category") == "index_pb")
+INDEX_PB_BY_CODE: dict[str, dict[str, str]] = {s["code"]: s for s in INDEX_PB_SERIES}
+
+# 指数 ROE_TTM 序列（11 指数，不含万得全A）：落 trade_index_roe_raw，独立于溢价表。
+# code 为落库内码（trade_index_roe_raw.index_code），symbol 为韭圈儿指数估值代码，
+# dim 与同指数 PE/PB 图表同 Tab（估值看板）。
+INDEX_ROE_SERIES: tuple[dict[str, str], ...] = (
+    {"code": "sh", "symbol": "000001.SH", "name": "上证指数", "dim": "sh"},
+    {"code": "hs300", "symbol": "000300.SH", "name": "沪深300", "dim": "hs300"},
+    {"code": "kc50", "symbol": "000688.SH", "name": "科创50", "dim": "tech"},
+    {"code": "cyb", "symbol": "399006.SZ", "name": "创业板指", "dim": "tech"},
+    {"code": "zzhl", "symbol": "000922.CSI", "name": "中证红利", "dim": "csi_dividend"},
+    {"code": "zz500", "symbol": "000905.SH", "name": "中证500", "dim": "mid"},
+    {"code": "kczz", "symbol": "000680.SH", "name": "科创综指", "dim": "tech"},
+    {"code": "zz1000", "symbol": "000852.SH", "name": "中证1000", "dim": "mid"},
+    {"code": "zz2000", "symbol": "932000.CSI", "name": "中证2000", "dim": "mid"},
+    {"code": "ndx", "symbol": "NDX.GI", "name": "纳斯达克100", "dim": "overseas"},
+    {"code": "spx", "symbol": "SPX.GI", "name": "标普500", "dim": "overseas"},
+)
+INDEX_ROE_BY_CODE: dict[str, dict[str, str]] = {s["code"]: s for s in INDEX_ROE_SERIES}
 RISK_PREMIUM_CODES: tuple[str, ...] = tuple(s["code"] for s in RISK_PREMIUM_SERIES)
 COLLECTED_RISK_PREMIUM_CODES: tuple[str, ...] = tuple(
     s["code"] for s in COLLECTED_RISK_PREMIUM_SERIES)

@@ -161,13 +161,13 @@ function previewCodeOptions(kind){
   }
   if(kind==='etf') return (State.ETF_CFG.items||[]).map(x=>({v:x.code, l:`${x.code} ${x.name||''}`.trim()}));
   if(kind==='index') return (State.INDEX_CFG.items||[]).map(x=>({v:x.code, l:`${x.code} ${x.name||''}`.trim()}));
-  if(kind==='trade') return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','权益溢价（7 指标）'],['index_pe','估值（指数PE）'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差'],['index_roe','指数ROE_TTM'],['high_low','20/60/120日新高新低'],['ma_stats','5/20/60日均线统计'],['hs300_dd','沪深300回撤超50%占比']].map(([v,l])=>({v,l}));
+  if(kind==='trade') return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','权益溢价（7 指标）'],['index_pe','估值（指数PE）'],['index_pb','估值（指数PB）'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差'],['index_roe','指数ROE_TTM'],['high_low','20/60/120日新高新低'],['ma_stats','5/20/60日均线统计'],['hs300_dd','沪深300回撤超50%占比']].map(([v,l])=>({v,l}));
   return [];
 }
 /* 精确采集代码下拉项：交易类别补充采集专用标签（预览 Tab 仍用 previewCodeOptions） */
 function precCodeOptions(kind){
   if(kind==='trade'){
-    return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','权益溢价与指数估值（22 项可选）'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差'],['index_roe','指数ROE_TTM（日频 6 指数）'],['high_low','20/60/120日新高新低（日频）'],['ma_stats','5/20/60日均线统计（日频）'],['hs300_dd','沪深300回撤超50%占比（日频）']].map(([v,l])=>({v,l}));
+    return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','权益溢价与指数估值（35 项可选）'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差'],['index_roe','指数ROE_TTM（日频 11 指数）'],['high_low','20/60/120日新高新低（日频）'],['ma_stats','5/20/60日均线统计（日频）'],['hs300_dd','沪深300回撤超50%占比（日频）']].map(([v,l])=>({v,l}));
   }
   return previewCodeOptions(kind);
 }
@@ -186,7 +186,7 @@ function tradeTableTabs(current){
     `<button class="em-tab ${o.v===cur?'active':''}" data-act="trade-tab" data-table="${esc(o.v)}">${esc(o.l)}</button>`
   ).join('') + `</div>`;
 }
-/* 权益溢价与指数估值（22 项）精确采集选择清单：与后端 premium_series.RISK_PREMIUM_SERIES 一致。
+/* 权益溢价与指数估值（35 项）精确采集选择清单：与后端 premium_series.RISK_PREMIUM_SERIES 一致。
    支持任意勾选/单项采集；派生项（csi_dividend 与 4 条 *_fed）勾选后只重算派生值，不请求外部接口。 */
 const PREMIUM_PICK_SERIES = [
   {code:'hs300_fed', name:'沪深300风险溢价', group:'权益溢价', type:'采集', unit:'%', src:'韭圈儿·股债性价比(equity-bond)'},
@@ -211,6 +211,19 @@ const PREMIUM_PICK_SERIES = [
   {code:'pe_spx', name:'标普500PE', group:'指数PE', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pe·SPX.GI)'},
   {code:'pe_hs300', name:'沪深300PE', group:'指数PE', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pe·000300.SH)'},
   {code:'pe_zzhl', name:'中证红利PE', group:'指数PE', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pe·000922.CSI)'},
+  {code:'pe_wind_a', name:'万得全APE', group:'指数PE', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pe·881001.WI)'},
+  {code:'pb_kc50', name:'科创50PB', group:'指数PB', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pb·000688.SH)'},
+  {code:'pb_cyb', name:'创业板指PB', group:'指数PB', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pb·399006.SZ)'},
+  {code:'pb_sh', name:'上证指数PB', group:'指数PB', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pb·000001.SH)'},
+  {code:'pb_kczz', name:'科创综指PB', group:'指数PB', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pb·000680.SH)'},
+  {code:'pb_csi500', name:'中证500PB', group:'指数PB', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pb·000905.SH)'},
+  {code:'pb_csi1000', name:'中证1000PB', group:'指数PB', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pb·000852.SH)'},
+  {code:'pb_csi2000', name:'中证2000PB', group:'指数PB', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pb·932000.CSI)'},
+  {code:'pb_ndx', name:'纳斯达克100PB', group:'指数PB', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pb·NDX.GI)'},
+  {code:'pb_spx', name:'标普500PB', group:'指数PB', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pb·SPX.GI)'},
+  {code:'pb_hs300', name:'沪深300PB', group:'指数PB', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pb·000300.SH)'},
+  {code:'pb_zzhl', name:'中证红利PB', group:'指数PB', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pb·000922.CSI)'},
+  {code:'pb_wind_a', name:'万得全APB', group:'指数PB', type:'采集', unit:'倍', src:'韭圈儿·指数估值(pb·881001.WI)'},
 ];
 function precSeriesPanelHtml(){
   const item = x=>`<div class="prec-series-item">
@@ -221,14 +234,15 @@ function precSeriesPanelHtml(){
       <div class="prec-series-items">${PREMIUM_PICK_SERIES.filter(x=>x.group===name).map(item).join('')}</div></div>`;
   return `<div class="prec-series-panel" data-prec-series-panel hidden>
     <div class="prec-series-head">
-      <b>权益溢价与指数估值（22 项）</b>
+      <b>权益溢价与指数估值（35 项）</b>
       <span class="hint">可任意勾选单独采集；派生项仅本地重算，不请求外部接口</span>
       <label class="prec-series-all"><input type="checkbox" data-prec-series-all checked> 全选</label>
-      <span class="hint" data-prec-series-count>已选 22 / 22 项</span>
+      <span class="hint" data-prec-series-count>已选 35 / 35 项</span>
     </div>
     <div class="prec-series-groups">
       ${grp('权益溢价','权益溢价（11 项：6 采集 + 5 派生）')}
-      ${grp('指数PE','指数估值 · PE（11 项：科技 / 上证 / 中小盘 / 海外 / 沪深300 / 中证红利）')}
+      ${grp('指数PE','指数估值 · PE（12 项：科技 / 上证 / 中小盘 / 海外 / 沪深300 / 中证红利 / 万得全A）')}
+      ${grp('指数PB','指数估值 · PB（12 项：与 PE 同一指数清单）')}
     </div>
     <details class="prec-series-note">
       <summary>采集项说明（点击展开）</summary>
@@ -239,12 +253,16 @@ function precSeriesPanelHtml(){
           <p><code>csi_dividend_fed</code>（风险溢价率，<code>metric=premium_diff</code>）与 <code>csi_dividend_yield</code>（股息率，<code>metric=xilv</code>）来自韭圈儿「指数估值」接口，标的 000922.CSI，源历史约 2016-12-21 起。<code>csi_dividend</code>（中证红利股息溢价率）为<b>派生项</b> = 当日股息率 − 当日 cn_10y；<code>sh_fed / kc50_fed / cyb_fed / csi500_fed</code> 为决策用派生 ERP = 1/PE_TTM − cn_10y（仅 PE&gt;0 有效），勾选后仅按所选区间本地重算，不请求外部接口。</p>
         </div>
         <div>
-          <b>指数估值 · PE（11 项，单位 倍）</b>
+          <b>指数估值 · PE（12 项，单位 倍）</b>
           <p>均来自韭圈儿「指数估值」接口 <code>metric=pe</code>、<code>years2=10</code>，PE(TTM) = 指数总市值 ÷ 最近四个季度归母净利润之和；落库时 <code>risk_premium</code> 存 PE 倍数、<code>close</code> 存对应指数收盘、<code>ratio</code> 留空。</p>
-          <p>科技：<code>pe_kc50</code> 科创50（000688.SH，源自 2019-12-31）、<code>pe_cyb</code> 创业板指（399006.SZ）、<code>pe_kczz</code> 科创综指（000680.SH，源自 2025-01-20）；上证：<code>pe_sh</code>（000001.SH，需接口支持）；中小盘：<code>pe_csi500</code>（000905.SH）、<code>pe_csi1000</code>（000852.SH）、<code>pe_csi2000</code>（932000.CSI，源自 2023-08-11）；海外：<code>pe_ndx</code> 纳斯达克100（NDX.GI）、<code>pe_spx</code> 标普500（SPX.GI）；决策辅助：<code>pe_hs300</code> 沪深300（000300.SH）、<code>pe_zzhl</code> 中证红利（000922.CSI），补齐六指数辅助 PE（v3.2）。</p>
+          <p>科技：<code>pe_kc50</code> 科创50（000688.SH，源自 2019-12-31）、<code>pe_cyb</code> 创业板指（399006.SZ）、<code>pe_kczz</code> 科创综指（000680.SH，源自 2025-01-20）；上证：<code>pe_sh</code>（000001.SH）；中小盘：<code>pe_csi500</code>（000905.SH）、<code>pe_csi1000</code>（000852.SH）、<code>pe_csi2000</code>（932000.CSI，源自 2023-08-11）；海外：<code>pe_ndx</code> 纳斯达克100（NDX.GI）、<code>pe_spx</code> 标普500（SPX.GI）；决策辅助：<code>pe_hs300</code> 沪深300（000300.SH）、<code>pe_zzhl</code> 中证红利（000922.CSI）；全A：<code>pe_wind_a</code> 万得全A（881001.WI）。</p>
+        </div>
+        <div>
+          <b>指数估值 · PB（12 项，单位 倍）</b>
+          <p>均来自韭圈儿「指数估值」接口 <code>metric=pb</code>、<code>years2=10</code>，PB = 指数总市值 ÷ 最近一期归母净资产；与 PE 同一指数清单（12 指数）；落库时 <code>risk_premium</code> 存 PB 倍数、<code>close</code> 存对应指数收盘、<code>ratio</code> 留空。历史约 2017-01-03 起（科创综指 PB 自 2019-12-31、中证2000 自 2023-08-11）。</p>
         </div>
       </div>
-      <div class="prec-note-foot">操作：勾选任意项后点「采集所选」只采勾选项；行尾「采」只采该 1 项。采集完成后仅重算所选序列的 6 窗口百分位；全选/默认不传 <code>series_codes</code> 时仍采集全部 17 个采集序列。</div>
+      <div class="prec-note-foot">操作：勾选任意项后点「采集所选」只采勾选项；行尾「采」只采该 1 项。采集完成后仅重算所选序列的 6 窗口百分位；全选/默认不传 <code>series_codes</code> 时仍采集全部采集序列（30 个）。</div>
     </details>
   </div>`;
 }
@@ -773,13 +791,15 @@ const ETF_DIMS = [['huijin','汇金'],['gold','黄金'],['broad','宽基']];
 const ETF_PERIODS = [['day','日'],['week','周'],['month','月']];
 const MACRO_DIMS = [['macro','中国'],['macro_us','美国'],['fund','基金行业']];
 // 估值顶部指数 Tab：万得全A / 沪深300 / 中证红利 / 科技 / 中小盘 / 海外（对应图表归入各自 Tab）
-const VAL_DIMS = [['wind_a','万得全A'],['hs300','沪深300'],['csi_dividend','中证红利'],['tech','科技'],['mid','中小盘'],['overseas','海外']];
+const VAL_DIMS = [['wind_a','万得全A'],['hs300','沪深300'],['sh','上证指数'],['csi_dividend','中证红利'],['tech','科技'],['mid','中小盘'],['overseas','海外']];
 // 图归属 Tab：优先按后端 dim（指数 PE 分组），其次按 index_name，缺失时按图表 id 前缀兜底
 function valChartDim(c){
   const dim = String(c?.dim||'');
   if(dim==='all') return 'all';
-  if(dim === 'tech' || dim === 'mid' || dim === 'overseas') return dim;
+  if(dim === 'tech' || dim === 'mid' || dim === 'overseas' || dim === 'sh'
+     || dim === 'hs300' || dim === 'wind_a' || dim === 'csi_dividend') return dim;
   const nm = String(c?.index_name||'');
+  if(nm === '上证指数') return 'sh';
   if(nm === '沪深300') return 'hs300';
   if(nm === '万得全A') return 'wind_a';
   if(nm === '中证红利') return 'csi_dividend';
@@ -887,8 +907,10 @@ function dashShell(grp){
       <div><b>历史均值</b>：当前所选时间区间内全部有效交易日样本的算术平均，画为水平参考线。</div>
       <div><b>10 / 20 / 50 / 80 / 90 分位值</b>：把所选时间区间内的样本从小到大排序后，处于 10% / 20% / 50%（中位）/ 80% / 90% 位置的数值（线性插值，与 numpy.percentile 默认一致）；10 / 90 分位刻画区间两端极端水平。</div>
       <div><b>百分位含义</b>：对风险溢价率与股息溢价率而言，数值越高代表股票相对债券越便宜，当前值高于 80（或 90）分位即处于区间偏高（性价比优于区间内多数时间）位置，低于 20（或 10）分位则处于区间偏低位置；当前百分位按中位秩口径自算。</div>
-      <div><b>指数 PE（TTM，倍）</b>：指数整体滚动市盈率 = 指数总市值 ÷ 最近四个季度归母净利润之和（韭圈儿指数估值接口 <code>metric=pe</code>），数值越高估值越贵。顶部「科技」Tab 含科创50 / 创业板指 / 科创综指，「中小盘」Tab 含中证500 / 中证1000 / 中证2000，「海外」Tab 含纳斯达克100 / 标普500；当前百分位越高代表 PE 处于历史偏贵位置，越低代表相对历史越便宜。</div>
-      <div><b>指数收盘线（黄线，右轴）</b>：各图为对应指数收盘点位，用于与指标走势对照（各 Tab 内图号按该 Tab 顺序重编）。数据来源韭圈儿股债性价比与指数估值；历史长度因指数而异：创业板指 / 中证500 / 中证1000 / 纳斯达克100 / 标普500 自 2016-12-22 起，科创50 自 2019-12-31 起，中证2000 自 2023-08-11 起，科创综指自 2025-01-20 起；窗口历史不足按已有样本计算，均值与分位按所选时间区间重算，切换区间即刷新。</div>
+      <div><b>指数 PE（TTM，倍）</b>：指数整体滚动市盈率 = 指数总市值 ÷ 最近四个季度归母净利润之和（韭圈儿指数估值接口 <code>metric=pe</code>），数值越高估值越贵。「上证指数」Tab 含上证指数，「中小盘」Tab 含中证500 / 中证1000 / 中证2000，「科技」Tab 含科创50 / 创业板指 / 科创综指，「海外」Tab 含纳斯达克100 / 标普500；当前百分位越高代表 PE 处于历史偏贵位置，越低代表相对历史越便宜。</div>
+      <div><b>指数 PB（倍）</b>：指数整体市净率 = 指数总市值 ÷ 最近一期归母净资产（韭圈儿指数估值接口 <code>metric=pb</code>），与 PE 同一指数清单（12 指数，含万得全A）；当前百分位越高代表 PB 处于历史偏贵位置，越低代表相对历史越便宜。</div>
+      <div><b>指数 ROE（TTM，%）</b>：指数整体净资产收益率（韭圈儿指数估值接口 <code>metric=roe</code>），11 指数（万得全A 不采）；ROE 图仅展示指标曲线与历史均值/分位参考线，无百分位颜色含义。</div>
+      <div><b>指数收盘线（黄线，右轴）</b>：各图为对应指数收盘点位，用于与指标走势对照（各 Tab 内图号按该 Tab 顺序重编）。数据来源韭圈儿股债性价比与指数估值；PE/PB 历史约 2017-01-03 起（科创50 自 2019-12-31、中证2000 自 2023-08-11、科创综指 PE/ROE 自 2025-01-20），ROE 与同指数 PE 同起点；窗口历史不足按已有样本计算，均值与分位按所选时间区间重算，切换区间即刷新。</div>
     </div></div>` : '';
   // ETF 维度：四窗口资金流卡片（汇金/黄金/宽基各自取数，数据到达后由 renderDash 填充）
   const flowCards = grp==='etf' ? `<div class="etf-flow-cards" data-etf-flow-cards hidden></div>` : '';

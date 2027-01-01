@@ -427,7 +427,8 @@ body,.app-shell,.layout,.main,#views{background:var(--bg)!important;color:var(--
 .ov-val-row.ov-val-important .ov-val-name .code{color:#8cc0ff;opacity:.75}
 .ov-val-row.ov-val-important .num,.ov-val-row.ov-val-important .ov-val-metric b{color:#a8d1ff}
 .ov-val-row .num{text-align:right;font-variant-numeric:tabular-nums;font-size:12.5px;font-weight:650;white-space:nowrap}
-.ov-val-metric{text-align:right;white-space:nowrap;font-size:12.5px}
+.ov-val-metric{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:1px 8px;font-size:12.5px;line-height:1.35}
+.ov-val-metric .ov-val-m{display:inline-flex;align-items:center;gap:2px;white-space:nowrap}
 .ov-val-metric .m-label{font-size:9.5px;color:var(--muted);margin-right:3px}
 .ov-val-metric b{font-weight:700;font-variant-numeric:tabular-nums}
 .ov-val-metric small{font-size:9px;color:var(--muted);font-weight:400;margin-left:1px}

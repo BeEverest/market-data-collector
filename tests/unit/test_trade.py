@@ -502,8 +502,14 @@ class TestRiskPremiumCollector:
 
     @staticmethod
     def _index_payload(metric):
-        # 指数估值接口：premium_diff=风险溢价率，xilv=股息率，pe=指数 PE（倍）；
+        # 指数估值接口：premium_diff=风险溢价率，xilv=股息率，pe=指数 PE（倍），pb=指数 PB（倍）；
         # 与 equity-bond 字段不同（无 ratio，有 roll_avg）
+        if metric == "pb":
+            return {"code": "000688.SH", "name": "科创50", "metric": "pb", "series": [
+                {"date": "2026-11-24", "value": 6.0, "close": 1310.0},
+                {"date": "2026-11-25", "value": 6.1, "close": 1325.5},
+                {"date": "2026-11-26", "value": 6.2, "close": 1330.0},
+            ]}
         if metric == "pe":
             return {"code": "000688.SH", "name": "科创50", "metric": "pe", "series": [
                 {"date": "2026-11-24", "value": 42.1, "close": 1310.0,
@@ -556,32 +562,41 @@ class TestRiskPremiumCollector:
             "2026-11-25", "2026-11-25", monitor=mon,
             collected_at="2026-11-26 23:00:00", retries=1, retry_interval=0,
         )
-        # 4 个 equity-bond + 13 个 index-valuation（中证红利 2 + 指数 PE 11）序列各请求一次，
+        # 4 个 equity-bond + 26 个 index-valuation（中证红利 2 + 指数 PE 12 + 指数 PB 12）序列各请求一次，
         # 仅按区间 11-25 过滤
-        assert len(calls) == 17
+        assert len(calls) == 30
         eb = [p for u, p in calls if u == trade_collector.FUNDDB_EQUITY_BOND_API]
         idx = [p for u, p in calls if u == trade_collector.FUNDDB_INDEX_VALUATION_API]
-        assert len(eb) == 4 and len(idx) == 13
+        assert len(eb) == 4 and len(idx) == 26
         assert {(c["tab"], c["code"]) for c in eb} == {
             ("fed", "000300.SH"), ("fed", "881001.WI"),
             ("dividend", "000300.SH"), ("dividend", "881001.WI"),
         }
         assert {c["mode"] for c in eb} == {"diff"}
         assert {c["years"] for c in eb} == {"1"}  # 近一年区间用 years=1
-        assert {(c["code"], c["metric"]) for c in idx} == {
+        pe_pairs = {
             ("000922.CSI", "premium_diff"), ("000922.CSI", "xilv"),
             ("000688.SH", "pe"), ("399006.SZ", "pe"), ("000001.SH", "pe"), ("000680.SH", "pe"),
             ("000905.SH", "pe"), ("000852.SH", "pe"), ("932000.CSI", "pe"),
             ("NDX.GI", "pe"), ("SPX.GI", "pe"),
-            ("000300.SH", "pe"), ("000922.CSI", "pe"),
+            ("000300.SH", "pe"), ("000922.CSI", "pe"), ("881001.WI", "pe"),
         }
+        pb_pairs = {
+            (code, "pb") for code in (
+                "000688.SH", "399006.SZ", "000001.SH", "000680.SH", "000905.SH",
+                "000852.SH", "932000.CSI", "NDX.GI", "SPX.GI", "000300.SH",
+                "000922.CSI", "881001.WI")
+        }
+        assert {(c["code"], c["metric"]) for c in idx} == pe_pairs | pb_pairs
         assert {c["years2"] for c in idx} == {"10"}
-        assert len(df) == 17
+        assert len(df) == 30
         assert set(df["series_code"]) == {
             "hs300_fed", "wind_a_fed", "hs300_dividend", "wind_a_dividend",
             "csi_dividend_fed", "csi_dividend_yield",
             "pe_kc50", "pe_cyb", "pe_sh", "pe_kczz", "pe_csi500", "pe_csi1000", "pe_csi2000",
-            "pe_ndx", "pe_spx", "pe_hs300", "pe_zzhl"}
+            "pe_ndx", "pe_spx", "pe_hs300", "pe_zzhl", "pe_wind_a",
+            "pb_kc50", "pb_cyb", "pb_sh", "pb_kczz", "pb_csi500", "pb_csi1000", "pb_csi2000",
+            "pb_ndx", "pb_spx", "pb_hs300", "pb_zzhl", "pb_wind_a"}
         row = df[df["series_code"] == "hs300_fed"].iloc[0]
         assert row["trade_date"] == "2026-11-25"
         assert row["risk_premium"] == pytest.approx(5.8757)
@@ -610,7 +625,7 @@ class TestRiskPremiumCollector:
         assert pe["ratio"] is None
         assert pe["close"] == pytest.approx(1325.5)
         assert pe["source"] == "韭圈儿·指数估值(PE/风险溢价/股息率)"
-        assert len(mon.records) == 17
+        assert len(mon.records) == 30
         assert all(r["status"] == "success" for r in mon.records)
         assert {r["interface_key"] for r in mon.records} == {
             "trade.risk_premium.hs300_fed", "trade.risk_premium.wind_a_fed",
@@ -622,6 +637,13 @@ class TestRiskPremiumCollector:
             "trade.risk_premium.pe_csi1000", "trade.risk_premium.pe_csi2000",
             "trade.risk_premium.pe_ndx", "trade.risk_premium.pe_spx",
             "trade.risk_premium.pe_hs300", "trade.risk_premium.pe_zzhl",
+            "trade.risk_premium.pe_wind_a",
+            "trade.risk_premium.pb_kc50", "trade.risk_premium.pb_cyb",
+            "trade.risk_premium.pb_sh", "trade.risk_premium.pb_kczz",
+            "trade.risk_premium.pb_csi500", "trade.risk_premium.pb_csi1000",
+            "trade.risk_premium.pb_csi2000", "trade.risk_premium.pb_ndx",
+            "trade.risk_premium.pb_spx", "trade.risk_premium.pb_hs300",
+            "trade.risk_premium.pb_zzhl", "trade.risk_premium.pb_wind_a",
         }
         assert all(r["rows"] == 1 for r in mon.records)
 
@@ -638,8 +660,8 @@ class TestRiskPremiumCollector:
             collected_at="2026-11-26 23:00:00", retries=1, retry_interval=0,
         )
         assert df.empty
-        # 17 个采集序列各自独立重试/失败记录，单个失败不阻断其余序列
-        assert len(mon.records) == 17
+        # 30 个采集序列各自独立重试/失败记录，单个失败不阻断其余序列
+        assert len(mon.records) == 30
         assert all(r["status"] == "failed" for r in mon.records)
         assert all("funddb unavailable" in r["error"] for r in mon.records)
         assert {r["interface_key"] for r in mon.records} == {
@@ -652,10 +674,17 @@ class TestRiskPremiumCollector:
             "trade.risk_premium.pe_csi1000", "trade.risk_premium.pe_csi2000",
             "trade.risk_premium.pe_ndx", "trade.risk_premium.pe_spx",
             "trade.risk_premium.pe_hs300", "trade.risk_premium.pe_zzhl",
+            "trade.risk_premium.pe_wind_a",
+            "trade.risk_premium.pb_kc50", "trade.risk_premium.pb_cyb",
+            "trade.risk_premium.pb_sh", "trade.risk_premium.pb_kczz",
+            "trade.risk_premium.pb_csi500", "trade.risk_premium.pb_csi1000",
+            "trade.risk_premium.pb_csi2000", "trade.risk_premium.pb_ndx",
+            "trade.risk_premium.pb_spx", "trade.risk_premium.pb_hs300",
+            "trade.risk_premium.pb_zzhl", "trade.risk_premium.pb_wind_a",
         }
 
     def test_collect_one_series_failure_keeps_others(self, monkeypatch):
-        """单个序列失败：其余 14 个采集序列仍返回落库数据，监控各记各的。"""
+        """单个序列失败：其余 29 个采集序列仍返回落库数据，监控各记各的。"""
         import requests
 
         def fake_get(url, params=None, **kw):
@@ -674,7 +703,7 @@ class TestRiskPremiumCollector:
             "2026-11-25", "2026-11-25", monitor=mon,
             collected_at="2026-11-26 23:00:00", retries=1, retry_interval=0,
         )
-        assert len(df) == 16
+        assert len(df) == 29
         assert "wind_a_dividend" not in set(df["series_code"])
         failed = [r for r in mon.records if r["status"] == "failed"]
         assert len(failed) == 1
@@ -702,11 +731,11 @@ class TestRiskPremiumCollector:
             "2007-01-01", "2026-12-18", monitor=mon,
             collected_at="2026-12-21 10:00:00", retries=1, retry_interval=0,
         )
-        assert len(seen) == 17
+        assert len(seen) == 30
         eb = [p for u, p in seen if u == trade_collector.FUNDDB_EQUITY_BOND_API]
         idx = [p for u, p in seen if u == trade_collector.FUNDDB_INDEX_VALUATION_API]
         assert eb and {p["years"] for p in eb} == {"-1"}
-        assert len(idx) == 13 and {p["years2"] for p in idx} == {"10"}
+        assert len(idx) == 26 and {p["years2"] for p in idx} == {"10"}
 
     def test_collect_subset_series_only_requests_selected(self, monkeypatch):
         """series_codes 仅请求所选指标（PE + 权益溢价混选），监控只记所选序列。"""
@@ -763,7 +792,7 @@ class TestRiskPremiumCollector:
         assert item["granularity"] == "交易日"
         assert "equity-bond" in item["iface"] and "index-valuation" in item["iface"]
         assert "权益溢价" in item["name"] and "指数估值" in item["name"]
-        assert "22 指标" in item["name"]
+        assert "35 指标" in item["name"]
 
 
 class TestAShareMCCollector:

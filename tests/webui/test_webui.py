@@ -235,7 +235,7 @@ def _seed_data(root: Path) -> tuple[Path, dict]:
                 "source": "韭圈儿·股债性价比(FED/股息溢价)",
                 "collected_at": "2026-10-27 08:00:00",
             })
-    # 指数 PE 8 序列（科技 / 中小盘 / 海外）
+    # 指数 PE 12 序列（科技 / 中小盘 / 海外 / 沪深300 / 中证红利 / 上证 / 全A）+ PB 12 序列
     pe_specs = {
         "pe_kc50": ([40.0, 41.0, 42.0, 43.0, 44.0, 45.0], 1300.0),
         "pe_cyb": ([30.0, 31.0, 32.0, 33.0, 34.0, 35.0], 2200.0),
@@ -245,14 +245,32 @@ def _seed_data(root: Path) -> tuple[Path, dict]:
         "pe_csi2000": ([100.0, 102.0, 104.0, 106.0, 108.0, 110.0], 3000.0),
         "pe_ndx": ([25.0, 26.0, 27.0, 28.0, 29.0, 30.0], 20000.0),
         "pe_spx": ([22.0, 23.0, 24.0, 25.0, 26.0, 27.0], 6000.0),
+        "pe_sh": ([14.0, 14.1, 14.2, 14.3, 14.4, 14.5], 3600.0),
+        "pe_hs300": ([12.0, 12.1, 12.2, 12.3, 12.4, 12.5], 3900.0),
+        "pe_zzhl": ([7.0, 7.1, 7.2, 7.3, 7.4, 7.5], 5500.0),
+        "pe_wind_a": ([18.0, 18.1, 18.2, 18.3, 18.4, 18.5], 5000.0),
     }
-    for code, (vals, close) in pe_specs.items():
+    pb_specs = {
+        "pb_kc50": ([6.0, 6.1, 6.2, 6.3, 6.4, 6.5], 1300.0),
+        "pb_cyb": ([2.0, 2.03, 2.06, 2.09, 2.12, 2.15], 2200.0),
+        "pb_sh": ([1.4, 1.41, 1.42, 1.43, 1.44, 1.45], 3600.0),
+        "pb_kczz": ([3.0, 3.05, 3.1, 3.15, 3.2, 3.25], 4500.0),
+        "pb_csi500": ([1.9, 1.92, 1.94, 1.96, 1.98, 2.0], 6000.0),
+        "pb_csi1000": ([1.9, 1.92, 1.94, 1.96, 1.98, 2.0], 6500.0),
+        "pb_csi2000": ([2.0, 2.02, 2.04, 2.06, 2.08, 2.1], 3000.0),
+        "pb_ndx": ([7.0, 7.1, 7.2, 7.3, 7.4, 7.5], 20000.0),
+        "pb_spx": ([5.0, 5.05, 5.1, 5.15, 5.2, 5.25], 6000.0),
+        "pb_hs300": ([1.3, 1.31, 1.32, 1.33, 1.34, 1.35], 3900.0),
+        "pb_zzhl": ([0.9, 0.91, 0.92, 0.93, 0.94, 0.95], 5500.0),
+        "pb_wind_a": ([1.5, 1.51, 1.52, 1.53, 1.54, 1.55], 5000.0),
+    }
+    for code, (vals, close) in {**pe_specs, **pb_specs}.items():
         for day, val in zip(prem_dates, vals):
             prem_rows.append({
                 "trade_date": day, "series_code": code, "risk_premium": val,
                 "ratio": None, "close": close, "ma70": None, "avg": None,
                 "upper1std": None, "lower1std": None, "upper2std": None, "lower2std": None,
-                "source": "韭圈儿·指数估值(PE/风险溢价/股息率)",
+                "source": "韭圈儿·指数估值(PE/PB/风险溢价/股息率)",
                 "collected_at": "2026-10-27 08:00:00",
             })
     storage.upsert_trade_risk_premium(db_path, pd.DataFrame(prem_rows), "webui_test")
@@ -260,6 +278,23 @@ def _seed_data(root: Path) -> tuple[Path, dict]:
     prem_pct["computed_at"] = "2026-10-27 08:05:00"
     prem_pct["run_id"] = "webui_test"
     storage.replace_trade_risk_premium_percentile(db_path, prem_pct, "webui_test")
+    # 指数 ROE_TTM（11 指数，不含全A）：估值看板 ROE 图与总览 ROE 行
+    roe_specs = {
+        "sh": (8.0, "上证指数"), "hs300": (10.0, "沪深300"), "kc50": (12.0, "科创50"),
+        "cyb": (11.0, "创业板指"), "zzhl": (9.5, "中证红利"), "zz500": (8.5, "中证500"),
+        "kczz": (12.5, "科创综指"), "zz1000": (8.2, "中证1000"), "zz2000": (7.5, "中证2000"),
+        "ndx": (20.0, "纳斯达克100"), "spx": (18.0, "标普500"),
+    }
+    roe_rows = []
+    for code, (base, name) in roe_specs.items():
+        for i, day in enumerate(prem_dates):
+            roe_rows.append({
+                "trade_date": day, "index_code": code, "index_name": name,
+                "roe_ttm": round(base + i * 0.1, 4),
+                "source": "韭圈儿·指数估值(metric=roe)",
+                "collected_at": "2026-10-27 08:00:00",
+            })
+    storage.upsert_trade_index_roe(db_path, pd.DataFrame(roe_rows), "webui_test")
 
     # 股指期货持仓与基差（日交易顶部「股指期货」Tab）：4 品种 × 2 个交易日
     futures_rows = []
@@ -2760,20 +2795,20 @@ class TestDashboardNewViews:
         # 旧通道图与 4 张多窗口百分位图已移除，改为七指标各一图（含中证红利 3 图）
         assert view.locator('[data-chart-card="val_fed_band"]').count() == 0
         assert view.locator('[data-chart-card="val_fed_percentile"]').count() == 0
-        # 顶部指数 Tab：万得全A（默认）/ 沪深300 / 中证红利 / 科技 / 中小盘 / 海外
+        # 顶部指数 Tab：万得全A（默认）/ 沪深300 / 上证指数 / 中证红利 / 科技 / 中小盘 / 海外
         tabs = view.locator(".val-dim-tab")
-        assert tabs.count() == 6
-        assert [tabs.nth(i).inner_text().strip() for i in range(6)] == [
-            "万得全A", "沪深300", "中证红利", "科技", "中小盘", "海外"]
+        assert tabs.count() == 7
+        assert [tabs.nth(i).inner_text().strip() for i in range(7)] == [
+            "万得全A", "沪深300", "上证指数", "中证红利", "科技", "中小盘", "海外"]
         assert tabs.nth(0).evaluate("el => el.classList.contains('active')")
-        # 默认 Tab 只展示万得全A 2 张图，标题按 Tab 内重编为图1/图2
+        # 默认 Tab 展示万得全A 4 张图（风险溢价率/股息溢价率/PE/PB），标题按 Tab 内重编为图1~图4
         wind_cards = view.locator("[data-chart-card]")
-        assert wind_cards.count() == 2
-        assert [wind_cards.nth(i).get_attribute("data-chart-card") for i in range(2)] == [
-            "val_wind_fed", "val_wind_dividend"]
-        assert [c.locator("h3").inner_text() for c in
-                view.locator('[data-chart-card="val_wind_fed"], [data-chart-card="val_wind_dividend"]').all()] == [
-            "图1：万得全A风险溢价率", "图2：万得全A股息溢价率"]
+        assert wind_cards.count() == 4
+        assert [wind_cards.nth(i).get_attribute("data-chart-card") for i in range(4)] == [
+            "val_wind_fed", "val_wind_dividend", "val_pe_wind_a", "val_pb_wind_a"]
+        assert [c.locator("h3").inner_text() for c in wind_cards.all()] == [
+            "图1：万得全A风险溢价率", "图2：万得全A股息溢价率",
+            "图3：万得全APE", "图4：万得全APB"]
         # 后端按 Tab(dim) 只返回当前图的切片数据，并回传 meta.actual / meta.available；
         # 日期框保留用户/快捷选择的区间，不再被改写成数据首末交易日
         info = page.evaluate("""() => {
@@ -2789,7 +2824,8 @@ class TestDashboardNewViews:
                   meta:meta,
                   head:v.querySelector('[data-dash-meta]').textContent};
         }""")
-        assert info["ids"] == ["val_wind_fed", "val_wind_dividend"]
+        assert info["ids"] == ["val_wind_fed", "val_wind_dividend",
+                               "val_pe_wind_a", "val_pb_wind_a"]
         assert info["meta"]["dim"] == "wind_a"
         assert info["meta"]["actual"] == {"start": info["min"], "end": info["max"], "days": 6}
         assert info["meta"]["available"]["start"] == info["min"]
@@ -2816,43 +2852,66 @@ class TestDashboardNewViews:
                 assert label in text, label
             assert card.locator(".val-kpi").evaluate_all(
                 "els => new Set(els.map(e => Math.round(e.getBoundingClientRect().top))).size") == 1
-        # 切到沪深300 Tab：2 张图（图1/图2），万得全A 图不再显示
+        # 切到沪深300 Tab：5 张图（权益溢价 2 + PE/PB/ROE 各 1）
         tabs.nth(1).click()
-        page.wait_for_timeout(300)
+        page.wait_for_function("() => document.querySelectorAll('#v-dashval [data-chart-card]').length === 5", timeout=15000)
         assert [c.get_attribute("data-chart-card") for c in view.locator("[data-chart-card]").all()] == [
-            "val_hs300_fed", "val_hs300_dividend", "val_pe_hs300"]
+            "val_hs300_fed", "val_hs300_dividend", "val_pe_hs300",
+            "val_pb_hs300", "val_roe_hs300"]
         assert view.locator('[data-chart-card="val_hs300_fed"] h3').inner_text() == "图1：沪深300风险溢价率"
         assert view.locator('[data-chart-card="val_pe_hs300"] h3').inner_text() == "图3：沪深300PE"
+        assert view.locator('[data-chart-card="val_pb_hs300"] h3').inner_text() == "图4：沪深300PB"
+        assert view.locator('[data-chart-card="val_roe_hs300"] h3').inner_text() == "图5：沪深300ROE"
         assert view.locator(".val-dim-tab.active").inner_text().strip() == "沪深300"
-        # 切到中证红利 Tab：3 张图（图1/图2/图3）
+        # 切到上证指数 Tab：3 张图（PE/PB/ROE）
         tabs.nth(2).click()
-        page.wait_for_timeout(300)
+        page.wait_for_function("() => document.querySelectorAll('#v-dashval [data-chart-card]').length === 3", timeout=15000)
         assert [c.get_attribute("data-chart-card") for c in view.locator("[data-chart-card]").all()] == [
-            "val_csi_dividend_fed", "val_csi_dividend_yield", "val_csi_dividend", "val_pe_zzhl"]
+            "val_pe_sh", "val_pb_sh", "val_roe_sh"]
+        assert [c.locator("h3").inner_text() for c in view.locator("[data-chart-card]").all()] == [
+            "图1：上证指数PE", "图2：上证指数PB", "图3：上证指数ROE"]
+        assert view.locator(".val-dim-tab.active").inner_text().strip() == "上证指数"
+        # 切到中证红利 Tab：6 张图（权益溢价 3 + PE/PB/ROE）
+        tabs.nth(3).click()
+        page.wait_for_function("() => document.querySelectorAll('#v-dashval [data-chart-card]').length === 6", timeout=15000)
+        assert [c.get_attribute("data-chart-card") for c in view.locator("[data-chart-card]").all()] == [
+            "val_csi_dividend_fed", "val_csi_dividend_yield", "val_csi_dividend",
+            "val_pe_zzhl", "val_pb_zzhl", "val_roe_zzhl"]
         assert [c.locator("h3").inner_text() for c in view.locator("[data-chart-card]").all()] == [
             "图1：中证红利风险溢价率", "图2：中证红利股息率", "图3：中证红利股息溢价率",
-            "图4：中证红利PE"]
+            "图4：中证红利PE", "图5：中证红利PB", "图6：中证红利ROE"]
         assert view.locator(".val-dim-tab.active").inner_text().strip() == "中证红利"
-        # 切到科技 Tab：3 张指数 PE 图，按 Tab 内重编图1/图2/图3
-        tabs.nth(3).click()
-        page.wait_for_timeout(300)
+        # 切到科技 Tab：9 张图（3 PE + 3 PB + 3 ROE），按 Tab 内重编图1~图9
+        tabs.nth(4).click()
+        page.wait_for_function("() => document.querySelectorAll('#v-dashval [data-chart-card]').length === 9", timeout=15000)
         assert [c.get_attribute("data-chart-card") for c in view.locator("[data-chart-card]").all()] == [
-            "val_pe_kc50", "val_pe_cyb", "val_pe_kczz"]
+            "val_pe_kc50", "val_pe_cyb", "val_pe_kczz",
+            "val_pb_kc50", "val_pb_cyb", "val_pb_kczz",
+            "val_roe_kc50", "val_roe_cyb", "val_roe_kczz"]
         assert [c.locator("h3").inner_text() for c in view.locator("[data-chart-card]").all()] == [
-            "图1：科创50PE", "图2：创业板指PE", "图3：科创综指PE"]
+            "图1：科创50PE", "图2：创业板指PE", "图3：科创综指PE",
+            "图4：科创50PB", "图5：创业板指PB", "图6：科创综指PB",
+            "图7：科创50ROE", "图8：创业板指ROE", "图9：科创综指ROE"]
         kc_text = view.locator('[data-chart-card="val_pe_kc50"]').inner_text()
         assert "45.00 倍" in kc_text and "PE" in kc_text
+        pb_text = view.locator('[data-chart-card="val_pb_kc50"]').inner_text()
+        assert "6.50 倍" in pb_text and "PB" in pb_text
+        roe_text = view.locator('[data-chart-card="val_roe_kc50"]').inner_text()
+        assert "12.50 %" in roe_text and "ROE" in roe_text
         # 切到中小盘 / 海外 Tab
-        tabs.nth(4).click()
-        page.wait_for_timeout(300)
-        assert [c.get_attribute("data-chart-card") for c in view.locator("[data-chart-card]").all()] == [
-            "val_pe_csi500", "val_pe_csi1000", "val_pe_csi2000"]
-        assert view.locator('[data-chart-card="val_pe_csi500"] h3').inner_text() == "图1：中证500PE"
         tabs.nth(5).click()
-        page.wait_for_timeout(300)
+        page.wait_for_function("() => !!document.querySelector('#v-dashval [data-chart-card=\"val_pe_csi500\"]')", timeout=15000)
         assert [c.get_attribute("data-chart-card") for c in view.locator("[data-chart-card]").all()] == [
-            "val_pe_ndx", "val_pe_spx"]
-        assert [c.locator("h3").inner_text() for c in view.locator("[data-chart-card]").all()] == [
+            "val_pe_csi500", "val_pe_csi1000", "val_pe_csi2000",
+            "val_pb_csi500", "val_pb_csi1000", "val_pb_csi2000",
+            "val_roe_zz500", "val_roe_zz1000", "val_roe_zz2000"]
+        assert view.locator('[data-chart-card="val_pe_csi500"] h3').inner_text() == "图1：中证500PE"
+        tabs.nth(6).click()
+        page.wait_for_function("() => !!document.querySelector('#v-dashval [data-chart-card=\"val_pe_ndx\"]')", timeout=15000)
+        assert [c.get_attribute("data-chart-card") for c in view.locator("[data-chart-card]").all()] == [
+            "val_pe_ndx", "val_pe_spx",
+            "val_pb_ndx", "val_pb_spx", "val_roe_ndx", "val_roe_spx"]
+        assert [c.locator("h3").inner_text() for c in view.locator("[data-chart-card]").all()][:2] == [
             "图1：纳斯达克100PE", "图2：标普500PE"]
         assert "中证红利" not in view.locator("[data-chart-card]").first.inner_text()
         # 顶部旧摘要卡片/矩阵不再渲染
@@ -5332,16 +5391,16 @@ class TestOverviewFlowCards:
         # 表头不再出现「估值百分位（近 5 年）」字样
         assert "估值百分位" not in txt
 
-        # 估值表 10 行，中证红利紧跟沪深300、中证500/1000/2000 紧跟创业板指
+        # 估值表 12 行，每行含 PE / PB（及风险溢价率/ROE）多个指标
         keys = view.locator("[data-ov-val-row]").evaluate_all(
             "els => els.map(e => e.dataset.ovValRow)")
-        assert keys == ["all_a", "hs300", "csi_dividend", "kc50", "cyb",
-                        "csi500", "csi1000", "csi2000", "ndx", "spx"]
+        assert keys == ["sh", "hs300", "kc50", "cyb", "kczz", "csi500",
+                        "csi1000", "csi2000", "csi_dividend", "ndx", "spx", "all_a"]
         payload = page.evaluate(
             "async () => await fetch('/api/overview/market-watch').then(r => r.json())")
         assert [it["name"] for it in payload["valuation"]["items"]] == [
-            "全A", "沪深300", "中证红利", "科创50", "创业板指",
-            "中证500", "中证1000", "中证2000", "纳斯达克100", "标普500"]
+            "上证指数", "沪深300", "科创50", "创业板指", "科创综指", "中证500",
+            "中证1000", "中证2000", "中证红利", "纳斯达克100", "标普500", "全A"]
         # 4 个重要指数：整行淡蓝填充 + ★ 星标 + 亮蓝字体
         important = [it["key"] for it in payload["valuation"]["items"] if it["important"]]
         assert important == ["kc50", "cyb", "ndx", "spx"]
@@ -5350,7 +5409,7 @@ class TestOverviewFlowCards:
             ".map(e => e.dataset.ovValRow)")
         assert marked == important
         assert view.locator(".ov-val-star").count() == 4
-        div = payload["valuation"]["items"][2]
+        div = next(it for it in payload["valuation"]["items"] if it["key"] == "csi_dividend")
         div_row = view.locator('[data-ov-val-row="csi_dividend"]')
         assert f"{div['pct_5y']:.2f}%" in div_row.inner_text()
         assert f"{div['pct_5y']:.2f}%" in (div_row.get_attribute("title") or "")
@@ -5359,14 +5418,19 @@ class TestOverviewFlowCards:
         assert div["change_pct"] == 0.0
         # 每行新增「最新涨幅」列（种子收盘价逐日持平 → 0.00%）
         chg = view.locator("[data-ov-val-chg]")
-        assert chg.count() == 10
+        assert chg.count() == 12
         assert chg.first.inner_text().strip() == "0.00%"
+        # 多指标单元格：科创50 行同时显示 PE / PB / ROE 三个指标值
+        kc_row = view.locator('[data-ov-val-row="kc50"] [data-ov-val-metric]').inner_text()
+        assert "PE" in kc_row and "45.00" in kc_row
+        assert "PB" in kc_row and "6.50" in kc_row
+        assert "ROE" in kc_row and "12.50" in kc_row
         assert payload["futures"]["summary"]["days"] == 2
 
         sub = view.locator("[data-ov-fut-sub]").inner_text()
         assert "2026-10-23 ~ 2026-10-26 · 2 个交易日" in sub
         vsub = view.locator("[data-ov-val-sub]").inner_text()
-        assert "2026-10-26 · PE(TTM) / 风险溢价率 · 百分位为近 5 年" in vsub
+        assert "2026-10-26 · PE(TTM) / PB / ROE / 风险溢价率 · 百分位为近 5 年" in vsub
         assert view.locator("[data-ov-fut-kpi]").count() == 4
 
         info = page.evaluate("""() => {
@@ -6156,14 +6220,14 @@ class TestTradeMarketCapWebUI:
 
 
 class TestPremiumPercentileWebUI:
-    """权益溢价与指数 PE 15 指标：完整百分位表只在交易计算页，数据预览另设「估值」宽表。"""
+    """权益溢价与指数 PE/PB 35 指标：完整百分位表只在交易计算页，数据预览另设「估值」宽表。"""
 
     def test_tradecalc_percentile_table(self, page):
         _switch(page, "tradecalc")
         page.wait_for_function(
             """() => {
               const t = document.querySelector('#v-tradecalc [data-preview-table="tradepct"]');
-              return t && t.querySelectorAll('tbody tr').length === 25 && State.PREVIEW_STATE.tradepct.total === 90;
+              return t && t.querySelectorAll('tbody tr').length === 25 && State.PREVIEW_STATE.tradepct.total === 186;
             }""", timeout=15000)
         card = page.locator("#v-tradecalc [data-trade-pct-card]")
         text = card.inner_text()
@@ -6175,7 +6239,7 @@ class TestPremiumPercentileWebUI:
                       "近3年", "近5年", "近10年", "全部"):
             assert label in head, label
         rows = card.locator("tbody tr")
-        assert rows.count() == 25  # 第一页 25 行（共 15 指标 × 6 交易日 = 90 行，逐日历史）
+        assert rows.count() == 25  # 第一页 25 行（共 31 指标 × 6 交易日 = 186 行，逐日历史）
         texts = rows.all_inner_texts()
         assert any("沪深300风险溢价" in x for x in texts)
         assert any("万得全A股息溢价" in x for x in texts)
@@ -6184,7 +6248,7 @@ class TestPremiumPercentileWebUI:
         assert any("中证红利股息溢价" in x for x in texts)
         tip = card.locator("tbody .pct-val").first.get_attribute("title") or ""
         assert "样本数" in tip and "天" in tip
-        assert page.evaluate("State.PREVIEW_STATE.tradepct.total") == 90
+        assert page.evaluate("State.PREVIEW_STATE.tradepct.total") == 186
 
         # 最新值卡片改名「交易指标最新值」并排在权益溢价百分位前；公式说明在页面底部
         html = page.locator("#v-tradecalc").inner_html()
@@ -6207,20 +6271,20 @@ class TestPremiumPercentileWebUI:
         page.wait_for_function(
             "() => document.querySelectorAll('#v-tradecalc [data-preview-table=\"tradepct\"] tbody tr').length === 25",
             timeout=15000)
-        # 日期筛选：只看最新交易日 15 指标
+        # 日期筛选：只看最新交易日 31 指标
         page.fill("#v-tradecalc [data-filter-start]", "2026-10-26")
         page.fill("#v-tradecalc [data-filter-end]", "2026-10-26")
         page.click("#v-tradecalc [data-act='filter']")
         page.wait_for_function(
-            "() => document.querySelectorAll('#v-tradecalc [data-preview-table=\"tradepct\"] tbody tr').length === 15",
+            "() => State.PREVIEW_STATE.tradepct.total === 31",
             timeout=15000)
-        assert page.evaluate("State.PREVIEW_STATE.tradepct.total") == 15
+        assert page.evaluate("State.PREVIEW_STATE.tradepct.total") == 31
         # 默认区间：交易计算页恢复全历史
         page.click("#v-tradecalc [data-act='filter-reset']")
         page.wait_for_function(
-            "() => document.querySelectorAll('#v-tradecalc [data-preview-table=\"tradepct\"] tbody tr').length === 25",
+            "() => State.PREVIEW_STATE.tradepct.total === 186",
             timeout=15000)
-        assert page.evaluate("State.PREVIEW_STATE.tradepct.total") == 90
+        assert page.evaluate("State.PREVIEW_STATE.tradepct.total") == 186
         assert page._js_errors == []
 
     def test_preview_trade_no_percentile_tab(self, page):
@@ -6228,6 +6292,7 @@ class TestPremiumPercentileWebUI:
         tabs = page.locator('#v-prev-trade .em-tab').all_inner_texts()
         assert "权益溢价（7 指标）" in tabs
         assert "估值（指数PE）" in tabs
+        assert "估值（指数PB）" in tabs
         assert "权益溢价百分位" not in tabs
         assert page.locator('#v-prev-trade .em-tab[data-table="premium_percentile"]').count() == 0
         assert page.locator('#v-prev-trade [data-filter-variety]').count() == 0
@@ -6254,7 +6319,7 @@ class TestPremiumPercentileWebUI:
         assert cells[5] == "6" and cells[6] == "4" and cells[7] == "3"  # 中证红利 风险溢价/股息率/股息溢价
         assert cells[8] == "5,000" and cells[9] == "3,900" and cells[10] == "5,500"  # 收盘
         assert "韭圈儿" in cells[11]
-        # 新增「估值（指数PE）」页签：11 列 PE 宽表（单位倍，含上证指数 / 沪深300 / 中证红利）
+        # 新增「估值（指数PE）」页签：12 列 PE 宽表（单位倍，含上证指数 / 沪深300 / 中证红利 / 万得全A）
         page.locator('#v-prev-trade .em-tab[data-table="index_pe"]').click()
         page.wait_for_function(
             """() => {
@@ -6265,22 +6330,23 @@ class TestPremiumPercentileWebUI:
         for label in ("交易日期", "科创50PE(倍)", "创业板指PE(倍)", "上证指数PE(倍)",
                       "科创综指PE(倍)", "中证500PE(倍)", "中证1000PE(倍)",
                       "中证2000PE(倍)", "纳斯达克100PE(倍)", "标普500PE(倍)",
-                      "沪深300PE(倍)", "中证红利PE(倍)",
+                      "沪深300PE(倍)", "中证红利PE(倍)", "万得全APE(倍)",
                       "数据来源", "采集时间"):
             assert label in pe_head, label
         pe_cells = [x.strip() for x in page.locator(
             '#v-prev-trade [data-preview-table="trade"] tbody tr').first.locator("td").all_inner_texts()]
         assert pe_cells[0] == "2026-10-26"
         assert pe_cells[1] == "45" and pe_cells[2] == "35"
-        assert pe_cells[3] == "—"  # 种子未含 pe_sh → 空值占位
+        assert pe_cells[3] == "14.5"  # 上证指数PE
         assert pe_cells[9] == "27"
+        assert pe_cells[12] == "18.5"  # 万得全APE
         # 权益溢价页签不含 PE 列
         assert "PE(倍)" not in head
         assert page._js_errors == []
 
 
 class TestPremiumSeriesPreciseCollectWebUI:
-    """采集控制台：权益溢价与指数估值下 22 项可任意勾选/单项采集。"""
+    """采集控制台：权益溢价与指数估值下 35 项可任意勾选/单项采集。"""
 
     def test_console_precise_series_picker_and_payload(self, page):
         _switch(page, "console")
@@ -6292,17 +6358,18 @@ class TestPremiumSeriesPreciseCollectWebUI:
         page.wait_for_timeout(100)
         assert panel.is_visible()
         boxes = panel.locator('input[data-prec-series]')
-        assert boxes.count() == 22
-        assert all(boxes.nth(i).is_checked() for i in range(22))
-        assert row.locator('[data-act="collect-prec"]').inner_text() == "采集所选（22 项）"
-        assert panel.locator('[data-act="prec-one"]').count() == 22
+        assert boxes.count() == 35
+        assert all(boxes.nth(i).is_checked() for i in range(35))
+        assert row.locator('[data-act="collect-prec"]').inner_text() == "采集所选（35 项）"
+        assert panel.locator('[data-act="prec-one"]').count() == 35
         # 采集项说明：两类指标的定义、来源、单位与单项采集操作
         note = panel.locator('.prec-series-note')
         assert note.count() == 1
         note.locator('summary').click()
         text = note.inner_text()
-        for token in ('采集项说明', '权益溢价（11 项，单位 %）', '指数估值 · PE（11 项，单位 倍）',
-                      'metric=premium_diff', 'metric=pe', '不请求外部接口', 'years2=10',
+        for token in ('采集项说明', '权益溢价（11 项，单位 %）', '指数估值 · PE（12 项，单位 倍）',
+                      '指数估值 · PB（12 项，单位 倍）',
+                      'metric=premium_diff', 'metric=pe', 'metric=pb', '不请求外部接口', 'years2=10',
                       '科创综指', '标普500', '上证'):
             assert token in text, token
         assert '韭圈儿·股债性价比(equity-bond)' in panel.locator(
@@ -6347,9 +6414,10 @@ class TestPremiumSeriesPreciseCollectWebUI:
         assert not any(o["value"] == "index_pe" for o in options)
         assert not any("估值指数PE" in o["text"] for o in options)
         rp = next(o for o in options if o["value"] == "risk_premium")
-        assert rp["text"] == "权益溢价与指数估值（22 项可选）"
-        assert panel.locator('.prec-series-head b').inner_text() == "权益溢价与指数估值（22 项）"
-        assert "指数估值 · PE（11 项：科技 / 上证 / 中小盘 / 海外 / 沪深300 / 中证红利）" in panel.inner_text()
+        assert rp["text"] == "权益溢价与指数估值（35 项可选）"
+        assert panel.locator('.prec-series-head b').inner_text() == "权益溢价与指数估值（35 项）"
+        assert "指数估值 · PE（12 项：科技 / 上证 / 中小盘 / 海外 / 沪深300 / 中证红利 / 万得全A）" in panel.inner_text()
+        assert "指数估值 · PB（12 项：与 PE 同一指数清单）" in panel.inner_text()
 
         # 只勾选 11 个指数 PE：提交 risk_premium + 11 个 pe_*，不触发其他交易指标
         page.evaluate("""() => {
@@ -6367,9 +6435,10 @@ class TestPremiumSeriesPreciseCollectWebUI:
         assert pe_payload["codes"] == ["risk_premium"]
         assert set(pe_payload["series_codes"]) == {
             "pe_kc50", "pe_cyb", "pe_sh", "pe_kczz", "pe_csi500",
-            "pe_csi1000", "pe_csi2000", "pe_ndx", "pe_spx", "pe_hs300", "pe_zzhl"}
+            "pe_csi1000", "pe_csi2000", "pe_ndx", "pe_spx", "pe_hs300", "pe_zzhl",
+            "pe_wind_a"}
         assert not any(c in pe_payload["series_codes"] for c in
                        ("hs300_fed", "wind_a_fed", "csi_dividend"))
-        assert "权益溢价与指数估值" in calls[0]["label"] and "11项" in calls[0]["label"]
+        assert "权益溢价与指数估值" in calls[0]["label"] and "12项" in calls[0]["label"]
         assert page._js_errors == []
 

@@ -7,48 +7,49 @@
  */
 const ASSET_KIND_LABEL = {business:'业务数据', runtime:'运行数据'};
 const ASSET_LOADING = {tables:false, metrics:false, quality:false};
+/* 进行中的请求 Promise：并发调用（如切换窗口/刷新）复用同一请求，
+ * force=true 时等上一次完成后再补发一次，避免被 `if(loading) return` 静默丢弃导致
+ * 调用方的 .then() 立即执行却拿到旧数据。 */
+const ASSET_INFLIGHT = {tables:null, metrics:null, quality:null};
 
 /* ---------------- 取数 ---------------- */
-async function loadAssetsTables(force){
-  if(ASSET_LOADING.tables) return;
-  if(State.ASSETS.TABLES && !force) return;
-  ASSET_LOADING.tables = true;
-  try{
-    State.ASSETS.TABLES = await api('/api/assets/tables' + (force?'?refresh=1':''));
-    State.ASSETS.ERR.tables = '';
-  }catch(e){
-    State.ASSETS.ERR.tables = e.message || String(e);
-  }finally{
-    ASSET_LOADING.tables = false;
+function _assetLoad(kind, force, url, apply){
+  if(ASSET_INFLIGHT[kind]){
+    return force ? ASSET_INFLIGHT[kind].then(()=>_assetLoad(kind, true, url, apply))
+                 : ASSET_INFLIGHT[kind];
   }
+  ASSET_LOADING[kind] = true;
+  const p = (async()=>{
+    try{
+      apply(await api(url));
+      State.ASSETS.ERR[kind] = '';
+    }catch(e){
+      State.ASSETS.ERR[kind] = e.message || String(e);
+    }finally{
+      ASSET_LOADING[kind] = false;
+      ASSET_INFLIGHT[kind] = null;
+    }
+  })();
+  ASSET_INFLIGHT[kind] = p;
+  return p;
 }
-async function loadAssetsMetrics(force){
-  if(ASSET_LOADING.metrics) return;
-  if(State.ASSETS.METRICS && !force) return;
-  ASSET_LOADING.metrics = true;
+function loadAssetsTables(force){
+  if(State.ASSETS.TABLES && !force) return Promise.resolve();
+  return _assetLoad('tables', !!force,
+    '/api/assets/tables' + (force?'?refresh=1':''),
+    d=>{ State.ASSETS.TABLES = d; });
+}
+function loadAssetsMetrics(force){
+  if(State.ASSETS.METRICS && !force) return Promise.resolve();
   const q = `?days=${State.ASSETS.MDAYS}${force?'&refresh=1':''}`;
-  try{
-    State.ASSETS.METRICS = await api('/api/assets/metrics' + q);
-    State.ASSETS.ERR.metrics = '';
-  }catch(e){
-    State.ASSETS.ERR.metrics = e.message || String(e);
-  }finally{
-    ASSET_LOADING.metrics = false;
-  }
+  return _assetLoad('metrics', !!force, '/api/assets/metrics' + q,
+    d=>{ State.ASSETS.METRICS = d; });
 }
-async function loadAssetsQuality(force){
-  if(ASSET_LOADING.quality) return;
-  if(State.ASSETS.QUALITY && !force) return;
-  ASSET_LOADING.quality = true;
+function loadAssetsQuality(force){
+  if(State.ASSETS.QUALITY && !force) return Promise.resolve();
   const q = `?days=${State.ASSETS.QDAYS}${force?'&refresh=1':''}`;
-  try{
-    State.ASSETS.QUALITY = await api('/api/assets/quality' + q);
-    State.ASSETS.ERR.quality = '';
-  }catch(e){
-    State.ASSETS.ERR.quality = e.message || String(e);
-  }finally{
-    ASSET_LOADING.quality = false;
-  }
+  return _assetLoad('quality', !!force, '/api/assets/quality' + q,
+    d=>{ State.ASSETS.QUALITY = d; });
 }
 function loadAssetView(id){
   const map = {
@@ -606,8 +607,10 @@ document.addEventListener('change', e=>{
     rerenderView('assets-tables');
   }else if(t.matches('[data-asset-qdays]')){
     State.ASSETS.QDAYS = Number(t.value) || 7;
-    State.ASSETS.QUALITY = null;   // 窗口变了，必须重取
-    loadAssetsQuality(true).then(()=>rerenderView('assets-quality'));
+    // 不先清空 QUALITY：旧数据保留到新数据返回，避免加载期间点击问题行读不到明细
+    loadAssetsQuality(true).then(()=>{
+      if(State.curView === 'assets-quality') rerenderView('assets-quality');
+    });
   }
 });
 

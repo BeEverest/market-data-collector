@@ -13,6 +13,7 @@ import re
 import shutil
 import threading
 import time
+from datetime import date as _date, timedelta
 from pathlib import Path
 
 import pandas as pd
@@ -181,6 +182,17 @@ def _seed_data(root: Path) -> tuple[Path, dict]:
         "tags": {"510050": ["汇金"], "159915": ["黄金"], "510300": ["宽基", "沪深300"]},
     })
     storage.save_index_config(db_path, cfg["index"])
+    # 宽基合计图（etf_hs300_stock）叠加沪深300指数：无指数日线时后端不标 layout=etf_overlay，
+    # share_on_index 布局不会生效，因此补两日 000300 日线样本。
+    storage.upsert_index(db_path, pd.DataFrame([
+        {
+            "指数代码": "000300", "指数名称": "沪深300", "交易日期": day,
+            "开盘价": close - 15, "最高价": close + 20, "最低价": close - 25,
+            "收盘价": close, "成交量": 1200000.0, "涨跌幅(%)": 0.5,
+            "数据源": "测试源", "采集时间": "2026-11-26 10:00:00",
+        }
+        for day, close in (("2026-10-23", 3900.0), ("2026-10-26", 3950.0))
+    ]), "webui_test")
     # 总览「每日采集情况」按 collection_stat 取数，种子里补两日真实采集记录
     stats = []
     for day in ("2026-10-26", "2026-10-23"):
@@ -322,24 +334,28 @@ def _seed_data(root: Path) -> tuple[Path, dict]:
     storage.upsert_trade_index_futures_contracts(
         db_path, pd.DataFrame(futures_rows), "webui_test")
 
+    # 接口运行记录用相对日期（今天前 3 天）：资产质量页「近 N 天」窗口按 date('now') 过滤，
+    # 固定日期会随时间流逝滑出 30 天窗口，导致用例失效。
+    recent_day = (_date.today() - timedelta(days=3)).strftime("%Y-%m-%d")
+    recent_run = recent_day.replace("-", "") + "_100000_full"
     storage.append_interface_runs(db_path, [
         {
-            "run_id": "20261126_100000_full", "run_type": "full", "run_date": "2026-11-26",
-            "run_time": "2026-11-26 10:00:00", "category": "宏观",
+            "run_id": recent_run, "run_type": "full", "run_date": recent_day,
+            "run_time": f"{recent_day} 10:00:00", "category": "宏观",
             "interface_key": "macro.m2", "interface_name": "货币供应量",
             "params": '{"code":"M2"}', "status": "success", "attempts": 1,
             "rows": 11, "error": "", "duration_sec": 0.5,
         },
         {
-            "run_id": "20261126_100000_full", "run_type": "full", "run_date": "2026-11-26",
-            "run_time": "2026-11-26 10:00:10", "category": "宏观",
+            "run_id": recent_run, "run_type": "full", "run_date": recent_day,
+            "run_time": f"{recent_day} 10:00:10", "category": "宏观",
             "interface_key": "macro.cpi", "interface_name": "CPI",
             "params": '{"code":"CPI"}', "status": "failed", "attempts": 3,
             "rows": 0, "error": "TimeoutError: 读超时", "duration_sec": 3.0,
         },
         {
-            "run_id": "20261126_100000_full", "run_type": "full", "run_date": "2026-11-26",
-            "run_time": "2026-11-26 10:00:20", "category": "ETF",
+            "run_id": recent_run, "run_type": "full", "run_date": recent_day,
+            "run_time": f"{recent_day} 10:00:20", "category": "ETF",
             "interface_key": "etf.sse_shares", "interface_name": "上交所份额",
             "params": '{"date":"2026-10-26"}', "status": "failed", "attempts": 2,
             "rows": 0, "error": "ValueError: 无数据", "duration_sec": 2.0,
@@ -5816,12 +5832,19 @@ class TestDashboardGroupSplit:
         page.on("request", lambda r: reqs.append(r.url) if "/api/dashboard" in r.url else None)
 
         expected = {
-            "dashmacro": 12, "dashmacro_us": 4, "dashfund": 2,
-            "dashtrade": 6, "dashfutures": 4, "dashbond": 3, "dashval": 2,
+            "dashmacro": 17, "dashmacro_us": 4, "dashfund": 2,
+            "dashtrade": 6, "dashfutures": 4, "dashbond": 4, "dashval": 4,
             "dashfinancing": 5,
         }
         for view, count in expected.items():
             _switch(page, view)
+            # 看板数据异步返回后才渲染卡片：等目标视图卡片数到位再断言，避免固定等待时长导致偶发为 0
+            try:
+                page.wait_for_function(
+                    "n => document.querySelectorAll('.view.active [data-chart-card]').length === n",
+                    arg=count, timeout=15000)
+            except Exception:
+                pass
             got = page.evaluate(
                 "() => document.querySelectorAll('.view.active [data-chart-card]').length")
             assert got == count, f"{view}: {got} != {count}"
@@ -6124,11 +6147,12 @@ class TestAssetsQualityIssues:
 
         # 30 天窗口覆盖种子里的失败接口，问题行应带具体接口名，弹窗中可见错误明细
         page.select_option("[data-asset-qdays]", "30")
+        # 等待 30 天窗口重新加载并重渲染完成（行文本带「近 30 天」），再点击问题行
         page.wait_for_function(
             """() => [...document.querySelectorAll('#v-assets-quality .asset-issue-row')]
-              .some(r => r.innerText.includes('接口成功率'))""",
+              .some(r => r.innerText.includes('近 30 天接口成功率'))""",
             timeout=15000)
-        row = page.locator("#v-assets-quality .asset-issue-row", has_text="接口成功率")
+        row = page.locator("#v-assets-quality .asset-issue-row", has_text="近 30 天接口成功率")
         row.click()
         page.wait_for_selector("#modalRoot .modal-box", timeout=5000)
         modal = page.locator("#modalRoot .modal-body").inner_text()

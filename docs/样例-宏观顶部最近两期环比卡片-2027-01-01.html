@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>数据看板 · 中国宏观 · 顶部「最近两期速览」卡片（样例预览）</title>
+<style>
+  :root{
+    --bg:#071628; --panel:#0d2139; --card:#102742; --card-2:#132e4c; --card-3:#0d2138;
+    --line:#243a59; --muted:#9bb0cc; --ink:#e8f0fb; --blue:#5b9bff; --blue-d:#80b4ff;
+    --up:#ff3b30; --down:#00d47e; --ok:#35c98b; --warn:#f5b85c; --purple:#a78bfa;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    padding:22px 26px 44px;-webkit-font-smoothing:antialiased}
+  .wrap{max-width:1280px;margin:0 auto}
+  .page-head{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+  .page-head h1{font-size:17px;margin:0;letter-spacing:.3px;font-weight:650}
+  .page-head .badge{font-size:10.5px;color:var(--warn);border:1px solid rgba(245,184,92,.45);
+    background:rgba(245,184,92,.1);border-radius:20px;padding:2px 9px}
+  .page-head .note{font-size:11px;color:var(--muted);margin-left:auto}
+  .card{background:linear-gradient(165deg,rgba(91,155,255,.06),rgba(16,39,66,0) 45%),var(--card);
+    border:1px solid var(--line);border-radius:12px;overflow:hidden;
+    box-shadow:0 2px 10px rgba(2,10,22,.35)}
+  .card-header{display:flex;align-items:center;gap:8px;padding:11px 15px 9px;
+    border-bottom:1px solid rgba(148,163,184,.12)}
+  .card-header h3{font-size:13px;margin:0;font-weight:650;letter-spacing:.2px;display:flex;align-items:center;gap:7px}
+  .card-header .sub{margin-left:auto;font-size:10.5px;color:var(--muted)}
+  .card-body{padding:12px 14px 14px}
+  .macro-dim-tabs{display:flex;gap:6px;margin-bottom:10px}
+  .dim-tab{background:var(--card-2);color:var(--muted);border:1px solid var(--line);
+    border-radius:7px;padding:5px 14px;font-size:12px;cursor:default;font-family:inherit}
+  .dim-tab.active{background:rgba(91,155,255,.18);color:var(--ink);border-color:rgba(91,155,255,.55);font-weight:600}
+  .tag{font-size:9.5px;border-radius:4px;padding:1px 6px;white-space:nowrap;font-weight:600}
+  .tag.new{color:#1a1200;background:var(--warn);border:1px solid var(--warn)}
+  .hint{font-size:11px;color:var(--muted);line-height:1.7}
+  .tl-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+  .tl-bar .seg{display:inline-flex;border:1px solid var(--line);border-radius:7px;overflow:hidden}
+  .tl-bar .seg button{background:var(--card-3);color:var(--muted);border:0;border-right:1px solid var(--line);
+    padding:5px 12px;font-size:11.5px;cursor:pointer;font-family:inherit}
+  .tl-bar .seg button:last-child{border-right:0}
+  .tl-bar .seg button.on{background:rgba(91,155,255,.24);color:var(--ink);font-weight:600}
+  .tl-bar .period{margin-left:auto;font-size:11px;color:var(--muted)}
+  .tl-bar .period b{color:var(--blue-d);font-weight:600}
+  .snap-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+  .snap{background:linear-gradient(160deg,rgba(91,155,255,.05),rgba(13,33,56,0) 60%),var(--card-3);
+    border:1px solid rgba(148,163,184,.16);border-radius:9px;padding:10px 12px;min-width:0}
+  .snap .name{font-size:11.5px;color:var(--muted);display:flex;align-items:center;justify-content:space-between;gap:6px}
+  .snap .name em{font-style:normal;font-size:9.5px;color:#6f88a8}
+  .snap .vals{display:flex;align-items:baseline;gap:8px;margin:6px 0 5px;white-space:nowrap}
+  .snap .prev{font-size:11.5px;color:var(--muted)}
+  .snap .arrow{font-size:10px;color:#5e7799}
+  .snap .cur{font-size:19px;font-weight:700;letter-spacing:.2px;color:var(--ink)}
+  .snap .unit{font-size:10px;color:var(--muted);font-weight:400;margin-left:2px}
+  .snap .chg{font-size:11px;font-weight:600;display:flex;align-items:center;gap:5px}
+  .snap .chg .pill{display:inline-block;border-radius:4px;padding:1px 6px;font-size:10.5px}
+  .up{color:var(--up)} .down{color:var(--down)} .flat{color:var(--muted)}
+  .snap .chg .pill.up{background:rgba(255,59,48,.12);border:1px solid rgba(255,59,48,.3)}
+  .snap .chg .pill.down{background:rgba(0,212,126,.12);border:1px solid rgba(0,212,126,.3)}
+  .snap .chg .pill.flat{background:rgba(148,163,184,.1);border:1px solid rgba(148,163,184,.25)}
+  .snap .chg .rule{font-size:9.5px;color:#6f88a8;font-weight:400}
+  .foot-note{margin-top:10px;padding-top:9px;border-top:1px dashed rgba(148,163,184,.16);
+    font-size:10.5px;color:var(--muted);line-height:1.7}
+  .foot-note b{color:var(--blue-d);font-weight:600}
+  .ghost{margin-top:14px;border:1px dashed var(--line);border-radius:12px;padding:18px;
+    color:#5e7799;font-size:12px;text-align:center;background:rgba(13,33,56,.4)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="page-head">
+    <h1>数据看板 · 中国宏观</h1>
+    <span class="badge">样例预览 · 顶部新增卡片</span>
+    <span class="note">数据取自本地库真实最近两期（2026-10 → 2026-11）</span>
+  </div>
+
+  <!-- 现有顶部维度标签（保持不变） -->
+  <div class="macro-dim-tabs">
+    <button class="dim-tab active">中国</button>
+    <button class="dim-tab">美国</button>
+    <button class="dim-tab">基金行业</button>
+  </div>
+
+  <!-- 新增：顶部最近两期速览卡片 -->
+  <div class="card" style="margin-bottom:14px">
+    <div class="card-header">
+      <h3><i class="ti ti-chart-dots" style="color:var(--blue)"></i> 最近两期速览 <span class="tag new">新</span></h3>
+      <span class="sub">指标各自最近两期有效值（不插值）· 环比变化 · 红涨绿跌</span>
+    </div>
+    <div class="card-body">
+      <div class="tl-bar">
+        <span class="hint">指标组</span>
+        <span class="seg" id="grp">
+          <button data-g="core" class="on">核心 8 项</button>
+          <button data-g="price">价格</button>
+          <button data-g="money">金融</button>
+          <button data-g="trade">外贸</button>
+        </span>
+        <span class="period">最近一期 <b id="plast">2026-11</b> · 上期 <b id="pprev">2026-10</b></span>
+      </div>
+      <div class="snap-grid" id="grid"></div>
+      <div class="foot-note">
+        <b>口径</b>：金额 / 余额 / 总额类（亿元、亿美元）环比 = (本期 − 上期) ÷ |上期| × 100%；
+        同比增速 / 累计增长 / 指数 / 景气类环比 = 本期 − 上期（百分点 / 指数点）。
+        各指标按自身最近两期有效数据展示、不做插值；季度指标（GDP）自动显示季度标签，上期缺失时环比显示「—」。
+        点击指标卡片可联动下方对应图表（规划）。
+      </div>
+    </div>
+  </div>
+
+  <!-- 下方原有图表位置示意 -->
+  <div class="ghost">原有图1：GDP、图2：进出口 …… 保持原布局，新增卡片仅置于顶部</div>
+</div>
+<script>
+const DATA = {
+  core: [
+    {name:'制造业PMI', prev:'49.30', cur:'49.40', unit:'', chg:'+0.10 点', dir:'up', rule:'点差', d0:'2026-10', d1:'2026-11'},
+    {name:'CPI同比', prev:'0.70', cur:'0.60', unit:'%', chg:'-0.10 pp', dir:'down', rule:'百分点', d0:'2026-10', d1:'2026-11'},
+    {name:'PPI同比', prev:'5.70', cur:'5.30', unit:'%', chg:'-0.40 pp', dir:'down', rule:'百分点', d0:'2026-10', d1:'2026-11'},
+    {name:'社零同比', prev:'0.40', cur:'0.50', unit:'%', chg:'+0.10 pp', dir:'up', rule:'百分点', d0:'2026-10', d1:'2026-11'},
+    {name:'规上工业增加值同比', prev:'4.80', cur:'4.60', unit:'%', chg:'-0.20 pp', dir:'down', rule:'百分点', d0:'2026-10', d1:'2026-11'},
+    {name:'固定资产投资累计增长', prev:'-8.10', cur:'-8.90', unit:'%', chg:'-0.80 pp', dir:'down', rule:'百分点', d0:'2026-10', d1:'2026-11'},
+    {name:'M1同比', prev:'4.40', cur:'4.20', unit:'%', chg:'-0.20 pp', dir:'down', rule:'百分点', d0:'2026-10', d1:'2026-11'},
+    {name:'M2同比', prev:'7.10', cur:'7.10', unit:'%', chg:'0.00 pp', dir:'flat', rule:'百分点', d0:'2026-10', d1:'2026-11'},
+  ],
+  price: [
+    {name:'CPI同比', prev:'0.70', cur:'0.60', unit:'%', chg:'-0.10 pp', dir:'down', rule:'百分点', d0:'2026-10', d1:'2026-11'},
+    {name:'PPI同比', prev:'5.70', cur:'5.30', unit:'%', chg:'-0.40 pp', dir:'down', rule:'百分点', d0:'2026-10', d1:'2026-11'},
+    {name:'CPI-PPI剪刀差', prev:'-5.00', cur:'-4.70', unit:'pp', chg:'+0.30 pp', dir:'up', rule:'百分点', d0:'2026-10', d1:'2026-11'},
+    {name:'社零同比', prev:'0.40', cur:'0.50', unit:'%', chg:'+0.10 pp', dir:'up', rule:'百分点', d0:'2026-10', d1:'2026-11'},
+  ],
+  money: [
+    {name:'M1同比', prev:'4.40', cur:'4.20', unit:'%', chg:'-0.20 pp', dir:'down', rule:'百分点', d0:'2026-10', d1:'2026-11'},
+    {name:'M2同比', prev:'7.10', cur:'7.10', unit:'%', chg:'0.00 pp', dir:'flat', rule:'百分点', d0:'2026-10', d1:'2026-11'},
+    {name:'M1-M2剪刀差', prev:'-2.70', cur:'-2.90', unit:'pp', chg:'-0.20 pp', dir:'down', rule:'百分点', d0:'2026-10', d1:'2026-11'},
+    {name:'社融存量同比', prev:'7.20', cur:'7.00', unit:'%', chg:'-0.20 pp', dir:'down', rule:'百分点', d0:'2026-10', d1:'2026-11'},
+    {name:'社零总额', prev:'46,462.50', cur:'44,096.20', unit:'亿元', chg:'-5.09%', dir:'down', rule:'环比%', d0:'2026-10', d1:'2026-11'},
+    {name:'人民币存款余额', prev:'3,506,479.25', cur:'3,517,071.34', unit:'亿元', chg:'+0.30%', dir:'up', rule:'环比%', d0:'2026-10', d1:'2026-11'},
+    {name:'GDP（季度）', prev:'69.57', cur:'107.11', unit:'万亿元', chg:'+53.93%', dir:'up', rule:'环比%', d0:'2026Q2', d1:'2026Q3'},
+    {name:'公募基金规模', prev:'—', cur:'38.37', unit:'万亿元', chg:'—', dir:'flat', rule:'上期缺失', d0:'—', d1:'2026-12'},
+  ],
+  trade: [
+    {name:'出口额', prev:'4,123.30', cur:'4,297.09', unit:'亿美元', chg:'+4.21%', dir:'up', rule:'环比%', d0:'2026-10', d1:'2026-11'},
+    {name:'进口额', prev:'3,070.53', cur:'3,121.87', unit:'亿美元', chg:'+1.67%', dir:'up', rule:'环比%', d0:'2026-10', d1:'2026-11'},
+    {name:'进出口总额', prev:'7,193.83', cur:'7,418.97', unit:'亿美元', chg:'+3.13%', dir:'up', rule:'环比%', d0:'2026-10', d1:'2026-11'},
+    {name:'出口同比', prev:'35.20', cur:'30.20', unit:'%', chg:'-5.00 pp', dir:'down', rule:'百分点', d0:'2026-10', d1:'2026-11'},
+  ]
+};
+function render(g){
+  const rows = DATA[g] || DATA.core;
+  document.getElementById('grid').innerHTML = rows.map(x=>`
+    <div class="snap" title="${x.d0} → ${x.d1}">
+      <div class="name"><span>${x.name}</span><em>${x.d0 === x.d1 || x.d0==='—' ? x.d1 : x.d0+' → '+x.d1}</em></div>
+      <div class="vals"><span class="prev">${x.prev}</span><span class="arrow">→</span><span class="cur">${x.cur}<span class="unit">${x.unit?(' '+x.unit):''}</span></span></div>
+      <div class="chg"><span class="pill ${x.dir}">${x.chg}</span><span class="rule">${x.rule}</span></div>
+    </div>`).join('');
+  const ds = [...new Set(rows.map(x=>x.d1).filter(d=>d!=='—'))];
+  document.getElementById('plast').textContent = ds.length ? ds.join(' / ') : '—';
+  document.getElementById('pprev').textContent = rows[0] ? rows[0].d0 : '—';
+}
+document.querySelectorAll('#grp button').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('#grp button').forEach(x=>x.classList.remove('on'));
+  b.classList.add('on'); render(b.dataset.g);
+});
+render('core');
+</script>
+</body>
+</html>

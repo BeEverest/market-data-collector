@@ -830,11 +830,77 @@ body,.app-shell,.layout,.main,#views{background:var(--bg)!important;color:var(--
 .macro-snap-chg .rule{font-size:9.5px;color:var(--muted);font-weight:400}
 .macro-snap-note{margin-top:10px;padding-top:8px;border-top:1px dashed var(--line);font-size:10.5px;color:var(--muted);line-height:1.7}
 .macro-snap-note b{color:var(--blue);font-weight:600}
+.macro-snap-note .snap-key-legend{color:var(--warn);font-weight:600}
+/* 中国宏观：全指标按宏观大类分组（按行网格，同行卡片等高对齐，列数自适应） */
+.macro-snap-chain{display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin-bottom:10px;padding:7px 10px;
+  background:rgba(148,163,184,.08);border:1px solid var(--line);border-radius:8px;font-size:10.5px;color:var(--muted)}
+.macro-snap-chain b{color:var(--blue);font-weight:600}
+.macro-snap-chain i{font-style:normal;opacity:.65;margin:0 2px}
+.macro-snap-cats{display:grid;grid-template-columns:repeat(auto-fit,minmax(310px,1fr));grid-auto-rows:1fr;gap:10px;align-items:stretch}
+.macro-snap-cat{height:100%;display:flex;flex-direction:column;min-width:0;overflow:hidden;border-radius:9px;
+  border:1px solid rgba(91,155,255,.28);background:var(--card-3,rgba(37,99,235,.04))}
+.snap-cat-head{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:7px 11px 6px;
+  background:rgba(91,155,255,.07);border-bottom:1px solid rgba(148,163,184,.12)}
+.snap-cat-name{font-size:11.5px;font-weight:650;color:var(--ink);display:flex;align-items:center;gap:6px;white-space:nowrap}
+.snap-cat-name i{width:3px;height:12px;border-radius:2px;background:var(--blue);display:inline-block}
+.snap-cat-count{font-size:9.5px;border-radius:4px;padding:1px 6px;font-weight:500;white-space:nowrap;
+  color:var(--blue);background:rgba(91,155,255,.12);border:1px solid rgba(91,155,255,.35)}
+.snap-cat-tags{display:flex;align-items:center;gap:4px}
+.snap-cat-tag{font-size:9px;border-radius:4px;padding:1px 5px;white-space:nowrap;color:var(--muted);
+  background:rgba(148,163,184,.08);border:1px solid rgba(148,163,184,.22)}
+.snap-cat-rows{display:flex;flex-direction:column;flex:1}
+.macro-snap-row{display:flex;align-items:center;gap:5px;padding:6px 8px;min-height:34px;flex:1;
+  border-bottom:1px dashed rgba(148,163,184,.12);cursor:pointer;transition:background .15s}
+.macro-snap-row:last-child{border-bottom:0}
+.macro-snap-row:hover{background:rgba(91,155,255,.07)}
+.macro-snap-row.key{background:linear-gradient(90deg,rgba(245,184,92,.18),rgba(245,184,92,.04))}
+.macro-snap-row.key:hover{background:linear-gradient(90deg,rgba(245,184,92,.26),rgba(245,184,92,.07))}
+.macro-snap-row.key .snap-row-label{color:var(--ink);font-weight:650}
+.macro-snap-row.key .snap-row-label::before{content:'★ ';color:var(--warn);font-size:9px}
+.snap-row-label{flex:0 0 92px;font-size:10.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.snap-row-vals{flex:1;display:flex;align-items:baseline;gap:5px;white-space:nowrap;overflow:hidden;font-variant-numeric:tabular-nums}
+.snap-row-vals .prev{font-size:11px;color:var(--muted)}
+.snap-row-vals .arrow{font-size:9.5px;color:var(--muted);opacity:.75}
+.snap-row-vals .cur{font-size:13px;font-weight:700;color:var(--ink)}
+.snap-row-vals .cur small{font-size:9.5px;color:var(--muted);font-weight:400;margin-left:1px}
+.macro-snap-row .pill{flex:0 0 auto;display:inline-block;border-radius:4px;padding:2px 5px;font-size:11.5px;
+  line-height:1.25;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+.macro-snap-row .pill.up{color:var(--up);background:rgba(255,59,48,.14);border:1px solid rgba(255,59,48,.38)}
+.macro-snap-row .pill.down{color:var(--down);background:rgba(0,212,126,.14);border:1px solid rgba(0,212,126,.38)}
+.macro-snap-row .pill.flat{color:var(--muted);background:rgba(148,163,184,.1);border:1px solid rgba(148,163,184,.25)}
+.snap-cat-foot{padding:5px 11px 7px;font-size:9.5px;color:var(--muted);line-height:1.5;
+  border-top:1px solid rgba(148,163,184,.08)}
+.macro-snap-note b{color:var(--blue);font-weight:600}
 @keyframes macroSnapFlash{0%,100%{box-shadow:0 0 0 0 rgba(37,99,235,0);border-color:var(--line)}
   20%,70%{box-shadow:0 0 0 3px rgba(37,99,235,.45);border-color:var(--blue)}}
 .macro-snap-flash{animation:macroSnapFlash 2.2s ease-out}
 @media(max-width:1100px){.macro-snap-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:640px){.macro-snap-grid{grid-template-columns:1fr}}
+@media(max-width:700px){.macro-snap-cats{grid-template-columns:1fr;grid-auto-rows:auto}}
+/* 中国宏观「宏观全景速览」卡片字号整体放大一档 */
+.macro-snap-card.macro-snap-cn .card-header h3{font-size:15px}
+.macro-snap-card.macro-snap-cn .card-header .sub{font-size:12px}
+.macro-snap-cn .macro-snap-chain{font-size:12px;padding:8px 12px;gap:5px}
+.macro-snap-cn .macro-snap-cat{container-type:inline-size}
+.macro-snap-cn .snap-cat-head{padding:8px 12px 7px}
+.macro-snap-cn .snap-cat-name{font-size:13px}
+.macro-snap-cn .snap-cat-count{font-size:10.5px;padding:2px 7px}
+.macro-snap-cn .snap-cat-tag{font-size:10px;padding:1px 6px}
+.macro-snap-cn .macro-snap-row{padding:7px 10px;min-height:42px;gap:6px}
+.macro-snap-cn .snap-row-label{flex:0 0 104px;font-size:12px}
+.macro-snap-cn .snap-row-vals{gap:6px}
+.macro-snap-cn .snap-row-vals .prev{font-size:12px}
+.macro-snap-cn .snap-row-vals .arrow{font-size:10.5px}
+.macro-snap-cn .snap-row-vals .cur{font-size:15px}
+.macro-snap-cn .snap-row-vals .cur small{font-size:11px}
+.macro-snap-cn .macro-snap-row .pill{font-size:13px;padding:2px 6px}
+.macro-snap-cn .snap-cat-foot{font-size:11px;padding:6px 12px 8px}
+.macro-snap-card.macro-snap-cn .macro-snap-note{font-size:12px;line-height:1.75}
+@container (max-width: 360px){
+  .macro-snap-cn .macro-snap-row{flex-wrap:wrap;row-gap:2px}
+  .macro-snap-cn .snap-row-label{flex:1 1 100%;font-size:12px}
+  .macro-snap-cn .snap-row-vals{flex:1 1 auto}
+}
 
 /* 任务中心：交易所采集失败冷却提示条（进入冷却后需手动恢复） */
 .exchange-cooldown-bar{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;padding:8px 11px;border-radius:6px;font-size:12px;line-height:1.6;background:#fff6e8;border:1px solid #f5d8aa;color:#a35f10}

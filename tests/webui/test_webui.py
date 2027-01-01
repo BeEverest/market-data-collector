@@ -150,6 +150,12 @@ def _seed_data(root: Path) -> tuple[Path, dict]:
         })
         for code, value in [
             ("M2_YOY", 8.0 + i * 0.1), ("CPI_YOY", 0.2),
+            ("PPI_YOY", 2.0 + i * 0.2),
+            ("CPI_PPI_GAP", round(0.2 - (2.0 + i * 0.2), 2)),
+            ("RETAIL_SALES_YOY", 3.0 + i * 0.1),
+            ("SFR_STOCK_YOY", 8.0 + i * 0.1),
+            ("M1_YOY", round(5.0 + i * 0.15, 2)),
+            ("M1_M2_GAP", round((5.0 + i * 0.15) - (8.0 + i * 0.1), 2)),
             ("RMB_LOAN_NEW", 100.0 if i % 2 else -100.0),
             ("HH_DEPOSIT_NEW_YOY", 50.0 if i % 2 else -50.0),
             ("GOLD_NEW_TON", 2.0 if i % 2 else -2.0),
@@ -6496,21 +6502,41 @@ class TestMacroTwoPeriodSnapCard:
         _switch(page, "dashmacro")
         view = page.locator("#v-dashmacro")
         head = view.locator("[data-macro-snap] .card-header").inner_text()
-        assert "最近两期速览" in head and "新" in head
-        tiles = view.locator("[data-macro-snap] .macro-snap-tile")
-        assert tiles.count() == 12
-        first = tiles.first
-        assert "制造业PMI" in first.inner_text()
-        # 种子最后两期：2026-09 49.85 → 2026-10 49.90，点差 +0.05 点
-        assert "49.85" in first.inner_text() and "49.90" in first.inner_text()
-        assert "+0.05 点" in first.inner_text()
-        assert "2026-09 → 2026-10" in (first.get_attribute("title") or "")
-        # 金额类按相对变化率：出口额 4000 → 4100（+2.50%）
-        exp = next(t for t in tiles.all()
-                   if "出口额" in t.inner_text() and "亿美元" in t.inner_text())
+        assert "宏观全景速览" in head and "新" in head
+        assert "8 大类" in head and "38 项指标" in head
+        cats = view.locator("[data-macro-snap] .macro-snap-cat")
+        assert cats.count() == 8
+        assert [c.get_attribute("data-snap-cat") for c in cats.all()] == [
+            "经济增长", "消费与物价", "景气与库存", "外贸与外需",
+            "货币与信用", "存款与居民", "资产与估值", "利率与储备"]
+        # 8 大类卡片按行网格等高对齐
+        equal_h = page.evaluate("""() => {
+          const els = [...document.querySelectorAll('#v-dashmacro [data-macro-snap] .macro-snap-cat')];
+          const hs = els.map(e => e.getBoundingClientRect().height);
+          return {display: getComputedStyle(els[0].parentElement).display,
+                  maxDiff: Math.max(...hs) - Math.min(...hs)};
+        }""")
+        assert equal_h["display"] == "grid" and equal_h["maxDiff"] <= 1.5
+        rows = view.locator("[data-macro-snap] .macro-snap-row")
+        assert rows.count() == 38
+        # 6 项关键观察指标高亮
+        keys = view.locator("[data-macro-snap] .macro-snap-row.key .snap-row-label")
+        assert [k.inner_text() for k in keys.all()] == [
+            "社零同比", "CPI-PPI剪刀差", "PMI剪刀差",
+            "M1-M2剪刀差", "社融存量同比", "居民存款同比多增"]
+        # 制造业PMI 种子最后两期：2026-09 49.85 → 2026-10 49.90，+0.05 点
+        pmi = view.locator('[data-macro-snap] .macro-snap-row', has_text="制造业PMI").first
+        assert "49.85" in pmi.inner_text() and "49.90" in pmi.inner_text()
+        assert "+0.05 点" in pmi.inner_text()
+        assert "2026-09 → 2026-10" in (pmi.get_attribute("title") or "")
+        assert "pill up" in (pmi.locator(".pill").get_attribute("class") or "")
+        # 金额类按相对变化率：出口额 3,900.00 → 4,000.00（+2.56%）
+        exp = view.locator('[data-macro-snap] .macro-snap-row', has_text="出口额").first
+        assert "3,900.00" in exp.inner_text() and "4,000.00" in exp.inner_text()
         assert "+2.56%" in exp.inner_text()
-        # 点击卡片 → 定位并高亮制造业 PMI 图
-        first.click()
+        # 负变化显示绿色（样本：社融 -0.20 pp / 居民存款同比多增 -100.00 亿元）
+        # 点击行 → 定位并高亮制造业 PMI 图
+        pmi.click()
         page.wait_for_function(
             """() => document.querySelector('#v-dashmacro [data-chart-card="pmi"]')
                     ?.classList.contains('macro-snap-flash')""", timeout=10000)
@@ -6523,11 +6549,13 @@ class TestMacroTwoPeriodSnapCard:
         page.locator('#v-dashmacro [data-range-end]').fill('2026-06-30')
         page.locator('#v-dashmacro [data-range-end]').dispatch_event('change')
         page.wait_for_function(
-            """() => document.querySelector('#v-dashmacro [data-macro-snap] .macro-snap-tile')
-                    ?.title.includes('2026-05 → 2026-06')""", timeout=15000)
-        first = page.locator('#v-dashmacro [data-macro-snap] .macro-snap-tile').first
-        assert "2026-05 → 2026-06" in (first.get_attribute("title") or "")
-        assert "49.65" in first.inner_text() and "49.70" in first.inner_text()  # i=5/6
+            """() => [...document.querySelectorAll('#v-dashmacro [data-macro-snap] .macro-snap-row')]
+                    .some(r => r.textContent.includes('制造业PMI') && r.title.includes('2026-05 → 2026-06'))""",
+            timeout=15000)
+        pmi = page.locator('#v-dashmacro [data-macro-snap] .macro-snap-row',
+                           has_text="制造业PMI").first
+        assert "2026-05 → 2026-06" in (pmi.get_attribute("title") or "")
+        assert "49.65" in pmi.inner_text() and "49.70" in pmi.inner_text()  # i=5/6
 
         # 美国 Tab：8 张卡，美国 CPI 同比恒 3.7 → 0.00 pp
         _click_tab_and_wait(page, '#v-dashmacro .macro-dim-tab[data-macro-dim="macro_us"]',

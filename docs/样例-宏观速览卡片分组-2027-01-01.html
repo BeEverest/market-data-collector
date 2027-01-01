@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>宏观顶部速览 · 中国宏观指标大类划分（样例预览）</title>
+<style>
+  :root{
+    --bg:#071628; --panel:#0d2139; --card:#102742; --card-2:#132e4c; --card-3:#0d2138;
+    --line:#243a59; --muted:#9bb0cc; --ink:#e8f0fb; --blue:#5b9bff; --blue-d:#80b4ff;
+    --up:#ff3b30; --down:#00d47e; --warn:#f5b85c;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    padding:22px 26px 44px;-webkit-font-smoothing:antialiased}
+  .wrap{max-width:1440px;margin:0 auto}
+  .page-head{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+  .page-head h1{font-size:17px;margin:0;letter-spacing:.3px;font-weight:650}
+  .page-head .badge{font-size:10.5px;color:var(--warn);border:1px solid rgba(245,184,92,.45);
+    background:rgba(245,184,92,.1);border-radius:20px;padding:2px 9px}
+  .page-head .note{font-size:11px;color:var(--muted);margin-left:auto}
+  .card{background:linear-gradient(165deg,rgba(91,155,255,.06),rgba(16,39,66,0) 45%),var(--card);
+    border:1px solid var(--line);border-radius:12px;overflow:hidden;
+    box-shadow:0 2px 10px rgba(2,10,22,.35)}
+  .card-header{display:flex;align-items:center;gap:8px;padding:11px 15px 9px;
+    border-bottom:1px solid rgba(148,163,184,.12)}
+  .card-header h3{font-size:15px;margin:0;font-weight:650;letter-spacing:.2px;display:flex;align-items:center;gap:7px}
+  .card-header .sub{margin-left:auto;font-size:12px;color:var(--muted)}
+  .card-body{padding:12px 14px 14px}
+  .macro-dim-tabs{display:flex;gap:6px;margin-bottom:10px}
+  .dim-tab{background:var(--card-2);color:var(--muted);border:1px solid var(--line);
+    border-radius:7px;padding:5px 14px;font-size:12px;cursor:default;font-family:inherit}
+  .dim-tab.active{background:rgba(91,155,255,.18);color:var(--ink);border-color:rgba(91,155,255,.55);font-weight:600}
+  .tag{font-size:9.5px;border-radius:4px;padding:1px 6px;white-space:nowrap;font-weight:600}
+  .tag.new{color:#1a1200;background:var(--warn);border:1px solid var(--warn)}
+  .tag.grp{color:var(--blue-d);background:rgba(91,155,255,.12);border:1px solid rgba(91,155,255,.35);font-weight:500;font-size:10.5px;padding:2px 7px}
+  .tag.chart{color:#8aa6c8;background:rgba(148,163,184,.08);border:1px solid rgba(148,163,184,.22);font-weight:400;font-size:10px;padding:1px 6px}
+  .hint{font-size:11px;color:var(--muted);line-height:1.7}
+  .chain{display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin-bottom:10px;padding:7px 10px;
+    background:rgba(13,33,56,.55);border:1px solid rgba(148,163,184,.14);border-radius:8px;font-size:12px;color:#8aa6c8;padding:8px 12px}
+  .chain b{color:var(--blue-d);font-weight:600}
+  .chain i{font-style:normal;color:#4f6c8f;margin:0 2px}
+  /* 按行网格：卡片在同一行内等高对齐，列数随宽度自适应（auto-fit），必要时可对单卡加 span 灵活调整 */
+  .snap-cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(310px,1fr));grid-auto-rows:1fr;gap:10px;align-items:stretch}
+  .snap{height:100%;container-type:inline-size;background:linear-gradient(160deg,rgba(91,155,255,.05),rgba(13,33,56,0) 60%),var(--card-3);
+    border:1px solid rgba(148,163,184,.16);border-radius:9px;min-width:0}
+  .snap.group{padding:0;overflow:hidden;border-color:rgba(91,155,255,.28);display:flex;flex-direction:column}
+  .snap.group .g-head{display:flex;align-items:center;justify-content:space-between;gap:6px;
+    padding:7px 11px 6px;background:rgba(91,155,255,.07);border-bottom:1px solid rgba(148,163,184,.12)}
+  .snap.group .g-head .g-name{font-size:13px;font-weight:650;color:var(--ink);display:flex;align-items:center;gap:6px;white-space:nowrap}
+  .snap.group .g-head .g-name i{width:3px;height:14px;border-radius:2px;background:var(--blue);display:inline-block}
+  .snap.group .g-head .g-tags{display:flex;align-items:center;gap:4px}
+  .snap.group .g-rows{display:flex;flex-direction:column;flex:1}
+  .g-row{display:flex;align-items:center;gap:6px;padding:7px 10px;min-height:42px;flex:1;border-bottom:1px dashed rgba(148,163,184,.12);cursor:pointer}
+  .g-row:last-child{border-bottom:0}
+  .g-row:hover{background:rgba(91,155,255,.07)}
+  .g-row.key{background:linear-gradient(90deg,rgba(245,184,92,.16),rgba(245,184,92,.03))}
+  .g-row.key:hover{background:linear-gradient(90deg,rgba(245,184,92,.24),rgba(245,184,92,.06))}
+  .g-row.key .r-label{color:#ffe2ad;font-weight:650}
+  .g-row.key .r-label::before{content:'★ ';color:var(--warn);font-size:9px}
+  .g-row.key .cur{color:#ffd58a}
+  .legend-key{display:inline-flex;align-items:center;gap:5px;color:#ffe2ad}
+  .legend-key::before{content:'★';color:var(--warn);font-size:9px}
+  .g-row .r-label{flex:0 0 104px;font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  @container (max-width: 360px){
+    .g-row{flex-wrap:wrap;row-gap:2px}
+    .g-row .r-label{flex:1 1 100%;font-size:12px}
+    .g-row .r-vals{flex:1 1 auto}
+  }
+  .g-row .r-vals{flex:1;display:flex;align-items:baseline;gap:6px;white-space:nowrap;overflow:hidden;font-variant-numeric:tabular-nums}
+  .g-row .prev{font-size:12px;color:var(--muted)}
+  .g-row .arrow{font-size:10.5px;color:#5e7799}
+  .g-row .cur{font-size:15px;font-weight:700;color:var(--ink)}
+  .g-row .cur small{font-size:11px;color:var(--muted);font-weight:400;margin-left:1px}
+  .g-row .pill{flex:0 0 auto;display:inline-block;border-radius:4px;padding:2px 6px;font-size:13px;line-height:1.25;
+    font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .pill.up{color:#ff4d43;background:rgba(255,59,48,.14);border:1px solid rgba(255,59,48,.38);font-weight:700}
+  .pill.down{color:#00d47e;background:rgba(0,212,126,.14);border:1px solid rgba(0,212,126,.38);font-weight:700}
+  .pill.flat{color:var(--muted);background:rgba(148,163,184,.1);border:1px solid rgba(148,163,184,.25)}
+  .g-foot{padding:6px 12px 8px;font-size:11px;color:#6f88a8;line-height:1.5;border-top:1px solid rgba(148,163,184,.08)}
+  .foot-note{margin-top:10px;padding-top:9px;border-top:1px dashed rgba(148,163,184,.16);
+    font-size:12px;color:var(--muted);line-height:1.7}
+  .foot-note b{color:var(--blue-d);font-weight:600}
+  .ghost{margin-top:14px;border:1px dashed var(--line);border-radius:12px;padding:14px 16px;
+    color:#5e7799;font-size:12px;text-align:center;background:rgba(13,33,56,.4);transition:.25s}
+  .ghost.flash{border-color:var(--blue);color:var(--ink);box-shadow:0 0 0 2px rgba(91,155,255,.25);background:rgba(91,155,255,.1)}
+  .ghost b{color:var(--blue-d)}
+  @media(max-width:700px){.snap-cols{grid-template-columns:1fr;grid-auto-rows:auto}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="page-head">
+    <h1>数据看板 · 中国宏观</h1>
+    <span class="badge">样例预览 · 全指标按宏观大类分组</span>
+    <span class="note">覆盖全部 17 张图 · 38 项指标 · 数值取本地库真实最近两期</span>
+  </div>
+
+  <div class="macro-dim-tabs">
+    <button class="dim-tab active">中国</button>
+    <button class="dim-tab">美国</button>
+    <button class="dim-tab">基金行业</button>
+  </div>
+
+  <div class="card" style="margin-bottom:14px">
+    <div class="card-header">
+      <h3><i class="ti ti-chart-dots" style="color:var(--blue)"></i> 宏观全景速览 <span class="tag new">新</span></h3>
+      <span class="sub">8 大类 · 38 项指标 · 各指标最近两期有效值 · 环比变化 · 红涨绿跌</span>
+    </div>
+    <div class="card-body">
+      <div class="chain">
+        <b>宏观链条</b>
+        <i>·</i> 经济增长 <i>→</i> 消费与物价 <i>→</i> 景气与库存 <i>→</i> 外贸与外需
+        <i>→</i> 货币与信用 <i>→</i> 存款与居民 <i>→</i> 资产与估值 <i>→</i> 利率与储备
+      </div>
+      <div class="snap-cols" id="grid"></div>
+      <div class="foot-note">
+        <b>分类口径</b>：按宏观分析链条将所有图表指标划为 8 大类，同卡内逐行展示「指标 · 上期 → 最新一期 · 环比变化」，
+        卡片右上角标注对应图表编号。按行网格排布：同行卡片等高对齐，列数随屏幕宽度自适应，单卡可用 span 跨列灵活调整；卡内行高弹性分配，指标少的卡片自动留白均分。各指标取自身最近两期有效样本（不插值），不同指标期次可能不同（如季度 / 月度 / 日频）。<br>
+        <b>环比口径</b>：金额 / 余额 / 总额类按 <code>(本期 − 上期) ÷ |上期| × 100%</code>；
+        同比增速 / 累计增长 / 比率类按 本期 − 上期（百分点 pp）；PMI / 指数类按 本期 − 上期（点）；
+        可正可负的流量类（贷款/存款当月新增、居民存款同比多增、黄金当月新增）与同比差额按 本期 − 上期（差额）。<br>
+        <span class="legend-key">关键观察指标</span>（6 项：社零同比、CPI-PPI剪刀差、PMI剪刀差、M1-M2剪刀差、社融存量同比、居民存款同比多增）：金色强调底纹 + 星标；环比变化正值为红、负值为绿、持平为灰。<br>
+        <b>联动</b>：点击任意一行，定位并高亮其来源图表卡片。
+      </div>
+    </div>
+  </div>
+
+  <div class="ghost" id="target" data-chart="money_gap">点击上方任意指标行，此处模拟定位并高亮对应图表卡片</div>
+</div>
+
+<script>
+const TITLES = {
+  gdp_trade:'图1：GDP', import_export:'图2：进出口', fai_investment:'图3：固定资产投资额',
+  price:'图4：生产及消费', credit:'图5：社融及人民币贷款', money_gap:'图6：货币增速',
+  loan_new_chart:'图7：人民币存款', hh_deposit:'图8：居民存款', gold:'图9：黄金当月新增/吨',
+  m2_market:'图10：A股总市值/M2', buffett:'图11：巴菲特指标', trade_real_rate:'图12：中美实际利率',
+  finished_inventory:'图13：产成品存货同比', industrial_value:'图14：规上工业增加值',
+  pmi:'图15：PMI', pmi_scissors:'图16：PMI剪刀差', capacity_utilization:'图17：工业产能利用率累计值',
+};
+/* 行定义：label 指标名 / prev→cur / unit / pill 变化 / dir 颜色 / rule 口径 / period 期次 / target 图表 */
+const CATEGORIES = [
+  {title:'经济增长', desc:'总量与生产', charts:['图1','图3','图14','图17'], foot:'GDP 为季度累计绝对值（万亿元）；工业增加值 / 固投为同比或累计增速。', rows:[
+    {label:'GDP', prev:'69.57', cur:'107.11', unit:'万亿元', pill:'+53.96%', dir:'up', rule:'环比%', period:'2026Q2 → 2026Q3', target:'gdp_trade'},
+    {label:'GDP同比', prev:'4.70', cur:'4.60', unit:'%', pill:'-0.10 pp', dir:'down', rule:'百分点', period:'2026Q2 → 2026Q3', target:'gdp_trade'},
+    {label:'规上工业增加值同比', prev:'4.80', cur:'4.60', unit:'%', pill:'-0.20 pp', dir:'down', rule:'百分点', period:'2026-10 → 2026-11', target:'industrial_value'},
+    {label:'规上工业增加值累计', prev:'5.30', cur:'5.20', unit:'%', pill:'-0.10 pp', dir:'down', rule:'百分点', period:'2026-10 → 2026-11', target:'industrial_value'},
+    {label:'工业产能利用率累计', prev:'73.30', cur:'73.20', unit:'%', pill:'-0.10 pp', dir:'down', rule:'百分点', period:'2026Q2 → 2026Q3', target:'capacity_utilization'},
+    {label:'固定资产投资累计增长', prev:'-8.10', cur:'-8.90', unit:'%', pill:'-0.80 pp', dir:'down', rule:'百分点', period:'2026-10 → 2026-11', target:'fai_investment'},
+  ]},
+  {title:'消费与物价', desc:'内需与价格', charts:['图4'], foot:'CPI-PPI剪刀差 = CPI同比 − PPI同比（百分点）。', rows:[
+    {key:true, label:'社零同比', prev:'0.40', cur:'0.50', unit:'%', pill:'+0.10 pp', dir:'up', rule:'百分点', period:'2026-10 → 2026-11', target:'price'},
+    {label:'CPI同比', prev:'0.70', cur:'0.60', unit:'%', pill:'-0.10 pp', dir:'down', rule:'百分点', period:'2026-10 → 2026-11', target:'price'},
+    {label:'PPI同比', prev:'5.70', cur:'5.30', unit:'%', pill:'-0.40 pp', dir:'down', rule:'百分点', period:'2026-10 → 2026-11', target:'price'},
+    {key:true, label:'CPI-PPI剪刀差', prev:'-5.00', cur:'-4.70', unit:'pp', pill:'+0.30 pp', dir:'up', rule:'百分点', period:'2026-10 → 2026-11', target:'price'},
+  ]},
+  {title:'景气与库存', desc:'PMI 与库存周期', charts:['图13','图15','图16'], foot:'PMI 50 为荣枯线；PMI剪刀差 = 制造业新订单指数 − 产成品库存指数；产成品存货同比为工业企业口径。', rows:[
+    {label:'制造业PMI', prev:'49.30', cur:'49.40', unit:'', pill:'+0.10 点', dir:'up', rule:'点差', period:'2026-10 → 2026-11', target:'pmi'},
+    {label:'非制造业PMI', prev:'49.70', cur:'49.70', unit:'', pill:'0.00 点', dir:'flat', rule:'点差', period:'2026-10 → 2026-11', target:'pmi'},
+    {label:'综合PMI产出指数', prev:'49.70', cur:'50.00', unit:'', pill:'+0.30 点', dir:'up', rule:'点差', period:'2026-10 → 2026-11', target:'pmi'},
+    {label:'制造业新订单指数', prev:'49.40', cur:'49.40', unit:'', pill:'0.00 点', dir:'flat', rule:'点差', period:'2026-10 → 2026-11', target:'pmi_scissors'},
+    {label:'产成品库存指数', prev:'47.50', cur:'48.90', unit:'', pill:'+1.40 点', dir:'up', rule:'点差', period:'2026-10 → 2026-11', target:'pmi_scissors'},
+    {key:true, label:'PMI剪刀差', prev:'1.90', cur:'0.50', unit:'pp', pill:'-1.40 pp', dir:'down', rule:'百分点', period:'2026-10 → 2026-11', target:'pmi_scissors'},
+    {label:'产成品存货同比', prev:'11.60', cur:'12.00', unit:'%', pill:'+0.40 pp', dir:'up', rule:'百分点', period:'2026-09 → 2026-10', target:'finished_inventory'},
+  ]},
+  {title:'外贸与外需', desc:'进出口', charts:['图2'], foot:'金额类环比 = (本期 − 上期) ÷ |上期| × 100%；进出口同比为官方累计口径。', rows:[
+    {label:'出口额', prev:'4,123.30', cur:'4,297.09', unit:'亿美元', pill:'+4.21%', dir:'up', rule:'环比%', period:'2026-10 → 2026-11', target:'import_export'},
+    {label:'进口额', prev:'3,070.53', cur:'3,121.87', unit:'亿美元', pill:'+1.67%', dir:'up', rule:'环比%', period:'2026-10 → 2026-11', target:'import_export'},
+    {label:'进出口同比', prev:'25.26', cur:'26.18', unit:'%', pill:'+0.92 pp', dir:'up', rule:'百分点', period:'2026-10 → 2026-11', target:'import_export'},
+  ]},
+  {title:'货币与信用', desc:'货币供应与社融信贷', charts:['图5','图6','图10'], foot:'M1 / M2 为同比增速；贷款当月新增为余额差分；贷款同比为余额同比。', rows:[
+    {label:'M1同比', prev:'4.40', cur:'4.20', unit:'%', pill:'-0.20 pp', dir:'down', rule:'百分点', period:'2026-10 → 2026-11', target:'money_gap'},
+    {label:'M2同比', prev:'7.10', cur:'7.10', unit:'%', pill:'0.00 pp', dir:'flat', rule:'百分点', period:'2026-10 → 2026-11', target:'money_gap'},
+    {key:true, label:'M1-M2剪刀差', prev:'-2.70', cur:'-2.90', unit:'pp', pill:'-0.20 pp', dir:'down', rule:'百分点', period:'2026-10 → 2026-11', target:'money_gap'},
+    {label:'M2余额', prev:'359.06', cur:'361.04', unit:'万亿元', pill:'+0.55%', dir:'up', rule:'环比%', period:'2026-10 → 2026-11', target:'m2_market'},
+    {key:true, label:'社融存量同比', prev:'7.20', cur:'7.00', unit:'%', pill:'-0.20 pp', dir:'down', rule:'百分点', period:'2026-10 → 2026-11', target:'credit'},
+    {label:'人民币贷款当月新增', prev:'-1,054.26', cur:'2,198.70', unit:'亿元', pill:'+3,252.96 亿元', dir:'up', rule:'差额(亿元)', period:'2026-10 → 2026-11', target:'credit'},
+    {label:'人民币贷款当月新增同比', prev:'4.70', cur:'4.63', unit:'%', pill:'-0.07 pp', dir:'down', rule:'百分点', period:'2026-10 → 2026-11', target:'credit'},
+  ]},
+  {title:'存款与居民', desc:'存款与居民部门', charts:['图7','图8'], foot:'人民币存款当月新增为余额差分；居民存款同比多增 = 本月新增 − 去年同月新增（差额）。', rows:[
+    {label:'人民币存款当月新增', prev:'12,019.09', cur:'10,592.09', unit:'亿元', pill:'-1,427.00 亿元', dir:'down', rule:'差额(亿元)', period:'2026-10 → 2026-11', target:'loan_new_chart'},
+    {label:'人民币存款当月新增同比', prev:'7.71', cur:'7.57', unit:'%', pill:'-0.14 pp', dir:'down', rule:'百分点', period:'2026-10 → 2026-11', target:'loan_new_chart'},
+    {key:true, label:'居民存款同比多增', prev:'4,312.87', cur:'9,846.27', unit:'亿元', pill:'+5,533.40 亿元', dir:'up', rule:'差额(亿元)', period:'2026-10 → 2026-11', target:'hh_deposit'},
+    {label:'居民存款余额', prev:'174.38', cur:'176.04', unit:'万亿元', pill:'+0.95%', dir:'up', rule:'环比%', period:'2026-10 → 2026-11', target:'hh_deposit'},
+  ]},
+  {title:'资产与估值', desc:'股市市值与估值', charts:['图10','图11'], foot:'巴菲特指标 = 当日 A股总市值 ÷ 最近一期 GDP_TTM × 100%（日频）；上证指数取月末值。', rows:[
+    {label:'A股总市值', prev:'99.32', cur:'101.61', unit:'万亿元', pill:'+2.31%', dir:'up', rule:'环比%', period:'2026-10 → 2026-11', target:'m2_market'},
+    {label:'A股总市值/M2', prev:'27.66', cur:'28.14', unit:'%', pill:'+0.48 pp', dir:'up', rule:'百分点', period:'2026-10 → 2026-11', target:'m2_market'},
+    {label:'上证指数', prev:'3,599.02', cur:'3,674.49', unit:'点', pill:'+75.48 点', dir:'up', rule:'点差', period:'2026-10 → 2026-11', target:'m2_market'},
+    {label:'巴菲特指标', prev:'66.52', cur:'66.37', unit:'%', pill:'-0.14 pp', dir:'down', rule:'百分点', period:'2026-12-25 → 2026-12-28', target:'buffett'},
+  ]},
+  {title:'利率与储备', desc:'实际利率与黄金', charts:['图9','图12'], foot:'实际利率 = 10年期国债收益率 − CPI同比（日频，保留三位小数）；黄金当月新增由央行黄金储备差分换算（吨）。', rows:[
+    {label:'中国实际利率', prev:'0.950', cur:'0.946', unit:'%', pill:'-0.004 pp', dir:'down', rule:'百分点', period:'2026-12-25 → 2026-12-28', target:'trade_real_rate'},
+    {label:'美国实际利率', prev:'1.320', cur:'1.340', unit:'%', pill:'+0.020 pp', dir:'up', rule:'百分点', period:'2026-12-22 → 2026-12-28', target:'trade_real_rate'},
+    {label:'黄金当月新增', prev:'25.82', cur:'19.91', unit:'吨', pill:'-5.91 吨', dir:'down', rule:'差额(吨)', period:'2026-10 → 2026-11', target:'gold'},
+  ]},
+];
+function render(){
+  document.getElementById('grid').innerHTML = CATEGORIES.map(c=>`
+    <div class="snap group">
+      <div class="g-head">
+        <span class="g-name"><i></i>${c.title}<span class="tag grp">${c.rows.length} 项</span></span>
+        <span class="g-tags">${c.charts.map(x=>`<span class="tag chart">${x}</span>`).join('')}</span>
+      </div>
+      <div class="g-rows">${c.rows.map(r=>`
+        <div class="g-row${r.key?' key':''}" data-target="${r.target}" title="${r.period} · 点击定位到「${TITLES[r.target]||r.target}」">
+          <span class="r-label" title="${r.label}">${r.label}</span>
+          <span class="r-vals"><span class="prev">${r.prev}</span><span class="arrow">→</span>
+            <span class="cur">${r.cur}${r.unit?`<small>${r.unit}</small>`:''}</span></span>
+          <span class="pill ${r.dir}">${r.pill}</span>
+        </div>`).join('')}</div>
+      <div class="g-foot">${c.foot}</div>
+    </div>`).join('');
+  document.querySelectorAll('.g-row').forEach(el=>el.addEventListener('click', ()=>{
+    const t = document.getElementById('target');
+    const name = TITLES[el.dataset.target] || el.dataset.target;
+    t.dataset.chart = el.dataset.target;
+    t.innerHTML = `已定位并高亮对应图表：<b>${name}</b>（实际页面会滚动到该图表并闪烁边框 2.2s）`;
+    t.classList.remove('flash'); void t.offsetWidth; t.classList.add('flash');
+    clearTimeout(t._t); t._t = setTimeout(()=>t.classList.remove('flash'), 2200);
+  }));
+}
+render();
+</script>
+</body>
+</html>

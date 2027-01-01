@@ -4656,7 +4656,7 @@ class TestDashboardNewViews:
         # 顶部第三个标签为「基金行业」
         assert [b.inner_text() for b in cn.locator(".macro-dim-tab").all()] == [
             "中国", "美国", "基金行业"]
-        _click_tab_and_wait(page, '#v-dashmacro_us .macro-dim-tab[data-macro-dim="fund"]', "dashfund")
+        _click_tab_and_wait(page, '#v-dashmacro .macro-dim-tab[data-macro-dim="fund"]', "dashfund")
         # 视图激活可能早于看板数据回填，等 DB.fund 就绪后再断言
         page.wait_for_function(
             "() => ((State.DB.fund && State.DB.fund.charts) || []).length === 2", timeout=20000)

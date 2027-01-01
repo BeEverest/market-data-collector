@@ -37,7 +37,8 @@ GROUPS: list[dict] = [
             "trade_risk_premium_percentile",
             "trade_bond_yield_raw", "trade_index_futures_raw",
             "trade_index_futures_contract_raw", "trade_index_roe_raw", "trade_high_low_raw",
-            "trade_ma_stats_raw", "trade_observation",
+            "trade_ma_stats_raw", "trade_hs300_dd_raw",
+            "trade_observation",
         ],
     },
     {
@@ -329,6 +330,19 @@ TABLES: dict[str, dict] = {
             "ma60_above_cnt": "60日均线上方家数（当日有成交且收盘价严格高于60日均线的股票数，占比分子；仅自算行有值）",
             "active_stock_cnt": "当日参与统计股票数（当日有成交、计入占比分母的股票数；仅自算行有值）",
             "constituent_stock_cnt": "自算有效成分股总数（当日自算实际参与计算的股票数；仅自算行有值）",
+            "source": "数据来源",
+            "collected_at": "采集时间",
+        },
+    },
+    "trade_hs300_dd_raw": {
+        "purpose": "沪深300回撤超50%占比（日频，保护表）：沪深300成分股中当日后复权收盘较最近250个交易日最高收盘回撤超过50%的只数占比，并记沪深300指数收盘。",
+        "note": "乐咕 get-drawdown-breadth 有效历史直接落库；非VIP遮罩的最近100个交易日占比用当前沪深300成分（中证官网 000300cons.xls）+腾讯前复权日K自算补齐（回撤比例在前/后复权下按常数缩放、等价；停牌与上市不满250交易日剔除；自算与乐咕存在当前成分近似 point-in-time 偏差）；已采集且字段完整的乐咕历史行保留；失败原因写入任务结果、日志与监控 trade.hs300_dd，幂等 upsert，永不自动清理。",
+        "columns": {
+            "trade_date": "交易日 `YYYY-MM-DD`",
+            "dd50_ratio": "回撤超50%占比（0~100%，保留两位小数；分子 dd50_count ÷ 分母 valid_count × 100）",
+            "dd50_count": "回撤超50%只数（家，占比分子）",
+            "valid_count": "有效样本数（只，占比分母；剔除停牌与上市不满250交易日）",
+            "hs300_close": "沪深300指数当日收盘（点）",
             "source": "数据来源",
             "collected_at": "采集时间",
         },
@@ -759,6 +773,7 @@ TRADE_SOURCE_NAMES = {
     "index_roe": "指数ROE_TTM",
     "high_low": "20/60/120日新高新低",
     "ma_stats": "5/20/60日均线统计",
+    "hs300_dd": "沪深300回撤超50%占比",
 }
 
 # 采集指标「交易各源覆盖」的表清单与展示顺序：宽表在前，源表按业务顺序。
@@ -779,6 +794,7 @@ TRADE_SOURCE_TABLES = [
     "trade_index_roe_raw",
     "trade_high_low_raw",
     "trade_ma_stats_raw",
+    "trade_hs300_dd_raw",
 ]
 
 # ---------------------------------------------------------------- 质量检查口径

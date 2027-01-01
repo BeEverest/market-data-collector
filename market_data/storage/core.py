@@ -482,6 +482,20 @@ def _init_schema_impl(path: str | Path) -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_tma_date ON trade_ma_stats_raw(trade_date DESC);
 
+            -- 沪深300回撤超50%占比（日频，沪深300成分）：乐咕 get-drawdown-breadth + 遮罩日自算
+            CREATE TABLE IF NOT EXISTS trade_hs300_dd_raw (
+                biz_key TEXT PRIMARY KEY,
+                trade_date TEXT NOT NULL,
+                dd50_ratio REAL,
+                dd50_count INTEGER,
+                valid_count INTEGER,
+                hs300_close REAL,
+                source TEXT,
+                collected_at TEXT,
+                run_id TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_thdd_date ON trade_hs300_dd_raw(trade_date DESC);
+
             CREATE TABLE IF NOT EXISTS trade_margin_raw (
                 biz_key TEXT PRIMARY KEY,
                 trade_date TEXT NOT NULL,

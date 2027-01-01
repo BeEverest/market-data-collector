@@ -308,6 +308,53 @@ def upsert_trade_ma_statistics(path: str | Path, df: pd.DataFrame, run_id: str =
         )
     return len(records)
 
+HS300_DD_RAW_COLUMNS = (
+    "biz_key", "trade_date", "dd50_ratio", "dd50_count", "valid_count",
+    "hs300_close", "source", "collected_at", "run_id",
+)
+
+
+@_bumps_version
+def upsert_trade_hs300_drawdown(path: str | Path, df: pd.DataFrame,
+                                run_id: str = "") -> int:
+    """幂等写入沪深300回撤超50%占比原始表（业务键 HSDD_{YYYYMMDD}）。"""
+    if df is None or df.empty:
+        return 0
+    init_schema(path)
+    records = []
+    for _, r in df.iterrows():
+        date = str(r.get("trade_date", ""))[:10]
+        if not date:
+            continue
+        def _int_col(name: str):
+            raw = _clean(r.get(name))
+            return int(raw) if raw is not None else None
+
+        records.append((
+            trade_raw_biz_key("HSDD", date), date,
+            _clean(r.get("dd50_ratio")),
+            _int_col("dd50_count"), _int_col("valid_count"),
+            _clean(r.get("hs300_close")),
+            str(r.get("source", "") or ""), str(r.get("collected_at", "") or ""), run_id,
+        ))
+    with connect(path) as conn:
+        conn.executemany(
+            """INSERT INTO trade_hs300_dd_raw(
+                biz_key, trade_date, dd50_ratio, dd50_count, valid_count,
+                hs300_close, source, collected_at, run_id
+            ) VALUES(?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(biz_key) DO UPDATE SET
+                dd50_ratio=excluded.dd50_ratio,
+                dd50_count=excluded.dd50_count,
+                valid_count=excluded.valid_count,
+                hs300_close=excluded.hs300_close,
+                source=excluded.source, collected_at=excluded.collected_at,
+                run_id=excluded.run_id""",
+            records,
+        )
+    return len(records)
+
+
 @_bumps_version
 def upsert_trade_breadth(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
     """幂等写入东方财富 MCP 市场宽度原始表（每日涨跌家数）。"""
@@ -728,7 +775,7 @@ def read_trade_raw(path: str | Path, table: str, start: str | None = None,
                "congestion": "trade_congestion_raw", "risk_premium": "trade_risk_premium_raw",
                "bond_yield": "trade_bond_yield_raw", "index_futures": "trade_index_futures_raw",
                "index_roe": "trade_index_roe_raw", "high_low": "trade_high_low_raw",
-               "ma_stats": "trade_ma_stats_raw"}
+               "ma_stats": "trade_ma_stats_raw", "hs300_dd": "trade_hs300_dd_raw"}
     if table not in allowed:
         return pd.DataFrame()
     if table == "index_futures":
@@ -739,6 +786,8 @@ def read_trade_raw(path: str | Path, table: str, start: str | None = None,
         select_cols = ", ".join(HIGH_LOW_RAW_COLUMNS)
     elif table == "ma_stats":
         select_cols = ", ".join(MA_STATS_RAW_COLUMNS)
+    elif table == "hs300_dd":
+        select_cols = ", ".join(HS300_DD_RAW_COLUMNS)
     else:
         select_cols = "*"
     sql = f"SELECT {select_cols} FROM {allowed[table]}"
@@ -771,7 +820,7 @@ def trade_raw_dates(path: str | Path, table: str) -> list[str]:
                "congestion": "trade_congestion_raw", "risk_premium": "trade_risk_premium_raw",
                "bond_yield": "trade_bond_yield_raw", "index_futures": "trade_index_futures_raw",
                "index_roe": "trade_index_roe_raw", "high_low": "trade_high_low_raw",
-               "ma_stats": "trade_ma_stats_raw"}
+               "ma_stats": "trade_ma_stats_raw", "hs300_dd": "trade_hs300_dd_raw"}
     if table not in allowed:
         return []
     with connect(path) as conn:

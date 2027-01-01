@@ -79,6 +79,10 @@ TRADE_RAW_COLUMNS_CN = {
     "ma60_above_cnt": "60日均线上方家数(家)",
     "active_stock_cnt": "当日参与统计股票数(只)",
     "constituent_stock_cnt": "自算成分股总数(只)",
+    "dd50_ratio": "回撤超50%占比(%)",
+    "dd50_count": "回撤超50%只数(家)",
+    "valid_count": "有效样本数(只)",
+    "hs300_close": "沪深300收盘(点)",
     "close_price": "收盘价",
     "top5_amount_yi": "前5%成交额(万亿)",
     "total_amount_yi": "全A成交额(万亿)",
@@ -143,7 +147,7 @@ TRADE_RAW_AMOUNT_DIVISOR = {
 #（A股总市值由交易计算从交易所概况生成，已取消独立采集入口）。
 TRADE_RAW_TABLES = ("exchange", "a_share_mc", "margin", "snapshot", "breadth",
                     "congestion", "risk_premium", "bond_yield", "index_futures",
-                    "index_roe", "high_low", "ma_stats")
+                    "index_roe", "high_low", "ma_stats", "hs300_dd")
 
 
 # 日交易预览投资者数量字段换算除数（原值单位 人 → 目标单位 万名）。

@@ -282,7 +282,7 @@ class TestReadOnlyApis:
         assert {it["code"] for it in cfg["catalog"]} == {
             "exchange", "margin", "snapshot", "breadth", "congestion",
             "risk_premium", "bond_yield", "index_futures", "index_roe", "high_low",
-            "ma_stats"}
+            "ma_stats", "hs300_dd"}
         # A股总市值不再独立采集，配置接口不再接受
         rej = client.post("/api/trade/config", json={"sources": ["a_share_mc"]})
         assert rej.status_code == 400 and "a_share_mc" in rej.json()["detail"]
@@ -826,6 +826,38 @@ class TestTradeDataPreview:
         assert keys.index("120日新低家数") < keys.index("数据来源") < keys.index("采集时间")
         assert "run_id" not in first
 
+    def test_import_hs300_dd_rows_and_validation(self, client, db_path):
+        rows = [
+            {"trade_date": "2026-12-28", "dd50_ratio": 6.35, "dd50_count": 19,
+             "valid_count": 299, "hs300_close": 3899.96,
+             "source": "本地数据导入", "collected_at": "2026-12-29 09:00:00"},
+            {"trade_date": "2026-12-29", "dd50_ratio": 5.69, "dd50_count": 17,
+             "valid_count": 299, "hs300_close": 3912.01,
+             "source": "本地数据导入", "collected_at": "2026-12-29 09:00:00"},
+        ]
+        resp = client.post("/api/import/hs300_dd", json={"rows": rows})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["upserted"] == 2 and data["skipped"] == 0
+        view = client.get(
+            "/api/data/trade?code=hs300_dd&start=2026-12-28&end=2026-12-29&order=desc").json()
+        assert view["total"] == 2 and view["rows"][0]["回撤超50%占比(%)"] == 5.69
+        again = client.post("/api/import/hs300_dd", json={"rows": [{
+            **rows[1], "dd50_count": 18, "dd50_ratio": 6.02}]})
+        assert again.json()["upserted"] == 1
+        assert client.post("/api/import/hs300_dd", json={"rows": []}).status_code == 400
+        mixed = client.post("/api/import/hs300_dd", json={"rows": [
+            {"trade_date": "2026-12-27", "dd50_ratio": 120},
+            {"trade_date": "2026-12-26", "valid_count": -1},
+            {"trade_date": "2026-12-25", "dd50_ratio": 7.02, "dd50_count": 21,
+             "valid_count": 299, "hs300_close": 4543.18},
+        ]})
+        assert mixed.status_code == 200
+        body = mixed.json()
+        assert body["upserted"] == 1 and body["skipped"] == 2
+        errs = " ".join(x["error"] for x in body["invalid"])
+        assert "dd50_ratio" in errs and "valid_count" in errs
+
     def test_ma_stats_daily_preview_one_decimal(self, client, db_path):
         """数据预览·5/20/60日均线统计：按天一行、一位小数、中文列顺序 交易日期→5→20→60→来源→采集时间。"""
         import pandas as pd
@@ -869,6 +901,39 @@ class TestTradeDataPreview:
         assert keys.index("5日均线上方家数(家)") < keys.index("20日均线上方家数(家)") < keys.index("60日均线上方家数(家)")
         assert keys.index("60日均线上方家数(家)") < keys.index("当日参与统计股票数(只)") < keys.index("自算成分股总数(只)")
         assert keys.index("自算成分股总数(只)") < keys.index("数据来源") < keys.index("采集时间")
+        assert "run_id" not in first
+
+    def test_hs300_dd_daily_preview_two_decimal(self, client, db_path):
+        """数据预览·沪深300回撤超50%占比：按天一行、两位小数、中文列顺序。"""
+        import pandas as pd
+        d = "2026-12-29"
+        rows = [
+            {"trade_date": d, "dd50_ratio": 5.69, "dd50_count": 17,
+             "valid_count": 299, "hs300_close": 3912.01,
+             "source": "沪深300成分自算·回撤超50%占比（腾讯前复权日K）",
+             "collected_at": "2026-12-29 18:00:00"},
+            {"trade_date": "2026-12-28", "dd50_ratio": 6.35, "dd50_count": 19,
+             "valid_count": 299, "hs300_close": 3899.96,
+             "source": "乐咕乐股·沪深300回撤超50%占比(get-drawdown-breadth)",
+             "collected_at": "2026-12-28 18:00:00"},
+        ]
+        storage.upsert_trade_hs300_drawdown(db_path, pd.DataFrame(rows), "r")
+        raw = client.get(f"/api/trade/raw?table=hs300_dd&start={d}&end={d}").json()
+        assert raw["total"] == 1 and raw["rows"][0]["dd50_ratio"] == 5.69
+        view = client.get(
+            "/api/data/trade?code=hs300_dd&start=2026-12-28&end=2026-12-29&order=desc").json()
+        assert view["total"] == 2
+        first = view["rows"][0]
+        assert first["交易日期"] == d
+        assert first["回撤超50%占比(%)"] == 5.69
+        assert first["回撤超50%只数(家)"] == 17
+        assert first["有效样本数(只)"] == 299
+        assert first["沪深300收盘(点)"] == 3912.01
+        keys = list(first)
+        assert keys.index("回撤超50%占比(%)") < keys.index("回撤超50%只数(家)")
+        assert keys.index("回撤超50%只数(家)") < keys.index("有效样本数(只)")
+        assert keys.index("有效样本数(只)") < keys.index("沪深300收盘(点)")
+        assert keys.index("沪深300收盘(点)") < keys.index("数据来源")
         assert "run_id" not in first
 
     def test_chinese_date_sortable(self, client, db_path):

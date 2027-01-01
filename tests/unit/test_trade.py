@@ -2274,6 +2274,7 @@ class TestRetainedDailySources:
         assert "trade_index_roe_raw" in IMMUTABLE_RAW_TABLES
         assert "trade_high_low_raw" in IMMUTABLE_RAW_TABLES
         assert "trade_ma_stats_raw" in IMMUTABLE_RAW_TABLES
+        assert "trade_hs300_dd_raw" in IMMUTABLE_RAW_TABLES
         assert "fundamental_monthly" not in IMMUTABLE_RAW_TABLES
         assert upsert_trade_index_roe(db, df, "r1") == 1
         assert upsert_trade_index_roe(db, df, "r2") == 1
@@ -2951,6 +2952,166 @@ class TestMaStatsCollect:
         stats = storage.read_collection_stats(db_path)
         assert "ma_stats" in set(stats.loc[stats["category"] == "交易", "code"])
         assert "5/20/60日均线统计采集说明" in caplog.text
+
+
+class TestHs300DrawdownCollect:
+    """沪深300回撤超50%占比：乐咕解析、250日回撤自算口径、遮罩日补齐与失败记录。"""
+
+    def test_parse_hs300_dd_rows_and_close_map(self):
+        from market_data.collectors import trade as tc
+        payload = {
+            "dates": ["2026-08-03", "2026-08-04", "2026-08-05", "2026-08-06"],
+            "close": [4543.18, 4600.93, 4658.15, 4651.31],
+            "ratio": [7.02, None, None, None],
+            "overCount": [21, None, None, None],
+            "totalCount": [299, None, None, None],
+            "latestDate": "2026-08-03", "maskFromDate": "2026-08-04",
+        }
+        df, close_map = tc.parse_hs300_dd_rows(
+            payload, "2026-08-01", "2026-08-06", "2026-08-06 18:00:00")
+        assert list(df.columns) == ["trade_date", *tc.HS300_DD_COLUMNS,
+                                    "source", "collected_at"]
+        assert len(df) == 1
+        row = df.iloc[0]
+        assert (row["dd50_ratio"], row["dd50_count"], row["valid_count"],
+                row["hs300_close"]) == (7.02, 21, 299, 4543.18)
+        assert row["source"] == tc.SOURCE_HS300_DD
+        assert len(close_map) == 4 and close_map["2026-08-04"] == 4600.93
+
+    def test_compute_hs300_dd_self_strict_and_lookback(self):
+        from market_data.collectors import trade as tc
+        dates = pd.bdate_range("2024-01-01", periods=300).strftime("%Y-%m-%d").tolist()
+        target = dates[-1]
+        # A: 从 200 跌到 100（相对最高峰回撤 50%，不严格大于）→ 不计
+        # B: 从 200 跌到 99（回撤 50.5%）→ 计入
+        # C: 从 100 涨到 200 → 不计
+        # D: 上市仅 10 日：不足 250 日历史 → 剔除出分母与分子
+        # E: 当日停牌 volume=0 → 剔除
+        peak_i = len(dates) - tc.HS300_DD_LOOKBACK_DAYS
+        klines = {
+            "sh600001": [(d, 200.0 if i == peak_i else 100.0, 100.0)
+                         for i, d in enumerate(dates)],
+            "sh600002": [(d, 200.0 if i == peak_i else 99.0, 100.0)
+                         for i, d in enumerate(dates)],
+            "sh600003": [(d, float(100 + i), 100.0) for i, d in enumerate(dates)],
+            "sh600004": [(d, float(i + 1), 100.0) for i, d in enumerate(dates[-10:])],
+            "sh600005": [(d, 100.0, 0.0 if d == target else 100.0) for d in dates],
+        }
+        df = tc.compute_hs300_dd_self(klines, [target], "2026-08-04 18:00:00",
+                                      {target: 4600.93})
+        assert len(df) == 1
+        row = df.iloc[0]
+        assert row["dd50_count"] == 1     # 仅 B
+        assert row["valid_count"] == 3    # A/B/C（D 历史不足，E 停牌）
+        assert row["dd50_ratio"] == round(1 / 3 * 100, 2)
+        assert row["hs300_close"] == 4600.93
+        assert row["source"] == tc.SOURCE_HS300_DD_SELF
+        assert tc.compute_hs300_dd_self(klines, [dates[0]], "now").empty
+
+    def test_compute_hs300_dd_self_250_day_window(self):
+        from market_data.collectors import trade as tc
+        dates = pd.bdate_range("2024-01-01", periods=300).strftime("%Y-%m-%d").tolist()
+        target = dates[-1]
+        # 第 0 日 200 在 250 日窗口之外，不应作为最高收盘
+        klines = {"sh600001": [(d, 200.0 if i == 0 else 100.0, 100.0)
+                               for i, d in enumerate(dates)]}
+        df = tc.compute_hs300_dd_self(klines, [target], "now")
+        assert df.iloc[0]["dd50_count"] == 0 and df.iloc[0]["dd50_ratio"] == 0.0
+
+    def test_collect_hs300_dd_splits_legu_and_self_and_preserves_legu(self, tmp_path, monkeypatch):
+        from market_data.collectors import trade as tc
+        from market_data.storage import init_schema, upsert_trade_hs300_drawdown, read_trade_raw
+        db = tmp_path / "t.db"
+        init_schema(db)
+        old_legu = pd.DataFrame([{
+            "trade_date": "2026-08-04", "dd50_ratio": 6.35,
+            "dd50_count": 19, "valid_count": 299, "hs300_close": 4600.93,
+            "source": tc.SOURCE_HS300_DD, "collected_at": "2026-08-04 18:00:00",
+        }])
+        assert upsert_trade_hs300_drawdown(db, old_legu, "old") == 1
+        payload = {
+            "dates": ["2026-08-03"], "close": [4543.18],
+            "ratio": [7.02], "overCount": [21], "totalCount": [299],
+            "latestDate": "2026-08-03", "maskFromDate": "2026-08-04",
+        }
+        monkeypatch.setattr(tc, "_fetch_legu_hs300_dd", lambda r, i: payload)
+        monkeypatch.setattr(tc, "trade_dates_between",
+                            lambda s, e: ["2026-08-03", "2026-08-04", "2026-08-05"])
+        seen = {}
+
+        def fake_self(dates, **kwargs):
+            seen["dates"] = dates
+            seen["close_map"] = kwargs.get("close_map")
+            return pd.DataFrame([{
+                "trade_date": dates[0], "dd50_ratio": 5.69, "dd50_count": 17,
+                "valid_count": 299, "hs300_close": 4658.15,
+                "source": tc.SOURCE_HS300_DD_SELF,
+                "collected_at": kwargs["collected_at"],
+            }]), {"rows": 1, "reason": ""}
+
+        monkeypatch.setattr(tc, "_self_calc_hs300_dd", fake_self)
+        out = tc._collect_hs300_dd("2026-08-03", "2026-08-05", retries=1,
+                                   retry_interval=0, monitor=None,
+                                   collected_at="2026-12-29 18:00:00", db_path=str(db))
+        assert seen["dates"] == ["2026-08-05"]
+        assert seen["close_map"]["2026-08-03"] == 4543.18
+        assert out["trade_date"].tolist() == ["2026-08-03", "2026-08-05"]
+        by_day = out.set_index("trade_date")
+        assert by_day.loc["2026-08-03", "dd50_ratio"] == 7.02
+        assert by_day.loc["2026-08-03", "source"] == tc.SOURCE_HS300_DD
+        assert by_day.loc["2026-08-05", "dd50_ratio"] == 5.69
+        assert out.attrs["notes"] == ""
+        got = read_trade_raw(db, "hs300_dd", "2026-08-04", "2026-08-04")
+        assert float(got.iloc[0]["dd50_ratio"]) == 6.35
+        assert got.iloc[0]["source"] == tc.SOURCE_HS300_DD
+
+    def test_collect_hs300_dd_legu_failure_is_explicit(self, tmp_path, monkeypatch, caplog):
+        import logging as _logging
+        from market_data.collectors import trade as tc
+        from market_data.monitoring import Monitor
+        monkeypatch.setattr(tc, "_fetch_legu_hs300_dd",
+                            lambda r, i: (_ for _ in ()).throw(RuntimeError("legu dd masked")))
+        monkeypatch.setattr(tc, "trade_dates_between", lambda s, e: ["2026-08-03"])
+        self_called = {"n": 0}
+
+        def fake_self(*a, **k):
+            self_called["n"] += 1
+            return tc._empty_hs300_dd_df(), {"rows": 0, "reason": "不应走到自算"}
+
+        monkeypatch.setattr(tc, "_self_calc_hs300_dd", fake_self)
+        mon = Monitor(tmp_path, run_type="interface")
+        with caplog.at_level(_logging.WARNING, logger=tc.__name__):
+            out = tc._collect_hs300_dd("2026-08-03", "2026-08-03", retries=1,
+                                       retry_interval=0, monitor=mon,
+                                       collected_at="2026-12-29 18:00:00", db_path=str(tmp_path / "t.db"))
+        assert self_called["n"] == 0 and out.empty
+        assert "legu dd masked" in out.attrs["notes"]
+        rec = mon.records[-1]
+        assert rec["status"] == "failed" and rec["interface_key"] == "trade.hs300_dd"
+        assert "legu dd masked" in rec["error"]
+        assert "采集失败" in caplog.text
+
+    def test_finish_trade_writes_hs300_dd(self, base, config, db_path, caplog):
+        from market_data.collectors import trade as tc
+        import logging as _logging
+        from market_data import pipeline as main
+        mon = Monitor(base, run_type="scheduled", db_path=db_path)
+        mon.records = [{"interface_key": "trade.hs300_dd", "status": "success", "rows": 1}]
+        df = pd.DataFrame([{
+            "trade_date": "2026-12-29", "dd50_ratio": 5.69, "dd50_count": 17,
+            "valid_count": 299, "hs300_close": 3912.01,
+            "source": tc.SOURCE_HS300_DD_SELF, "collected_at": "2026-12-29 18:00:00",
+        }])
+        df.attrs["notes"] = "乐咕未覆盖 1 个交易日"
+        with caplog.at_level(_logging.WARNING, logger=main.logger.name):
+            written = main._finish_trade(mon, {"hs300_dd": df}, config)
+        assert written["hs300_dd"] == 1
+        got = storage.read_trade_raw(db_path, "hs300_dd")
+        assert len(got) == 1 and float(got.iloc[0]["dd50_ratio"]) == 5.69
+        stats = storage.read_collection_stats(db_path)
+        assert "hs300_dd" in set(stats.loc[stats["category"] == "交易", "code"])
+        assert "沪深300回撤超50%占比采集说明" in caplog.text
+
 
 
 class TestTradeRangePercentile:

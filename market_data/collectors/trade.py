@@ -86,7 +86,7 @@ FUNDDB_INDEX_VALUATION_API = "https://ai2.jiucaishuo.com/api/index-valuation/his
 RAW_KEYS = ("exchange", "margin", "snapshot")
 SOURCES_KEYS = RAW_KEYS + ("breadth", "congestion", "risk_premium",
                            "bond_yield", "index_futures", "index_roe", "high_low",
-                           "ma_stats")
+                           "ma_stats", "hs300_dd")
 
 # 指数 ROE_TTM 日频（韭圈儿 index-valuation metric=roe，接口本身为日频序列）
 SOURCE_INDEX_ROE = "韭圈儿·指数估值(metric=roe)"
@@ -142,6 +142,22 @@ MA_STATS_WINDOWS = ((5, "ma5_above_pct"), (20, "ma20_above_pct"), (60, "ma60_abo
 MA_STATS_LEGU_UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
                     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 
+# 沪深300回撤超50%占比（日频）：沪深300成分股中当日后复权收盘较最近250个交易日
+# 最高收盘回撤超过50%的只数 ÷ 有效样本（停牌与上市不满250交易日剔除）。
+# 乐咕非VIP遮罩最近100个交易日占比，该部分用当前沪深300成分 + 腾讯前复权日K自算补齐。
+SOURCE_HS300_DD = "乐咕乐股·沪深300回撤超50%占比(get-drawdown-breadth)"
+SOURCE_HS300_DD_SELF = "沪深300成分自算·回撤超50%占比（腾讯前复权日K）"
+HS300_DD_PAGE_URL = "https://www.legulegu.com/stockdata/hs300-drawdown-breadth"
+HS300_DD_API_URL = "https://www.legulegu.com/api/stockdata/drawdown-breadth"
+HS300_DD_CONS_URL = ("https://oss-ch.csindex.com.cn/static/html/csindex/public/"
+                     "uploads/file/autofile/cons/000300cons.xls")
+HS300_DD_COLUMNS = ("dd50_ratio", "dd50_count", "valid_count", "hs300_close")
+HS300_DD_LOOKBACK_DAYS = 250          # 回撤基准窗口（交易日）
+HS300_DD_THRESHOLD = 50.0             # 回撤阈值（%）
+HS300_DD_KLINE_LOOKBACK_DAYS = 420    # 腾讯日K回看自然日（覆盖 >=250 交易日）
+HS300_DD_LEGU_UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+
 # 国债收益率期限（年）→ 落库列前缀。中美各 5 个期限（1/2/5/10/30），共 10 列。
 # 中债曲线接口 bond_china_yield 无 2 年列（仅 3月/6月/1/3/5/7/10/30 年），
 # 中国 2 年期与美国 2 年期统一由 bond_zh_us_yield_em（东财）提供。
@@ -191,6 +207,10 @@ def catalog() -> list[dict]:
          "unit": "%", "granularity": "交易日",
          "source": f"{SOURCE_MA_STATS} / 缺失日：{SOURCE_MA_STATS_SELF}",
          "fields": "全部A股收盘价高于5/20/60日均线的股票数量占比（0~100%，保留一位小数；ma5_above_pct/ma20_above_pct/ma60_above_pct）；按交易日一行；剔除停牌股；早于近30自然日走乐咕，近30自然日用全A快照样本+腾讯前复权日K自算（记录高于5/20/60日均线的股票家数 ma5_above_cnt/ma20_above_cnt/ma60_above_cnt、当日参与统计股票数 active_stock_cnt（三窗口统一分母）与自算有效成分股总数 constituent_stock_cnt，乐咕历史行留空），已采集且字段完整的乐咕历史行保留"},
+        {"code": "hs300_dd", "name": "沪深300回撤超50%占比", "iface": "get-drawdown-breadth",
+         "unit": "%", "granularity": "交易日",
+         "source": f"{SOURCE_HS300_DD} / 遮罩日：{SOURCE_HS300_DD_SELF}",
+         "fields": "沪深300成分股中当日后复权收盘较最近250个交易日最高收盘回撤超过50%的只数占比（dd50_ratio，0~100%，两位小数），并记超50%只数 dd50_count、有效样本数 valid_count 与沪深300指数收盘 hs300_close；剔除停牌与上市不满250交易日；乐咕非VIP遮罩最近100个交易日占比，该部分用当前沪深300成分+腾讯前复权日K自算补齐，已采集且字段完整的乐咕历史行保留"},
         {"code": "margin", "name": "两融账户", "iface": "stock_margin_account_info",
          "unit": "亿元/人", "granularity": "交易日", "source": SOURCE_MARGIN,
          "fields": "13 列：融资/融券余额、维持担保比例、有负债投资者数等"},
@@ -2747,6 +2767,386 @@ def _collect_ma_stats(start_date: str, end_date: str, *, retries: int,
     return df
 
 
+def _legu_hs300_dd_request() -> dict:
+    """乐咕沪深300回撤超50%占比接口：需页面会话 Cookie + 当天日期 MD5 token。"""
+    import hashlib
+    import re
+
+    session = requests.Session()
+    session.trust_env = False
+    page = session.get(HS300_DD_PAGE_URL, headers={"User-Agent": HS300_DD_LEGU_UA}, timeout=30)
+    page.raise_for_status()
+    csrf = ""
+    m = re.search(r'name=["\']_csrf["\'][^>]*content=["\']([^"\']+)', page.text)
+    if m:
+        csrf = m.group(1)
+    headers = {
+        "User-Agent": HS300_DD_LEGU_UA,
+        "Referer": HS300_DD_PAGE_URL,
+        "Accept": "application/json, text/plain, */*",
+    }
+    if csrf:
+        headers["X-CSRF-TOKEN"] = csrf
+    failed: list[str] = []
+    for offset in (0, -1, 1):
+        day = (_date.today() + timedelta(days=offset)).isoformat()
+        token = hashlib.md5(day.encode("utf-8")).hexdigest()
+        resp = session.get(HS300_DD_API_URL,
+                           params={"token": token, "index": "hs300"},
+                           headers=headers, timeout=30)
+        if resp.status_code == 401:
+            failed.append(f"{day} token 401")
+            continue
+        resp.raise_for_status()
+        payload = resp.json()
+        if isinstance(payload, dict) and isinstance(payload.get("dates"), list):
+            return payload
+        failed.append(f"{day} 返回缺少 dates 数组")
+    raise RuntimeError("乐咕沪深300回撤占比接口请求失败：" + "；".join(failed[-2:]))
+
+
+def _fetch_legu_hs300_dd(retries: int, retry_interval: float) -> dict:
+    """乐咕沪深300回撤超50%占比全历史（失败抛异常，由上层记录原因）。"""
+    attempts = max(1, retries)
+    last_exc: Exception | None = None
+    for attempt in range(attempts):
+        try:
+            payload = _legu_hs300_dd_request()
+            if payload.get("dates"):
+                return payload
+            last_exc = RuntimeError("乐咕沪深300回撤占比接口返回空数据")
+        except Exception as exc:  # noqa: BLE001 - 重试后抛给上层记录原因
+            last_exc = exc
+        if attempt + 1 < attempts and retry_interval:
+            time.sleep(max(0.0, retry_interval))
+    if last_exc is not None:
+        raise last_exc
+    return {}
+
+
+def _empty_hs300_dd_df() -> pd.DataFrame:
+    return pd.DataFrame(columns=["trade_date", *HS300_DD_COLUMNS,
+                                 "source", "collected_at"])
+
+
+def parse_hs300_dd_rows(payload: dict, start_date: str, end_date: str,
+                        collected_at: str) -> tuple[pd.DataFrame, dict[str, float]]:
+    """纯函数：乐咕 drawdown-breadth JSON → (行, {date: 沪深300指数收盘})。
+
+    仅 ratio / overCount / totalCount 三项齐全的日期产出占比行（遮罩段 ratio/计数为 None）。
+    close 序列覆盖全部 dates（含遮罩段），供自算行补齐 hs300_close。
+    """
+    if not isinstance(payload, dict) or not isinstance(payload.get("dates"), list):
+        return _empty_hs300_dd_df(), {}
+    dates = payload["dates"]
+    closes = payload.get("close") or []
+    ratios = payload.get("ratio") or []
+    overs = payload.get("overCount") or []
+    totals = payload.get("totalCount") or []
+    close_map = {str(d)[:10]: float(c) for d, c in zip(dates, closes)
+                 if c is not None and c != "" and not pd.isna(float(c))}
+    rows: dict[str, dict] = {}
+    for i, raw_day in enumerate(dates):
+        day = str(raw_day)[:10]
+        if len(day) != 10 or day < start_date or day > end_date:
+            continue
+        if i >= len(ratios) or i >= len(overs) or i >= len(totals):
+            continue
+        rv, ov, tv = ratios[i], overs[i], totals[i]
+        if rv is None or rv == "" or ov is None or ov == "" or tv is None or tv == "":
+            continue
+        try:
+            ratio = float(rv)
+            over = int(float(ov))
+            total = int(float(tv))
+        except (TypeError, ValueError):
+            continue
+        if pd.isna(ratio) or ratio < 0 or ratio > 100 or over < 0 or total <= 0 or over > total:
+            continue
+        rows[day] = {
+            "trade_date": day,
+            "dd50_ratio": round(ratio, 2),
+            "dd50_count": over,
+            "valid_count": total,
+            "hs300_close": close_map.get(day),
+            "source": SOURCE_HS300_DD,
+            "collected_at": collected_at,
+        }
+    cols = list(_empty_hs300_dd_df().columns)
+    return (pd.DataFrame([rows[d] for d in sorted(rows)], columns=cols) if rows
+            else _empty_hs300_dd_df()), close_map
+
+
+def _fetch_hs300_dd_constituents(retries: int = 3) -> list[str]:
+    """中证官网沪深300最新成分股 → 腾讯格式代码清单（sh/sz 前缀）。"""
+    import io
+    import pandas as pd
+
+    session = requests.Session()
+    session.trust_env = False
+    session.headers.update({"User-Agent": HS300_DD_LEGU_UA})
+    for attempt in range(max(1, retries)):
+        try:
+            resp = session.get(HS300_DD_CONS_URL, timeout=30)
+            resp.raise_for_status()
+            df = pd.read_excel(io.BytesIO(resp.content))
+            c_col = next((c for c in df.columns if "成份券代码" in str(c)), None)
+            e_col = next((c for c in df.columns if "交易所Exchange" in str(c)), None)
+            if c_col is None:
+                raise ValueError("中证成分表缺少成份券代码列")
+            codes = []
+            for _, r in df.iterrows():
+                num = str(r[c_col]).strip().split(".")[0].zfill(6)
+                if not num.isdigit():
+                    continue
+                exch = str(r[e_col]) if e_col else ""
+                pfx = "sh" if (num[0] == "6" or "上海" in exch) else "sz"
+                codes.append(pfx + num)
+            codes = sorted(set(codes))
+            if len(codes) >= 250:
+                return codes
+            raise ValueError(f"中证沪深300成分股数量异常：{len(codes)}")
+        except Exception as exc:  # noqa: BLE001 - 重试后抛给上层记录原因
+            if attempt + 1 >= max(1, retries):
+                raise RuntimeError(f"沪深300成分股清单获取失败：{exc}") from exc
+            time.sleep(0.5 * (attempt + 1))
+    return []
+
+
+def compute_hs300_dd_self(klines: dict[str, list[tuple[str, float, float]]],
+                          target_dates: list[str], collected_at: str,
+                          close_map: dict[str, float] | None = None, *,
+                          source: str = SOURCE_HS300_DD_SELF) -> pd.DataFrame:
+    """纯函数：沪深300成分股腾讯前复权日K → 回撤超50%占比（0~100%，两位小数）。
+
+    口径：个股按自身最近 250 个有成交交易日收盘价的最高值计算回撤
+    ``(最高收盘 - 当日收盘) / 最高收盘 × 100``，严格超过 50% 计入分子；
+    当日有成交且上市满 250 个有成交交易日的成分股计入有效样本（分母）；
+    停牌与上市不满 250 交易日剔除；前复权与后复权在同股内为常数缩放、回撤比例一致。
+    """
+    if not klines or not target_dates:
+        return _empty_hs300_dd_df()
+    series: dict[str, dict[str, float]] = {}
+    for code, kline_rows in klines.items():
+        prices: dict[str, float] = {}
+        for row in kline_rows:
+            try:
+                day, close, volume = str(row[0])[:10], float(row[1]), float(row[2])
+            except (TypeError, ValueError, IndexError):
+                continue
+            if len(day) == 10 and close > 0 and volume > 0:
+                prices[day] = close
+        if prices:
+            series[code] = prices
+    if not series:
+        return _empty_hs300_dd_df()
+    own = {code: (sorted(prices), prices) for code, prices in series.items()}
+    close_map = close_map or {}
+    out_rows: list[dict] = []
+    lookback = HS300_DD_LOOKBACK_DAYS
+    for day in sorted({str(d)[:10] for d in target_dates}):
+        over = 0
+        valid = 0
+        for code, (ds, prices) in own.items():
+            if day not in prices:
+                continue
+            j = ds.index(day)
+            if j + 1 < lookback:
+                continue
+            valid += 1
+            window = ds[j - lookback + 1:j + 1]
+            highest = max(prices[d] for d in window)
+            if highest > 0 and (highest - prices[day]) / highest * 100 > HS300_DD_THRESHOLD:
+                over += 1
+        if valid == 0:
+            continue
+        out_rows.append({
+            "trade_date": day,
+            "dd50_ratio": round(over / valid * 100, 2),
+            "dd50_count": over,
+            "valid_count": valid,
+            "hs300_close": close_map.get(day),
+            "source": source,
+            "collected_at": collected_at,
+        })
+    return pd.DataFrame(out_rows) if out_rows else _empty_hs300_dd_df()
+
+
+def _self_calc_hs300_dd(target_dates: list[str], *, collected_at: str,
+                        close_map: dict[str, float] | None,
+                        retries: int = 3) -> tuple[pd.DataFrame, dict]:
+    """沪深300成分 + 腾讯前复权日K自算最近遮罩日的回撤超50%占比。"""
+    info: dict = {"mode": "self_calc", "universe": 0, "fetched": 0,
+                  "rows": 0, "reason": ""}
+    if not target_dates:
+        return _empty_hs300_dd_df(), info
+    try:
+        codes = _fetch_hs300_dd_constituents(retries=retries)
+    except Exception as exc:  # noqa: BLE001 - 成分股清单失败记录原因
+        info["reason"] = str(exc)
+        logger.warning("[交易·沪深300回撤占比·自算] %s", info["reason"])
+        return _empty_hs300_dd_df(), info
+    info["universe"] = len(codes)
+    beg = (_date.fromisoformat(min(target_dates))
+           - timedelta(days=HS300_DD_KLINE_LOOKBACK_DAYS)).isoformat()
+    end = max(target_dates)
+    logger.info("[交易·沪深300回撤占比·自算] 待补 %d 日（%s ~ %s），成分 %d 只，"
+                "日K区间 %s ~ %s，并发 %d",
+                len(target_dates), min(target_dates), max(target_dates), len(codes),
+                beg, end, HIGH_LOW_SELF_WORKERS)
+    klines: dict[str, list[tuple[str, float, float]]] = {}
+    started = time.time()
+    with ThreadPoolExecutor(max_workers=min(HIGH_LOW_SELF_WORKERS, max(1, len(codes)))) as pool:
+        futs = {pool.submit(_fetch_tx_kline, code, beg, end, retries, 0.5): code
+                for code in codes}
+        for fut in as_completed(futs):
+            try:
+                rows = fut.result()
+            except Exception:  # noqa: BLE001
+                rows = []
+            if rows:
+                klines[futs[fut]] = rows
+    info["fetched"] = len(klines)
+    if len(klines) < 250:
+        info["reason"] = (f"腾讯前复权日K覆盖不足：成功 {len(klines)}/{len(codes)} 只"
+                          "（低于沪深300成分完整度闸门 250）")
+        logger.warning("[交易·沪深300回撤占比·自算] %s", info["reason"])
+        return _empty_hs300_dd_df(), info
+    df = compute_hs300_dd_self(klines, target_dates, collected_at, close_map)
+    info["rows"] = len(df)
+    if df.empty:
+        info["reason"] = "自算未产出目标交易日数据（日K中无对应交易日或有效样本不足）"
+        logger.warning("[交易·沪深300回撤占比·自算] %s", info["reason"])
+    else:
+        logger.info("[交易·沪深300回撤占比·自算] 完成：产出 %d 日（%s ~ %s），"
+                    "日K成功 %d/%d 只，耗时 %.1fs",
+                    len(df), str(df["trade_date"].min()), str(df["trade_date"].max()),
+                    len(klines), len(codes), time.time() - started)
+    return df, info
+
+
+def _collect_hs300_dd(start_date: str, end_date: str, *, retries: int,
+                      retry_interval: float, monitor, collected_at: str,
+                      db_path=None) -> pd.DataFrame:
+    """采集沪深300回撤超50%占比：乐咕有效历史直接取，VIP遮罩日自算补齐。"""
+    started = time.time()
+    target_dates = trade_dates_between(start_date, end_date)
+    legu_error = ""
+    legu_missing: list[str] = []
+    payload: dict = {}
+    try:
+        payload = _fetch_legu_hs300_dd(retries, retry_interval)
+    except Exception as exc:  # noqa: BLE001 - 乐咕失败不终止，记录原因
+        legu_error = describe_failure(exc, extra="接口=get-drawdown-breadth")
+        logger.warning("[交易·沪深300回撤占比] 乐咕采集失败：%s", legu_error)
+    df_legu, close_map = parse_hs300_dd_rows(payload, start_date, end_date, collected_at)
+    # 乐咕最新有效日（VIP 遮罩起点前一天）：之后日期由自算补齐
+    latest = str(payload.get("latestDate") or "")[:10]
+    mask_from = str(payload.get("maskFromDate") or "")[:10]
+    cutoff = mask_from or ((_date.fromisoformat(latest) + timedelta(days=1)).isoformat()
+                           if latest else "9999-12-31")
+    logger.info("[交易·沪深300回撤占比] 乐咕最新有效日 %s，自算起点 %s，目标 %d 日",
+                latest or "未知", cutoff, len(target_dates))
+
+    existing_legu_dates: set[str] = set()
+    if db_path:
+        try:
+            old = storage.read_trade_raw(db_path, "hs300_dd", start_date, end_date)
+            if not old.empty and "source" in old.columns:
+                mask = old["source"].astype(str).str.contains("乐咕", na=False)
+                need = list(HS300_DD_COLUMNS)
+                if all(c in old.columns for c in need):
+                    mask = mask & old[need].notna().all(axis=1)
+                else:
+                    mask = pd.Series(False, index=old.index)
+                existing_legu_dates = set(
+                    old.loc[mask, "trade_date"].astype(str).str[:10])
+        except Exception as exc:  # noqa: BLE001 - 读取历史失败不影响本次采集
+            logger.warning("[交易·沪深300回撤占比] 读取已入库乐咕历史失败：%s", exc)
+
+    legu_dates = [d for d in target_dates if d < cutoff]
+    self_dates = [d for d in target_dates if d >= cutoff]
+    got_legu = set(df_legu["trade_date"].astype(str)) if not df_legu.empty else set()
+    covered_legu = got_legu | existing_legu_dates
+    legu_missing = [d for d in legu_dates if d not in covered_legu]
+    if legu_missing:
+        logger.warning("[交易·沪深300回撤占比] 乐咕未覆盖 %d 日（%s~%s）",
+                       len(legu_missing), legu_missing[0], legu_missing[-1])
+
+    self_preserved = [d for d in self_dates if d in existing_legu_dates]
+    self_targets = [d for d in self_dates if d not in existing_legu_dates]
+    df_self = _empty_hs300_dd_df()
+    self_info: dict = {}
+    self_error = ""
+    self_missing: list[str] = []
+    if self_targets:
+        df_self, self_info = _self_calc_hs300_dd(
+            self_targets, collected_at=collected_at, close_map=close_map, retries=retries)
+        made = set(df_self["trade_date"].astype(str)) if not df_self.empty else set()
+        self_missing = [d for d in self_targets if d not in made]
+        reason = str(self_info.get("reason") or "")
+        if self_missing:
+            self_error = reason or "自算未产出"
+            logger.warning("[交易·沪深300回撤占比] 自算缺失 %d 日（%s~%s），原因：%s",
+                           len(self_missing), self_missing[0], self_missing[-1], self_error)
+    if self_preserved:
+        logger.info("[交易·沪深300回撤占比] 保留库内已采集乐咕历史 %d 日", len(self_preserved))
+
+    notes: list[str] = []
+    if legu_error:
+        notes.append(f"乐咕接口失败：{legu_error}")
+    if legu_missing:
+        notes.append(f"乐咕未覆盖 {len(legu_missing)} 个交易日"
+                     f"（{legu_missing[0]}~{legu_missing[-1]}）")
+    if self_error:
+        notes.append(f"自算失败：{self_error}")
+    elif self_missing:
+        notes.append(f"自算未产出 {len(self_missing)} 日：未知原因")
+    note_text = "；".join(notes)
+
+    frames = [f for f in (df_legu, df_self) if f is not None and not f.empty]
+    df = (pd.concat(frames, ignore_index=True)
+          .sort_values("trade_date")
+          .drop_duplicates("trade_date", keep="first")
+          .reset_index(drop=True)) if frames else _empty_hs300_dd_df()
+    produced = set(df["trade_date"].astype(str)) if not df.empty else set()
+    covered = produced | existing_legu_dates
+    all_done = bool(target_dates) and all(d in covered for d in target_dates)
+    status = "success" if all_done else "failed"
+    error = ""
+    if status == "failed":
+        error = note_text or "所选区间内无沪深300回撤超50%占比数据"
+    elif note_text:
+        error = f"采集说明：{note_text}"
+    self_reason = self_error or (str(self_info.get("reason") or "") if self_missing else "")
+    report(monitor, category="交易", key="trade.hs300_dd",
+           name="沪深300回撤超50%占比（乐咕/沪深300成分自算）",
+           status=status, params={
+               "start": start_date, "end": end_date, "self_cutoff": cutoff,
+               "legu_latest": latest or None,
+               "legu_days": len(legu_dates), "self_days": len(self_dates),
+               "legu_rows": int(len(df_legu)), "self_calc_rows": int(len(df_self)),
+               "legu_missing_count": len(legu_missing),
+               "self_missing_count": len(self_missing),
+               "preserved_legu_dates": len(existing_legu_dates),
+               "legu_error": legu_error, "self_error": self_reason,
+           },
+           started=started, attempts=1 if not legu_error else retries,
+           rows=len(df), error=error)
+    df.attrs["notes"] = note_text
+    df.attrs["legu_error"] = legu_error
+    df.attrs["self_error"] = self_reason
+    if status == "failed":
+        logger.warning("[交易·沪深300回撤占比] 采集失败：%s", error)
+    else:
+        suffix = f"；说明：{note_text}" if note_text else ""
+        logger.info("[交易·沪深300回撤占比] 完成：乐咕 %d 日 / 自算 %d 日（保留乐咕历史 %d 日）%s",
+                    len(df_legu), len(df_self), len(existing_legu_dates), suffix)
+    return df
+
+
+
+
 def collect_trade(codes: list[str] | None = None, start_date: str | None = None,
                   end_date: str | None = None, *, monitor=None, retries: int = 3,
                   retry_interval: float = 2.0, sources: list[str] | None = None,
@@ -2828,4 +3228,8 @@ def collect_trade(codes: list[str] | None = None, start_date: str | None = None,
             start_date, end_date, retries=retries, retry_interval=retry_interval,
             monitor=monitor, collected_at=collected_at, db_path=db_path,
             self_cache=self_klines_cache)
+    if "hs300_dd" in selected:
+        result["hs300_dd"] = _collect_hs300_dd(
+            start_date, end_date, retries=retries, retry_interval=retry_interval,
+            monitor=monitor, collected_at=collected_at, db_path=db_path)
     return result

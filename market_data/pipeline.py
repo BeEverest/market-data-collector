@@ -513,6 +513,8 @@ def _finish_trade(monitor: Monitor, raw: dict[str, pd.DataFrame], config: dict,
             db_path, raw.get("high_low"), monitor.run_id),
         "ma_stats": storage.upsert_trade_ma_statistics(
             db_path, raw.get("ma_stats"), monitor.run_id),
+        "hs300_dd": storage.upsert_trade_hs300_drawdown(
+            db_path, raw.get("hs300_dd"), monitor.run_id),
     }
     hl_note = str(getattr(raw.get("high_low"), "attrs", {}).get("notes") or "")
     if hl_note:
@@ -520,6 +522,9 @@ def _finish_trade(monitor: Monitor, raw: dict[str, pd.DataFrame], config: dict,
     ma_note = str(getattr(raw.get("ma_stats"), "attrs", {}).get("notes") or "")
     if ma_note:
         logger.warning("[交易] 5/20/60日均线统计采集说明：%s", ma_note)
+    dd_note = str(getattr(raw.get("hs300_dd"), "attrs", {}).get("notes") or "")
+    if dd_note:
+        logger.warning("[交易] 沪深300回撤超50%%占比采集说明：%s", dd_note)
     # 采集统计：交易按原始源类别细分。
     # 完成度口径 = 当日接口是否成功执行，而非是否有新行：两融/快照等源在回溯日
     # 数据已存在时返回 0 行（幂等未新增），但接口执行成功，仍应计入"已采集"，
@@ -544,6 +549,7 @@ def _finish_trade(monitor: Monitor, raw: dict[str, pd.DataFrame], config: dict,
                            ("sh", "hs300", "kc50", "cyb", "zzhl", "zz500")),
         "high_low": ("trade.high_low",),
         "ma_stats": ("trade.ma_stats",),
+        "hs300_dd": ("trade.hs300_dd",),
     }
     succeeded = {(r.get("interface_key") or "") for r in getattr(monitor, "records", [])
                  if r.get("status") == "success"}
@@ -574,12 +580,12 @@ def _finish_trade(monitor: Monitor, raw: dict[str, pd.DataFrame], config: dict,
             "collected_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         })
     storage.append_collection_stats(db_path, stat_records)
-    logger.info("[交易] 原始落库完成：交易所 %d / 两融 %d / 快照 %d / 涨跌家数 %d / 成交集中度 %d / 风险溢价 %d / 国债 %d / 股指期货主力 %d 行 / 股指期货全合约 %d 行 / 指数ROE %d / 新高新低 %d / 均线统计 %d（业务键幂等）",
+    logger.info("[交易] 原始落库完成：交易所 %d / 两融 %d / 快照 %d / 涨跌家数 %d / 成交集中度 %d / 风险溢价 %d / 国债 %d / 股指期货主力 %d 行 / 股指期货全合约 %d 行 / 指数ROE %d / 新高新低 %d / 均线统计 %d / 沪深300回撤占比 %d（业务键幂等）",
                 written["exchange"], written["margin"], written["snapshot"],
                 written["breadth"], written["congestion"], written["risk_premium"],
                 written["bond_yield"], written["index_futures"],
                 written["index_futures_contracts"], written["index_roe"], written["high_low"],
-                written["ma_stats"])
+                written["ma_stats"], written["hs300_dd"])
     return written
 
 

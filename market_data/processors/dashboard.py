@@ -2501,7 +2501,7 @@ def build_breadth_charts(high_low_df: pd.DataFrame | None = None,
                         _breadth_pairs(hl, "new_high120_cnt", as_int=True)),
     ]
     high_chart = _breadth_chart(
-        "breadth_high", "图1：20/60/120日新高",
+        "breadth_high", "图1：20/60/120日新高及恐贪指数",
         series=high_series, index_name="上证指数", index_data=idx_daily_pairs,
         unit="家", dp=0, pct_lines=True,
     )

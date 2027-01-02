@@ -47,7 +47,7 @@ def test_five_charts_layout_and_metadata():
     assert [c["id"] for c in charts] == [
         "breadth_high", "breadth_low", "breadth_ma_pct", "breadth_ma_cnt", "breadth_hs300_dd50"]
     assert [c["title"] for c in charts] == [
-        "图1：20/60/120日新高", "图2：20/60/120日新低",
+        "图1：20/60/120日新高及恐贪指数", "图2：20/60/120日新低",
         "图3：5/20/60日均线以上比例", "图4：5/20/60日均线以上数量",
         "图5：沪深300回撤超50%占比"]
     for c in charts:

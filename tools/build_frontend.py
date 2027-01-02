@@ -49,6 +49,7 @@ JS_ORDER = (
     "09-views.js",
     "10-users.js",
     "11-etf.js",
+    "12-breadth.js",
     "12-actions.js",
     "14-assets.js",
     "13-init.js",

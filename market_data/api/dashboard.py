@@ -19,7 +19,7 @@ import market_data.dash_cache as dash_cache
 import market_data.dash_snapshot as dash_snapshot
 from ..processors.dashboard import (
     BOND_TERMS, DEFAULT_BOND_TERMS, ETF_BROAD_INDEX_TYPES, ETF_BROAD_SUBDIMS,
-    ETF_DAILY_DIM_TAGS, VALUATION_DIM_KEYS, _etf_window, build_bond_charts, build_etf_charts,
+    ETF_DAILY_DIM_TAGS, VALUATION_DIM_KEYS, _etf_window, build_bond_charts, build_breadth_charts, build_etf_charts,
     build_etf_daily_detail, build_fund_charts, build_index_futures_charts,
     build_macro_charts, build_overview_flow_windows, build_trade_charts,
     build_us_macro_charts, build_valuation_charts,
@@ -129,6 +129,15 @@ class DashDataLoader:
 
     def trade(self):
         return self._get(("trade",), lambda: storage.read_trade(self.db))
+
+    def high_low(self):
+        return self._get(("high_low",), lambda: storage.read_trade_raw(self.db, "high_low"))
+
+    def ma_stats(self):
+        return self._get(("ma_stats",), lambda: storage.read_trade_raw(self.db, "ma_stats"))
+
+    def hs300_dd(self):
+        return self._get(("hs300_dd",), lambda: storage.read_trade_raw(self.db, "hs300_dd"))
 
     def a_share_mc(self):
         return self._get(("a_share_mc",), lambda: storage.read_trade_raw(
@@ -284,6 +293,11 @@ def _dash_group_trade(loader, p, db, cfg):
                                          start=p.get("start"), end=p.get("end"),
                                          pct_range=pct_range)}
 
+def _dash_group_breadth(loader, p, db, cfg):
+    return {"charts": build_breadth_charts(
+        loader.high_low(), loader.ma_stats(), loader.hs300_dd(), loader.index(0),
+        months=p["months"], start=p.get("start"), end=p.get("end"))}
+
 def _dash_group_futures(loader, p, db, cfg):
     return {"charts": build_index_futures_charts(
         loader.index_futures(), loader.index_futures_contracts(),
@@ -346,6 +360,7 @@ DASH_GROUP_BUILDERS = {
     "etf_daily": _dash_group_etf_daily,
     "etf_daily_day": _dash_group_etf_daily_day,
     "trade": _dash_group_trade,
+    "breadth": _dash_group_breadth,
     "futures": _dash_group_futures,
     "bond": _dash_group_bond,
     "valuation": _dash_group_valuation,
@@ -423,7 +438,7 @@ ETF_BOOK_DIMS = ("huijin", "gold", "broad") + tuple(
 
 # 可按窗口切片的组：图内没有「区间合计」这类与窗口强耦合的字段。
 # ETF 不在此列：细分排名与累计曲线必须按窗口/区间重新聚合，不能只裁剪全量快照。
-_SLICEABLE_GROUPS = {"macro", "macro_us", "fund", "trade", "futures", "bond", "valuation"}
+_SLICEABLE_GROUPS = {"macro", "macro_us", "fund", "trade", "breadth", "futures", "bond", "valuation"}
 
 # 估值自定义区间切片缓存：按 (版本, dim, start, end) 存已压缩响应，避免来回切区间重复切片序列化
 _VAL_SLICE_CACHE: "OrderedDict[tuple, dash_cache.CachedResponse]" = OrderedDict()
@@ -443,7 +458,7 @@ def _params_for(group: str, dim: str, period: str, overlay: str, window: int) ->
     """快照内回显的 params：与前端请求语义一致（前端会带 months/dim/period/overlay）。"""
     if group == "valuation":
         return {"months": window, "start": None, "end": None, "dim": dim}
-    if group in ("macro", "macro_us", "fund", "trade", "futures", "bond"):
+    if group in ("macro", "macro_us", "fund", "trade", "breadth", "futures", "bond"):
         return {"months": window, "start": None, "end": None}
     if group == "etf":
         return {"months": window, "start": None, "end": None, "period": period or "day",
@@ -511,6 +526,7 @@ def _build_book(db, cfg):
     put("macro_us", _dash_group_macro_us(loader, {"months": 0}, db, cfg))
     put("fund", _dash_group_fund(loader, {"months": 0}, db, cfg))
     put("trade", _dash_group_trade(loader, {"months": 0, "days": None}, db, cfg))
+    put("breadth", _dash_group_breadth(loader, {"months": 0}, db, cfg))
     put("futures", _dash_group_futures(loader, {"months": 0}, db, cfg))
     put("bond", _dash_group_bond(loader, {"months": 0}, db, cfg))
     # 估值：全量 42 图按顶部指数 Tab 拆成多份（dim="" 保留全量兼容旧调用），
@@ -745,6 +761,13 @@ def api_dash_trade(request: Request, response: Response,
         "months": months, "days": days, "start": start, "end": end,
         "pct_range": pct_range,
     }, request, response)
+
+@router.get("/api/dashboard/breadth")
+def api_dash_breadth(request: Request, response: Response,
+                     months: int = 36, start: str | None = None, end: str | None = None):
+    """市场宽度与出清度：20/60/120日新高/新低、均线上方比例/家数、沪深300回撤超50%占比。"""
+    return _serve_group("breadth", {"months": months, "start": start, "end": end},
+                        request, response)
 
 @router.get("/api/dashboard/futures")
 def api_dash_futures(request: Request, response: Response,

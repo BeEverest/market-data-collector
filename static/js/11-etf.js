@@ -293,8 +293,8 @@ async function etfRenderCalcDetailPage(date, tableBox, rangeParams, st, kind){
  * 因此从 renderDash 内部提为顶层函数（无闭包依赖）。 */
 function dashCardHtml(c){
   // pair 图由外层 chart-row-pair 并排承载，自身不再跨整行
-  const wide = !!c.wide || (!c.pair && (c.layout==='etf_overlay' || c.layout==='etf_rank' || c.layout==='valuation_stats' || c.layout==='trade_margin_split' || c.layout==='trade_market_split' || c.layout==='trade_futures_split' || c.layout==='trade_bond_yield'));
-  const tall = c.layout==='trade_margin_split' || c.layout==='trade_market_split' || c.layout==='trade_futures_split' || c.layout==='etf_rank' || c.tall;
+  const wide = !!c.wide || (!c.pair && (c.layout==='etf_overlay' || c.layout==='etf_rank' || c.layout==='valuation_stats' || c.layout==='trade_margin_split' || c.layout==='trade_market_split' || c.layout==='trade_futures_split' || c.layout==='trade_bond_yield' || c.layout==='breadth_split'));
+  const tall = c.layout==='trade_margin_split' || c.layout==='trade_market_split' || c.layout==='trade_futures_split' || c.layout==='breadth_split' || c.layout==='etf_rank' || c.tall;
   // 汇金专属明细卡片只挂在汇金主图，避免其他维度重复出现汇金明细。
   // 只按 id 判断，不要求 layout=etf_overlay：叠加指数取不到数据（或用户选「无」）时
   // 主图会退化成普通双柱，但「按天明细 / 每日总份额」与叠加指数无关，仍应展示。
@@ -307,14 +307,18 @@ function dashCardHtml(c){
   const rankDetail = c.layout==='etf_rank' ? `<div class="etf-daily-detail" data-detail-for="${esc(c.id)}" hidden></div>` : '';
   const subtitle = c.subtitle
     ? `<span class="futures-subtitle" title="${esc(c.subtitle)}">${esc(c.subtitle)}${c.fallback?' · 主力表同合约兜底':''}</span>` : '';
+  const breadthKpi = c.layout==='breadth_split'
+    ? `<span class="breadth-kpi" data-breadth-kpi="${esc(c.id)}"></span>` : '';
+  const breadthRef = (c.layout==='breadth_split' && c.pct_lines)
+    ? `<div class="breadth-pct-ref" data-breadth-ref="${esc(c.id)}"></div>` : '';
   const macroKpi = macroKpiHtml(c);
   const pctKpi = (c.id==='trade_turnover'||c.id==='trade_financing_pct') ? tradePctKpiHtml(c) : '';
   const valKpi = c.layout==='valuation_stats' ? valuationKpiHtml(c) : '';
   // 利差图顶部「最新利差」小条（按已选期限展示区间最后有效值，随重绘由 paintBondSpreadLatest 填充）
   const spreadLatest = c.id==='trade_bond_spread'
     ? `<div class="bond-spread-latest" data-bond-spread-latest></div>` : '';
-  return `<div class="card ${wide?'wide-card':''}" data-chart-card="${esc(c.id)}" data-pair="${esc(c.pair||'')}"><div class="card-header" style="padding:9px 13px"><h3 style="font-size:12.5px">${esc(c.title)}</h3>${macroKpi}${pctKpi}${subtitle}${c.note?`<i class="ti ti-info-circle" style="margin-left:auto;color:#8fa6c4" title="${esc(c.note)}"></i>`:''}</div>
-    <div class="card-body" style="padding:6px">${valKpi}${spreadLatest}<div class="chart-box ${tall?'tall':''} ${c.layout==='etf_overlay'?'overlay':''} ${c.layout==='valuation_stats'?'val-chart':''} ${(c.layout==='trade_market_split'||c.layout==='trade_futures_split')?'tm-tall':''}"></div>${rankDetail}</div></div>${extra}`;
+  return `<div class="card ${wide?'wide-card':''}" data-chart-card="${esc(c.id)}" data-pair="${esc(c.pair||'')}"><div class="card-header" style="padding:9px 13px"><h3 style="font-size:12.5px">${esc(c.title)}</h3>${breadthKpi}${macroKpi}${pctKpi}${subtitle}${c.note?`<i class="ti ti-info-circle" style="margin-left:auto;color:#8fa6c4" title="${esc(c.note)}"></i>`:''}</div>
+    <div class="card-body" style="padding:6px">${valKpi}${spreadLatest}${breadthRef}<div class="chart-box ${tall?'tall':''} ${c.layout==='etf_overlay'?'overlay':''} ${c.layout==='valuation_stats'?'val-chart':''} ${(c.layout==='trade_market_split'||c.layout==='trade_futures_split')?'tm-tall':''} ${c.layout==='breadth_split'?'breadth-tall':''}"></div>${rankDetail}</div></div>${extra}`;
 }
 
 /* 渲染单张 ETF 图（含排名图的柱子点击展开明细）。renderDash 与宽基子维度增量
@@ -485,13 +489,14 @@ function renderDash(){
     : grp==='etf' ? `当前维度：${dimLabel} · 时间维度：${periodLabel} · 已渲染 ${list.length} 图`
     : grp==='bond' ? `已选 ${State.bondTerms.length} 项期限（${bondTermLabel()}）· 中美各 1 图 + 中美利差 1 图 + 美债 10Y−2Y 1 图 · ${list.reduce((n,c)=>n+(c.series?.length||0),0)} 条曲线`
     : grp==='futures' ? `${State.futuresMode==='rolling'?'滚动主力':'当前主力单合约'} · 4 品种 · 每图上下双 grid · 多空单量/净仓位 + 结算价/基准指数/基差 · 已渲染 ${list.length} 图`
+    : grp==='breadth' ? `上：指数 / 下：指标 · 5 张图 · 上下双图共横轴 · 已渲染 ${list.length} 图`
     : `已渲染 ${list.length} 图`;
   // ETF 顶部标签的点击由全局事件委托统一处理（见 bindEvents），
   // 避免数据尚未加载、renderDash 尚未执行时点击无效而停留在汇金维度。
   if(grp==='etf'){ syncEtfDimTabs(view); syncEtfPeriodBtns(view); syncEtfFlowCards(view); }
   if(grp==='macro'||grp==='macro_us'||grp==='fund') syncMacroDimTabs(view);
   if(grp==='valuation') syncValDimTabs(view);
-  if(grp==='trade'||grp==='futures') syncTradeDimTabs(view);
+  if(grp==='trade'||grp==='futures'||grp==='breadth') syncTradeDimTabs(view);
   if(grp==='futures') syncFuturesModeBtns(view);
   setTimeout(()=>{
     if(valEmpty) return;
@@ -508,6 +513,7 @@ function renderDash(){
         else if(c.layout==='trade_margin_split') ins = renderMarginSplitNode(target,c,renderMonths);
         else if(c.layout==='trade_market_split') ins = renderTradeMarketSplitNode(target,c,renderMonths);
         else if(c.layout==='trade_futures_split') ins = renderTradeFuturesSplitNode(target,c,renderMonths);
+        else if(c.layout==='breadth_split') ins = renderBreadthSplitNode(target,c,renderMonths);
         else ins = renderChartNode(target,c,renderMonths,{fullRange:explicitRange, group:grp});
         if(c.id==='trade_bond_spread') paintBondSpreadLatest(card, c);
       });

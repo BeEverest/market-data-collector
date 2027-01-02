@@ -229,6 +229,45 @@ def _seed_data(root: Path) -> tuple[Path, dict]:
         })
     storage.upsert_trade(db_path, pd.DataFrame(trade_rows), "webui_test")
 
+    # 市场宽度与出清度（日交易新 Tab）：新高/新低、均线统计、沪深300回撤 + 上证指数日线
+    breadth_dates = ["2026-10-19", "2026-10-20", "2026-10-21", "2026-10-22", "2026-10-23", "2026-10-26"]
+    storage.upsert_index(db_path, pd.DataFrame([
+        {
+            "指数代码": "000001", "指数名称": "上证指数", "交易日期": day,
+            "开盘价": 3300 + i * 5, "最高价": 3340 + i * 5, "最低价": 3290 + i * 5,
+            "收盘价": 3320.0 + i * 8, "成交量": 1.2e8, "涨跌幅(%)": 0.3,
+            "数据源": "测试源", "采集时间": "2026-11-26 10:00:00",
+        }
+        for i, day in enumerate(breadth_dates)
+    ]), "webui_test")
+    storage.upsert_trade_high_low(db_path, pd.DataFrame([
+        {
+            "trade_date": day, "new_high_cnt": 120 + i * 40, "new_high60_cnt": 60 + i * 20,
+            "new_high120_cnt": 30 + i * 10, "new_low_cnt": 600 - i * 60,
+            "new_low60_cnt": 260 - i * 30, "new_low120_cnt": 120 - i * 15,
+            "source": "测试源", "collected_at": "2026-11-26 10:00:00",
+        }
+        for i, day in enumerate(breadth_dates)
+    ]), "webui_test")
+    storage.upsert_trade_ma_statistics(db_path, pd.DataFrame([
+        {
+            "trade_date": day, "ma5_above_pct": 42.0 + i * 2, "ma20_above_pct": 38.0 + i * 1.5,
+            "ma60_above_pct": 33.0 + i, "ma5_above_cnt": 2100 + i * 120,
+            "ma20_above_cnt": 1900 + i * 80, "ma60_above_cnt": 1650 + i * 50,
+            "active_stock_cnt": 5200, "constituent_stock_cnt": 5200,
+            "source": "测试源", "collected_at": "2026-11-26 10:00:00",
+        }
+        for i, day in enumerate(breadth_dates)
+    ]), "webui_test")
+    storage.upsert_trade_hs300_drawdown(db_path, pd.DataFrame([
+        {
+            "trade_date": day, "dd50_ratio": 12.5 + i * 3.2, "dd50_count": 37 + i * 9,
+            "valid_count": 298, "hs300_close": 3880.0 + i * 12,
+            "source": "测试源", "collected_at": "2026-11-26 10:00:00",
+        }
+        for i, day in enumerate(breadth_dates)
+    ]), "webui_test")
+
     # 权益溢价与中证红利（7 序列）+ 6 窗口百分位派生表（估值看板 / 交易计算页 / 数据预览）
     from market_data.premium_series import compute_premium_percentile_rows
 
@@ -3173,6 +3212,119 @@ class TestDashboardNewViews:
         assert view.locator('[data-chart-card="trade_risk"]').count() == 0
         assert page._js_errors == []
 
+    def test_trade_breadth_tab_five_charts(self, page):
+        """日交易顶部「市场宽度与出清度」Tab：5 张上下双图 + 分位线 / 阈值线 / 分位 KPI。"""
+        page.locator('.mod[data-mod="dashboard"]').click()
+        page.wait_for_timeout(250)
+        _switch(page, "dashtrade")
+        _click_tab_and_wait(
+            page, '#v-dashtrade .trade-dim-tab[data-trade-dim="breadth"]', "dashbreadth")
+        page.wait_for_function(
+            "() => (State.DB.breadth?.charts || []).length === 5", timeout=20000)
+        page.wait_for_timeout(600)
+        bview = page.locator("#v-dashbreadth")
+        assert "市场宽度与出清度" in bview.locator(".card-header h3").first.inner_text()
+        assert [b.inner_text() for b in bview.locator(".trade-dim-tab").all()] == [
+            "市场成交与两融", "股指期货", "市场宽度与出清度"]
+        assert "active" in (bview.locator('[data-trade-dim="breadth"]').get_attribute("class") or "")
+        # 左侧导航仍高亮「日交易」
+        assert page.evaluate("document.querySelector('.fn.active')?.dataset.view") == "dashtrade"
+        ids = page.evaluate(
+            "() => [...document.querySelectorAll('#v-dashbreadth [data-chart-card]')]"
+            ".map(x => x.dataset.chartCard)")
+        assert ids == ["breadth_high", "breadth_low", "breadth_ma_pct",
+                       "breadth_ma_cnt", "breadth_hs300_dd50"]
+        # 默认区间近 3 年
+        assert "active" in (bview.locator('.seg-btn[data-months="36"]').get_attribute("class") or "")
+        # 每张图都成功初始化 ECharts
+        page.wait_for_function(
+            """() => [...document.querySelectorAll('#v-dashbreadth [data-chart-card] .chart-box')]
+                 .every(dom => !!(window.echarts && echarts.getInstanceByDom(dom)))""",
+            timeout=15000)
+        detail = page.evaluate("""() => {
+          const out = {};
+          document.querySelectorAll('#v-dashbreadth [data-chart-card]').forEach(card => {
+            const id = card.dataset.chartCard;
+            const ins = echarts.getInstanceByDom(card.querySelector('.chart-box'));
+            const o = ins.getOption();
+            const vis = (o.series || []).filter(s => !String(s.id || '').startsWith('brthr_'));
+            out[id] = {
+              grids: (o.grid || []).length,
+              axes: (o.yAxis || []).map(a => a.name),
+              zoom: (o.dataZoom || []).map(z => ({type: z.type, xAxisIndex: z.xAxisIndex})),
+              legend: (o.legend && o.legend[0] && o.legend[0].data) || [],
+              series: vis.map(s => ({
+                name: s.name, type: s.type, xAxisIndex: s.xAxisIndex, yAxisIndex: s.yAxisIndex,
+                min: (o.yAxis || [])[s.yAxisIndex]?.min,
+                markLine: s.markLine ? s.markLine.data.map(m => ({
+                  y: m.yAxis, label: m.label && m.label.formatter })) : null,
+                n: (s.data || []).length,
+              })),
+              kpi: card.querySelector('.breadth-kpi')?.innerText || '',
+              ref: card.querySelector('.breadth-pct-ref')?.innerText || '',
+              graphic: ((o.graphic && o.graphic[0] && o.graphic[0].elements) || []).length,
+            };
+          });
+          // 图1 tooltip 文本校验
+          const ins1 = echarts.getInstanceByDom(
+            document.querySelector('[data-chart-card="breadth_high"] .chart-box'));
+          const tt1 = ins1.getOption().tooltip;
+          const tip1 = (Array.isArray(tt1) ? tt1[0] : tt1).formatter([
+            {axisValue: '2026-10-23'}]);
+          // 图5 tooltip 文本校验（含只数 / 有效样本）
+          const ins5 = echarts.getInstanceByDom(
+            document.querySelector('[data-chart-card="breadth_hs300_dd50"] .chart-box'));
+          const tt5 = ins5.getOption().tooltip;
+          const tip5 = (Array.isArray(tt5) ? tt5[0] : tt5).formatter([
+            {axisValue: '2026-10-26'}]);
+          return {charts: out, tip1, tip5};
+        }""")
+        charts = detail["charts"]
+        # 全部上下双 grid，横轴 inside + slider 联动 [0,1]
+        for cid, c in charts.items():
+            assert c["grids"] == 2, cid
+            assert [z["type"] for z in c["zoom"]] == ["inside", "slider"], cid
+            assert all(z["xAxisIndex"] == [0, 1] for z in c["zoom"]), cid
+            assert len(c["series"]) >= 2, cid
+
+        high = charts["breadth_high"]
+        assert high["axes"][0] == "上证指数 (点)"
+        assert high["legend"] == ["20日新高", "60日新高", "120日新高"]
+        assert [s["name"] for s in high["series"]] == [
+            "20日新高", "60日新高", "120日新高", "上证指数"]
+        assert [s["yAxisIndex"] for s in high["series"]] == [1, 1, 1, 0]
+        # 每个序列各自叠加 P90 / P50 两条 markLine
+        for s in high["series"][:3]:
+            assert s["markLine"] and len(s["markLine"]) == 2, s["name"]
+        assert "分位" in high["kpi"] and "P90" in high["ref"] and "P50" in high["ref"]
+        assert "上证指数" in high["kpi"]
+        assert high["graphic"] >= 2
+        assert "20日新高" in detail["tip1"] and "上证指数" in detail["tip1"]
+
+        low = charts["breadth_low"]
+        assert low["legend"] == ["20日新低", "60日新低", "120日新低"]
+        assert "P90" in low["ref"] and "分位" in low["kpi"]
+
+        pct = charts["breadth_ma_pct"]
+        assert pct["axes"][1] == "均线上方占比 (%)"
+        assert any(m["y"] == 50 and m["label"] == "50% 分界线"
+                   for m in pct["series"][0]["markLine"])
+
+        cnt = charts["breadth_ma_cnt"]
+        assert pct["series"][0]["type"] == "line"
+        assert all(s["type"] == "bar" for s in cnt["series"][:3])
+        assert cnt["series"][0]["min"] == 0
+        assert cnt["axes"][1] == "均线上方家数 (家)"
+
+        dd50 = charts["breadth_hs300_dd50"]
+        assert dd50["axes"][0] == "沪深300 (点)"
+        assert dd50["series"][0]["type"] == "line"
+        assert any(m["y"] == 20 and m["label"] == "20% 阈值线"
+                   for m in dd50["series"][0]["markLine"])
+        assert "回撤超50%只数 / 有效样本" in detail["tip5"]
+        assert "回撤超50%占比" in dd50["kpi"] and "只" in dd50["kpi"]
+        assert page._js_errors == []
+
     def test_trade_top_tabs_and_futures_four_charts(self, page):
         """日交易下顶部标签：市场成交与两融 / 股指期货；期货页 4 张上下双图 + 可滚动横轴。"""
         page.locator('.mod[data-mod="dashboard"]').click()
@@ -3180,12 +3332,12 @@ class TestDashboardNewViews:
         _switch(page, "dashtrade")
         view = page.locator("#v-dashtrade")
         assert [b.inner_text() for b in view.locator(".trade-dim-tab").all()] == [
-            "市场成交与两融", "股指期货"]
+            "市场成交与两融", "股指期货", "市场宽度与出清度"]
         assert "active" in (view.locator('[data-trade-dim="trade"]').get_attribute("class") or "")
         assert "市场成交与两融" in view.locator(".card-header h3").first.inner_text()
         fut_view = page.locator("#v-dashfutures")
         assert [b.inner_text() for b in fut_view.locator(".trade-dim-tab").all()] == [
-            "市场成交与两融", "股指期货"]
+            "市场成交与两融", "股指期货", "市场宽度与出清度"]
 
         _click_tab_and_wait(
             page, '#v-dashtrade .trade-dim-tab[data-trade-dim="futures"]', "dashfutures")

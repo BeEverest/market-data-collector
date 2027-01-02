@@ -18,7 +18,7 @@ const State = {
        today_new:{}, scheduler:{enabled:false,time:'',run_type:'full',macro_lookback_months:2,next_run:'-',history:[]},
        running:false, server_time:'', last_trade_date:'' },
   DB: { macro:{charts:[]}, macro_us:{charts:[]}, fund:{charts:[]}, etf:{charts:[]},
-        trade:{charts:[]}, bond:{charts:[],terms:[],default_terms:[]},
+        trade:{charts:[]}, breadth:{charts:[]}, bond:{charts:[],terms:[],default_terms:[]},
         valuation:{charts:[],summary:{}} },
   LAST: '', WEEK_START: '',
   // 股指期货看板口径：current=当前主力单合约（默认）/ rolling=滚动主力

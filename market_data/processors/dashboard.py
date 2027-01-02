@@ -2355,6 +2355,203 @@ def range_window_stats(dates: list[str], values: list, *,
     return _window_stats(sample, latest_date, latest_val)
 
 
+BREADTH_COLORS = ("#5b9bff", "#f5b85c", "#35c98b")
+BREADTH_INDEX_COLOR = "#ffe066"
+BREADTH_THRESHOLD_COLOR = "#ff9f43"
+
+
+def _breadth_pairs(df, value_col: str, *, as_int: bool = False) -> list[list]:
+    """从交易原始表抽 [[日期, 数值], ...]（按日期升序、跳过空值）。"""
+    if df is None or getattr(df, "empty", True):
+        return []
+    if "trade_date" not in getattr(df, "columns", []) or value_col not in df.columns:
+        return []
+    out: list[list] = []
+    for day, value in zip(df["trade_date"], df[value_col]):
+        num = _clean_number(value)
+        if num is None:
+            continue
+        val = int(num) if as_int and float(num).is_integer() else num
+        out.append([str(day)[:10], val])
+    out.sort(key=lambda x: x[0])
+    return out
+
+
+def _breadth_idx_pairs(dates: list[str], close_map: dict[str, float]) -> list[list]:
+    """按指标日期对齐指数收盘价，仅保留有值的日期。"""
+    out: list[list] = []
+    for day in dates:
+        val = close_map.get(day)
+        if val is None:
+            continue
+        out.append([day, val])
+    return out
+
+
+def _breadth_series(name: str, short: str, key: str, color: str,
+                    data: list[list], **extra) -> dict:
+    return {"name": name, "short": short, "key": key, "color": color,
+            "data": data, **extra}
+
+
+def _breadth_chart(cid: str, title: str, *, series: list[dict],
+                   index_name: str, index_data: list[list],
+                   unit: str = "家", dp: int = 0, pct_lines: bool = False,
+                   bar: bool = False, mark_lines: list[dict] | None = None,
+                   aux: list[dict] | None = None) -> dict:
+    """装配「市场宽度与出清度」单张图（上：指数叠加 / 下：指标）。"""
+    chart: dict = {
+        "id": cid,
+        "title": title,
+        "layout": "breadth_split",
+        "wide": True,
+        "tall": True,
+        "unit": unit,
+        "dp": dp,
+        "pct_lines": bool(pct_lines),
+        "bar": bool(bar),
+        "index_name": index_name,
+        "index_unit": "点",
+        "index_data": index_data,
+        "series": list(series) + list(aux or []),
+    }
+    if mark_lines:
+        chart["mark_lines"] = mark_lines
+    return chart
+
+
+def build_breadth_charts(high_low_df: pd.DataFrame | None = None,
+                         ma_stats_df: pd.DataFrame | None = None,
+                         hs300_dd_df: pd.DataFrame | None = None,
+                         index_df: pd.DataFrame | None = None,
+                         months: int = 12, start: str | None = None,
+                         end: str | None = None) -> list[dict]:
+    """日交易看板「市场宽度与出清度」5 图：
+
+    - 图1/图2：20/60/120 日新高/新低家数（叠加 上证指数，含区间 90/50 分位线标记位）
+    - 图3：5/20/60 日均线上方占比（叠加 上证指数，50% 分界虚线）
+    - 图4：5/20/60 日均线上方家数（柱状，叠加 上证指数）
+    - 图5：沪深300 回撤超50%占比（叠加 沪深300 收盘，20% 阈值虚线）
+
+    图内只负责按日期窗口裁剪并提供序列；分位统计由前端按所选日期区间实时计算，
+    自定义区间走 snapshot 切片后仍能基于切片数据正确重算。
+    """
+    hl, _, _, _ = _date_window(high_low_df, months, start, end, "trade_date")
+    ma, _, _, _ = _date_window(ma_stats_df, months, start, end, "trade_date")
+    dd, _, _, _ = _date_window(hs300_dd_df, months, start, end, "trade_date")
+
+    # 上证指数（000001）收盘价映射：指数表用中文列名（指数代码 / 交易日期 / 收盘价）
+    idx_close: dict[str, float] = {}
+    if (index_df is not None and not getattr(index_df, "empty", True)
+            and {"指数代码", "交易日期", "收盘价"}.issubset(index_df.columns)):
+        sub = index_df[index_df["指数代码"].astype(str).str.zfill(6) == "000001"]
+        for day, value in zip(sub["交易日期"], sub["收盘价"]):
+            num = _clean_number(value)
+            if num is not None:
+                idx_close[str(day)[:10]] = num
+
+    def _align_index(series: list[dict]) -> list[list]:
+        dates: list[str] = []
+        seen: set[str] = set()
+        for s in series:
+            for day, _v in s.get("data") or []:
+                if day not in seen:
+                    seen.add(day)
+                    dates.append(day)
+        dates.sort()
+        return _breadth_idx_pairs(dates, idx_close)
+
+    # ---- 图1：20/60/120日新高 ----
+    high_series = [
+        _breadth_series("20日新高", "20日", "nh20", BREADTH_COLORS[0],
+                        _breadth_pairs(hl, "new_high_cnt", as_int=True)),
+        _breadth_series("60日新高", "60日", "nh60", BREADTH_COLORS[1],
+                        _breadth_pairs(hl, "new_high60_cnt", as_int=True)),
+        _breadth_series("120日新高", "120日", "nh120", BREADTH_COLORS[2],
+                        _breadth_pairs(hl, "new_high120_cnt", as_int=True)),
+    ]
+    high_chart = _breadth_chart(
+        "breadth_high", "图1：20/60/120日新高",
+        series=high_series, index_name="上证指数", index_data=_align_index(high_series),
+        unit="家", dp=0, pct_lines=True,
+    )
+
+    # ---- 图2：20/60/120日新低 ----
+    low_series = [
+        _breadth_series("20日新低", "20日", "nl20", BREADTH_COLORS[0],
+                        _breadth_pairs(hl, "new_low_cnt", as_int=True)),
+        _breadth_series("60日新低", "60日", "nl60", BREADTH_COLORS[1],
+                        _breadth_pairs(hl, "new_low60_cnt", as_int=True)),
+        _breadth_series("120日新低", "120日", "nl120", BREADTH_COLORS[2],
+                        _breadth_pairs(hl, "new_low120_cnt", as_int=True)),
+    ]
+    low_chart = _breadth_chart(
+        "breadth_low", "图2：20/60/120日新低",
+        series=low_series, index_name="上证指数", index_data=_align_index(low_series),
+        unit="家", dp=0, pct_lines=True,
+    )
+
+    # ---- 图3：5/20/60日均线以上比例 ----
+    pct_series = [
+        _breadth_series("5日均线上方占比", "5日", "p5", BREADTH_COLORS[0],
+                        _breadth_pairs(ma, "ma5_above_pct")),
+        _breadth_series("20日均线上方占比", "20日", "p20", BREADTH_COLORS[1],
+                        _breadth_pairs(ma, "ma20_above_pct")),
+        _breadth_series("60日均线上方占比", "60日", "p60", BREADTH_COLORS[2],
+                        _breadth_pairs(ma, "ma60_above_pct")),
+    ]
+    pct_chart = _breadth_chart(
+        "breadth_ma_pct", "图3：5/20/60日均线以上比例",
+        series=pct_series, index_name="上证指数", index_data=_align_index(pct_series),
+        unit="%", dp=1,
+        mark_lines=[{"y": 50, "label": "50% 分界线", "color": BREADTH_COLORS[1]}],
+    )
+
+    # ---- 图4：5/20/60日均线以上家数（柱状） ----
+    cnt_series = [
+        _breadth_series("5日均线上方家数", "5日", "c5", BREADTH_COLORS[0],
+                        _breadth_pairs(ma, "ma5_above_cnt", as_int=True)),
+        _breadth_series("20日均线上方家数", "20日", "c20", BREADTH_COLORS[1],
+                        _breadth_pairs(ma, "ma20_above_cnt", as_int=True)),
+        _breadth_series("60日均线上方家数", "60日", "c60", BREADTH_COLORS[2],
+                        _breadth_pairs(ma, "ma60_above_cnt", as_int=True)),
+    ]
+    cnt_chart = _breadth_chart(
+        "breadth_ma_cnt", "图4：5/20/60日均线以上数量",
+        series=cnt_series, index_name="上证指数", index_data=_align_index(cnt_series),
+        unit="家", dp=0, bar=True,
+    )
+
+    # ---- 图5：沪深300回撤超50%占比 ----
+    ratio_pairs = _breadth_pairs(dd, "dd50_ratio")
+    dd_dates = [p[0] for p in ratio_pairs]
+    hs300_close_map: dict[str, float] = {}
+    if dd is not None and not getattr(dd, "empty", True) and "hs300_close" in dd.columns:
+        for day, value in zip(dd["trade_date"], dd["hs300_close"]):
+            num = _clean_number(value)
+            if num is not None:
+                hs300_close_map[str(day)[:10]] = num
+    ratio_series = [
+        _breadth_series("回撤超50%占比", "占比", "ratio", "#ff5b52", ratio_pairs, area=True),
+    ]
+    dd_aux = [
+        {"name": "回撤超50%只数", "key": "dd50_count", "aux": True, "tp": 2,
+         "data": _breadth_pairs(dd, "dd50_count", as_int=True)},
+        {"name": "有效样本数", "key": "valid_count", "aux": True, "tp": 2,
+         "data": _breadth_pairs(dd, "valid_count", as_int=True)},
+    ]
+    # 若 ratio 缺行但 aux 有数据，用 aux 日期同样可兜底（正常三列同源同日期）
+    dd_chart = _breadth_chart(
+        "breadth_hs300_dd50", "图5：沪深300回撤超50%占比",
+        series=ratio_series, index_name="沪深300",
+        index_data=_breadth_idx_pairs(dd_dates, hs300_close_map),
+        unit="%", dp=2, aux=dd_aux,
+        mark_lines=[{"y": 20, "label": "20% 阈值线", "color": BREADTH_THRESHOLD_COLOR}],
+    )
+
+    return [high_chart, low_chart, pct_chart, cnt_chart, dd_chart]
+
+
 def build_trade_charts(trade_df: pd.DataFrame, days: int | None = None,
                        months: int = 12, start: str | None = None,
                        end: str | None = None,

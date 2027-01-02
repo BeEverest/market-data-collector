@@ -680,7 +680,7 @@ function hydrateTables(){
   Object.keys(State.PREVIEW_STATE).forEach(k=>{ renderPreviewTable(k); renderPreviewPager(k); });
   renderEtfCfgTable();
 }
-const DASH_TITLE = {macro:'中国宏观',macro_us:'美国宏观',fund:'基金行业',etf:'ETF 维度',trade:'市场成交与两融',futures:'股指期货',bond:'债券',valuation:'估值',financing:'融资回报'};
+const DASH_TITLE = {macro:'中国宏观',macro_us:'美国宏观',fund:'基金行业',etf:'ETF 维度',trade:'市场成交与两融',futures:'股指期货',breadth:'市场宽度与出清度',bond:'债券',valuation:'估值',financing:'融资回报'};
 const DASH_SUB = {
   macro:'17 张图 · 统一日期联动 · 含图11 巴菲特指标（80% 分界线 / 100% 警戒线 + 下方合理区间）/ 图12 中美实际利率（0 分界线）/ 图13–图17 产成品存货、规上工业增加值、PMI、PMI剪刀差、工业产能利用率 · 自适应非0起点留白',
   macro_us:'4 张图 · 东方财富美国经济数据口径 · 统一日期联动',
@@ -821,7 +821,7 @@ function valChartDim(c){
   return '';
 }
 // 日交易维度顶部标签：市场成交与两融 / 股指期货（与宏观/ETF 顶部标签同形式）
-const TRADE_DIMS = [['trade','市场成交与两融'],['futures','股指期货']];
+const TRADE_DIMS = [['trade','市场成交与两融'],['futures','股指期货'],['breadth','市场宽度与出清度']];
 // 股指期货双口径：默认当前主力单合约（无换月跳变），可切滚动主力（逐日主力拼接 + 换月标记）
 const FUTURES_MODE_DIMS = [['current','当前主力单合约'],['rolling','滚动主力']];
 // 同步标签高亮：renderDash 与切换时共用，确保任何时刻只有一个维度处于激活态
@@ -844,7 +844,9 @@ function syncValDimTabs(view){
   });
 }
 function syncTradeDimTabs(view){
-  const grp = State.curView==='dashfutures' ? 'futures' : State.curView==='dashtrade' ? 'trade' : '';
+  const grp = State.curView==='dashfutures' ? 'futures'
+            : State.curView==='dashbreadth' ? 'breadth'
+            : State.curView==='dashtrade' ? 'trade' : '';
   (view||$('.view.active'))?.querySelectorAll('.trade-dim-tab').forEach(b=>{
     b.classList.toggle('active', b.dataset.tradeDim===grp);
   });
@@ -889,8 +891,8 @@ function dashShell(grp){
     ? `<div class="val-dim-tabs" style="display:flex;gap:6px;margin-bottom:10px">${VAL_DIMS.map(([k,l])=>
         `<button type="button" class="btn btn-sm val-dim-tab ${k===State.valDim?'active':''}" data-val-dim="${k}">${l}</button>`).join('')}</div>`
     : '';
-  // 日交易顶部维度标签：市场成交与两融 / 股指期货
-  const tradeTabs = (grp==='trade'||grp==='futures')
+  // 日交易顶部维度标签：市场成交与两融 / 股指期货 / 市场宽度与出清度
+  const tradeTabs = (grp==='trade'||grp==='futures'||grp==='breadth')
     ? `<div class="trade-dim-tabs" style="display:flex;gap:6px;margin-bottom:10px">${TRADE_DIMS.map(([k,l])=>
         `<button type="button" class="btn btn-sm trade-dim-tab ${k===grp?'active':''}" data-trade-dim="${k}">${l}</button>`).join('')}</div>`
     : '';
@@ -926,7 +928,8 @@ function dashShell(grp){
     : grp==='futures' ? '数据来源：中金所会员持仓排名（前20合计）+ 期指日行情 + 新浪基准指数（akshare）· IF 沪深300 / IH 上证50 / IC 中证500 / IM 中证1000 · 主力合约（东财主力连续规则）；当前主力单合约取全合约表该合约完整历史，滚动主力取主力表逐日拼接'
     : grp==='bond' ? '中国 / 美国国债收益率各一图 + 中美国债利差（美 − 中）+ 美债 10Y−2Y 利差 · 1/2/5/10/30 年 · 单位 % · 期限多选共用 · 刻度步长自适应纵轴'
     : grp==='valuation' ? ''
-    : grp==='trade' ? '图1–图6 共用所选日期区间 · 图5/图6 按所选区间全部样本计算 10/50/90 分位与当前百分位（融资不跨 2023-08-28 断点）' : '';
+    : grp==='trade' ? '图1–图6 共用所选日期区间 · 图5/图6 按所选区间全部样本计算 10/50/90 分位与当前百分位（融资不跨 2023-08-28 断点）'
+    : grp==='breadth' ? '图1–图5 均为上下双图（上：指数 / 下：指标）· 共用日期区间 · 底部滑块/滚轮缩放 · 纵轴自适应 · 图1/图2 区间 90/50 分位线与当前分位' : '';
   const macroSnapBox = (grp==='macro'||grp==='macro_us'||grp==='fund')
     ? '<div data-macro-snap style="margin-bottom:12px"></div>' : '';
   const ctl = grp==='financing'
@@ -934,10 +937,10 @@ function dashShell(grp){
     : `${overlay}${grp==='bond'?bondTermPicker():''}${grp==='fund'?fundTypePicker():''}
        <label class="prec-field">开始 <input class="prec-input" type="date" data-range-start value="" style="width:125px"></label>
        <label class="prec-field">结束 <input class="prec-input" type="date" data-range-end value="${State.LAST}" style="width:125px"></label>
-       ${rangeQuick('dash-'+grp, (grp==='valuation'||grp==='macro'||grp==='macro_us'||grp==='fund')?36:12)}${hintText?`<span class="hint">${hintText}</span>`:(grp==='valuation'?'<span class="hint" data-range-hint></span>':'')}`;
+       ${rangeQuick('dash-'+grp, (grp==='valuation'||grp==='macro'||grp==='macro_us'||grp==='fund'||grp==='breadth')?36:12)}${hintText?`<span class="hint">${hintText}</span>`:(grp==='valuation'?'<span class="hint" data-range-hint></span>':'')}`;
   const title=DASH_TITLE[grp]||'数据看板';
   return `<div class="card"><div class="card-header"><h3><i class="ti ti-chart-line" style="color:var(--blue)"></i> ${title}</h3>
       <div style="flex:1"></div><button class="btn btn-sm" data-act="dash-refresh"><i class="ti ti-refresh"></i> 刷新图表</button><span class="hint" data-dash-meta></span></div>
     <div class="card-body">${dimTabs}${valTabs}${tradeTabs}${futuresModeTabs}${flowCards}${ctl?`<div class="ctl-params" style="margin-bottom:12px">${ctl}</div>`:''}
-      ${macroSnapBox}<div class="grid-2 ${(grp==='trade'||grp==='futures')?'one-col':''}" data-dash-charts></div>${valNotes}</div></div>`;
+      ${macroSnapBox}<div class="grid-2 ${(grp==='trade'||grp==='futures'||grp==='breadth')?'one-col':''}" data-dash-charts></div>${valNotes}</div></div>`;
 }

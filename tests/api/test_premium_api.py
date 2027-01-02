@@ -202,6 +202,63 @@ class TestValuationWindowStats:
             assert res.status_code == 400, params
 
 
+    def test_valuation_overview_dim_returns_latest_percentiles_table(self, client, db_path):
+        """dim=overview：返回 12 指数 29 行 PE/PB + 额外 5 行（最新一行 + 3/5/10年百分位），charts 为空。"""
+        from market_data.premium_series import compute_premium_percentile_rows
+
+        self._seed_with_old(db_path)
+        raw = storage.read_trade_raw(db_path, "risk_premium")
+        pct = pd.DataFrame(compute_premium_percentile_rows(raw.to_dict("records")))
+        storage.replace_trade_risk_premium_percentile(db_path, pct, "seed")
+        self._build_book(db_path)
+
+        res = client.get("/api/dashboard/valuation", params={
+            "months": 36, "dim": "overview"})
+        assert res.status_code == 200
+        assert res.headers.get("x-dash-cache") == "snapshot"
+        body = res.json()
+        assert body["params"]["dim"] == "overview"
+        assert body["charts"] == []
+        ov = body["overview"]
+        assert [ix["name"] for ix in ov["indexes"]] == [
+            "万得全A", "上证指数", "沪深300", "中证红利", "科创50", "科创综指",
+            "创业板指", "中证500", "中证1000", "中证2000", "纳斯达克100", "标普500"]
+        rows = [(ix["name"], r["metric"], r) for ix in ov["indexes"] for r in ix["rows"]]
+        assert len(rows) == 29
+        # 沪深300：不含股息率；中证红利：含股息率
+        hs = next(ix for ix in ov["indexes"] if ix["name"] == "沪深300")
+        csi = next(ix for ix in ov["indexes"] if ix["name"] == "中证红利")
+        assert [r["metric"] for r in hs["rows"]] == [
+            "PE", "PB", "风险溢价率", "股息溢价率"]
+        assert [r["metric"] for r in csi["rows"]] == [
+            "PE", "PB", "风险溢价率", "股息率", "股息溢价率"]
+        # 额外指标有值且为反向（越高越便宜），日期取各自最新交易日
+        hs_fed = next(r for name, metric, r in rows
+                      if name == "沪深300" and metric == "风险溢价率")
+        assert hs_fed["value"] == pytest.approx(8.0)
+        assert hs_fed["date"] == "2026-11-22" and hs_fed["invert"] is True
+        assert hs_fed["highlight"] is True
+        csi_yield = next(r for name, metric, r in rows
+                         if name == "中证红利" and metric == "股息率")
+        assert csi_yield["value"] == pytest.approx(6.0)
+        assert csi_yield["pct_3y"] is not None and csi_yield["n_3y"] == 5
+        # 突出/区别显示标记
+        assert [(n, m) for n, m, r in rows if r["highlight"]] == [
+            ("沪深300", "风险溢价率"), ("中证红利", "股息溢价率")]
+        assert [(n, m) for n, m, r in rows if r["focus"]] == [
+            ("上证指数", "PE"), ("科创50", "PE"), ("创业板指", "PE")]
+        # 未入库的 PE/PB 序列保留占位行（value 为空），不丢指数
+        sh_pe = next(r for name, metric, r in rows if name == "上证指数" and metric == "PE")
+        assert sh_pe["value"] is None and sh_pe["date"] == ""
+        assert ov["updated"]["premium"] == "2026-11-22"
+
+        # 自定义区间不影响总览数据（固定窗口）：overview 原样保留
+        custom = client.get("/api/dashboard/valuation", params={
+            "months": 36, "dim": "overview",
+            "start": "2026-11-20", "end": "2026-11-21"}).json()
+        assert custom["overview"] == ov
+
+
 class TestPremiumPercentileApi:
     def test_recompute_then_preview_latest_and_dashboard(self, client, db_path):
         _seed_premium(db_path)

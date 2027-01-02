@@ -22,7 +22,7 @@ from ..processors.dashboard import (
     ETF_DAILY_DIM_TAGS, VALUATION_DIM_KEYS, _etf_window, build_bond_charts, build_breadth_charts, build_etf_charts,
     build_etf_daily_detail, build_fund_charts, build_index_futures_charts,
     build_macro_charts, build_overview_flow_windows, build_trade_charts,
-    build_us_macro_charts, build_valuation_charts,
+    build_us_macro_charts, build_valuation_charts, build_valuation_overview,
     valuation_payload_for_dim,
 )
 from ..processors.financing import build_financing_charts
@@ -318,10 +318,13 @@ def _dash_group_bond(loader, p, db, cfg):
 
 def _dash_group_valuation(loader, p, db, cfg):
     rp_df = loader.risk_premium()
-    payload = build_valuation_charts(rp_df, loader.premium_percentile(),
+    pct_df = loader.premium_percentile()
+    payload = build_valuation_charts(rp_df, pct_df,
                                      months=p["months"],
                                      start=p.get("start"), end=p.get("end"),
                                      roe_df=loader.index_roe())
+    # 估值总览：各序列最新一行 + 近3/5/10年百分位（固定窗口，不随日期区间裁剪）
+    payload["overview"] = build_valuation_overview(pct_df)
     # 全历史可用范围：从完整原始表统计（不随当前窗口/区间裁剪变化），
     # 供估值页校验自定义区间上界与快捷区间锚点；启动预热期的现算路径也能拿到全量范围。
     dates: set[str] = set()

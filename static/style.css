@@ -943,3 +943,81 @@ body,.app-shell,.layout,.main,#views{background:var(--bg)!important;color:var(--
 .mood-pill{display:inline-block;font-size:10.5px;line-height:1.65;padding:0 8px;border-radius:999px;
   font-weight:650;white-space:nowrap;letter-spacing:.2px}
 .fg-num{font-weight:650;font-variant-numeric:tabular-nums}
+
+/* ===== 估值看板 · 估值总览 Tab（12 指数 PE/PB + 中证红利/沪深300 风险溢价率/股息率/股息溢价率） ===== */
+.grid-2.val-overview-mode{display:block}
+.vo-wrap{color:#e8f0fb}
+.vo-head{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:9px 11px;margin-bottom:12px;
+  background:rgba(9,26,46,.45);border:1px solid rgba(155,176,204,.13);border-radius:8px;font-size:11px;color:#93a9c6}
+.vo-head b{color:#e8f0fb;font-weight:600}
+.vo-legend{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;margin-left:auto}
+.vo-lg{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.vo-lg i{width:9px;height:9px;border-radius:2px;display:inline-block}
+.vo-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px;margin-bottom:13px}
+.vo-stat{background:rgba(9,26,46,.55);border:1px solid rgba(155,176,204,.15);border-radius:9px;padding:9px 12px}
+.vo-stat .k{font-size:10.5px;color:#93a9c6;margin-bottom:3px}
+.vo-stat .v{font-size:18px;font-weight:700;color:#e8f0fb;font-variant-numeric:tabular-nums;line-height:1.2}
+.vo-stat .v small{font-size:10.5px;color:#93a9c6;font-weight:500;margin-left:3px}
+.vo-stat.vo-g .v{color:#35c98b}.vo-stat.vo-r .v{color:#ef4444}.vo-stat.vo-b .v{color:#5b9bff}
+.vo-sec{display:flex;align-items:baseline;gap:10px;margin:4px 0 6px;flex-wrap:wrap}
+.vo-sec h3{font-size:13px;margin:0;font-weight:650;color:#e8f0fb}
+.vo-sec .sub{font-size:11px;color:#93a9c6}
+.vo-foot{margin-bottom:6px;color:#cbc0a8;font-size:10.5px;opacity:.95;line-height:1.7}
+.vo-short{color:#f5b85c;font-weight:700;margin-left:1px}
+.vo-star{color:#f5b85c;font-size:12px;margin-right:3px;vertical-align:1px}
+.vo-focus-mark{color:#b6d5ff;font-size:12px;margin-right:3px;vertical-align:1px}
+.vo-table-wrap{overflow-x:auto}
+.vo-table{width:100%;min-width:1000px;border-collapse:collapse;table-layout:fixed;font-size:11.5px;color:#e8f0fb}
+.vo-table thead th{position:sticky;top:0;z-index:1;background:#122b49;color:#b8c9e0;font-weight:600;
+  text-align:center;padding:8px 6px;border-bottom:1px solid rgba(155,176,204,.22);white-space:nowrap;font-size:11px;letter-spacing:.2px}
+.vo-table thead th:nth-child(1),.vo-table thead th:nth-child(2),.vo-table thead th:nth-child(3){text-align:left}
+.vo-table thead th:nth-child(3){padding-left:10px}
+.vo-table td{padding:6px 6px;border-bottom:1px solid rgba(155,176,204,.10);text-align:center;vertical-align:middle;overflow:hidden}
+.vo-table tbody tr:hover td{background:rgba(91,155,255,.055)}
+.vo-row.vo-sep td{border-top:3px solid rgba(129,160,207,.56)}
+.vo-grp-alt td{background:rgba(36,80,135,.64)}
+.vo-grp-alt .vo-idx{background:rgba(38,86,144,.90)}
+.vo-idx{text-align:left!important;background:rgba(9,26,46,.35)}
+.vo-idx-name{font-size:13px;font-weight:700;color:#f3f8ff;letter-spacing:.2px}
+.vo-idx-grp{display:inline-block;margin-top:3px;font-size:9.5px;line-height:1.5;padding:0 5px;border-radius:3px;
+  color:#9fc0e8;background:rgba(91,155,255,.13);border:1px solid rgba(91,155,255,.24)}
+.vo-metric{text-align:left!important;white-space:nowrap}
+.vo-badge{display:inline-block;font-size:10px;font-weight:700;line-height:1.6;padding:0 6px;border-radius:4px;letter-spacing:.3px}
+.vo-badge.pe{color:#8db8ff;background:rgba(91,155,255,.16);border:1px solid rgba(91,155,255,.32)}
+.vo-badge.pb{color:#d3b0ff;background:rgba(192,132,252,.15);border:1px solid rgba(192,132,252,.32)}
+.vo-prem-name{font-size:11.5px;font-weight:600;color:#dbe7f7;letter-spacing:.1px}
+.vo-prem-row td{background:rgba(245,184,92,.028)}
+.vo-prem-row:hover td{background:rgba(245,184,92,.07)!important}
+.vo-hl-row td{background:rgba(245,184,92,.24)!important;border-top:2px solid rgba(245,184,92,.88);border-bottom:2px solid rgba(245,184,92,.88)}
+.vo-hl-row:hover td{background:rgba(245,184,92,.30)!important}
+.vo-hl-row .vo-prem-name{color:#231803;font-weight:800;letter-spacing:.2px;font-size:11.5px;
+  background:linear-gradient(180deg,#ffd987,#f5b85c);padding:1px 8px;border-radius:5px;
+  box-shadow:0 0 0 1px rgba(255,226,168,.65),0 0 10px rgba(245,184,92,.30)}
+.vo-hl-row .vo-star{color:#ffd987;font-size:12px;margin-right:2px}
+.vo-hl-row .vo-val{color:#ffe8b8;font-weight:800}
+.vo-hl-row .vo-idx{background:rgba(9,26,46,.35)!important}
+.vo-hl-row.vo-grp-alt .vo-idx{background:rgba(38,86,144,.90)!important}
+.vo-focus-row td{background:rgba(91,155,255,.22)!important;border-top:2px solid rgba(91,155,255,.88);border-bottom:2px solid rgba(91,155,255,.88)}
+.vo-focus-row:hover td{background:rgba(91,155,255,.28)!important}
+.vo-focus-row .vo-val{color:#e6f1ff;font-weight:800}
+.vo-focus-row .vo-badge.pe{background:linear-gradient(180deg,#9ecaff,#5b9bff);color:#05162e;font-weight:800;padding:0 8px;
+  box-shadow:0 0 0 1px #d5e7ff,0 0 10px rgba(91,155,255,.30)}
+.vo-focus-row .vo-idx{background:rgba(9,26,46,.35)!important}
+.vo-focus-row.vo-grp-alt .vo-idx{background:rgba(38,86,144,.90)!important}
+.vo-val{font-size:12px;font-weight:650;color:#e8f0fb;font-variant-numeric:tabular-nums;white-space:nowrap;text-align:left!important;padding-left:10px!important}
+.vo-val .unit{font-size:10px;color:#93a9c6;font-weight:500;margin-left:1px}
+.vo-date{font-size:10.5px;color:#7f95b3;white-space:nowrap;font-variant-numeric:tabular-nums}
+.vo-status-td{white-space:nowrap}
+.vo-status{display:inline-block;font-size:10.5px;line-height:1.7;padding:0 8px;border-radius:999px;font-weight:650;letter-spacing:.2px}
+.vo-pct{min-width:0}
+.vo-pct-wrap{display:flex;align-items:center;gap:6px}
+.vo-pct-track{flex:1;height:7px;border-radius:99px;background:rgba(148,163,184,.16);overflow:hidden;min-width:54px}
+.vo-pct-track i{display:block;height:100%;border-radius:99px}
+.vo-pct-num{width:48px;text-align:right;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+.vo-na{color:#5d7594}
+.vo-note{background:rgba(9,26,46,.42);border:1px dashed rgba(155,176,204,.22);border-radius:10px;padding:11px 14px;font-size:11.5px;color:#93a9c6;line-height:1.9;margin-top:14px}
+.vo-note b{color:#e8f0fb}
+.vo-note code{color:#f5b85c;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:10.5px}
+.vo-nrow{display:flex;gap:8px}
+.vo-nrow .no{color:#5b9bff;font-weight:700;flex:none}
+@media(max-width:1100px){.vo-summary{grid-template-columns:repeat(2,minmax(0,1fr))}}

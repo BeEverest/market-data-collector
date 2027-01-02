@@ -129,9 +129,44 @@ VALUATION_STAT_CHARTS: tuple[tuple[str, str, str], ...] = (
 )
 
 
-# 估值导航顶部指数 Tab（与前端 VAL_DIMS 一致）：接口按 dim 只返回当前 Tab 的图
+# 估值导航顶部指数 Tab（与前端 VAL_DIMS 一致）：
+# overview（估值总览）置顶为默认 Tab，其余 dim 按指数分组返回图表
 VALUATION_DIM_KEYS: tuple[str, ...] = (
-    "wind_a", "sh", "hs300", "csi_dividend", "tech", "mid", "overseas")
+    "overview", "wind_a", "sh", "hs300", "csi_dividend", "tech", "mid", "overseas")
+# 估值总览：12 指数清单（与 PE/PB 图表同一批指数；顺序与页面表格一致）
+VALUATION_OVERVIEW_INDEXES: tuple[tuple[str, str, str, str], ...] = (
+    ("万得全A", "全市场", "pe_wind_a", "pb_wind_a"),
+    ("上证指数", "宽基", "pe_sh", "pb_sh"),
+    ("沪深300", "宽基", "pe_hs300", "pb_hs300"),
+    ("中证红利", "红利", "pe_zzhl", "pb_zzhl"),
+    ("科创50", "科技", "pe_kc50", "pb_kc50"),
+    ("科创综指", "科技", "pe_kczz", "pb_kczz"),
+    ("创业板指", "科技", "pe_cyb", "pb_cyb"),
+    ("中证500", "中小盘", "pe_csi500", "pb_csi500"),
+    ("中证1000", "中小盘", "pe_csi1000", "pb_csi1000"),
+    ("中证2000", "中小盘", "pe_csi2000", "pb_csi2000"),
+    ("纳斯达克100", "海外", "pe_ndx", "pb_ndx"),
+    ("标普500", "海外", "pe_spx", "pb_spx"),
+)
+# 额外并入估值总览表格的风险溢价/股息类指标：
+# 中证红利 3 项（风险溢价率 / 股息率 / 股息溢价率）、沪深300 2 项（风险溢价率 / 股息溢价率，不含股息率）
+VALUATION_OVERVIEW_EXTRAS: dict[str, tuple[dict[str, Any], ...]] = {
+    "沪深300": (
+        {"label": "风险溢价率", "code": "hs300_fed", "highlight": True},
+        {"label": "股息溢价率", "code": "hs300_dividend"},
+    ),
+    "中证红利": (
+        {"label": "风险溢价率", "code": "csi_dividend_fed"},
+        {"label": "股息率", "code": "csi_dividend_yield"},
+        {"label": "股息溢价率", "code": "csi_dividend", "highlight": True},
+    ),
+}
+# 区别显示：上证指数 PE / 科创50 PE / 创业板指 PE
+VALUATION_OVERVIEW_FOCUS: frozenset[tuple[str, str]] = frozenset({
+    ("上证指数", "PE"), ("科创50", "PE"), ("创业板指", "PE"),
+})
+# 近 N 年窗口列：pct/n 字段及「窗口样本不足」判定阈值（与表格 * 标注一致）
+OVERVIEW_WINDOW_THRESHOLDS: dict[str, int] = {"3y": 700, "5y": 1180, "10y": 2400}
 _VALUATION_DIM_BY_INDEX: dict[str, str] = {
     "上证指数": "sh",
     "沪深300": "hs300",
@@ -2128,8 +2163,91 @@ def valuation_payload_for_dim(payload: dict[str, Any], dim: str) -> dict[str, An
     out = dict(payload)
     out["charts"] = [c for c in payload.get("charts") or []
                      if isinstance(c, dict) and c.get("dim") in (key, "all")]
+    if key != "overview":
+        out.pop("overview", None)
     out["dim"] = key
     return out
+
+
+def build_valuation_overview(pct_df: pd.DataFrame | None) -> dict[str, Any]:
+    """估值总览：各序列在 trade_risk_premium_percentile 最新一行的
+    当前值 + 近3年/近5年/近10年百分位（固定滚动窗口，不随顶部日期区间变化）。
+
+    返回 12 个指数分组，每指数先 PE / PB，再按 VALUATION_OVERVIEW_EXTRAS 追加
+    风险溢价率/股息率/股息溢价率（仅中证红利、沪深300；沪深300 不含股息率），共 29 行。
+    """
+    latest: dict[str, dict[str, Any]] = {}
+    if (pct_df is not None and not getattr(pct_df, "empty", True)
+            and {"series_code", "trade_date"}.issubset(pct_df.columns)):
+        df = pct_df.copy()
+        df["trade_date"] = df["trade_date"].astype(str).str[:10]
+        df["series_code"] = df["series_code"].astype(str)
+        df = df.sort_values(["series_code", "trade_date"])
+        for code, grp in df.groupby("series_code", sort=False):
+            last = grp.iloc[-1]
+            latest[str(code)] = last.to_dict()
+
+    def _num(rec: dict[str, Any] | None, key: str) -> float | None:
+        if not rec:
+            return None
+        val = _clean_number(rec.get(key))
+        return round(val, 4) if val is not None else None
+
+    def _int(rec: dict[str, Any] | None, key: str) -> int | None:
+        if not rec:
+            return None
+        val = _clean_number(rec.get(key))
+        return int(val) if val is not None else None
+
+    def _row(metric: str, code: str, *, kind: str, index_name: str,
+             unit: str, invert: bool, highlight: bool = False) -> dict[str, Any]:
+        rec = latest.get(code)
+        return {
+            "metric": metric,
+            "kind": kind,
+            "code": code,
+            "unit": unit,
+            "value": _num(rec, "value"),
+            "date": str(rec.get("trade_date") or "")[:10] if rec else "",
+            "pct_3y": _num(rec, "pct_3y"),
+            "pct_5y": _num(rec, "pct_5y"),
+            "pct_10y": _num(rec, "pct_10y"),
+            "n_3y": _int(rec, "n_3y"),
+            "n_5y": _int(rec, "n_5y"),
+            "n_10y": _int(rec, "n_10y"),
+            "highlight": bool(highlight),
+            "focus": (index_name, metric) in VALUATION_OVERVIEW_FOCUS,
+            "invert": bool(invert),
+        }
+
+    indexes: list[dict[str, Any]] = []
+    pe_pb_dates: list[str] = []
+    premium_dates: list[str] = []
+    for name, group, pe_code, pb_code in VALUATION_OVERVIEW_INDEXES:
+        rows: list[dict[str, Any]] = [
+            _row("PE", pe_code, kind="pe", index_name=name, unit="倍", invert=False),
+            _row("PB", pb_code, kind="pb", index_name=name, unit="倍", invert=False),
+        ]
+        for extra in VALUATION_OVERVIEW_EXTRAS.get(name, ()):
+            rows.append(_row(
+                str(extra["label"]), str(extra["code"]), kind="premium",
+                index_name=name, unit="%", invert=True,
+                highlight=bool(extra.get("highlight")),
+            ))
+        for row in rows:
+            if row["date"]:
+                (premium_dates if row["kind"] == "premium" else pe_pb_dates).append(row["date"])
+        indexes.append({"name": name, "group": group, "rows": rows})
+
+    return {
+        "indexes": indexes,
+        "updated": {
+            "pe_pb": max(pe_pb_dates) if pe_pb_dates else "",
+            "premium": max(premium_dates) if premium_dates else "",
+        },
+        "windows": {"3y": "近3年", "5y": "近5年", "10y": "近10年"},
+        "thresholds": dict(OVERVIEW_WINDOW_THRESHOLDS),
+    }
 
 
 def build_valuation_charts(rp_df: pd.DataFrame, pct_df: pd.DataFrame | None = None,

@@ -2863,13 +2863,18 @@ class TestDashboardNewViews:
         # 旧通道图与 4 张多窗口百分位图已移除，改为七指标各一图（含中证红利 3 图）
         assert view.locator('[data-chart-card="val_fed_band"]').count() == 0
         assert view.locator('[data-chart-card="val_fed_percentile"]').count() == 0
-        # 顶部指数 Tab：万得全A（默认）/ 沪深300 / 上证指数 / 中证红利 / 科技 / 中小盘 / 海外
+        # 顶部指数 Tab：估值总览（新增，默认）/ 万得全A / 沪深300 / 上证指数 / 中证红利 / 科技 / 中小盘 / 海外
         tabs = view.locator(".val-dim-tab")
-        assert tabs.count() == 7
-        assert [tabs.nth(i).inner_text().strip() for i in range(7)] == [
-            "万得全A", "沪深300", "上证指数", "中证红利", "科技", "中小盘", "海外"]
+        assert tabs.count() == 8
+        assert [tabs.nth(i).inner_text().strip() for i in range(8)] == [
+            "估值总览", "万得全A", "沪深300", "上证指数", "中证红利", "科技", "中小盘", "海外"]
         assert tabs.nth(0).evaluate("el => el.classList.contains('active')")
-        # 默认 Tab 展示万得全A 4 张图（风险溢价率/股息溢价率/PE/PB），标题按 Tab 内重编为图1~图4
+        assert view.locator("[data-val-overview] .vo-table tbody tr").count() == 29
+        # 切到万得全A Tab：展示 4 张图（风险溢价率/股息溢价率/PE/PB），标题按 Tab 内重编为图1~图4
+        tabs.nth(1).click()
+        page.wait_for_function(
+            "() => document.querySelectorAll('#v-dashval [data-chart-card]').length === 4",
+            timeout=15000)
         wind_cards = view.locator("[data-chart-card]")
         assert wind_cards.count() == 4
         assert [wind_cards.nth(i).get_attribute("data-chart-card") for i in range(4)] == [
@@ -2921,7 +2926,7 @@ class TestDashboardNewViews:
             assert card.locator(".val-kpi").evaluate_all(
                 "els => new Set(els.map(e => Math.round(e.getBoundingClientRect().top))).size") == 1
         # 切到沪深300 Tab：5 张图（权益溢价 2 + PE/PB/ROE 各 1）
-        tabs.nth(1).click()
+        tabs.nth(2).click()
         page.wait_for_function("() => document.querySelectorAll('#v-dashval [data-chart-card]').length === 5", timeout=15000)
         assert [c.get_attribute("data-chart-card") for c in view.locator("[data-chart-card]").all()] == [
             "val_hs300_fed", "val_hs300_dividend", "val_pe_hs300",
@@ -2932,7 +2937,7 @@ class TestDashboardNewViews:
         assert view.locator('[data-chart-card="val_roe_hs300"] h3').inner_text() == "图5：沪深300ROE"
         assert view.locator(".val-dim-tab.active").inner_text().strip() == "沪深300"
         # 切到上证指数 Tab：3 张图（PE/PB/ROE）
-        tabs.nth(2).click()
+        tabs.nth(3).click()
         page.wait_for_function("() => document.querySelectorAll('#v-dashval [data-chart-card]').length === 3", timeout=15000)
         assert [c.get_attribute("data-chart-card") for c in view.locator("[data-chart-card]").all()] == [
             "val_pe_sh", "val_pb_sh", "val_roe_sh"]
@@ -2940,7 +2945,7 @@ class TestDashboardNewViews:
             "图1：上证指数PE", "图2：上证指数PB", "图3：上证指数ROE"]
         assert view.locator(".val-dim-tab.active").inner_text().strip() == "上证指数"
         # 切到中证红利 Tab：6 张图（权益溢价 3 + PE/PB/ROE）
-        tabs.nth(3).click()
+        tabs.nth(4).click()
         page.wait_for_function("() => document.querySelectorAll('#v-dashval [data-chart-card]').length === 6", timeout=15000)
         assert [c.get_attribute("data-chart-card") for c in view.locator("[data-chart-card]").all()] == [
             "val_csi_dividend_fed", "val_csi_dividend_yield", "val_csi_dividend",
@@ -2950,7 +2955,7 @@ class TestDashboardNewViews:
             "图4：中证红利PE", "图5：中证红利PB", "图6：中证红利ROE"]
         assert view.locator(".val-dim-tab.active").inner_text().strip() == "中证红利"
         # 切到科技 Tab：9 张图（3 PE + 3 PB + 3 ROE），按 Tab 内重编图1~图9
-        tabs.nth(4).click()
+        tabs.nth(5).click()
         page.wait_for_function("() => document.querySelectorAll('#v-dashval [data-chart-card]').length === 9", timeout=15000)
         assert [c.get_attribute("data-chart-card") for c in view.locator("[data-chart-card]").all()] == [
             "val_pe_kc50", "val_pe_cyb", "val_pe_kczz",
@@ -2967,14 +2972,14 @@ class TestDashboardNewViews:
         roe_text = view.locator('[data-chart-card="val_roe_kc50"]').inner_text()
         assert "12.50 %" in roe_text and "ROE" in roe_text
         # 切到中小盘 / 海外 Tab
-        tabs.nth(5).click()
+        tabs.nth(6).click()
         page.wait_for_function("() => !!document.querySelector('#v-dashval [data-chart-card=\"val_pe_csi500\"]')", timeout=15000)
         assert [c.get_attribute("data-chart-card") for c in view.locator("[data-chart-card]").all()] == [
             "val_pe_csi500", "val_pe_csi1000", "val_pe_csi2000",
             "val_pb_csi500", "val_pb_csi1000", "val_pb_csi2000",
             "val_roe_zz500", "val_roe_zz1000", "val_roe_zz2000"]
         assert view.locator('[data-chart-card="val_pe_csi500"] h3').inner_text() == "图1：中证500PE"
-        tabs.nth(6).click()
+        tabs.nth(7).click()
         page.wait_for_function("() => !!document.querySelector('#v-dashval [data-chart-card=\"val_pe_ndx\"]')", timeout=15000)
         assert [c.get_attribute("data-chart-card") for c in view.locator("[data-chart-card]").all()] == [
             "val_pe_ndx", "val_pe_spx",
@@ -2998,10 +3003,80 @@ class TestDashboardNewViews:
         assert "中证红利" in notes_text and "股息率" in notes_text
         assert page._js_errors == []
 
+    def test_valuation_overview_tab_table(self, page):
+        """估值总览 Tab：默认进入；12 指数 29 行 PE/PB + 中证红利 3 项 + 沪深300 2 项，
+        含估值状态列、★/◆ 突出显示、沪深300 不含股息率；该 Tab 隐藏日期工具栏且不随区间变化。"""
+        _switch(page, "dashval")
+        view = page.locator("#v-dashval")
+        page.wait_for_selector("#v-dashval [data-val-overview] .vo-table", timeout=15000)
+        assert view.locator(".val-dim-tab.active").inner_text().strip() == "估值总览"
+        ov = view.locator("[data-val-overview]")
+        # 顶部 4 张汇总卡（无「额外展示」卡）
+        assert ov.locator(".vo-stat").count() == 4
+        # 表头含「估值状态」列
+        head = ov.locator(".vo-table thead").inner_text()
+        for label in ("指数", "指标", "当前值", "估值状态",
+                      "近3年百分位", "近5年百分位", "近10年百分位", "数据截至"):
+            assert label in head, label
+        # 12 个指数分组，共 29 行
+        assert [x.strip() for x in ov.locator(".vo-idx-name").all_inner_texts()] == [
+            "万得全A", "上证指数", "沪深300", "中证红利", "科创50", "科创综指",
+            "创业板指", "中证500", "中证1000", "中证2000", "纳斯达克100", "标普500"]
+        rows = ov.locator(".vo-table tbody tr")
+        assert rows.count() == 29
+        # 沪深300 不含股息率；中证红利含股息率
+        hs_metrics = page.evaluate("""() => [...document.querySelectorAll(
+            '#v-dashval [data-val-overview] tr[data-vo-index="沪深300"]')]
+            .map(el => el.dataset.voMetric)""")
+        csi_metrics = page.evaluate("""() => [...document.querySelectorAll(
+            '#v-dashval [data-val-overview] tr[data-vo-index="中证红利"]')]
+            .map(el => el.dataset.voMetric)""")
+        assert hs_metrics == ["PE", "PB", "风险溢价率", "股息溢价率"]
+        assert csi_metrics == ["PE", "PB", "风险溢价率", "股息率", "股息溢价率"]
+        assert ov.locator("tr.vo-prem-row").count() == 5
+        # 估值状态列每行都有徽标
+        assert ov.locator(".vo-status").count() == 29
+        # ★ 金色突出行 / ◆ 蓝色区别行
+        assert page.evaluate("""() => [...document.querySelectorAll(
+            '#v-dashval [data-val-overview] tr.vo-hl-row')]
+            .map(el => el.dataset.voIndex + '/' + el.dataset.voMetric)""") == [
+            "沪深300/风险溢价率", "中证红利/股息溢价率"]
+        assert page.evaluate("""() => [...document.querySelectorAll(
+            '#v-dashval [data-val-overview] tr.vo-focus-row')]
+            .map(el => el.dataset.voIndex + '/' + el.dataset.voMetric)""") == [
+            "上证指数/PE", "科创50/PE", "创业板指/PE"]
+        # 行内数值与百分位格已渲染（6 个样本窗口均不足阈值 → 带 *）
+        first_row = rows.first
+        assert "19.57" in first_row.inner_text() or "18.50" in first_row.inner_text()
+        assert first_row.locator(".vo-pct-num").count() == 3
+        assert ov.locator(".vo-short").count() >= 29
+        # 口径注释包含关键说明
+        note = ov.locator(".vo-note").inner_text()
+        assert "沪深300 追加" in note and "不含股息率" in note and "29 行" in note
+        # 该 Tab 隐藏日期工具栏与旧底部指标说明；不随顶部日期区间变化（请求不带 start/end）
+        assert not view.locator(".ctl-params").is_visible()
+        assert not view.locator("[data-val-notes]").is_visible()
+        assert "dim=overview" in page.evaluate("State.DASH_GROUP_KEYS.valuation || ''")
+        assert "start=" not in page.evaluate("State.DASH_GROUP_KEYS.valuation || ''")
+        assert "数据截至 PE/PB" in view.locator("[data-dash-meta]").inner_text()
+        # 切到万得全A 恢复图表与工具栏/说明，再切回估值总览
+        view.locator('.val-dim-tab[data-val-dim="wind_a"]').click()
+        page.wait_for_function(
+            "() => document.querySelectorAll('#v-dashval [data-chart-card]').length === 4",
+            timeout=15000)
+        assert view.locator("[data-val-overview]").count() == 0
+        assert view.locator(".ctl-params").is_visible()
+        assert view.locator("[data-val-notes]").is_visible()
+        view.locator('.val-dim-tab[data-val-dim="overview"]').click()
+        page.wait_for_selector("#v-dashval [data-val-overview] .vo-table", timeout=15000)
+        assert page._js_errors == []
+
     def test_valuation_custom_range_validation_and_empty_state(self, page):
         """估值自定义区间：前端拦截非法日期并提示；合法区间原样回显，无数据区间显示空态。"""
         _switch(page, "dashval")
         view = page.locator("#v-dashval")
+        # 默认 Tab 为估值总览（表格，无日期工具栏）；切到万得全A 再测日期区间
+        view.locator('.val-dim-tab[data-val-dim="wind_a"]').click()
         page.wait_for_selector('#v-dashval [data-chart-card="val_wind_fed"]')
         hint = view.locator("[data-range-hint]")
 
@@ -6010,7 +6085,7 @@ class TestDashboardGroupSplit:
 
         expected = {
             "dashmacro": 17, "dashmacro_us": 4, "dashfund": 2,
-            "dashtrade": 6, "dashfutures": 4, "dashbond": 4, "dashval": 4,
+            "dashtrade": 6, "dashfutures": 4, "dashbond": 4,
             "dashfinancing": 5,
         }
         for view, count in expected.items():
@@ -6026,6 +6101,15 @@ class TestDashboardGroupSplit:
                 "() => document.querySelectorAll('.view.active [data-chart-card]').length")
             assert got == count, f"{view}: {got} != {count}"
 
+        # 估值默认进入「估值总览」表格（非图表卡片）；切万得全A 仍返回 4 张图
+        _switch(page, "dashval")
+        page.wait_for_selector(".view.active [data-val-overview] .vo-table", timeout=15000)
+        assert page.evaluate(
+            "() => document.querySelectorAll('.view.active [data-chart-card]').length") == 0
+        page.click(".view.active .val-dim-tab[data-val-dim='wind_a']")
+        page.wait_for_function(
+            "() => document.querySelectorAll('.view.active [data-chart-card]').length === 4",
+            timeout=15000)
         aggregate, group = self._dash_requests(reqs)
         assert aggregate == [], f"不应再请求聚合接口：{aggregate}"
         assert any("/api/dashboard/macro?" in u for u in group)

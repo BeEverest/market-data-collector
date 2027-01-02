@@ -24,12 +24,12 @@ const State = {
        running:false, server_time:'', last_trade_date:'' },
   DB: { macro:{charts:[]}, macro_us:{charts:[]}, fund:{charts:[]}, etf:{charts:[]},
         trade:{charts:[]}, breadth:{charts:[]}, bond:{charts:[],terms:[],default_terms:[]},
-        valuation:{charts:[],summary:{}} },
+        valuation:{charts:[],summary:{},overview:null} },
   LAST: '', WEEK_START: '',
   // 股指期货看板口径：current=当前主力单合约（默认）/ rolling=滚动主力
   futuresMode: 'current',
-  // 估值看板顶部分指数 Tab：wind_a=万得全A（默认）/ hs300=沪深300 / csi_dividend=中证红利
-  valDim: 'wind_a',
+  // 估值看板顶部 Tab：overview=估值总览（默认）/ wind_a=万得全A / hs300=沪深300 / sh=上证指数 / csi_dividend=中证红利 / tech / mid / overseas
+  valDim: 'overview',
 
   /* ---------------- 定时调度 ---------------- */
   SCHED_WINDOWS: {macro:{start:'',end:'',months:1}, etf:{start:'',end:'',days:1}, index:{start:'',end:''}, trade:{start:'',end:''}, last_trade_date:''},
@@ -2368,9 +2368,11 @@ function dashGroupParams(group){
   }else{
     q.set('months', String(months));
     if(group==='valuation'){
-      // 估值接口只返回当前 Tab 的图，切 Tab 需带 dim 重新请求
-      const dim = VAL_DIMS.some(x=>x[0]===State.valDim) ? State.valDim : 'wind_a';
+      // 估值接口只返回当前 Tab 的数据，切 Tab 需带 dim 重新请求
+      const dim = VAL_DIMS.some(x=>x[0]===State.valDim) ? State.valDim : 'overview';
       q.set('dim', dim);
+      // 估值总览为固定近3/5/10年窗口，不随顶部日期区间变化，不带 start/end
+      if(dim==='overview') return q.toString();
     }
     // 日交易与其它看板一致：由 months + start/end 驱动，6 图共用所选日期区间
   }
@@ -2401,7 +2403,7 @@ async function _loadDashboardGroupOnce(group, key, force){
     const data = group==='bond'
       ? {charts:res.charts||[], terms:res.terms||[], default_terms:res.default_terms||[]}
       : group==='valuation'
-        ? {charts:res.charts||[], summary:res.summary||{}, meta:res.meta||{}}
+        ? {charts:res.charts||[], summary:res.summary||{}, meta:res.meta||{}, overview:res.overview||null}
         : {charts:res.charts||[]};
     State.DB[group] = data;
     State.DASH_GROUP_KEYS[group] = key;
@@ -3379,7 +3381,7 @@ const ETF_DIMS = [['huijin','汇金'],['gold','黄金'],['broad','宽基']];
 const ETF_PERIODS = [['day','日'],['week','周'],['month','月']];
 const MACRO_DIMS = [['macro','中国'],['macro_us','美国'],['fund','基金行业']];
 // 估值顶部指数 Tab：万得全A / 沪深300 / 中证红利 / 科技 / 中小盘 / 海外（对应图表归入各自 Tab）
-const VAL_DIMS = [['wind_a','万得全A'],['hs300','沪深300'],['sh','上证指数'],['csi_dividend','中证红利'],['tech','科技'],['mid','中小盘'],['overseas','海外']];
+const VAL_DIMS = [['overview','估值总览'],['wind_a','万得全A'],['hs300','沪深300'],['sh','上证指数'],['csi_dividend','中证红利'],['tech','科技'],['mid','中小盘'],['overseas','海外']];
 // 图归属 Tab：优先按后端 dim（指数 PE 分组），其次按 index_name，缺失时按图表 id 前缀兜底
 function valChartDim(c){
   const dim = String(c?.dim||'');
@@ -3421,7 +3423,7 @@ function syncMacroDimTabs(view){
   });
 }
 function syncValDimTabs(view){
-  const cur = VAL_DIMS.some(x=>x[0]===State.valDim) ? State.valDim : 'wind_a';
+  const cur = VAL_DIMS.some(x=>x[0]===State.valDim) ? State.valDim : 'overview';
   (view||$('.view.active'))?.querySelectorAll('.val-dim-tab').forEach(b=>{
     b.classList.toggle('active', b.dataset.valDim===cur);
   });
@@ -5767,6 +5769,140 @@ function tradePctKpiHtml(chart){
   return `<span class="trade-pct-kpi" title="当前值在所选时间区间有效样本中的百分位（中位秩口径）">`
     + `当前 <b>${num(st.value)}</b> · 百分位 <b>${pct(st.cur_pct)}</b></span>`;
 }
+/* ===== 估值总览 Tab（默认）：12 指数 PE/PB + 中证红利/沪深300 风险溢价率/股息率/股息溢价率 =====
+ * 数据来自后端 overview（trade_risk_premium_percentile 每序列最新一行），固定近3/5/10年滚动窗口。
+ * 颜色语义：PE/PB 百分位越低越绿（便宜）；风险溢价率/股息率/股息溢价率百分位越高越绿（性价比高）。 */
+const VO_WINDOWS = [['3y','近3年'], ['5y','近5年'], ['10y','近10年']];
+const VO_LEVELS = [
+  {max:20, label:'低估', color:'#35c98b'},
+  {max:40, label:'偏低', color:'#86cf6f'},
+  {max:60, label:'中性', color:'#f4c430'},
+  {max:80, label:'偏高', color:'#f97316'},
+  {max:Infinity, label:'高估', color:'#ef4444'},
+];
+function voNum(v){ const n = (v==null || v==='') ? NaN : Number(v); return Number.isFinite(n) ? n : null; }
+function voStatus(pct, invert){
+  const n = voNum(pct);
+  if(n == null) return null;
+  const sem = invert ? 100 - n : n;
+  return VO_LEVELS.find(l=>sem <= l.max) || VO_LEVELS[VO_LEVELS.length-1];
+}
+function voColor(pct, invert){
+  const st = voStatus(pct, invert);
+  return st ? st.color : '#6b7f99';
+}
+function voValueHtml(row){
+  const n = voNum(row.value);
+  if(n == null) return '—';
+  const unit = row.kind === 'premium' ? '%' : '倍';
+  return `${n.toFixed(2)}<span class="unit">${unit}</span>`;
+}
+function voPctCell(row, key, label, thresholds){
+  const p = voNum(row['pct_'+key]);
+  if(p == null) return '<td class="vo-pct"><span class="vo-na">—</span></td>';
+  const n = voNum(row['n_'+key]);
+  const color = voColor(p, row.invert);
+  const th = Number(thresholds?.[key]) || 0;
+  const short = n != null && th > 0 && n < th;
+  const flag = short
+    ? `<sup class="vo-short" title="窗口样本不足（${n} 天），按已有样本计算">*</sup>` : '';
+  const tip = `${row.metric} ${label}百分位 ${p.toFixed(2)}%，样本 ${n == null ? '—' : n} 天`
+    + (short ? '（窗口样本不足，按已有样本计算）' : '');
+  return `<td class="vo-pct" title="${esc(tip)}">`
+    + `<div class="vo-pct-wrap"><div class="vo-pct-track">`
+    + `<i style="width:${Math.max(1.5, Math.min(100, p)).toFixed(2)}%;background:${color}"></i>`
+    + `</div><span class="vo-pct-num" style="color:${color}">${p.toFixed(2)}%${flag}</span></div></td>`;
+}
+function valuationOverviewHtml(ov){
+  if(!ov || !Array.isArray(ov.indexes) || !ov.indexes.length){
+    return '<div class="val-empty" data-val-empty style="padding:42px 12px;text-align:center;color:var(--muted);font-size:13px">暂无估值总览数据</div>';
+  }
+  const thresholds = ov.thresholds || {'3y':700, '5y':1180, '10y':2400};
+  const pe3 = [];
+  let rowCount = 0;
+  ov.indexes.forEach(ix=>(ix.rows||[]).forEach(r=>{
+    rowCount++;
+    if(r.kind === 'pe' || r.kind === 'pb'){
+      const p = voNum(r.pct_3y);
+      if(p != null) pe3.push(p);
+    }
+  }));
+  const low30 = pe3.filter(v=>v <= 30).length;
+  const low20 = pe3.filter(v=>v <= 20).length;
+  const high70 = pe3.filter(v=>v >= 70).length;
+  const high80 = pe3.filter(v=>v > 80).length;
+  const rowsHtml = [];
+  ov.indexes.forEach((ix, gi)=>{
+    const rows = ix.rows || [];
+    rows.forEach((r, j)=>{
+      const cls = ['vo-row', r.kind === 'premium' ? 'vo-prem-row' : 'vo-metric-row'];
+      if(gi % 2 === 1) cls.push('vo-grp-alt');
+      if(r.highlight) cls.push('vo-hl-row');
+      if(r.focus) cls.push('vo-focus-row');
+      if(j === 0) cls.push('vo-sep');
+      const idxTd = j === 0
+        ? `<td class="vo-idx" rowspan="${rows.length}"><div class="vo-idx-name">${esc(ix.name)}</div>`
+          + `<span class="vo-idx-grp">${esc(ix.group || '')}</span></td>`
+        : '';
+      let metricHtml;
+      if(r.kind === 'premium'){
+        metricHtml = (r.highlight ? '<span class="vo-star">★</span>' : '')
+          + `<span class="vo-prem-name">${esc(r.metric)}</span>`;
+      }else{
+        metricHtml = (r.focus ? '<span class="vo-focus-mark">◆</span>' : '')
+          + `<span class="vo-badge ${r.kind}">${esc(r.metric)}</span>`;
+      }
+      const st = voStatus(r.pct_3y, r.invert);
+      const stHtml = st
+        ? `<span class="vo-status" style="color:${st.color};background:${st.color}1f;border:1px solid ${st.color}66">${st.label}</span>`
+        : '<span class="vo-na">—</span>';
+      const pctTds = VO_WINDOWS.map(([k, lab])=>voPctCell(r, k, lab, thresholds)).join('');
+      rowsHtml.push(
+        `<tr class="${cls.join(' ')}" data-vo-index="${esc(ix.name)}" data-vo-metric="${esc(r.metric)}">`
+        + `${idxTd}<td class="vo-metric">${metricHtml}</td>`
+        + `<td class="vo-val">${voValueHtml(r)}</td>`
+        + `<td class="vo-status-td">${stHtml}</td>${pctTds}`
+        + `<td class="vo-date">${esc(r.date || '—')}</td></tr>`
+      );
+    });
+  });
+  const idxCount = ov.indexes.length;
+  return `<div class="vo-wrap" data-val-overview>`
+    + `<div class="vo-head"><div class="vo-window">统计窗口：<b>近3年</b> / <b>近5年</b> / <b>近10年</b>（固定自然日滚动窗口，截至各指标最新交易日）</div>`
+    + `<div class="vo-legend">估值温度：`
+    + `<span class="vo-lg"><i style="background:#35c98b"></i>0–20 低估/性价比高</span>`
+    + `<span class="vo-lg"><i style="background:#86cf6f"></i>20–40 偏低</span>`
+    + `<span class="vo-lg"><i style="background:#f4c430"></i>40–60 中性</span>`
+    + `<span class="vo-lg"><i style="background:#f97316"></i>60–80 偏高</span>`
+    + `<span class="vo-lg"><i style="background:#ef4444"></i>80–100 高估/性价比低</span></div></div>`
+    + `<div class="vo-summary">`
+    + `<div class="vo-stat vo-b"><div class="k">覆盖指数</div><div class="v">${idxCount}<small>个</small></div></div>`
+    + `<div class="vo-stat"><div class="k">指标行数（同表展示）</div><div class="v">${rowCount}<small>行 = PE/PB 24 + 额外 5</small></div></div>`
+    + `<div class="vo-stat vo-g"><div class="k">PE/PB 近3年百分位 ≤30%</div><div class="v">${low30}<small>项（其中 ≤20% ${low20} 项）</small></div></div>`
+    + `<div class="vo-stat vo-r"><div class="k">PE/PB 近3年百分位 ≥70%</div><div class="v">${high70}<small>项（其中 &gt;80% ${high80} 项）</small></div></div>`
+    + `</div>`
+    + `<div class="vo-sec"><h3>全部指数 PE / PB 百分位 + 中证红利、沪深300 风险溢价率 / 股息率 / 股息溢价率</h3>`
+    + `<span class="sub">额外指标排在对应指数的 PE/PB 下方，同一张表展示</span></div>`
+    + `<div class="vo-foot">颜色统一为「估值温度」：绿=便宜/性价比高，红=贵/性价比低。`
+    + `<b>PE / PB</b>：百分位越低越绿（便宜）、越高越红（贵）；`
+    + `<b>风险溢价率 / 股息率 / 股息溢价率</b>（浅金底行）：百分位越高越绿（性价比高）、越低越红（性价比低）。`
+    + `带 <sup class="vo-short">*</sup> 表示该窗口历史样本不足，按已有样本计算（悬停百分位可看样本天数）；`
+    + `<span class="vo-star">★</span> 浅金高亮行突出展示：<b>沪深300 风险溢价率</b>、<b>中证红利 股息溢价率</b>；`
+    + `<span class="vo-focus-mark">◆</span> 蓝底行区别显示：<b>上证指数 PE</b>、<b>科创50 PE</b>、<b>创业板指 PE</b>。`
+    + `<b>估值状态</b>列按<b>近3年百分位</b>五档划分（0–20 低估 / 20–40 偏低 / 40–60 中性 / 60–80 偏高 / 80–100 高估）；`
+    + `风险溢价率、股息率、股息溢价率的百分位越高越便宜，按反向（100 − 百分位）映射估值状态。</div>`
+    + `<div class="vo-table-wrap"><table class="vo-table"><colgroup>`
+    + `<col style="width:9%"><col style="width:9.5%"><col style="width:6.5%"><col style="width:7.2%">`
+    + `<col style="width:19.6%"><col style="width:19.6%"><col style="width:19.6%"><col style="width:9%">`
+    + `</colgroup><thead><tr><th>指数</th><th>指标</th><th>当前值</th><th>估值状态</th>`
+    + `<th>近3年百分位</th><th>近5年百分位</th><th>近10年百分位</th><th>数据截至</th></tr></thead>`
+    + `<tbody>${rowsHtml.join('')}</tbody></table></div>`
+    + `<div class="vo-note">`
+    + `<div class="vo-nrow"><span class="no">口径</span><span><b>百分位</b>：沿用现有 <code>trade_risk_premium_percentile</code> 的固定滚动窗口（近3年 / 近5年 / 近10年，自然日回推并含端点，终点为各序列最新交易日），公式 <code>(窗口内低于当前值天数 + 0.5 × 等于当前值天数) ÷ 窗口有效样本天数 × 100</code>；窗口历史不足按已有样本计算并在 n 字段记录。PE/PB 为当日值在近 N 年历史中的百分位，越高代表估值越贵；风险溢价率、股息率、股息溢价率的定义均为「数值越高 → 股票相对债券越有吸引力」，故其百分位越高代表性价比越高。</span></div>`
+    + `<div class="vo-nrow"><span class="no">范围</span><span><b>指数范围（${idxCount} 个）</b>：万得全A、上证指数、沪深300、中证红利、科创50、科创综指、创业板指、中证500、中证1000、中证2000、纳斯达克100、标普500，每指数展示 PE、PB。中证红利追加 <b>风险溢价率、股息率、股息溢价率</b> 3 行；沪深300 追加 <b>风险溢价率、股息溢价率</b> 2 行（<b>不含股息率</b>）。合计 ${rowCount} 行。</span></div>`
+    + `<div class="vo-nrow"><span class="no">数据</span><span>数据取自本地库 <code>trade_risk_premium_percentile</code> 每序列最新一行；PE/PB 截至 ${esc(ov.updated?.pe_pb || '—')}，权益溢价/股息类截至 ${esc(ov.updated?.premium || '—')}。中证红利股息溢价率由「股息率 − 10年期国债收益率」计算；沪深300 不展示股息率、不新增其它序列。本 Tab 为固定近3/5/10年窗口，不随顶部日期区间变化。</span></div>`
+    + `</div></div>`;
+}
 function valuationKpiHtml(chart){
   const st = chart.stats || {};
   const ir = st.index_return || {};
@@ -6547,6 +6683,31 @@ function renderDash(){
   if(!State.DB[grp]) return;
   const view = $('.view.active'); if(!view) return;
   const box = view.querySelector('[data-dash-charts]'); if(!box) return;
+  // 估值总览：固定近3/5/10年窗口的汇总表格（非图表）；隐藏日期区间工具栏与旧口径说明
+  if(grp==='valuation'){
+    const vdim = VAL_DIMS.some(x=>x[0]===State.valDim) ? State.valDim : 'overview';
+    const ctl = view.querySelector('.ctl-params');
+    const valNotes = view.querySelector('[data-val-notes]');
+    if(vdim==='overview'){
+      if(ctl) ctl.style.display = 'none';
+      if(valNotes) valNotes.style.display = 'none';
+      box.classList.add('val-overview-mode');
+      const ov = State.DB[grp].overview;
+      box.innerHTML = valuationOverviewHtml(ov);
+      const vmeta = view.querySelector('[data-dash-meta]');
+      if(vmeta){
+        const u = (ov && ov.updated) || {};
+        vmeta.textContent = (u.pe_pb || u.premium)
+          ? `数据截至 PE/PB ${u.pe_pb || '—'} · 溢价/股息 ${u.premium || '—'} · 固定窗口 近3/5/10年`
+          : '暂无估值总览数据';
+      }
+      syncValDimTabs(view);
+      return;
+    }
+    if(ctl) ctl.style.display = '';
+    if(valNotes) valNotes.style.display = '';
+    box.classList.remove('val-overview-mode');
+  }
   const months = readQuickMonths(view, 12);
   // 宏观 / ETF / 交易统一用日期框的绝对区间过滤（快捷范围会写入日期框）；融资回报按年度全量展示
   const range = grp==='financing' ? {start:'', end:''} : chartRange(view);
@@ -6556,7 +6717,7 @@ function renderDash(){
   if(grp==='etf') allCharts = allCharts.filter(c=>c.dim===State.etfDim);
   // 估值顶部指数标签：只显示当前指数 Tab 的图表，并按 Tab 内顺序重编「图N」
   if(grp==='valuation'){
-    const dim = VAL_DIMS.some(x=>x[0]===State.valDim) ? State.valDim : 'wind_a';
+    const dim = VAL_DIMS.some(x=>x[0]===State.valDim) ? State.valDim : 'overview';
     const picked = allCharts.filter(c=>valChartDim(c)===dim || valChartDim(c)==='all');
     if(picked.length || allCharts.some(c=>valChartDim(c))) allCharts = picked;
     allCharts = allCharts.map((c,i)=>({...c,

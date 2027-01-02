@@ -1701,9 +1701,11 @@ function dashGroupParams(group){
   }else{
     q.set('months', String(months));
     if(group==='valuation'){
-      // 估值接口只返回当前 Tab 的图，切 Tab 需带 dim 重新请求
-      const dim = VAL_DIMS.some(x=>x[0]===State.valDim) ? State.valDim : 'wind_a';
+      // 估值接口只返回当前 Tab 的数据，切 Tab 需带 dim 重新请求
+      const dim = VAL_DIMS.some(x=>x[0]===State.valDim) ? State.valDim : 'overview';
       q.set('dim', dim);
+      // 估值总览为固定近3/5/10年窗口，不随顶部日期区间变化，不带 start/end
+      if(dim==='overview') return q.toString();
     }
     // 日交易与其它看板一致：由 months + start/end 驱动，6 图共用所选日期区间
   }
@@ -1734,7 +1736,7 @@ async function _loadDashboardGroupOnce(group, key, force){
     const data = group==='bond'
       ? {charts:res.charts||[], terms:res.terms||[], default_terms:res.default_terms||[]}
       : group==='valuation'
-        ? {charts:res.charts||[], summary:res.summary||{}, meta:res.meta||{}}
+        ? {charts:res.charts||[], summary:res.summary||{}, meta:res.meta||{}, overview:res.overview||null}
         : {charts:res.charts||[]};
     State.DB[group] = data;
     State.DASH_GROUP_KEYS[group] = key;

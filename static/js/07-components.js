@@ -819,7 +819,7 @@ const ETF_DIMS = [['huijin','汇金'],['gold','黄金'],['broad','宽基']];
 const ETF_PERIODS = [['day','日'],['week','周'],['month','月']];
 const MACRO_DIMS = [['macro','中国'],['macro_us','美国'],['fund','基金行业']];
 // 估值顶部指数 Tab：万得全A / 沪深300 / 中证红利 / 科技 / 中小盘 / 海外（对应图表归入各自 Tab）
-const VAL_DIMS = [['wind_a','万得全A'],['hs300','沪深300'],['sh','上证指数'],['csi_dividend','中证红利'],['tech','科技'],['mid','中小盘'],['overseas','海外']];
+const VAL_DIMS = [['overview','估值总览'],['wind_a','万得全A'],['hs300','沪深300'],['sh','上证指数'],['csi_dividend','中证红利'],['tech','科技'],['mid','中小盘'],['overseas','海外']];
 // 图归属 Tab：优先按后端 dim（指数 PE 分组），其次按 index_name，缺失时按图表 id 前缀兜底
 function valChartDim(c){
   const dim = String(c?.dim||'');
@@ -861,7 +861,7 @@ function syncMacroDimTabs(view){
   });
 }
 function syncValDimTabs(view){
-  const cur = VAL_DIMS.some(x=>x[0]===State.valDim) ? State.valDim : 'wind_a';
+  const cur = VAL_DIMS.some(x=>x[0]===State.valDim) ? State.valDim : 'overview';
   (view||$('.view.active'))?.querySelectorAll('.val-dim-tab').forEach(b=>{
     b.classList.toggle('active', b.dataset.valDim===cur);
   });

@@ -395,6 +395,31 @@ function renderDash(){
   if(!State.DB[grp]) return;
   const view = $('.view.active'); if(!view) return;
   const box = view.querySelector('[data-dash-charts]'); if(!box) return;
+  // 估值总览：固定近3/5/10年窗口的汇总表格（非图表）；隐藏日期区间工具栏与旧口径说明
+  if(grp==='valuation'){
+    const vdim = VAL_DIMS.some(x=>x[0]===State.valDim) ? State.valDim : 'overview';
+    const ctl = view.querySelector('.ctl-params');
+    const valNotes = view.querySelector('[data-val-notes]');
+    if(vdim==='overview'){
+      if(ctl) ctl.style.display = 'none';
+      if(valNotes) valNotes.style.display = 'none';
+      box.classList.add('val-overview-mode');
+      const ov = State.DB[grp].overview;
+      box.innerHTML = valuationOverviewHtml(ov);
+      const vmeta = view.querySelector('[data-dash-meta]');
+      if(vmeta){
+        const u = (ov && ov.updated) || {};
+        vmeta.textContent = (u.pe_pb || u.premium)
+          ? `数据截至 PE/PB ${u.pe_pb || '—'} · 溢价/股息 ${u.premium || '—'} · 固定窗口 近3/5/10年`
+          : '暂无估值总览数据';
+      }
+      syncValDimTabs(view);
+      return;
+    }
+    if(ctl) ctl.style.display = '';
+    if(valNotes) valNotes.style.display = '';
+    box.classList.remove('val-overview-mode');
+  }
   const months = readQuickMonths(view, 12);
   // 宏观 / ETF / 交易统一用日期框的绝对区间过滤（快捷范围会写入日期框）；融资回报按年度全量展示
   const range = grp==='financing' ? {start:'', end:''} : chartRange(view);
@@ -404,7 +429,7 @@ function renderDash(){
   if(grp==='etf') allCharts = allCharts.filter(c=>c.dim===State.etfDim);
   // 估值顶部指数标签：只显示当前指数 Tab 的图表，并按 Tab 内顺序重编「图N」
   if(grp==='valuation'){
-    const dim = VAL_DIMS.some(x=>x[0]===State.valDim) ? State.valDim : 'wind_a';
+    const dim = VAL_DIMS.some(x=>x[0]===State.valDim) ? State.valDim : 'overview';
     const picked = allCharts.filter(c=>valChartDim(c)===dim || valChartDim(c)==='all');
     if(picked.length || allCharts.some(c=>valChartDim(c))) allCharts = picked;
     allCharts = allCharts.map((c,i)=>({...c,

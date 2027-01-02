@@ -19,12 +19,12 @@ const State = {
        running:false, server_time:'', last_trade_date:'' },
   DB: { macro:{charts:[]}, macro_us:{charts:[]}, fund:{charts:[]}, etf:{charts:[]},
         trade:{charts:[]}, breadth:{charts:[]}, bond:{charts:[],terms:[],default_terms:[]},
-        valuation:{charts:[],summary:{}} },
+        valuation:{charts:[],summary:{},overview:null} },
   LAST: '', WEEK_START: '',
   // 股指期货看板口径：current=当前主力单合约（默认）/ rolling=滚动主力
   futuresMode: 'current',
-  // 估值看板顶部分指数 Tab：wind_a=万得全A（默认）/ hs300=沪深300 / csi_dividend=中证红利
-  valDim: 'wind_a',
+  // 估值看板顶部 Tab：overview=估值总览（默认）/ wind_a=万得全A / hs300=沪深300 / sh=上证指数 / csi_dividend=中证红利 / tech / mid / overseas
+  valDim: 'overview',
 
   /* ---------------- 定时调度 ---------------- */
   SCHED_WINDOWS: {macro:{start:'',end:'',months:1}, etf:{start:'',end:'',days:1}, index:{start:'',end:''}, trade:{start:'',end:''}, last_trade_date:''},

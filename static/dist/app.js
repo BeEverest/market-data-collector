@@ -2291,6 +2291,7 @@ async function loadPreview(kind, opts={}){
       high_low:['交易日期','20日新高家数','20日新低家数','60日新高家数','60日新低家数','120日新高家数','120日新低家数','数据来源','采集时间'],
       ma_stats:['交易日期','5日均线上方占比(%)','20日均线上方占比(%)','60日均线上方占比(%)','5日均线上方家数(家)','20日均线上方家数(家)','60日均线上方家数(家)','当日参与统计股票数(只)','自算成分股总数(只)','数据来源','采集时间'],
       hs300_dd:['交易日期','回撤超50%占比(%)','回撤超50%只数(家)','有效样本数(只)','沪深300收盘(点)','数据来源','采集时间'],
+      fear_greed:['交易日期','恐贪指数','情绪档位','数据来源','采集时间'],
       congestion:['交易日期','收盘价','前5%成交额(万亿)','全A成交额(万亿)','成交集中度前5%(%)','数据来源','采集时间'],
       risk_premium:['交易日期','万得全A风险溢价(%)','万得全A股息溢价(%)','沪深300风险溢价(%)','沪深300股息溢价(%)','中证红利风险溢价(%)','中证红利股息率(%)','中证红利股息溢价(%)','万得全A收盘','沪深300收盘','中证红利收盘','数据来源','采集时间'],
       index_pe:['交易日期','科创50PE(倍)','创业板指PE(倍)','上证指数PE(倍)','科创综指PE(倍)','中证500PE(倍)','中证1000PE(倍)','中证2000PE(倍)','纳斯达克100PE(倍)','标普500PE(倍)','沪深300PE(倍)','中证红利PE(倍)','万得全APE(倍)','数据来源','采集时间'],
@@ -2307,12 +2308,24 @@ async function loadPreview(kind, opts={}){
       cols = colsMap[kind] || Object.keys(res.rows?.[0]||{});
     }
     const cellFmt = (v,k) => {
+      if(typeof v==='number' && k==='恐贪指数') return v.toFixed(2);
       if(typeof v==='number' && typeof k==='string' && k.startsWith('回撤超50%占比')) return v.toFixed(2);
       if(typeof v==='number' && typeof k==='string' && k.includes('占比(%)')) return v.toFixed(1);
       if(typeof v==='number') return Number.isInteger(v)?fmt(v):v.toLocaleString('zh-CN',{maximumFractionDigits:2});
       return (v==null||v==='')?'—':v;
     };
-    const picked = (res.rows||[]).map(r=>cols.map(k=>cellFmt(r[k],k)));
+    const isFgPreview = kind==='trade' && String(opts.code||'').toLowerCase()==='fear_greed';
+    // 恐贪指数预览：情绪档位按五档配色区分（徽标 + 数值同色），与图1/注释口径一致
+    const picked = (res.rows||[]).map(r=>{
+      const mood = isFgPreview ? breadthMoodMeta(r['情绪档位']) : null;
+      return cols.map(k=>{
+        if(isFgPreview && k==='情绪档位' && r[k] != null && r[k] !== '')
+          return breadthMoodBadgeHtml(r[k]);
+        if(isFgPreview && mood && k==='恐贪指数' && typeof r[k]==='number')
+          return `<span class="fg-num" style="color:${mood.color}">${r[k].toFixed(2)}</span>`;
+        return cellFmt(r[k], k);
+      });
+    });
     State.DATA_TABS[kind] = [cols, picked];
     return res;
   } catch(e){ console.warn('loadPreview '+kind, e); }
@@ -2708,13 +2721,13 @@ function previewCodeOptions(kind){
   }
   if(kind==='etf') return (State.ETF_CFG.items||[]).map(x=>({v:x.code, l:`${x.code} ${x.name||''}`.trim()}));
   if(kind==='index') return (State.INDEX_CFG.items||[]).map(x=>({v:x.code, l:`${x.code} ${x.name||''}`.trim()}));
-  if(kind==='trade') return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','权益溢价（7 指标）'],['index_pe','估值（指数PE）'],['index_pb','估值（指数PB）'],['index_roe','估值（指数ROE）'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差'],['high_low','20/60/120日新高新低'],['ma_stats','5/20/60日均线统计'],['hs300_dd','沪深300回撤超50%占比']].map(([v,l])=>({v,l}));
+  if(kind==='trade') return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','权益溢价（7 指标）'],['index_pe','估值（指数PE）'],['index_pb','估值（指数PB）'],['index_roe','估值（指数ROE）'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差'],['high_low','20/60/120日新高新低'],['ma_stats','5/20/60日均线统计'],['hs300_dd','沪深300回撤超50%占比'],['fear_greed','恐贪指数']].map(([v,l])=>({v,l}));
   return [];
 }
 /* 精确采集代码下拉项：交易类别补充采集专用标签（预览 Tab 仍用 previewCodeOptions） */
 function precCodeOptions(kind){
   if(kind==='trade'){
-    return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','权益溢价与指数估值（35 项可选）'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差'],['index_roe','指数ROE_TTM（日频 11 指数）'],['high_low','20/60/120日新高新低（日频）'],['ma_stats','5/20/60日均线统计（日频）'],['hs300_dd','沪深300回撤超50%占比（日频）']].map(([v,l])=>({v,l}));
+    return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','权益溢价与指数估值（35 项可选）'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差'],['index_roe','指数ROE_TTM（日频 11 指数）'],['high_low','20/60/120日新高新低（日频）'],['ma_stats','5/20/60日均线统计（日频）'],['hs300_dd','沪深300回撤超50%占比（日频）'],['fear_greed','恐贪指数（日频）']].map(([v,l])=>({v,l}));
   }
   if(kind==='macro'){
     // 公募基金行业在精确采集里表示「采集全部 AMAC 指标」，不沿用预览的「合并查看」文案
@@ -2934,8 +2947,9 @@ function previewView(kind){
   if(kind==='financing') return financingPreviewView();
   const names = {macro:'宏观数据',etf:'ETF 日频',index:'指数日线',trade:'日交易',files:'输出文件'};
   const tabs = kind==='trade' ? tradeTableTabs(State.PREVIEW_STATE.trade.code) : '';
+  const note = kind==='trade' ? '<div class="fear-greed-note" data-preview-note style="display:none"></div>' : '';
   return `<div class="card"><div class="card-header"><h3><i class="ti ti-table" style="color:var(--blue)"></i> ${names[kind]}</h3></div>
-    <div class="card-body">${tabs}<div style="margin-bottom:10px">${filterBar(kind)}</div>
+    <div class="card-body">${tabs}${note}<div style="margin-bottom:10px">${filterBar(kind)}</div>
     <div class="${kind==='trade'?'em-table':''}" data-preview-table="${kind}"></div><div data-preview-pager="${kind}"></div></div></div>`;
 }
 /* 采集量统计：采集指标选项（按采集类型级联，来自真实 collection_stat 行） */
@@ -3137,6 +3151,28 @@ function renderPreviewTable(kind){
     return;
   }
   const box=document.querySelector(`[data-preview-table="${kind}"]`); if(!box) return;
+  if(kind==='trade'){
+    // 恐贪指数页签：注释 0–100 数值范围与情绪五档含义（其余表隐藏）
+    const note = document.querySelector('#v-prev-trade [data-preview-note]');
+    if(note){
+      const tc = State.PREVIEW_STATE.trade?.code || 'exchange';
+      if(tc === 'fear_greed'){
+        const moods = (typeof BREADTH_MOODS !== 'undefined') ? BREADTH_MOODS : [];
+        const moodLegend = moods.map(m=>`<span class="mood-pill" `
+          + `style="color:${m.color};background:${m.color}22;border:1px solid ${m.color}66">`
+          + `${m.lo}–${m.hi} ${esc(m.label)}</span>`).join(' ');
+        note.innerHTML = '<b>恐贪指数范围含义</b>：取值 <code>0–100</code>，数值越低越恐惧、越高越贪婪，'
+          + '<code>50</code> 为多空中立；情绪五档：'
+          + (moodLegend || '<code>0–10 极度恐惧</code> / <code>10–30 恐惧</code> / '
+            + '<code>30–70 中立</code> / <code>70–90 贪婪</code> / <code>90–100 极度贪婪</code>')
+          + '（下方表格按档位着色区分；情绪档位为展示派生，不落库）。仅采集恐贪指数本身，不含上证指数收盘与构成因子。';
+        note.style.display = '';
+      }else{
+        note.innerHTML = '';
+        note.style.display = 'none';
+      }
+    }
+  }
   const [cols,rows]=State.DATA_TABS[kind]||[[],[]];
   const sortOpts = kind==='files' ? {} : {sortFirst:kind, sortOrder:State.PREVIEW_STATE[kind]?.order||'desc'};
   // 两融表列名都带单位（融资余额(亿) 这类），按东财页面拆成「名称 / 单位」两行
@@ -3775,7 +3811,7 @@ const VIEWS = {
       + `<div class="card"><div class="card-header"><h3><i class="ti ti-list-check" style="color:var(--blue)"></i> 交易源目录（参考）</h3><span class="sub">采集层原始数据源 · 计算层据此派生 11 项交易指标</span></div><div class="card-body">
         <div class="table-responsive">${tbl(['代码','数据源名称','接口','单位','粒度','字段说明','来源'],
           cat.map(x=>[esc(x.code), esc(x.name), esc(x.iface), esc(x.unit), esc(x.granularity), esc(x.fields||'—'), esc(x.source||'—')]))}</div>
-        <div class="formula-note" style="margin-top:10px">交易原始表（exchange / margin / snapshot / breadth / congestion / risk_premium / bond_yield / index_futures / index_roe / high_low / ma_stats / hs300_dd；A股总市值 a_share_mc 由交易计算从交易所概况生成）为权威数据，**永不清理**；宏观指标由计算层从原始表重算。A股总市值（A_SHARE_MC）由月度宏观采集改为交易计算生成，月末值供 A股总市值/M2 与巴菲特指标派生。</div>
+        <div class="formula-note" style="margin-top:10px">交易原始表（exchange / margin / snapshot / breadth / congestion / risk_premium / bond_yield / index_futures / index_roe / high_low / ma_stats / hs300_dd / fear_greed；A股总市值 a_share_mc 由交易计算从交易所概况生成）为权威数据，**永不清理**；宏观指标由计算层从原始表重算。A股总市值（A_SHARE_MC）由月度宏观采集改为交易计算生成，月末值供 A股总市值/M2 与巴菲特指标派生。</div>
       </div></div>`;
   },
 
@@ -3832,10 +3868,10 @@ const VIEWS = {
   tradecalc:()=>`<div class="trigger-grid">
     <div class="trigger-card"><div class="tc-head"><h3>🔁 手动重算 <small>兜底</small></h3><span class="badge bg-blue-lt">已就绪</span></div><div class="tc-body">
       <div class="tc-row"><button class="btn btn-primary btn-sm" data-act="trade-recalc-all">重新计算全部</button><label class="prec-field">按交易日 <input class="prec-input" type="date" value="${State.LAST}" style="width:130px" data-trade-recalc-date></label><button class="btn btn-sm" data-act="trade-recalc-date">重算该日</button></div>
-      <div class="tc-note"><b>计算范围</b>：读取交易原始表（exchange / margin / snapshot / breadth / congestion / risk_premium / bond_yield / index_futures / index_roe / high_low / ma_stats / hs300_dd），重算 11 项交易指标写入 trade_observation，并派生中证红利股息溢价率、计算权益溢价与指数估值 35 指标 × 6 窗口百分位写入 trade_risk_premium_percentile；同时由交易所概况原始值生成/刷新「A股总市值（沪深）」表（a_share_mc）。<br>「重新计算全部」：覆盖全部有原始数据的交易日，整表替换；「重算该日」：仅覆盖所选交易日。「交易指标最新值」「A股总市值（沪深）」与「权益溢价百分位」即上述计算结果；原始表只读不改、永不清理，差分/占比分母始终基于原始值计算。</div></div></div>
+      <div class="tc-note"><b>计算范围</b>：读取交易原始表（exchange / margin / snapshot / breadth / congestion / risk_premium / bond_yield / index_futures / index_roe / high_low / ma_stats / hs300_dd / fear_greed），重算 11 项交易指标写入 trade_observation，并派生中证红利股息溢价率、计算权益溢价与指数估值 35 指标 × 6 窗口百分位写入 trade_risk_premium_percentile；同时由交易所概况原始值生成/刷新「A股总市值（沪深）」表（a_share_mc）。<br>「重新计算全部」：覆盖全部有原始数据的交易日，整表替换；「重算该日」：仅覆盖所选交易日。「交易指标最新值」「A股总市值（沪深）」与「权益溢价百分位」即上述计算结果；原始表只读不改、永不清理，差分/占比分母始终基于原始值计算。</div></div></div>
     <div class="trigger-card"><div class="tc-head"><h3>📊 原始数据覆盖</h3></div><div class="tc-body">
       <div class="tc-row"><span class="hint">交易所概况 / 两融账户 / 全A个股快照 · 共 ${fmt(State.S.trade_rows)} 交易日</span></div>
-      <div class="tc-note">全A个股快照与股指期货持仓与基差由独立定时任务每日采集当天（快照 18:00 实时、股指期货 17:00 中金所收盘后发布），不纳入主调度；快照历史交易日可用「精确采集」指定日期走历史行情补数（新浪历史行情主源 + 东财兜底，逐股补数，需库内已有快照代码清单）；集中度与涨跌家数自采集日起累计。交易原始表：exchange / margin / snapshot / breadth / congestion / risk_premium / bond_yield / index_futures（股指期货持仓与基差，IF/IH/IC/IM，2024-01-01 起）/ index_roe / high_low / ma_stats / hs300_dd；A股总市值（沪深）不再单独采集，由交易计算从交易所概况生成并写入 a_share_mc 原始表；其中 risk_premium 长表同时存放权益溢价 11 项（含 4 条派生 ERP）、指数 PE 12 项（含 pe_sh / pe_hs300 / pe_zzhl / pe_wind_a）与指数 PB 12 项（pb_*，与 PE 同一指数清单）；index_roe 为 11 指数 ROE_TTM（万得全A 不采）。</div></div></div></div>
+      <div class="tc-note">全A个股快照与股指期货持仓与基差由独立定时任务每日采集当天（快照 18:00 实时、股指期货 17:00 中金所收盘后发布），不纳入主调度；快照历史交易日可用「精确采集」指定日期走历史行情补数（新浪历史行情主源 + 东财兜底，逐股补数，需库内已有快照代码清单）；集中度与涨跌家数自采集日起累计。交易原始表：exchange / margin / snapshot / breadth / congestion / risk_premium / bond_yield / index_futures（股指期货持仓与基差，IF/IH/IC/IM，2024-01-01 起）/ index_roe / high_low / ma_stats / hs300_dd / fear_greed（恐贪指数，日频 0~100，仅采恐贪指数本身）；A股总市值（沪深）不再单独采集，由交易计算从交易所概况生成并写入 a_share_mc 原始表；其中 risk_premium 长表同时存放权益溢价 11 项（含 4 条派生 ERP）、指数 PE 12 项（含 pe_sh / pe_hs300 / pe_zzhl / pe_wind_a）与指数 PB 12 项（pb_*，与 PE 同一指数清单）；index_roe 为 11 指数 ROE_TTM（万得全A 不采）。</div></div></div></div>
     <div class="card"><div class="card-header"><h3><i class="ti ti-list-check" style="color:var(--blue)"></i> 交易指标最新值</h3><span class="sub">${State.LAST}</span></div><div class="card-body">${tbl(['指标代码','指标名称','最新值','单位','数据来源'],State.TRADE_LATEST)}</div></div>
     <div class="card" data-trade-mktcap-card><div class="card-header"><h3><i class="ti ti-database" style="color:var(--blue)"></i> A股总市值（沪深）</h3><span class="sub">由交易计算从交易所概况生成 · 单位：万亿元 · 按日期明细</span></div><div class="card-body">
       <div class="ctl-params" style="margin-bottom:10px">
@@ -7659,6 +7695,35 @@ function handleAction(act, btn, e){
  */
 const BREADTH_COLORS = ['#5b9bff', '#f5b85c', '#35c98b'];
 const BREADTH_INDEX_COLOR = '#ffe066';
+const BREADTH_FG_COLOR = '#22d3ee';
+/* 恐贪指数情绪五档（官方阈值与配色；后端 chart.fear_greed.moods 提供时优先） */
+const BREADTH_MOODS = [
+  {lo:0, hi:10, label:'极度恐惧', color:'#00b070', band:'rgba(0,176,112,.08)'},
+  {lo:10, hi:30, label:'恐惧', color:'#5fb87a', band:'rgba(95,184,122,.07)'},
+  {lo:30, hi:70, label:'中立', color:'#f4c430', band:'rgba(244,196,48,.05)'},
+  {lo:70, hi:90, label:'贪婪', color:'#f97316', band:'rgba(249,115,22,.07)'},
+  {lo:90, hi:100, label:'极度贪婪', color:'#ef4444', band:'rgba(239,68,68,.09)'},
+];
+function breadthMoodOf(v, moods){
+  const n = breadthNum(v);
+  if(n == null) return null;
+  const list = (Array.isArray(moods) && moods.length) ? moods : BREADTH_MOODS;
+  return list.find(m=>n >= m.lo && n < m.hi) || list[list.length - 1];
+}
+/* 按数值或档位名称取情绪档位元数据（预览表沿用同一套阈值与配色） */
+function breadthMoodMeta(v, moods){
+  const list = (Array.isArray(moods) && moods.length) ? moods : BREADTH_MOODS;
+  if(typeof v === 'string' && v.trim() !== '' && !Number.isFinite(Number(v))){
+    return list.find(m=>m.label === v.trim()) || null;
+  }
+  return breadthMoodOf(v, moods);
+}
+function breadthMoodBadgeHtml(label, moods){
+  const text = esc(String(label == null || label === '' ? '—' : label));
+  const m = breadthMoodMeta(label, moods);
+  if(!m) return text;
+  return `<span class="mood-pill" style="color:${m.color};background:${m.color}22;border:1px solid ${m.color}66">${text}</span>`;
+}
 
 function breadthNum(v){
   if(v == null || v === '') return null;
@@ -7742,7 +7807,7 @@ function breadthPadAxis(floorZero){
   }};
 }
 
-function breadthKpiHtml(chart, cats, visible, idxVals, seriesData, statsMap, auxMap){
+function breadthKpiHtml(chart, cats, visible, idxVals, seriesData, statsMap, auxMap, fgInfo){
   const lastIdx = cats.length - 1;
   const lastDate = cats[lastIdx];
   let idxLatest = null;
@@ -7753,6 +7818,22 @@ function breadthKpiHtml(chart, cats, visible, idxVals, seriesData, statsMap, aux
   if(idxLatest != null){
     html += `<span class="bk-item"><i style="background:${BREADTH_INDEX_COLOR}"></i>${esc(chart.index_name || '指数')} `
       + `<b>${breadthIndexText(idxLatest)}</b> 点</span><span class="bk-sep">|</span>`;
+  }
+  if(fgInfo){
+    let fgLatest = null;
+    for(let i = fgInfo.vals.length - 1; i >= 0; i--){
+      if(breadthNum(fgInfo.vals[i]) != null){ fgLatest = fgInfo.vals[i]; break; }
+    }
+    if(fgLatest != null){
+      const mood = breadthMoodOf(fgLatest, fgInfo.moods);
+      html += `<span class="bk-item"><i style="background:${BREADTH_FG_COLOR}"></i>恐贪指数 `
+        + `<b>${Number(fgLatest).toFixed(2)}</b></span>`;
+      if(mood){
+        html += `<span class="bk-mood" style="color:${mood.color};background:${mood.band};border:1px solid ${mood.color}66" `
+          + `title="恐贪指数 0–100：越低越恐惧、越高越贪婪，50 为中立">${esc(mood.label)}</span>`;
+      }
+      html += `<span class="bk-sep">|</span>`;
+    }
   }
   visible.forEach((s, si)=>{
     const m = seriesData[si];
@@ -7873,12 +7954,29 @@ function renderBreadthSplitNode(node, chart, months){
   // 横轴日期：取可见序列日期并集；若未走日期框区间（months 传入）再按近 N 个月裁剪
   let cats = [];
   const seen = new Set();
+  const fg = (chart.fear_greed && typeof chart.fear_greed === 'object') ? chart.fear_greed : null;
+  const fgData = fg && Array.isArray(fg.data) ? fg.data : [];
+  const fgMoods = fg && Array.isArray(fg.moods) && fg.moods.length ? fg.moods : BREADTH_MOODS;
   visible.forEach(s=>(s.data || []).forEach(p=>{
     if(Array.isArray(p) && p[0] != null){
       const d = String(p[0]);
       if(!seen.has(d)){ seen.add(d); cats.push(d); }
     }
   }));
+  // 图1 叠加恐贪指数：其日期并入横轴（与新高/指数按日期并集对齐，缺值不插值）
+  fgData.forEach(p=>{
+    if(Array.isArray(p) && p[0] != null){
+      const d = String(p[0]);
+      if(!seen.has(d)){ seen.add(d); cats.push(d); }
+    }
+  });
+  // 指数日线日期并入横轴：图1 上证指数直接取指数日线，可比新高/恐贪覆盖更长区间
+  (chart.index_data || []).forEach(p=>{
+    if(Array.isArray(p) && p[0] != null){
+      const d = String(p[0]);
+      if(!seen.has(d)){ seen.add(d); cats.push(d); }
+    }
+  });
   cats.sort();
   if(months && months < 999 && cats.length){
     const end = new Date(cats[cats.length - 1] || State.LAST);
@@ -7917,9 +8015,14 @@ function renderBreadthSplitNode(node, chart, months){
     (s.data || []).forEach(p=>{ if(Array.isArray(p) && p[0] != null) m.set(String(p[0]), p[1]); });
     auxMap[s.key || s.name] = m;
   });
+  const hasFg = !!(fg && fgData.length);
+  const fgMap = new Map();
+  if(hasFg) fgData.forEach(p=>{ if(Array.isArray(p) && p[0] != null) fgMap.set(String(p[0]), p[1]); });
+  const fgVals = hasFg ? cats.map(d=>fgMap.has(d) ? fgMap.get(d) : null) : [];
+  const fgInfo = hasFg ? {vals:fgVals, moods:fgMoods} : null;
 
   if(kpiEl){
-    kpiEl.innerHTML = breadthKpiHtml(chart, cats, visible, idxVals, seriesData, statsMap, auxMap);
+    kpiEl.innerHTML = breadthKpiHtml(chart, cats, visible, idxVals, seriesData, statsMap, auxMap, fgInfo);
     kpiEl.style.display = '';
   }
   if(refEl){
@@ -7995,6 +8098,20 @@ function renderBreadthSplitNode(node, chart, months){
       {offset:0, color:'rgba(255,224,102,.14)'}, {offset:1, color:'rgba(255,224,102,.01)'}])},
     z:3,
   }];
+  // 图1 上图右侧叠加恐贪指数（0–100 固定刻度、从 0 开始）+ 情绪五档背景色带 + 30/70 分界 + 50 中立线
+  const fgSeries = hasFg ? [{
+    id:'brm_fg', name:'恐贪指数', type:'line', xAxisIndex:0, yAxisIndex:2, data:fgVals,
+    smooth:true, showSymbol:false, symbolSize:5, connectNulls:true,
+    lineStyle:{width:2, color:BREADTH_FG_COLOR}, itemStyle:{color:BREADTH_FG_COLOR},
+    markArea:{silent:true, animation:false,
+      data:fgMoods.map(m=>[{yAxis:m.lo, itemStyle:{color:m.band}}, {yAxis:m.hi}])},
+    markLine:{silent:true, symbol:'none', animation:false, data:[
+      {yAxis:30, lineStyle:{color:'#f4c430', type:'dashed', width:1.2, opacity:.75}, label:{show:false}},
+      {yAxis:70, lineStyle:{color:'#f97316', type:'dashed', width:1.2, opacity:.75}, label:{show:false}},
+      {yAxis:50, lineStyle:{color:'#93a9c6', type:'dotted', width:1.1, opacity:.6}, label:{show:false}},
+    ]},
+    z:4,
+  }] : [];
 
   const unit = chart.unit || '家';
   const dp = chart.dp;
@@ -8016,6 +8133,13 @@ function renderBreadthSplitNode(node, chart, months){
     html += `<div style="display:flex;justify-content:space-between;gap:22px;align-items:center">`
       + `<span style="display:inline-flex;align-items:center;gap:6px"><i style="width:8px;height:8px;border-radius:50%;background:${BREADTH_INDEX_COLOR};display:inline-block"></i>${esc(chart.index_name || '上证指数')}</span>`
       + `<b style="margin-left:auto;color:#fff">${breadthIndexText(idxVals[i])} ${idxUnit}</b></div>`;
+    if(hasFg){
+      const fv = fgVals[i];
+      const mood = breadthMoodOf(fv, fgMoods);
+      html += `<div style="display:flex;justify-content:space-between;gap:22px;align-items:center;margin-top:3px">`
+        + `<span style="display:inline-flex;align-items:center;gap:6px"><i style="width:8px;height:8px;border-radius:50%;background:${BREADTH_FG_COLOR};display:inline-block"></i>恐贪指数</span>`
+        + `<b style="margin-left:auto;color:#fff">${fv == null ? '—' : Number(fv).toFixed(2) + (mood ? ' · ' + mood.label : '')}</b></div>`;
+    }
     html += `<div style="margin-top:5px;border-top:1px solid rgba(155,176,204,.18);padding-top:2px"></div>`;
     visible.forEach((s, si)=>{
       const color = s.color || BREADTH_COLORS[si % BREADTH_COLORS.length];
@@ -8041,13 +8165,14 @@ function renderBreadthSplitNode(node, chart, months){
     backgroundColor:'transparent',
     textStyle:{color:'#e8f0fb'},
     grid:[
-      {left:64, right:28, top:44, height:'32%'},
-      {left:64, right:28, top:'55%', bottom:88},
+      {left:64, right:hasFg ? 56 : 28, top:44, height:'32%'},
+      {left:64, right:hasFg ? 56 : 28, top:'55%', bottom:88},
     ],
     axisPointer:{link:[{xAxisIndex:'all'}], lineStyle:{color:'#4a6b96', width:1}},
     legend:{
       top:4, left:'center', type:'scroll', itemWidth:15, itemHeight:8, itemGap:16,
-      textStyle:{fontSize:10.5, color:'#a8bad4'}, data:visible.map(s=>s.name),
+      textStyle:{fontSize:10.5, color:'#a8bad4'},
+      data:visible.map(s=>s.name).concat(hasFg ? ['恐贪指数'] : []),
     },
     tooltip:{
       trigger:'axis', axisPointer:{type:'cross', crossStyle:{color:'#4a6b96'}},
@@ -8082,6 +8207,15 @@ function renderBreadthSplitNode(node, chart, months){
        axisLabel:{...axisStyle, formatter:v=>Number(v).toLocaleString('zh-CN', {maximumFractionDigits:unit === '%' ? 2 : 0})},
        axisLine:{show:false}, axisTick:{show:false},
        splitLine:{show:true, lineStyle:{color:gridLine}}},
+      ...(hasFg ? [{
+        type:'value', gridIndex:0, position:'right', name:'恐贪指数 (0–100)',
+        min: breadthNum(fg.min) == null ? 0 : fg.min,
+        max: breadthNum(fg.max) == null ? 100 : fg.max,
+        interval:20,
+        nameTextStyle:{...axisStyle, color:BREADTH_FG_COLOR},
+        axisLabel:{...axisStyle, color:BREADTH_FG_COLOR, formatter:v=>Number(v).toFixed(0)},
+        axisLine:{show:false}, axisTick:{show:false}, splitLine:{show:false},
+      }] : []),
     ],
     dataZoom:[
       {type:'inside', xAxisIndex:[0, 1], start:0, end:100, zoomOnMouseWheel:true, moveOnMouseMove:true},
@@ -8091,7 +8225,7 @@ function renderBreadthSplitNode(node, chart, months){
        textStyle:{color:'#9fb3d1', fontSize:9.5},
        dataBackground:{lineStyle:{color:'#3a5a82', opacity:.5}, areaStyle:{color:'rgba(91,155,255,.12)'}}},
     ],
-    series:[...indSeries, ...thresholdSeries, ...indexSeries],
+    series:[...indSeries, ...thresholdSeries, ...indexSeries, ...fgSeries],
   }, {notMerge:true});
 
   ins.__breadthState = {cats, idxVals, chartId:chart.id};

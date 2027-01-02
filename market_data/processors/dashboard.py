@@ -2356,6 +2356,27 @@ def range_window_stats(dates: list[str], values: list, *,
 
 
 BREADTH_COLORS = ("#5b9bff", "#f5b85c", "#35c98b")
+BREADTH_FG_COLOR = "#22d3ee"
+# 恐贪指数情绪五档（官方阈值与配色）：0–10 极度恐惧 / 10–30 恐惧 / 30–70 中立 /
+# 70–90 贪婪 / 90–100 极度贪婪；数值越低越恐惧、越高越贪婪，50 为多空中立。
+FEAR_GREED_MOODS = (
+    {"lo": 0, "hi": 10, "label": "极度恐惧", "color": "#00b070", "band": "rgba(0,176,112,.08)"},
+    {"lo": 10, "hi": 30, "label": "恐惧", "color": "#5fb87a", "band": "rgba(95,184,122,.07)"},
+    {"lo": 30, "hi": 70, "label": "中立", "color": "#f4c430", "band": "rgba(244,196,48,.05)"},
+    {"lo": 70, "hi": 90, "label": "贪婪", "color": "#f97316", "band": "rgba(249,115,22,.07)"},
+    {"lo": 90, "hi": 100, "label": "极度贪婪", "color": "#ef4444", "band": "rgba(239,68,68,.09)"},
+)
+
+
+def fear_greed_mood(value) -> dict | None:
+    """按官方五档阈值把恐贪指数映射为情绪档位（展示派生，不落库）。"""
+    num = _clean_number(value)
+    if num is None:
+        return None
+    for mood in FEAR_GREED_MOODS:
+        if mood["lo"] <= num < mood["hi"]:
+            return mood
+    return FEAR_GREED_MOODS[-1] if num >= 100 else FEAR_GREED_MOODS[0]
 BREADTH_INDEX_COLOR = "#ffe066"
 BREADTH_THRESHOLD_COLOR = "#ff9f43"
 
@@ -2424,6 +2445,7 @@ def build_breadth_charts(high_low_df: pd.DataFrame | None = None,
                          ma_stats_df: pd.DataFrame | None = None,
                          hs300_dd_df: pd.DataFrame | None = None,
                          index_df: pd.DataFrame | None = None,
+                         fear_greed_df: pd.DataFrame | None = None,
                          months: int = 12, start: str | None = None,
                          end: str | None = None) -> list[dict]:
     """日交易看板「市场宽度与出清度」5 图：
@@ -2439,6 +2461,7 @@ def build_breadth_charts(high_low_df: pd.DataFrame | None = None,
     hl, _, _, _ = _date_window(high_low_df, months, start, end, "trade_date")
     ma, _, _, _ = _date_window(ma_stats_df, months, start, end, "trade_date")
     dd, _, _, _ = _date_window(hs300_dd_df, months, start, end, "trade_date")
+    fg, _, _, _ = _date_window(fear_greed_df, months, start, end, "trade_date")
 
     # 上证指数（000001）收盘价映射：指数表用中文列名（指数代码 / 交易日期 / 收盘价）
     idx_close: dict[str, float] = {}
@@ -2461,6 +2484,13 @@ def build_breadth_charts(high_low_df: pd.DataFrame | None = None,
         dates.sort()
         return _breadth_idx_pairs(dates, idx_close)
 
+    # 图1 上证指数：直接从指数日线（index_observation 000001）取所选窗口内全部交易日收盘价，
+    # 不再只对齐新高/恐贪日期，避免指数因其它序列缺日或滞后被截断。
+    idx_daily_df = pd.DataFrame(
+        {"trade_date": list(idx_close.keys()), "close": list(idx_close.values())})
+    idx_win, _, _, _ = _date_window(idx_daily_df, months, start, end, "trade_date")
+    idx_daily_pairs = _breadth_pairs(idx_win, "close")
+
     # ---- 图1：20/60/120日新高 ----
     high_series = [
         _breadth_series("20日新高", "20日", "nh20", BREADTH_COLORS[0],
@@ -2472,9 +2502,20 @@ def build_breadth_charts(high_low_df: pd.DataFrame | None = None,
     ]
     high_chart = _breadth_chart(
         "breadth_high", "图1：20/60/120日新高",
-        series=high_series, index_name="上证指数", index_data=_align_index(high_series),
+        series=high_series, index_name="上证指数", index_data=idx_daily_pairs,
         unit="家", dp=0, pct_lines=True,
     )
+    # 图1 上图叠加恐贪指数（右轴 0–100，固定从 0 开始）：与上证指数同图；
+    # 数据按交易日升序，缺值不插值；前端按日期并集与新高/指数对齐。
+    high_chart["fear_greed"] = {
+        "name": "恐贪指数",
+        "color": BREADTH_FG_COLOR,
+        "unit": "分",
+        "min": 0,
+        "max": 100,
+        "data": _breadth_pairs(fg, "fear_greed"),
+        "moods": [dict(m) for m in FEAR_GREED_MOODS],
+    }
 
     # ---- 图2：20/60/120日新低 ----
     low_series = [

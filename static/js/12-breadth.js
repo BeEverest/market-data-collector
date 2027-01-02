@@ -9,6 +9,35 @@
  */
 const BREADTH_COLORS = ['#5b9bff', '#f5b85c', '#35c98b'];
 const BREADTH_INDEX_COLOR = '#ffe066';
+const BREADTH_FG_COLOR = '#22d3ee';
+/* 恐贪指数情绪五档（官方阈值与配色；后端 chart.fear_greed.moods 提供时优先） */
+const BREADTH_MOODS = [
+  {lo:0, hi:10, label:'极度恐惧', color:'#00b070', band:'rgba(0,176,112,.08)'},
+  {lo:10, hi:30, label:'恐惧', color:'#5fb87a', band:'rgba(95,184,122,.07)'},
+  {lo:30, hi:70, label:'中立', color:'#f4c430', band:'rgba(244,196,48,.05)'},
+  {lo:70, hi:90, label:'贪婪', color:'#f97316', band:'rgba(249,115,22,.07)'},
+  {lo:90, hi:100, label:'极度贪婪', color:'#ef4444', band:'rgba(239,68,68,.09)'},
+];
+function breadthMoodOf(v, moods){
+  const n = breadthNum(v);
+  if(n == null) return null;
+  const list = (Array.isArray(moods) && moods.length) ? moods : BREADTH_MOODS;
+  return list.find(m=>n >= m.lo && n < m.hi) || list[list.length - 1];
+}
+/* 按数值或档位名称取情绪档位元数据（预览表沿用同一套阈值与配色） */
+function breadthMoodMeta(v, moods){
+  const list = (Array.isArray(moods) && moods.length) ? moods : BREADTH_MOODS;
+  if(typeof v === 'string' && v.trim() !== '' && !Number.isFinite(Number(v))){
+    return list.find(m=>m.label === v.trim()) || null;
+  }
+  return breadthMoodOf(v, moods);
+}
+function breadthMoodBadgeHtml(label, moods){
+  const text = esc(String(label == null || label === '' ? '—' : label));
+  const m = breadthMoodMeta(label, moods);
+  if(!m) return text;
+  return `<span class="mood-pill" style="color:${m.color};background:${m.color}22;border:1px solid ${m.color}66">${text}</span>`;
+}
 
 function breadthNum(v){
   if(v == null || v === '') return null;
@@ -92,7 +121,7 @@ function breadthPadAxis(floorZero){
   }};
 }
 
-function breadthKpiHtml(chart, cats, visible, idxVals, seriesData, statsMap, auxMap){
+function breadthKpiHtml(chart, cats, visible, idxVals, seriesData, statsMap, auxMap, fgInfo){
   const lastIdx = cats.length - 1;
   const lastDate = cats[lastIdx];
   let idxLatest = null;
@@ -103,6 +132,22 @@ function breadthKpiHtml(chart, cats, visible, idxVals, seriesData, statsMap, aux
   if(idxLatest != null){
     html += `<span class="bk-item"><i style="background:${BREADTH_INDEX_COLOR}"></i>${esc(chart.index_name || '指数')} `
       + `<b>${breadthIndexText(idxLatest)}</b> 点</span><span class="bk-sep">|</span>`;
+  }
+  if(fgInfo){
+    let fgLatest = null;
+    for(let i = fgInfo.vals.length - 1; i >= 0; i--){
+      if(breadthNum(fgInfo.vals[i]) != null){ fgLatest = fgInfo.vals[i]; break; }
+    }
+    if(fgLatest != null){
+      const mood = breadthMoodOf(fgLatest, fgInfo.moods);
+      html += `<span class="bk-item"><i style="background:${BREADTH_FG_COLOR}"></i>恐贪指数 `
+        + `<b>${Number(fgLatest).toFixed(2)}</b></span>`;
+      if(mood){
+        html += `<span class="bk-mood" style="color:${mood.color};background:${mood.band};border:1px solid ${mood.color}66" `
+          + `title="恐贪指数 0–100：越低越恐惧、越高越贪婪，50 为中立">${esc(mood.label)}</span>`;
+      }
+      html += `<span class="bk-sep">|</span>`;
+    }
   }
   visible.forEach((s, si)=>{
     const m = seriesData[si];
@@ -223,12 +268,29 @@ function renderBreadthSplitNode(node, chart, months){
   // 横轴日期：取可见序列日期并集；若未走日期框区间（months 传入）再按近 N 个月裁剪
   let cats = [];
   const seen = new Set();
+  const fg = (chart.fear_greed && typeof chart.fear_greed === 'object') ? chart.fear_greed : null;
+  const fgData = fg && Array.isArray(fg.data) ? fg.data : [];
+  const fgMoods = fg && Array.isArray(fg.moods) && fg.moods.length ? fg.moods : BREADTH_MOODS;
   visible.forEach(s=>(s.data || []).forEach(p=>{
     if(Array.isArray(p) && p[0] != null){
       const d = String(p[0]);
       if(!seen.has(d)){ seen.add(d); cats.push(d); }
     }
   }));
+  // 图1 叠加恐贪指数：其日期并入横轴（与新高/指数按日期并集对齐，缺值不插值）
+  fgData.forEach(p=>{
+    if(Array.isArray(p) && p[0] != null){
+      const d = String(p[0]);
+      if(!seen.has(d)){ seen.add(d); cats.push(d); }
+    }
+  });
+  // 指数日线日期并入横轴：图1 上证指数直接取指数日线，可比新高/恐贪覆盖更长区间
+  (chart.index_data || []).forEach(p=>{
+    if(Array.isArray(p) && p[0] != null){
+      const d = String(p[0]);
+      if(!seen.has(d)){ seen.add(d); cats.push(d); }
+    }
+  });
   cats.sort();
   if(months && months < 999 && cats.length){
     const end = new Date(cats[cats.length - 1] || State.LAST);
@@ -267,9 +329,14 @@ function renderBreadthSplitNode(node, chart, months){
     (s.data || []).forEach(p=>{ if(Array.isArray(p) && p[0] != null) m.set(String(p[0]), p[1]); });
     auxMap[s.key || s.name] = m;
   });
+  const hasFg = !!(fg && fgData.length);
+  const fgMap = new Map();
+  if(hasFg) fgData.forEach(p=>{ if(Array.isArray(p) && p[0] != null) fgMap.set(String(p[0]), p[1]); });
+  const fgVals = hasFg ? cats.map(d=>fgMap.has(d) ? fgMap.get(d) : null) : [];
+  const fgInfo = hasFg ? {vals:fgVals, moods:fgMoods} : null;
 
   if(kpiEl){
-    kpiEl.innerHTML = breadthKpiHtml(chart, cats, visible, idxVals, seriesData, statsMap, auxMap);
+    kpiEl.innerHTML = breadthKpiHtml(chart, cats, visible, idxVals, seriesData, statsMap, auxMap, fgInfo);
     kpiEl.style.display = '';
   }
   if(refEl){
@@ -345,6 +412,20 @@ function renderBreadthSplitNode(node, chart, months){
       {offset:0, color:'rgba(255,224,102,.14)'}, {offset:1, color:'rgba(255,224,102,.01)'}])},
     z:3,
   }];
+  // 图1 上图右侧叠加恐贪指数（0–100 固定刻度、从 0 开始）+ 情绪五档背景色带 + 30/70 分界 + 50 中立线
+  const fgSeries = hasFg ? [{
+    id:'brm_fg', name:'恐贪指数', type:'line', xAxisIndex:0, yAxisIndex:2, data:fgVals,
+    smooth:true, showSymbol:false, symbolSize:5, connectNulls:true,
+    lineStyle:{width:2, color:BREADTH_FG_COLOR}, itemStyle:{color:BREADTH_FG_COLOR},
+    markArea:{silent:true, animation:false,
+      data:fgMoods.map(m=>[{yAxis:m.lo, itemStyle:{color:m.band}}, {yAxis:m.hi}])},
+    markLine:{silent:true, symbol:'none', animation:false, data:[
+      {yAxis:30, lineStyle:{color:'#f4c430', type:'dashed', width:1.2, opacity:.75}, label:{show:false}},
+      {yAxis:70, lineStyle:{color:'#f97316', type:'dashed', width:1.2, opacity:.75}, label:{show:false}},
+      {yAxis:50, lineStyle:{color:'#93a9c6', type:'dotted', width:1.1, opacity:.6}, label:{show:false}},
+    ]},
+    z:4,
+  }] : [];
 
   const unit = chart.unit || '家';
   const dp = chart.dp;
@@ -366,6 +447,13 @@ function renderBreadthSplitNode(node, chart, months){
     html += `<div style="display:flex;justify-content:space-between;gap:22px;align-items:center">`
       + `<span style="display:inline-flex;align-items:center;gap:6px"><i style="width:8px;height:8px;border-radius:50%;background:${BREADTH_INDEX_COLOR};display:inline-block"></i>${esc(chart.index_name || '上证指数')}</span>`
       + `<b style="margin-left:auto;color:#fff">${breadthIndexText(idxVals[i])} ${idxUnit}</b></div>`;
+    if(hasFg){
+      const fv = fgVals[i];
+      const mood = breadthMoodOf(fv, fgMoods);
+      html += `<div style="display:flex;justify-content:space-between;gap:22px;align-items:center;margin-top:3px">`
+        + `<span style="display:inline-flex;align-items:center;gap:6px"><i style="width:8px;height:8px;border-radius:50%;background:${BREADTH_FG_COLOR};display:inline-block"></i>恐贪指数</span>`
+        + `<b style="margin-left:auto;color:#fff">${fv == null ? '—' : Number(fv).toFixed(2) + (mood ? ' · ' + mood.label : '')}</b></div>`;
+    }
     html += `<div style="margin-top:5px;border-top:1px solid rgba(155,176,204,.18);padding-top:2px"></div>`;
     visible.forEach((s, si)=>{
       const color = s.color || BREADTH_COLORS[si % BREADTH_COLORS.length];
@@ -391,13 +479,14 @@ function renderBreadthSplitNode(node, chart, months){
     backgroundColor:'transparent',
     textStyle:{color:'#e8f0fb'},
     grid:[
-      {left:64, right:28, top:44, height:'32%'},
-      {left:64, right:28, top:'55%', bottom:88},
+      {left:64, right:hasFg ? 56 : 28, top:44, height:'32%'},
+      {left:64, right:hasFg ? 56 : 28, top:'55%', bottom:88},
     ],
     axisPointer:{link:[{xAxisIndex:'all'}], lineStyle:{color:'#4a6b96', width:1}},
     legend:{
       top:4, left:'center', type:'scroll', itemWidth:15, itemHeight:8, itemGap:16,
-      textStyle:{fontSize:10.5, color:'#a8bad4'}, data:visible.map(s=>s.name),
+      textStyle:{fontSize:10.5, color:'#a8bad4'},
+      data:visible.map(s=>s.name).concat(hasFg ? ['恐贪指数'] : []),
     },
     tooltip:{
       trigger:'axis', axisPointer:{type:'cross', crossStyle:{color:'#4a6b96'}},
@@ -432,6 +521,15 @@ function renderBreadthSplitNode(node, chart, months){
        axisLabel:{...axisStyle, formatter:v=>Number(v).toLocaleString('zh-CN', {maximumFractionDigits:unit === '%' ? 2 : 0})},
        axisLine:{show:false}, axisTick:{show:false},
        splitLine:{show:true, lineStyle:{color:gridLine}}},
+      ...(hasFg ? [{
+        type:'value', gridIndex:0, position:'right', name:'恐贪指数 (0–100)',
+        min: breadthNum(fg.min) == null ? 0 : fg.min,
+        max: breadthNum(fg.max) == null ? 100 : fg.max,
+        interval:20,
+        nameTextStyle:{...axisStyle, color:BREADTH_FG_COLOR},
+        axisLabel:{...axisStyle, color:BREADTH_FG_COLOR, formatter:v=>Number(v).toFixed(0)},
+        axisLine:{show:false}, axisTick:{show:false}, splitLine:{show:false},
+      }] : []),
     ],
     dataZoom:[
       {type:'inside', xAxisIndex:[0, 1], start:0, end:100, zoomOnMouseWheel:true, moveOnMouseMove:true},
@@ -441,7 +539,7 @@ function renderBreadthSplitNode(node, chart, months){
        textStyle:{color:'#9fb3d1', fontSize:9.5},
        dataBackground:{lineStyle:{color:'#3a5a82', opacity:.5}, areaStyle:{color:'rgba(91,155,255,.12)'}}},
     ],
-    series:[...indSeries, ...thresholdSeries, ...indexSeries],
+    series:[...indSeries, ...thresholdSeries, ...indexSeries, ...fgSeries],
   }, {notMerge:true});
 
   ins.__breadthState = {cats, idxVals, chartId:chart.id};

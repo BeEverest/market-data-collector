@@ -25,6 +25,7 @@ from __future__ import annotations
 import importlib
 import io
 import logging
+import math
 import sys
 import threading
 import time
@@ -83,11 +84,14 @@ SOURCE_INDEX_VALUATION = "韭圈儿·指数估值(PE/风险溢价/股息率)"
 SOURCE_BOND_YIELD = "中债国债收益率曲线 + 中美国债收益率（akshare）"
 FUNDDB_EQUITY_BOND_API = "https://ai2.jiucaishuo.com/api/equity-bond"
 FUNDDB_INDEX_VALUATION_API = "https://ai2.jiucaishuo.com/api/index-valuation/history"
+FUNDDB_FEAR_GREED_API = "https://ai2.jiucaishuo.com/api/fear-greed"
+# 恐贪指数（日频，0~100，韭圈儿 fear-greed history）；只采恐贪指数本身，不采构成因子
+SOURCE_FEAR_GREED = "韭圈儿·恐贪指数(fear-greed)"
 
 RAW_KEYS = ("exchange", "margin", "snapshot")
 SOURCES_KEYS = RAW_KEYS + ("breadth", "congestion", "risk_premium",
                            "bond_yield", "index_futures", "index_roe", "high_low",
-                           "ma_stats", "hs300_dd")
+                           "ma_stats", "hs300_dd", "fear_greed")
 
 # 指数 ROE_TTM 日频（韭圈儿 index-valuation metric=roe，接口本身为日频序列）
 SOURCE_INDEX_ROE = "韭圈儿·指数估值(metric=roe)"
@@ -208,6 +212,11 @@ def catalog() -> list[dict]:
          "unit": "%", "granularity": "交易日",
          "source": f"{SOURCE_HS300_DD} / 遮罩日：{SOURCE_HS300_DD_SELF}",
          "fields": "沪深300成分股中当日后复权收盘较最近250个交易日最高收盘回撤超过50%的只数占比（dd50_ratio，0~100%，两位小数），并记超50%只数 dd50_count、有效样本数 valid_count 与沪深300指数收盘 hs300_close；剔除停牌与上市不满250交易日；乐咕非VIP遮罩最近100个交易日占比，该部分用当前沪深300成分+腾讯前复权日K自算补齐，已采集且字段完整的乐咕历史行保留"},
+        {"code": "fear_greed", "name": "恐贪指数", "iface": "funddb api/fear-greed",
+         "unit": "分", "granularity": "交易日", "source": SOURCE_FEAR_GREED,
+         "fields": "恐贪指数（fear_greed，0~100，日频）：数值越低越恐惧、越高越贪婪，50 为多空中立；"
+                   "仅采集韭圈儿 fear-greed history 的 value，不采 5 个构成因子、不采上证指数收盘；"
+                   "首次采集自动回填 2020-08-03 起全部历史"},
         {"code": "margin", "name": "两融账户", "iface": "stock_margin_account_info",
          "unit": "亿元/人", "granularity": "交易日", "source": SOURCE_MARGIN,
          "fields": "13 列：融资/融券余额、维持担保比例、有负债投资者数等"},
@@ -3145,6 +3154,127 @@ def _collect_hs300_dd(start_date: str, end_date: str, *, retries: int,
 
 
 
+FEAR_GREED_RAW_COLUMNS = ("trade_date", "fear_greed", "source", "collected_at")
+
+
+def _empty_fear_greed_df() -> pd.DataFrame:
+    return pd.DataFrame(columns=list(FEAR_GREED_RAW_COLUMNS))
+
+
+def parse_fear_greed_rows(payload, start_date: str | None, end_date: str | None,
+                          collected_at: str) -> pd.DataFrame:
+    """纯函数：韭圈儿 fear-greed history → trade_fear_greed_raw 行（按交易日升序、去重、跳过非数值）。"""
+    history = payload.get("history") if isinstance(payload, dict) else None
+    if not isinstance(history, list) or not history:
+        return _empty_fear_greed_df()
+    rows: dict[str, dict] = {}
+    sd = str(start_date)[:10] if start_date else ""
+    ed = str(end_date)[:10] if end_date else ""
+    for item in history:
+        if not isinstance(item, dict):
+            continue
+        day = str(item.get("date") or "")[:10]
+        if len(day) != 10:
+            continue
+        raw = item.get("value")
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(val):
+            continue
+        if sd and day < sd:
+            continue
+        if ed and day > ed:
+            continue
+        rows[day] = {
+            "trade_date": day,
+            "fear_greed": round(val, 2),
+            "source": SOURCE_FEAR_GREED,
+            "collected_at": collected_at,
+        }
+    if not rows:
+        return _empty_fear_greed_df()
+    return pd.DataFrame([rows[d] for d in sorted(rows)], columns=list(FEAR_GREED_RAW_COLUMNS))
+
+
+def _fetch_fear_greed(retries: int, retry_interval: float) -> dict:
+    """调用韭圈儿恐贪指数接口，返回 JSON（含 history 全量日频序列）。"""
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                      "(KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+        "Referer": "https://www.funddb.cn/indicators?tab=fg",
+        "Accept": "application/json, text/plain, */*",
+    }
+
+    last_exc: Exception | None = None
+    for attempt in range(1, max(1, retries) + 1):
+        try:
+            resp = requests.get(FUNDDB_FEAR_GREED_API, headers=headers, timeout=30)
+            resp.raise_for_status()
+            payload = resp.json()
+            if not isinstance(payload, dict) or not isinstance(payload.get("history"), list) \
+                    or not payload["history"]:
+                raise RuntimeError(f"恐贪指数接口返回异常：{str(payload)[:200]}")
+            return payload
+        except Exception as exc:  # noqa: BLE001 - 重试后抛出最后一次异常
+            last_exc = exc
+            if attempt < retries and retry_interval:
+                time.sleep(retry_interval)
+    raise last_exc if last_exc else RuntimeError("恐贪指数接口未返回数据")
+
+
+def _collect_fear_greed(start_date: str, end_date: str, *, retries: int,
+                        retry_interval: float, monitor, collected_at: str,
+                        db_path=None) -> pd.DataFrame:
+    """采集恐贪指数：首次（库内无数据）自动回填 2020-08-03 起全部历史，之后按区间增量。
+
+    只采集韭圈儿 fear-greed history 的 value 一列，不采 5 个构成因子、不采上证指数收盘。
+    """
+    started = time.time()
+    try:
+        payload = _fetch_fear_greed(retries, retry_interval)
+    except Exception as exc:  # noqa: BLE001 - 接口失败写监控并返回空表
+        reason = describe_failure(exc, extra="接口=fear-greed")
+        report(monitor, category="交易", key="trade.fear_greed", name="恐贪指数",
+               status="failed",
+               params={"start": start_date, "end": end_date},
+               started=started, attempts=retries, rows=0, error=reason)
+        logger.warning("[交易·恐贪指数] 采集失败：%s", reason)
+        return _empty_fear_greed_df()
+
+    backfill = False
+    if db_path:
+        try:
+            existing = storage.read_trade_raw(db_path, "fear_greed")
+            backfill = existing is None or existing.empty
+        except Exception as exc:  # noqa: BLE001 - 读取失败不影响本次按区间采集
+            logger.warning("[交易·恐贪指数] 读取已入库历史失败：%s", exc)
+    if backfill:
+        df = parse_fear_greed_rows(payload, None, None, collected_at)
+        scope = "全量回填"
+    else:
+        df = parse_fear_greed_rows(payload, start_date, end_date, collected_at)
+        scope = f"{start_date}~{end_date}"
+
+    if df.empty:
+        reason = f"所选区间内无恐贪指数数据（{scope}）"
+        report(monitor, category="交易", key="trade.fear_greed", name="恐贪指数",
+               status="failed",
+               params={"start": start_date, "end": end_date, "backfill": backfill},
+               started=started, attempts=1, rows=0, error=reason)
+        logger.warning("[交易·恐贪指数] 采集为空：%s", reason)
+    else:
+        report(monitor, category="交易", key="trade.fear_greed", name="恐贪指数",
+               status="success",
+               params={"start": start_date, "end": end_date, "backfill": backfill},
+               started=started, attempts=1, rows=len(df))
+        logger.info("[交易·恐贪指数] 采集完成（%s）：%d 行，最新 %s = %.2f",
+                    scope, len(df), str(df["trade_date"].iloc[-1]),
+                    float(df["fear_greed"].iloc[-1]))
+    return df
+
+
 def collect_trade(codes: list[str] | None = None, start_date: str | None = None,
                   end_date: str | None = None, *, monitor=None, retries: int = 3,
                   retry_interval: float = 2.0, sources: list[str] | None = None,
@@ -3228,6 +3358,10 @@ def collect_trade(codes: list[str] | None = None, start_date: str | None = None,
             self_cache=self_klines_cache)
     if "hs300_dd" in selected:
         result["hs300_dd"] = _collect_hs300_dd(
+            start_date, end_date, retries=retries, retry_interval=retry_interval,
+            monitor=monitor, collected_at=collected_at, db_path=db_path)
+    if "fear_greed" in selected:
+        result["fear_greed"] = _collect_fear_greed(
             start_date, end_date, retries=retries, retry_interval=retry_interval,
             monitor=monitor, collected_at=collected_at, db_path=db_path)
     return result

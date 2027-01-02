@@ -515,6 +515,8 @@ def _finish_trade(monitor: Monitor, raw: dict[str, pd.DataFrame], config: dict,
             db_path, raw.get("ma_stats"), monitor.run_id),
         "hs300_dd": storage.upsert_trade_hs300_drawdown(
             db_path, raw.get("hs300_dd"), monitor.run_id),
+        "fear_greed": storage.upsert_trade_fear_greed(
+            db_path, raw.get("fear_greed"), monitor.run_id),
     }
     hl_note = str(getattr(raw.get("high_low"), "attrs", {}).get("notes") or "")
     if hl_note:
@@ -550,6 +552,7 @@ def _finish_trade(monitor: Monitor, raw: dict[str, pd.DataFrame], config: dict,
         "high_low": ("trade.high_low",),
         "ma_stats": ("trade.ma_stats",),
         "hs300_dd": ("trade.hs300_dd",),
+        "fear_greed": ("trade.fear_greed",),
     }
     succeeded = {(r.get("interface_key") or "") for r in getattr(monitor, "records", [])
                  if r.get("status") == "success"}
@@ -580,12 +583,12 @@ def _finish_trade(monitor: Monitor, raw: dict[str, pd.DataFrame], config: dict,
             "collected_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         })
     storage.append_collection_stats(db_path, stat_records)
-    logger.info("[交易] 原始落库完成：交易所 %d / 两融 %d / 快照 %d / 涨跌家数 %d / 成交集中度 %d / 风险溢价 %d / 国债 %d / 股指期货主力 %d 行 / 股指期货全合约 %d 行 / 指数ROE %d / 新高新低 %d / 均线统计 %d / 沪深300回撤占比 %d（业务键幂等）",
+    logger.info("[交易] 原始落库完成：交易所 %d / 两融 %d / 快照 %d / 涨跌家数 %d / 成交集中度 %d / 风险溢价 %d / 国债 %d / 股指期货主力 %d 行 / 股指期货全合约 %d 行 / 指数ROE %d / 新高新低 %d / 均线统计 %d / 沪深300回撤占比 %d / 恐贪指数 %d（业务键幂等）",
                 written["exchange"], written["margin"], written["snapshot"],
                 written["breadth"], written["congestion"], written["risk_premium"],
                 written["bond_yield"], written["index_futures"],
                 written["index_futures_contracts"], written["index_roe"], written["high_low"],
-                written["ma_stats"], written["hs300_dd"])
+                written["ma_stats"], written["hs300_dd"], written["fear_greed"])
     return written
 
 
@@ -896,7 +899,8 @@ def collect_interface(
         summary = (f"交易原始采集完成（{scope}）：交易所 {written.get('exchange', 0)} 行 / "
                    f"两融 {written.get('margin', 0)} 行 / 快照 {written.get('snapshot', 0)} 行 / "
                    f"股指期货主力 {written.get('index_futures', 0)} 行 / "
-                   f"全合约 {written.get('index_futures_contracts', 0)} 行，"
+                   f"全合约 {written.get('index_futures_contracts', 0)} 行 / "
+                   f"恐贪指数 {written.get('fear_greed', 0)} 行，"
                    f"接口失败 {failed} 次。计算请到「数据处理·交易」Tab 执行。")
         logger.info(summary)
         return summary

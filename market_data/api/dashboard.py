@@ -139,6 +139,9 @@ class DashDataLoader:
     def hs300_dd(self):
         return self._get(("hs300_dd",), lambda: storage.read_trade_raw(self.db, "hs300_dd"))
 
+    def fear_greed(self):
+        return self._get(("fear_greed",), lambda: storage.read_trade_raw(self.db, "fear_greed"))
+
     def a_share_mc(self):
         return self._get(("a_share_mc",), lambda: storage.read_trade_raw(
             self.db, "a_share_mc"))
@@ -296,6 +299,7 @@ def _dash_group_trade(loader, p, db, cfg):
 def _dash_group_breadth(loader, p, db, cfg):
     return {"charts": build_breadth_charts(
         loader.high_low(), loader.ma_stats(), loader.hs300_dd(), loader.index(0),
+        loader.fear_greed(),
         months=p["months"], start=p.get("start"), end=p.get("end"))}
 
 def _dash_group_futures(loader, p, db, cfg):

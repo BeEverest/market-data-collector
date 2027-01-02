@@ -308,6 +308,39 @@ def upsert_trade_ma_statistics(path: str | Path, df: pd.DataFrame, run_id: str =
         )
     return len(records)
 
+FEAR_GREED_RAW_COLUMNS = (
+    "biz_key", "trade_date", "fear_greed", "source", "collected_at", "run_id",
+)
+
+
+@_bumps_version
+def upsert_trade_fear_greed(path: str | Path, df: pd.DataFrame, run_id: str = "") -> int:
+    """幂等写入恐贪指数原始表（业务键 FG_{YYYYMMDD}）。"""
+    if df is None or df.empty:
+        return 0
+    init_schema(path)
+    records = []
+    for _, r in df.iterrows():
+        date = str(r.get("trade_date", ""))[:10]
+        if not date:
+            continue
+        records.append((
+            trade_raw_biz_key("FG", date), date, _clean(r.get("fear_greed")),
+            str(r.get("source", "") or ""), str(r.get("collected_at", "") or ""), run_id,
+        ))
+    with connect(path) as conn:
+        conn.executemany(
+            """INSERT INTO trade_fear_greed_raw(
+                biz_key, trade_date, fear_greed, source, collected_at, run_id
+            ) VALUES(?,?,?,?,?,?)
+            ON CONFLICT(biz_key) DO UPDATE SET
+                fear_greed=excluded.fear_greed, source=excluded.source,
+                collected_at=excluded.collected_at, run_id=excluded.run_id""",
+            records,
+        )
+    return len(records)
+
+
 HS300_DD_RAW_COLUMNS = (
     "biz_key", "trade_date", "dd50_ratio", "dd50_count", "valid_count",
     "hs300_close", "source", "collected_at", "run_id",
@@ -776,7 +809,8 @@ def read_trade_raw(path: str | Path, table: str, start: str | None = None,
                "congestion": "trade_congestion_raw", "risk_premium": "trade_risk_premium_raw",
                "bond_yield": "trade_bond_yield_raw", "index_futures": "trade_index_futures_raw",
                "index_roe": "trade_index_roe_raw", "high_low": "trade_high_low_raw",
-               "ma_stats": "trade_ma_stats_raw", "hs300_dd": "trade_hs300_dd_raw"}
+               "ma_stats": "trade_ma_stats_raw", "hs300_dd": "trade_hs300_dd_raw",
+               "fear_greed": "trade_fear_greed_raw"}
     if table not in allowed:
         return pd.DataFrame()
     if table == "index_futures":
@@ -789,6 +823,8 @@ def read_trade_raw(path: str | Path, table: str, start: str | None = None,
         select_cols = ", ".join(MA_STATS_RAW_COLUMNS)
     elif table == "hs300_dd":
         select_cols = ", ".join(HS300_DD_RAW_COLUMNS)
+    elif table == "fear_greed":
+        select_cols = ", ".join(FEAR_GREED_RAW_COLUMNS)
     else:
         select_cols = "*"
     sql = f"SELECT {select_cols} FROM {allowed[table]}"
@@ -821,7 +857,8 @@ def trade_raw_dates(path: str | Path, table: str) -> list[str]:
                "congestion": "trade_congestion_raw", "risk_premium": "trade_risk_premium_raw",
                "bond_yield": "trade_bond_yield_raw", "index_futures": "trade_index_futures_raw",
                "index_roe": "trade_index_roe_raw", "high_low": "trade_high_low_raw",
-               "ma_stats": "trade_ma_stats_raw", "hs300_dd": "trade_hs300_dd_raw"}
+               "ma_stats": "trade_ma_stats_raw", "hs300_dd": "trade_hs300_dd_raw",
+               "fear_greed": "trade_fear_greed_raw"}
     if table not in allowed:
         return []
     with connect(path) as conn:

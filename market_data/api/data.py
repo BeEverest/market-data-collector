@@ -15,6 +15,7 @@ from fastapi.responses import Response
 import market_data.storage as storage
 from ..processors import financing as financing_calc
 from ..processors import trade as trade_calc
+from ..processors.dashboard import fear_greed_mood
 from ..processors.etf_change import compute_etf_changes
 from ..premium_series import (
     DEFAULT_SERIES_CODE,
@@ -428,6 +429,7 @@ def api_data_trade(code: str | None = None, start: str | None = None,
     `index_pe` 把同一长表按日透视为指数 PE 宽表（12 个指数 PE，倍），供「估值」页签；
     `index_pb` 把同一长表按日透视为指数 PB 宽表（12 个指数 PB，倍），供「估值」页签；
     `index_roe` 把指数 ROE_TTM 长表按日透视为宽表（11 个指数 ROE，%），供「估值」页签；
+    `fear_greed` 为恐贪指数（0~100，仅采恐贪指数本身），预览附加「情绪档位」展示派生列；
     `premium_percentile` 读派生表（与 `/api/data/premium-percentile` 同口径）。
     """
     page = max(1, page)
@@ -507,6 +509,16 @@ def api_data_trade(code: str | None = None, start: str | None = None,
                     # 均线统计自算股票数量：库内与空值混排时会被读成 float，预览按整数展示
                     v = int(v)
                 item[state.TRADE_RAW_COLUMNS_CN.get(k, k)] = v
+            if table == "fear_greed":
+                # 情绪档位为展示派生（不落库）：按官方五档阈值由恐贪指数映射，
+                # 紧跟「恐贪指数」列展示，其余列顺序不变。
+                ordered: dict = {}
+                for k, v in item.items():
+                    ordered[k] = v
+                    if k == "恐贪指数":
+                        mood = fear_greed_mood(v)
+                        ordered["情绪档位"] = mood["label"] if mood else "—"
+                item = ordered
         rows.append(item)
     return {
         "total": total, "pages": pages, "page": page, "page_size": page_size,

@@ -108,9 +108,96 @@ def test_date_window_filters_series_and_index():
         assert [p[0] for p in c["index_data"]] == ["2026-10-21", "2026-10-22", "2026-10-23"]
 
 
+def test_chart1_index_uses_index_daily_full_dates():
+    """图1 上证指数直接取指数日线：覆盖新高序列尚无数据的交易日，不被对齐截断。"""
+    hl, ma, dd, idx = _frames()
+    extra = pd.DataFrame([
+        {"指数代码": "000001", "指数名称": "上证指数", "交易日期": "2026-10-16",
+         "开盘价": 3200, "最高价": 3250, "最低价": 3190, "收盘价": 3230.0,
+         "成交量": 1, "涨跌幅(%)": 0.1, "数据源": "test", "采集时间": "test"},
+        {"指数代码": "000001", "指数名称": "上证指数", "交易日期": "2026-10-19",
+         "开盘价": 3200, "最高价": 3250, "最低价": 3190, "收盘价": 3240.0,
+         "成交量": 1, "涨跌幅(%)": 0.1, "数据源": "test", "采集时间": "test"},
+    ])
+    idx2 = pd.concat([idx, extra], ignore_index=True)
+    charts = build_breadth_charts(hl, ma, dd, idx2, months=0)
+    assert [p[0] for p in charts[0]["index_data"]] == ["2026-10-16", "2026-10-19"] + DATES
+    assert charts[0]["index_data"][0] == ["2026-10-16", 3230.0]
+    # 图2–图4 仍按各自指标日期对齐
+    assert [p[0] for p in charts[1]["index_data"]] == DATES
+
+
+def test_chart1_index_daily_respects_precise_window():
+    hl, ma, dd, idx = _frames()
+    extra = pd.DataFrame([
+        {"指数代码": "000001", "指数名称": "上证指数", "交易日期": "2026-10-19",
+         "开盘价": 3200, "最高价": 3250, "最低价": 3190, "收盘价": 3240.0,
+         "成交量": 1, "涨跌幅(%)": 0.1, "数据源": "test", "采集时间": "test"},
+    ])
+    idx2 = pd.concat([idx, extra], ignore_index=True)
+    charts = build_breadth_charts(hl, ma, dd, idx2, months=0,
+                                  start="2026-10-21", end="2026-10-23")
+    assert [p[0] for p in charts[0]["index_data"]] == [
+        "2026-10-21", "2026-10-22", "2026-10-23"]
+
+
 def test_empty_frames_still_return_five_charts():
     empty = pd.DataFrame()
     charts = build_breadth_charts(empty, empty, empty, empty, months=12)
     assert len(charts) == 5
     assert all(c["series"] and all(s["data"] == [] for s in c["series"]) for c in charts)
     assert all(c["index_data"] == [] for c in charts)
+
+
+def test_chart1_overlays_fear_greed_on_right_axis():
+    """图1 上图叠加恐贪指数：右轴 0–100 从 0 开始，含五档情绪与 30/70/50 参考线。"""
+    hl, ma, dd, idx = _frames()
+    fg = pd.DataFrame([
+        {"trade_date": d, "fear_greed": 10.0 + i * 15.0,
+         "source": "韭圈儿·恐贪指数(fear-greed)", "collected_at": "test"}
+        for i, d in enumerate(DATES)
+    ])
+    charts = build_breadth_charts(hl, ma, dd, idx, fg, months=0)
+    high = charts[0]["fear_greed"]
+    assert high["name"] == "恐贪指数"
+    assert high["color"] == "#22d3ee"
+    assert high["min"] == 0 and high["max"] == 100
+    assert len(high["data"]) == len(DATES)
+    assert high["data"][0] == [DATES[0], 10.0]
+    assert [m["label"] for m in high["moods"]] == ["极度恐惧", "恐惧", "中立", "贪婪", "极度贪婪"]
+    assert [m["hi"] for m in high["moods"]] == [10, 30, 70, 90, 100]
+    # 仅图1 携带恐贪指数
+    assert all("fear_greed" not in c for c in charts[1:])
+
+
+def test_chart1_fear_greed_filters_by_window_and_handles_missing():
+    hl, ma, dd, idx = _frames()
+    fg = pd.DataFrame([
+        {"trade_date": d, "fear_greed": 20.0 + i,
+         "source": "test", "collected_at": "test"}
+        for i, d in enumerate(DATES)
+    ])
+    charts = build_breadth_charts(hl, ma, dd, idx, fg, months=0,
+                                  start="2026-10-21", end="2026-10-23")
+    assert [p[0] for p in charts[0]["fear_greed"]["data"]] == [
+        "2026-10-21", "2026-10-22", "2026-10-23"]
+    # 无恐贪数据时仍返回 5 图，fear_greed.data 为空
+    charts2 = build_breadth_charts(hl, ma, dd, idx, None, months=0)
+    assert charts2[0]["fear_greed"]["data"] == []
+    assert [m["label"] for m in charts2[0]["fear_greed"]["moods"]] == [
+        "极度恐惧", "恐惧", "中立", "贪婪", "极度贪婪"]
+
+
+def test_fear_greed_mood_thresholds():
+    from market_data.processors.dashboard import fear_greed_mood
+
+    assert fear_greed_mood(0)["label"] == "极度恐惧"
+    assert fear_greed_mood(9.99)["label"] == "极度恐惧"
+    assert fear_greed_mood(10)["label"] == "恐惧"
+    assert fear_greed_mood(29.9)["label"] == "恐惧"
+    assert fear_greed_mood(30)["label"] == "中立"
+    assert fear_greed_mood(35.78)["label"] == "中立"
+    assert fear_greed_mood(70)["label"] == "贪婪"
+    assert fear_greed_mood(90)["label"] == "极度贪婪"
+    assert fear_greed_mood(100)["label"] == "极度贪婪"
+    assert fear_greed_mood(None) is None

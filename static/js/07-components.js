@@ -161,13 +161,13 @@ function previewCodeOptions(kind){
   }
   if(kind==='etf') return (State.ETF_CFG.items||[]).map(x=>({v:x.code, l:`${x.code} ${x.name||''}`.trim()}));
   if(kind==='index') return (State.INDEX_CFG.items||[]).map(x=>({v:x.code, l:`${x.code} ${x.name||''}`.trim()}));
-  if(kind==='trade') return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','权益溢价（7 指标）'],['index_pe','估值（指数PE）'],['index_pb','估值（指数PB）'],['index_roe','估值（指数ROE）'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差'],['high_low','20/60/120日新高新低'],['ma_stats','5/20/60日均线统计'],['hs300_dd','沪深300回撤超50%占比']].map(([v,l])=>({v,l}));
+  if(kind==='trade') return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','权益溢价（7 指标）'],['index_pe','估值（指数PE）'],['index_pb','估值（指数PB）'],['index_roe','估值（指数ROE）'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差'],['high_low','20/60/120日新高新低'],['ma_stats','5/20/60日均线统计'],['hs300_dd','沪深300回撤超50%占比'],['fear_greed','恐贪指数']].map(([v,l])=>({v,l}));
   return [];
 }
 /* 精确采集代码下拉项：交易类别补充采集专用标签（预览 Tab 仍用 previewCodeOptions） */
 function precCodeOptions(kind){
   if(kind==='trade'){
-    return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','权益溢价与指数估值（35 项可选）'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差'],['index_roe','指数ROE_TTM（日频 11 指数）'],['high_low','20/60/120日新高新低（日频）'],['ma_stats','5/20/60日均线统计（日频）'],['hs300_dd','沪深300回撤超50%占比（日频）']].map(([v,l])=>({v,l}));
+    return [['exchange','交易所概况'],['margin','两融账户'],['snapshot','全A个股快照'],['breadth','涨跌家数'],['congestion','成交集中度'],['risk_premium','权益溢价与指数估值（35 项可选）'],['bond_yield','国债收益率'],['index_futures','股指期货持仓与基差'],['index_roe','指数ROE_TTM（日频 11 指数）'],['high_low','20/60/120日新高新低（日频）'],['ma_stats','5/20/60日均线统计（日频）'],['hs300_dd','沪深300回撤超50%占比（日频）'],['fear_greed','恐贪指数（日频）']].map(([v,l])=>({v,l}));
   }
   if(kind==='macro'){
     // 公募基金行业在精确采集里表示「采集全部 AMAC 指标」，不沿用预览的「合并查看」文案
@@ -387,8 +387,9 @@ function previewView(kind){
   if(kind==='financing') return financingPreviewView();
   const names = {macro:'宏观数据',etf:'ETF 日频',index:'指数日线',trade:'日交易',files:'输出文件'};
   const tabs = kind==='trade' ? tradeTableTabs(State.PREVIEW_STATE.trade.code) : '';
+  const note = kind==='trade' ? '<div class="fear-greed-note" data-preview-note style="display:none"></div>' : '';
   return `<div class="card"><div class="card-header"><h3><i class="ti ti-table" style="color:var(--blue)"></i> ${names[kind]}</h3></div>
-    <div class="card-body">${tabs}<div style="margin-bottom:10px">${filterBar(kind)}</div>
+    <div class="card-body">${tabs}${note}<div style="margin-bottom:10px">${filterBar(kind)}</div>
     <div class="${kind==='trade'?'em-table':''}" data-preview-table="${kind}"></div><div data-preview-pager="${kind}"></div></div></div>`;
 }
 /* 采集量统计：采集指标选项（按采集类型级联，来自真实 collection_stat 行） */
@@ -590,6 +591,28 @@ function renderPreviewTable(kind){
     return;
   }
   const box=document.querySelector(`[data-preview-table="${kind}"]`); if(!box) return;
+  if(kind==='trade'){
+    // 恐贪指数页签：注释 0–100 数值范围与情绪五档含义（其余表隐藏）
+    const note = document.querySelector('#v-prev-trade [data-preview-note]');
+    if(note){
+      const tc = State.PREVIEW_STATE.trade?.code || 'exchange';
+      if(tc === 'fear_greed'){
+        const moods = (typeof BREADTH_MOODS !== 'undefined') ? BREADTH_MOODS : [];
+        const moodLegend = moods.map(m=>`<span class="mood-pill" `
+          + `style="color:${m.color};background:${m.color}22;border:1px solid ${m.color}66">`
+          + `${m.lo}–${m.hi} ${esc(m.label)}</span>`).join(' ');
+        note.innerHTML = '<b>恐贪指数范围含义</b>：取值 <code>0–100</code>，数值越低越恐惧、越高越贪婪，'
+          + '<code>50</code> 为多空中立；情绪五档：'
+          + (moodLegend || '<code>0–10 极度恐惧</code> / <code>10–30 恐惧</code> / '
+            + '<code>30–70 中立</code> / <code>70–90 贪婪</code> / <code>90–100 极度贪婪</code>')
+          + '（下方表格按档位着色区分；情绪档位为展示派生，不落库）。仅采集恐贪指数本身，不含上证指数收盘与构成因子。';
+        note.style.display = '';
+      }else{
+        note.innerHTML = '';
+        note.style.display = 'none';
+      }
+    }
+  }
   const [cols,rows]=State.DATA_TABS[kind]||[[],[]];
   const sortOpts = kind==='files' ? {} : {sortFirst:kind, sortOrder:State.PREVIEW_STATE[kind]?.order||'desc'};
   // 两融表列名都带单位（融资余额(亿) 这类），按东财页面拆成「名称 / 单位」两行

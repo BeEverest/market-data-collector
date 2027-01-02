@@ -496,6 +496,17 @@ def _init_schema_impl(path: str | Path) -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_thdd_date ON trade_hs300_dd_raw(trade_date DESC);
 
+            -- 恐贪指数（日频，0~100）：韭圈儿 fear-greed history；只采恐贪指数本身
+            CREATE TABLE IF NOT EXISTS trade_fear_greed_raw (
+                biz_key TEXT PRIMARY KEY,
+                trade_date TEXT NOT NULL,
+                fear_greed REAL,
+                source TEXT,
+                collected_at TEXT,
+                run_id TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_tfg_date ON trade_fear_greed_raw(trade_date DESC);
+
             CREATE TABLE IF NOT EXISTS trade_margin_raw (
                 biz_key TEXT PRIMARY KEY,
                 trade_date TEXT NOT NULL,

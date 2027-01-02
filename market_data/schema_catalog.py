@@ -37,7 +37,7 @@ GROUPS: list[dict] = [
             "trade_risk_premium_percentile",
             "trade_bond_yield_raw", "trade_index_futures_raw",
             "trade_index_futures_contract_raw", "trade_index_roe_raw", "trade_high_low_raw",
-            "trade_ma_stats_raw", "trade_hs300_dd_raw",
+            "trade_ma_stats_raw", "trade_hs300_dd_raw", "trade_fear_greed_raw",
             "trade_observation",
         ],
     },
@@ -336,6 +336,21 @@ TABLES: dict[str, dict] = {
             "ma60_above_cnt": "60日均线上方家数（当日有成交且收盘价严格高于60日均线的股票数，占比分子；仅自算行有值）",
             "active_stock_cnt": "当日参与统计股票数（当日有成交、计入占比分母的股票数；仅自算行有值）",
             "constituent_stock_cnt": "自算有效成分股总数（当日自算实际参与计算的股票数；仅自算行有值）",
+            "source": "数据来源",
+            "collected_at": "采集时间",
+        },
+    },
+    "trade_fear_greed_raw": {
+        "purpose": "恐贪指数（日频，0~100）：韭圈儿投研工作台 funddb.cn 恐贪指数；只采集恐贪指数本身。",
+        "note": "来源 https://ai2.jiucaishuo.com/api/fear-greed 的 history（2020-08-03 起日频）。"
+                "仅取 value 一列，不采集 5 个构成因子、不采集上证指数收盘字段；"
+                "数值 0~100，越低越恐惧、越高越贪婪，50 为多空中立；"
+                "情绪五档（0~10 极度恐惧 / 10~30 恐惧 / 30~70 中立 / 70~90 贪婪 / 90~100 极度贪婪）"
+                "由展示层按阈值派生，不落库。首次采集库内为空时自动回填全部历史，之后按所选区间增量采集；"
+                "幂等 upsert，永不自动清理。",
+        "columns": {
+            "trade_date": "交易日 `YYYY-MM-DD`",
+            "fear_greed": "恐贪指数（0~100）",
             "source": "数据来源",
             "collected_at": "采集时间",
         },
@@ -780,6 +795,7 @@ TRADE_SOURCE_NAMES = {
     "high_low": "20/60/120日新高新低",
     "ma_stats": "5/20/60日均线统计",
     "hs300_dd": "沪深300回撤超50%占比",
+    "fear_greed": "恐贪指数",
 }
 
 # 采集指标「交易各源覆盖」的表清单与展示顺序：宽表在前，源表按业务顺序。
@@ -801,6 +817,7 @@ TRADE_SOURCE_TABLES = [
     "trade_high_low_raw",
     "trade_ma_stats_raw",
     "trade_hs300_dd_raw",
+    "trade_fear_greed_raw",
 ]
 
 # ---------------------------------------------------------------- 质量检查口径

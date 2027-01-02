@@ -376,6 +376,7 @@ TRADE_SOURCE_NAMES = {
     "index_roe": "指数ROE_TTM", "high_low": "20/60/120日新高新低",
     "ma_stats": "5/20/60日均线统计",
     "hs300_dd": "沪深300回撤超50%占比",
+    "fear_greed": "恐贪指数",
 }
 
 
@@ -505,6 +506,7 @@ def _do_collect_trade(sources: list[str] | None = None, start: str | None = None
         "index_roe": "指数ROE_TTM", "high_low": "20/60/120日新高新低",
         "ma_stats": "5/20/60日均线统计",
         "hs300_dd": "沪深300回撤超50%占比",
+        "fear_greed": "恐贪指数",
     }
     parts = [f"{label_map[k]} {written.get(k, 0)}" for k in eff_sources if k in label_map]
     if "index_futures" in eff_sources:
@@ -513,7 +515,7 @@ def _do_collect_trade(sources: list[str] | None = None, start: str | None = None
                f"{' / '.join(parts)} 行，接口失败 {failed} 次{selected_note}")
     if aux_refreshed or touched_daily_aux:
         summary += f"；已联动刷新日频派生（巴菲特指标/中美实际利率）{aux_refreshed} 行（派生计算，非新增采集任务）"
-    if set(eff_sources) - {"bond_yield", "index_roe", "high_low", "ma_stats", "hs300_dd"}:
+    if set(eff_sources) - {"bond_yield", "index_roe", "high_low", "ma_stats", "hs300_dd", "fear_greed"}:
         summary += "。请到数据处理·交易 Tab 计算。"
     hl_note = str(getattr(raw.get("high_low"), "attrs", {}).get("notes") or "")
     if hl_note:

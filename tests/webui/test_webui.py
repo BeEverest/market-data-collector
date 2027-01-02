@@ -267,6 +267,13 @@ def _seed_data(root: Path) -> tuple[Path, dict]:
         }
         for i, day in enumerate(breadth_dates)
     ]), "webui_test")
+    storage.upsert_trade_fear_greed(db_path, pd.DataFrame([
+        {
+            "trade_date": day, "fear_greed": 20.0 + i * 8.0,
+            "source": "韭圈儿·恐贪指数(fear-greed)", "collected_at": "2026-11-26 10:00:00",
+        }
+        for i, day in enumerate(breadth_dates)
+    ]), "webui_test")
 
     # 权益溢价与中证红利（7 序列）+ 6 窗口百分位派生表（估值看板 / 交易计算页 / 数据预览）
     from market_data.premium_series import compute_premium_percentile_rows
@@ -3251,11 +3258,14 @@ class TestDashboardNewViews:
             out[id] = {
               grids: (o.grid || []).length,
               axes: (o.yAxis || []).map(a => a.name),
+              yAxes: (o.yAxis || []).map(a => ({name: a.name, position: a.position,
+                min: a.min, max: a.max, gridIndex: a.gridIndex})),
               zoom: (o.dataZoom || []).map(z => ({type: z.type, xAxisIndex: z.xAxisIndex})),
               legend: (o.legend && o.legend[0] && o.legend[0].data) || [],
               series: vis.map(s => ({
                 name: s.name, type: s.type, xAxisIndex: s.xAxisIndex, yAxisIndex: s.yAxisIndex,
                 min: (o.yAxis || [])[s.yAxisIndex]?.min,
+                hasMarkArea: !!(s.markArea && s.markArea.data && s.markArea.data.length),
                 markLine: s.markLine ? s.markLine.data.map(m => ({
                   y: m.yAxis, label: m.label && m.label.formatter })) : null,
                 n: (s.data || []).length,
@@ -3289,17 +3299,26 @@ class TestDashboardNewViews:
 
         high = charts["breadth_high"]
         assert high["axes"][0] == "上证指数 (点)"
-        assert high["legend"] == ["20日新高", "60日新高", "120日新高"]
+        # 图1 上图右侧叠加恐贪指数轴：0–100 从 0 开始
+        assert high["axes"][2] == "恐贪指数 (0–100)"
+        assert high["yAxes"][2]["position"] == "right"
+        assert high["yAxes"][2]["min"] == 0 and high["yAxes"][2]["max"] == 100
+        assert high["yAxes"][2]["gridIndex"] == 0
+        assert high["legend"] == ["20日新高", "60日新高", "120日新高", "恐贪指数"]
         assert [s["name"] for s in high["series"]] == [
-            "20日新高", "60日新高", "120日新高", "上证指数"]
-        assert [s["yAxisIndex"] for s in high["series"]] == [1, 1, 1, 0]
+            "20日新高", "60日新高", "120日新高", "上证指数", "恐贪指数"]
+        assert [s["yAxisIndex"] for s in high["series"]] == [1, 1, 1, 0, 2]
+        fg_s = high["series"][4]
+        assert fg_s["hasMarkArea"] is True and fg_s["min"] == 0
         # 每个序列各自叠加 P90 / P50 两条 markLine
         for s in high["series"][:3]:
             assert s["markLine"] and len(s["markLine"]) == 2, s["name"]
         assert "分位" in high["kpi"] and "P90" in high["ref"] and "P50" in high["ref"]
         assert "上证指数" in high["kpi"]
+        assert "恐贪指数" in high["kpi"] and "中立" in high["kpi"]
         assert high["graphic"] >= 2
         assert "20日新高" in detail["tip1"] and "上证指数" in detail["tip1"]
+        assert "恐贪指数" in detail["tip1"] and "中立" in detail["tip1"]
 
         low = charts["breadth_low"]
         assert low["legend"] == ["20日新低", "60日新低", "120日新低"]
@@ -6350,6 +6369,47 @@ class TestTradeMarketCapWebUI:
         finally:
             with storage.connect(db) as conn:
                 conn.execute("DELETE FROM trade_exchange_raw WHERE trade_date='2026-10-26'")
+
+    def test_preview_trade_fear_greed_tab(self, page):
+        """数据预览-日交易新增「恐贪指数」页签：数值 + 情绪档位派生列（不采上证指数收盘字段）。"""
+        _switch(page, "prev-trade")
+        tab = page.locator('#v-prev-trade .em-tab[data-table="fear_greed"]')
+        assert tab.count() == 1
+        assert tab.inner_text().strip() == "恐贪指数"
+        tab.click()
+        page.wait_for_function(
+            """() => {
+              const t = document.querySelector('#v-prev-trade [data-preview-table="trade"]');
+              return t && t.innerText.includes('情绪档位') && t.innerText.includes('2026-10-26');
+            }""", timeout=15000)
+        head = page.locator('#v-prev-trade [data-preview-table="trade"] thead').inner_text()
+        for label in ("交易日期", "恐贪指数", "情绪档位", "数据来源", "采集时间"):
+            assert label in head, label
+        assert "上证指数" not in head
+        cells = [x.strip() for x in page.locator(
+            '#v-prev-trade [data-preview-table="trade"] tbody tr').first.locator("td").all_inner_texts()]
+        assert cells[0] == "2026-10-26"
+        assert cells[1] == "60.00" and cells[2] == "中立"
+        # 情绪档位按五档配色区分：徽标 + 数值同色（60 中立 #f4c430；28/20 恐惧 #5fb87a）
+        pills = page.locator(
+            '#v-prev-trade [data-preview-table="trade"] tbody .mood-pill')
+        assert pills.count() == 6
+        styles = [pills.nth(i).get_attribute("style") or "" for i in range(6)]
+        assert styles[0].count("#f4c430") >= 1
+        assert sum("#5fb87a" in s for s in styles) == 2
+        num_style = page.locator(
+            '#v-prev-trade [data-preview-table="trade"] tbody .fg-num').first.get_attribute("style") or ""
+        assert "#f4c430" in num_style
+        # 恐贪指数页签注释 0–100 范围含义与五档（含配色图例）
+        note = page.locator('#v-prev-trade [data-preview-note]')
+        note_txt = note.inner_text()
+        assert "0–100" in note_txt and "50" in note_txt and "极度恐惧" in note_txt
+        assert "极度贪婪" in note_txt
+        assert note.locator(".mood-pill").count() == 5
+        # 精确采集与预览下拉都新增恐贪指数
+        assert "fear_greed" in page.evaluate("previewCodeOptions('trade').map(o=>o.v)")
+        assert "fear_greed" in page.evaluate("precCodeOptions('trade').map(o=>o.v)")
+        assert page._js_errors == []
 
     def test_tradecalc_market_cap_date_list(self, page):
         cfg = json.loads(Path(api_state.CONFIG_PATH).read_text(encoding="utf-8"))

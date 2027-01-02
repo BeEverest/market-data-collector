@@ -282,7 +282,7 @@ class TestReadOnlyApis:
         assert {it["code"] for it in cfg["catalog"]} == {
             "exchange", "margin", "snapshot", "breadth", "congestion",
             "risk_premium", "bond_yield", "index_futures", "index_roe", "high_low",
-            "ma_stats", "hs300_dd"}
+            "ma_stats", "hs300_dd", "fear_greed"}
         # A股总市值不再独立采集，配置接口不再接受
         rej = client.post("/api/trade/config", json={"sources": ["a_share_mc"]})
         assert rej.status_code == 400 and "a_share_mc" in rej.json()["detail"]

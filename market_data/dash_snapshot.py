@@ -128,6 +128,13 @@ def slice_payload(payload: dict, start: str = "", end: str = "") -> dict:
             item["index_data"] = [p for p in idx
                                   if not (isinstance(p, (list, tuple)) and p)
                                   or _point_in(p[0], start, end)]
+        fg = chart.get("fear_greed")
+        if isinstance(fg, dict) and isinstance(fg.get("data"), list):
+            fg_copy = dict(fg)
+            fg_copy["data"] = [p for p in fg["data"]
+                               if not (isinstance(p, (list, tuple)) and p)
+                               or _point_in(p[0], start, end)]
+            item["fear_greed"] = fg_copy
         if chart.get("layout") == "valuation_stats" and "stats" in chart:
             item["stats"] = _valuation_stats(item.get("series"))
         charts.append(item)
@@ -148,8 +155,14 @@ def slice_window(payload: dict, months: int) -> dict:
     last = ""
     last_month = ""
     for chart in charts:
-        for s in (chart.get("series") or []) if isinstance(chart, dict) else []:
-            for point in (s.get("data") or [])[-3:]:
+        if not isinstance(chart, dict):
+            continue
+        data_lists = [s.get("data") for s in (chart.get("series") or []) if isinstance(s, dict)]
+        fg = chart.get("fear_greed")
+        if isinstance(fg, dict) and isinstance(fg.get("data"), list):
+            data_lists.append(fg.get("data"))
+        for data in data_lists:
+            for point in (data or [])[-3:]:
                 # 数据按日期升序存放（builder 保证），末点即最新；
                 # 排名图（etf_rank）的 x 轴是 ETF 名称，必须按日期格式过滤掉
                 if not isinstance(point, (list, tuple)) or not point:

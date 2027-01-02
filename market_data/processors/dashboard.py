@@ -2477,7 +2477,7 @@ BREADTH_COLORS = ("#5b9bff", "#f5b85c", "#35c98b")
 BREADTH_FG_COLOR = "#22d3ee"
 # 恐贪指数情绪五档（官方阈值与配色）：0–10 极度恐惧 / 10–30 恐惧 / 30–70 中立 /
 # 70–90 贪婪 / 90–100 极度贪婪；数值越低越恐惧、越高越贪婪，50 为多空中立。
-FEAR_GREED_MOODS = (
+FEAR_GREED_MOODS: tuple[dict[str, Any], ...] = (
     {"lo": 0, "hi": 10, "label": "极度恐惧", "color": "#00b070", "band": "rgba(0,176,112,.08)"},
     {"lo": 10, "hi": 30, "label": "恐惧", "color": "#5fb87a", "band": "rgba(95,184,122,.07)"},
     {"lo": 30, "hi": 70, "label": "中立", "color": "#f4c430", "band": "rgba(244,196,48,.05)"},

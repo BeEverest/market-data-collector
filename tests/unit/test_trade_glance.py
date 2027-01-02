@@ -125,7 +125,7 @@ def test_empty_input_returns_full_structure():
     assert [len(s["rows"]) for s in g["sections"]] == [5, 7, 14, 6]
     assert g["futures"]["rows"] == []
     assert "暂无股指期货持仓数据" in g["futures"]["read_html"]
-    assert len(g["inventory"]) == 15
+    assert "inventory" not in g
     assert [n["no"] for n in g["notes"]] == ["组织", "口径", "颜色", "实现"]
     assert g["focus_names"] == list(GLANCE_FOCUS_NAMES)
 
@@ -224,9 +224,20 @@ def test_sections_rows_percentiles_and_highlight():
     assert "四品种全面净空、全部贴水" in g["futures"]["read_html"]
     # 表格列宽 9 列（指标/最新值/3 个变化/2 个分位/走势/要点）
     assert len(secs[0]["columns"]) == 9 and len(g["futures"]["columns"]) == 10
+    # 5 个观察角度主/副标题与主题色（区块横幅与顶部色卡共用）
+    titled = secs + [g["futures"]]
+    assert [(s["no"], s["main_title"], s["subtitle"]) for s in titled] == [
+        ("①", "量能", "成交额、换手率与参与度"),
+        ("②", "杠杆资金", "余额、融资买入与担保"),
+        ("③", "市场宽度", "涨跌、新高新低与均线位置"),
+        ("④", "出清与情绪", "回撤出清程度、恐贪指数与指数位置"),
+        ("⑤", "期指定价", "净仓位、基差与多空比"),
+    ]
+    assert [s["accent"] for s in titled] == [
+        "#5b9bff", "#f5b85c", "#35c98b", "#ff5b52", "#c084fc"]
 
 
-def test_futures_matrix_and_inventory():
+def test_futures_matrix():
     g = _build()
     fut = g["futures"]
     assert [r["code"] for r in fut["rows"]] == ["IF", "IH", "IC", "IM"]
@@ -236,12 +247,7 @@ def test_futures_matrix_and_inventory():
     assert first["ratio"] == round(30000 / 31000, 2)
     assert first["basis_rate"] == 0.54
     assert first["net_pct"] is not None
-    # 对照附表：15 图 / 3 个 Tab 的顺序
-    inv = g["inventory"]
-    assert [r["tab"] for r in inv] == (
-        ["市场成交与两融"] * 6 + ["股指期货"] * 4 + ["市场宽度与出清度"] * 5)
-    assert inv[0]["chart"] == "图1 市场成交与集中度"
-    assert inv[-1]["chart"] == "图5 沪深300回撤超50%占比"
+    assert "inventory" not in g
 
 
 def test_notes_reference_actual_data_dates():

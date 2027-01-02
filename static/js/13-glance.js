@@ -2,7 +2,7 @@
  * 数据来自后端 /api/dashboard/glance 的 glance（固定最新快照）：
  *   指数表现条（8 行：A 股 5 指数 + 纳斯达克100 / 美元指数 / COMEX黄金）
  *   + 5 张观察角度卡 + 4 组指标表（各行：最新值/较前日/较5日/较20日/近3年分位/近5年分位/近60日走势/观察要点）
- *   + 股指期货矩阵 + 原 15 图对照附表 + 口径注释。
+ *   + 股指期货矩阵 + 口径注释。
  * 文案片段（read_html / note_html / lines_html / foot_html）由后端按真实数据生成，
  * 本文件只负责按结构拼装 HTML 与渲染迷你走势。 */
 function glNum(v){
@@ -119,12 +119,50 @@ function glFocusBar(names){
     + `<b>重点观察指标（金色高亮行）：</b>${items}</div>`;
 }
 function glCard(c){
+  const tagCls = esc(c.tag_class || 'info');
+  const head = `<div class="gl-ac-top glc-head">`
+    + `<span class="gl-ac-no glc-no" style="color:${esc(c.accent)}">${esc(c.no)}</span>`
+    + `<span class="gl-ac-title glc-title">${esc(c.title)}</span>`
+    + `<span class="gl-ac-tag gl-ac-tag-${tagCls} glc-tag glc-tag-${tagCls}">${esc(c.tag)}</span></div>`;
+  // 新结构：左指标 / 右指标值，主读数 + 变化 + 结构化明细 + 底部走势
+  if(Array.isArray(c.details)){
+    const mainStar = c.main_hl ? '<span class="gl-hl-star">★</span>' : '';
+    const mainRow = `<div class="glc-main-row">`
+      + `<span class="glc-main-label">${mainStar}${esc(c.main_label || c.label || '')}</span>`
+      + `<span class="glc-main-val">${esc(c.main)}`
+      + (c.unit ? `<span class="glc-main-unit">${esc(c.unit)}</span>` : '') + `</span></div>`;
+    const chgRow = `<div class="glc-main-chg">`
+      + `<span class="glc-main-chg-lbl">${esc(c.chg_label || '较前日')}</span>`
+      + `<span class="glc-main-chg-val">${c.chg_html || ''}</span></div>`;
+    const details = (c.details || []).map(d=>{
+      const vstr = d.value == null ? '—' : String(d.value);
+      const stack = vstr.length > 13;
+      const cls = 'glc-detail' + (d.hl ? ' glc-hl' : '') + (stack ? ' glc-stack' : '');
+      const star = d.hl ? '<span class="gl-hl-star">★</span>' : '';
+      const valCls = 'glc-d-val' + (d.val_cls === 'gold' ? ' glc-gold' : '');
+      const pills = (Array.isArray(d.pills) && d.pills.length)
+        ? `<div class="glc-pills">` + d.pills.map(p=>
+            `<span class="glc-pill ${esc(p.tone || 'mid')}">${esc(p.k)} <b>${esc(p.v)}</b></span>`).join('') + `</div>`
+        : '';
+      const sub = d.sub ? `<div class="glc-d-sub">${esc(d.sub)}</div>` : '';
+      return `<div class="${cls}"><div class="glc-d-top">`
+        + `<span class="glc-d-lbl">${star}${esc(d.label || '')}</span>`
+        + `<span class="${valCls}">${esc(vstr)}</span></div>`
+        + pills + sub + `</div>`;
+    }).join('');
+    return `<div class="gl-acard glc-card" style="--ac:${esc(c.accent)}" data-gl-card="${esc(c.title)}">`
+      + head
+      + `<div class="glc-main">${mainRow}${chgRow}</div>`
+      + `<div class="glc-details">${details}</div>`
+      + `<div class="glc-spark-box">${glSpark(c.spark, 232, 30)}</div></div>`;
+  }
+  // 兜底：旧结构
   const lines = (c.lines_html || []).map(ln=>`<div>${ln}</div>`).join('');
   const label = (c.label_hl ? '<span class="gl-hl-star">★</span>' : '') + esc(c.label || '');
   return `<div class="gl-acard" style="border-top-color:${esc(c.accent)}" data-gl-card="${esc(c.title)}">`
     + `<div class="gl-ac-top"><span class="gl-ac-no" style="color:${esc(c.accent)}">${esc(c.no)}</span>`
     + `<span class="gl-ac-title">${esc(c.title)}</span>`
-    + `<span class="gl-ac-tag gl-ac-tag-${esc(c.tag_class || 'info')}">${esc(c.tag)}</span></div>`
+    + `<span class="gl-ac-tag gl-ac-tag-${tagCls}">${esc(c.tag)}</span></div>`
     + `<div class="gl-ac-main"><span class="gl-ac-val">${esc(c.main)}</span>`
     + `<span class="gl-ac-unit">${esc(c.unit || '')}</span></div>`
     + `<div class="gl-ac-label">${label}</div>`
@@ -147,14 +185,22 @@ function glRow(r){
     + `<td class="gl-spark-td">${glSpark(r.spark, 120, 26)}</td>`
     + `<td class="gl-note-td">${r.note_html || ''}</td></tr>`;
 }
+function glSecBand(s){
+  const main = s.main_title || s.title || '';
+  const subtitle = s.subtitle || '';
+  const sep = (main && subtitle) ? '<span class="gl-sec-sep">/</span>' : '';
+  const subEl = subtitle ? `<span class="gl-sec-subtitle">${esc(subtitle)}</span>` : '';
+  const desc = s.sub ? `<span class="gl-sec-desc">${esc(s.sub)}</span>` : '';
+  const map = s.map ? `<span class="gl-sec-map">${esc(s.map)}</span>` : '';
+  return `<div class="gl-sec-band">`
+    + `<span class="gl-sec-no">${esc(s.no)}</span>`
+    + `<span class="gl-sec-main">${esc(main)}</span>${sep}${subEl}${desc}${map}</div>`;
+}
 function glSection(sec){
   const cols = (sec.columns || []).map(w=>`<col style="width:${esc(w)}">`).join('');
   const body = (sec.rows || []).map(glRow).join('');
-  return `<div class="gl-sec" style="--gl-ac:${esc(sec.accent)}" data-gl-sec="${esc(sec.no)}">`
-    + `<div class="gl-sec-head">`
-    + `<span class="gl-sec-no" style="background:${esc(sec.accent)}22;color:${esc(sec.accent)};border-color:${esc(sec.accent)}66">${esc(sec.no)}</span>`
-    + `<h3>${esc(sec.title)}</h3><span class="gl-sec-sub">${esc(sec.sub || '')}</span>`
-    + `<span class="gl-sec-map">${esc(sec.map || '')}</span></div>`
+  return `<div class="gl-sec" style="--gl-ac:${esc(sec.accent)};--ac:${esc(sec.accent)}" data-gl-sec="${esc(sec.no)}">`
+    + glSecBand(sec)
     + `<div class="gl-read">${sec.read_html || ''}</div>`
     + `<div class="gl-tbl-wrap"><table class="gl-table"><colgroup>${cols}</colgroup>`
     + `<thead><tr><th class="l">指标</th><th class="l">最新值</th><th>较前日</th><th>较5日</th><th>较20日</th>`
@@ -187,45 +233,14 @@ function glFutures(f){
       + `<td class="gl-date-td">${esc(r.date || '—')}</td></tr>`;
   }).join('');
   const cols = (f.columns || []).map(w=>`<col style="width:${esc(w)}">`).join('');
-  return `<div class="gl-sec" style="--gl-ac:${esc(f.accent)}" data-gl-sec="futures">`
-    + `<div class="gl-sec-head">`
-    + `<span class="gl-sec-no" style="background:${esc(f.accent)}22;color:${esc(f.accent)};border-color:${esc(f.accent)}66">${esc(f.no)}</span>`
-    + `<h3>${esc(f.title)}</h3><span class="gl-sec-sub">${esc(f.sub || '')}</span>`
-    + `<span class="gl-sec-map">${esc(f.map || '')}</span></div>`
+  return `<div class="gl-sec" style="--gl-ac:${esc(f.accent)};--ac:${esc(f.accent)}" data-gl-sec="futures">`
+    + glSecBand(f)
     + `<div class="gl-read">${f.read_html || ''}</div>`
     + `<div class="gl-tbl-wrap"><table class="gl-table"><colgroup>${cols}</colgroup><thead><tr>`
     + `<th class="l">品种 / 主力合约</th><th>期指结算价</th><th>基差 / 基差率</th><th>净仓位(手)</th>`
     + `<th>较前日</th><th>较5日</th><th>较20日</th><th>多空比</th><th>近60日净仓位走势</th><th>数据日期</th>`
     + `</tr></thead><tbody>${rows}</tbody></table></div>`
     + `<div class="gl-foot">${f.foot_html || ''}</div></div>`;
-}
-function glInventory(rows){
-  if(!rows || !rows.length) return '';
-  const groups = [];
-  rows.forEach(r=>{
-    const last = groups[groups.length - 1];
-    if(last && last.tab === r.tab) last.count += 1;
-    else groups.push({tab:r.tab, count:1});
-  });
-  let gi = -1, seen = 0, lastTab = null, body = '';
-  rows.forEach((r, i)=>{
-    if(r.tab !== lastTab){ gi += 1; seen = 0; lastTab = r.tab; }
-    const tabTd = seen === 0
-      ? `<td class="gl-tab-td" rowspan="${groups[gi].count}">${esc(r.tab)}<span>${groups[gi].count} 图</span></td>`
-      : '';
-    seen += 1;
-    const cls = 'gl-body-row' + (i > 0 && rows[i - 1].tab !== r.tab ? ' gl-tab-sep' : '');
-    body += `<tr class="${cls}">${tabTd}<td class="gl-inv-chart">${esc(r.chart)}</td>`
-      + `<td class="gl-inv-ind">${esc(r.indicators)}</td><td class="gl-inv-desc">${esc(r.angle)}</td></tr>`;
-  });
-  return `<div class="gl-sec gl-inv-sec" data-gl-sec="inventory"><div class="gl-sec-head">`
-    + `<span class="gl-sec-no" style="background:rgba(155,176,204,.14);color:#b8c9e0;border-color:rgba(155,176,204,.34)">附</span>`
-    + `<h3>原 15 张图 ↔ 观察角度对照</h3>`
-    + `<span class="gl-sec-sub">原 3 个 Tab 15 张图全部指标仍可在原 Tab 查看完整图表；速览页只呈现跨 Tab 归并后的变化读数</span></div>`
-    + `<div class="gl-tbl-wrap"><table class="gl-table"><colgroup>`
-    + `<col style="width:11%"><col style="width:21%"><col style="width:41%"><col style="width:27%"></colgroup>`
-    + `<thead><tr><th class="l">所属 Tab</th><th class="l">图表</th><th class="l">指标 / 序列</th><th class="l">对应观察角度</th></tr></thead>`
-    + `<tbody>${body}</tbody></table></div></div>`;
 }
 function glNotes(notes){
   if(!notes || !notes.length) return '';
@@ -244,7 +259,6 @@ function glanceHtml(g){
     + `<div class="gl-cards">${(g.cards || []).map(glCard).join('')}</div>`
     + (g.sections || []).map(glSection).join('')
     + (g.futures ? glFutures(g.futures) : '')
-    + glInventory(g.inventory)
     + glNotes(g.notes)
     + `</div>`;
 }

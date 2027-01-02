@@ -155,7 +155,7 @@ def test_glance_group_contract_and_snapshot(client):
     assert g["focus_names"] == [
         "全A成交额", "成交集中度前5%", "两融余额", "平均维持担保比例",
         "20日新高", "20日新低", "20日均线上方占比", "沪深300回撤超50%占比"]
-    assert len(g["inventory"]) == 15
+    assert "inventory" not in g
     assert [n["no"] for n in g["notes"]] == ["组织", "口径", "颜色", "实现"]
     assert g["updated"]["index"] == DATES[-1]
     assert g["updated"]["futures"] == FUT_DATES[-1]

@@ -3285,7 +3285,7 @@ class TestDashboardNewViews:
 
     def test_trade_glance_tab_cards_tables_and_default_entry(self, page):
         """日交易「市场速览」Tab：置顶并设为日交易默认入口；指数表现 8 行（科创50/中证红利高亮）、
-        5 张观察角度卡、4 组指标表 + 股指期货矩阵 + 15 图对照附表 + 口径注释；隐藏日期工具栏。"""
+        5 张观察角度卡、4 组指标表 + 股指期货矩阵 + 口径注释；隐藏日期工具栏。"""
         page.locator('.mod[data-mod="dashboard"]').click()
         page.wait_for_timeout(250)
         # 左侧导航点「日交易」默认进入市场速览（置顶 Tab）
@@ -3328,6 +3328,14 @@ class TestDashboardNewViews:
         for nm in ("全A成交额", "成交集中度前5%", "两融余额", "平均维持担保比例",
                    "20日新高", "20日新低", "20日均线上方占比", "沪深300回撤超50%占比"):
             assert nm in focus, nm
+        # 5 条主题色主/副标题区块横幅（无顶部角度色卡总览行）
+        assert view.locator(".gl-nav-chip").count() == 0
+        assert view.locator(".gl-sec-band").count() == 5
+        assert [x.strip() for x in view.locator(".gl-sec-main").all_inner_texts()] == [
+            "量能", "杠杆资金", "市场宽度", "出清与情绪", "期指定价"]
+        assert [x.strip() for x in view.locator(".gl-sec-subtitle").all_inner_texts()] == [
+            "成交额、换手率与参与度", "余额、融资买入与担保", "涨跌、新高新低与均线位置",
+            "回撤出清程度、恐贪指数与指数位置", "净仓位、基差与多空比"]
         cards = view.locator(".gl-acard")
         assert cards.count() == 5
         assert [x.strip() for x in view.locator(".gl-ac-title").all_inner_texts()] == [
@@ -3349,12 +3357,10 @@ class TestDashboardNewViews:
         mg = view.locator('tr[data-gl-row="融资保证金比例"]')
         assert mg.locator(".gl-pct-wrap").count() == 0
         assert "不展示分位" in mg.inner_text()
-        # 股指期货矩阵 4 行 + 15 图对照附表 15 行
+        # 股指期货矩阵 4 行；无 15 图对照附表
         assert view.locator('[data-gl-sec="futures"] tbody tr').count() == 4
         assert view.locator('[data-gl-sec="futures"] tr[data-gl-fut]').count() == 4
-        inv = view.locator('[data-gl-sec="inventory"] tbody tr')
-        assert inv.count() == 15
-        assert view.locator('[data-gl-sec="inventory"] .gl-tab-td').count() == 3
+        assert view.locator('[data-gl-sec="inventory"]').count() == 0
         # 口径注释 4 条
         notes = view.locator(".gl-notes .gl-note-row")
         assert notes.count() == 4

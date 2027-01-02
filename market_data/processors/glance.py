@@ -63,43 +63,6 @@ PCT_WINDOW_LABEL = {36: "近3年", 60: "近5年"}
 
 GLANCE_FUTURES = (("IF", "沪深300"), ("IH", "上证50"), ("IC", "中证500"), ("IM", "中证1000"))
 
-# 原 3 个 Tab 15 张图 ↔ 观察角度对照（静态清单，便于从速览跳回原 Tab）
-GLANCE_INVENTORY: tuple[tuple[str, str, str, str], ...] = (
-    ("市场成交与两融", "图1 市场成交与集中度",
-     "全A成交额、成交额20日均线、成交集中度前5%、上涨家数、下跌家数",
-     "① 量能（成交额/均线/集中度）· ③ 市场宽度（涨跌家数）"),
-    ("市场成交与两融", "图2 两融核心指标",
-     "两融余额、参与交易投资者数、平均维持担保比例、融资买入额占比",
-     "① 量能（参与投资者数）· ② 杠杆资金（余额/担保比例/买入占比）"),
-    ("市场成交与两融", "图3 两融资金流", "当日新增两融余额、融资买入额", "② 杠杆资金"),
-    ("市场成交与两融", "图4 融资保证金比例与融资余额占流通市值比",
-     "融资保证金比例、融资余额占流通市值比", "② 杠杆资金"),
-    ("市场成交与两融", "图5 自由流通换手率",
-     "自由流通换手率（+ 10/50/90 分位线/带 + 当前分位）", "① 量能（换手率/活跃度）"),
-    ("市场成交与两融", "图6 融资买入占比",
-     "融资买入额占比（+ 断点后 10/50/90 分位线/带 + 当前分位）", "② 杠杆资金"),
-    ("股指期货", "图1 IF 沪深300股指期货",
-     "多单量、空单量、净仓位、期指结算价、基准指数、基差", "⑤ 期指定价（净仓位/基差/多空比）"),
-    ("股指期货", "图2 IH 上证50股指期货",
-     "多单量、空单量、净仓位、期指结算价、基准指数、基差", "⑤ 期指定价"),
-    ("股指期货", "图3 IC 中证500股指期货",
-     "多单量、空单量、净仓位、期指结算价、基准指数、基差", "⑤ 期指定价"),
-    ("股指期货", "图4 IM 中证1000股指期货",
-     "多单量、空单量、净仓位、期指结算价、基准指数、基差", "⑤ 期指定价"),
-    ("市场宽度与出清度", "图1 20/60/120日新高及恐贪指数",
-     "20/60/120日新高、上证指数、恐贪指数",
-     "③ 市场宽度（新高）· ④ 出清与情绪（恐贪/上证指数）"),
-    ("市场宽度与出清度", "图2 20/60/120日新低", "20/60/120日新低、上证指数", "③ 市场宽度（新低）"),
-    ("市场宽度与出清度", "图3 5/20/60日均线以上比例",
-     "5/20/60日均线上方占比、上证指数（50% 分界线）", "③ 市场宽度（均线占比）"),
-    ("市场宽度与出清度", "图4 5/20/60日均线以上数量",
-     "5/20/60日均线上方家数、上证指数", "③ 市场宽度（均线家数）"),
-    ("市场宽度与出清度", "图5 沪深300回撤超50%占比",
-     "回撤超50%占比、回撤超50%只数、有效样本数、沪深300（20% 阈值线）",
-     "④ 出清与情绪（出清程度）· 沪深300 指数"),
-)
-
-
 # ---------- 基础工具 ----------
 def _num(value) -> float | None:
     try:
@@ -432,7 +395,7 @@ def build_trade_glance(trade_df: pd.DataFrame | None = None,
                        futures_df: pd.DataFrame | None = None,
                        futures_contracts_df: pd.DataFrame | None = None,
                        risk_premium_df: pd.DataFrame | None = None) -> dict[str, Any]:
-    """构建「市场速览」：指数表现条 + 5 张观察角度卡 + 5 组指标表 + 对照附表 + 口径注释。"""
+    """构建「市场速览」：指数表现条 + 5 张观察角度卡 + 5 组指标表 + 口径注释。"""
     trade_charts = build_trade_charts(trade_df, months=0) if trade_df is not None else []
     breadth_charts = build_breadth_charts(
         high_low_df, ma_stats_df, hs300_dd_df, index_df, fear_greed_df, months=0)
@@ -581,6 +544,15 @@ def build_trade_glance(trade_df: pd.DataFrame | None = None,
     def _ptxt(info: dict[str, Any] | None) -> str:
         return "—" if not info else f"{info['pct']:.1f}%"
 
+    def _tone(info: dict[str, Any] | None) -> str:
+        pct = info.get("pct") if info else None
+        if pct is None:
+            return "mid"
+        return "lo" if pct <= 20 else ("hi" if pct >= 80 else "mid")
+
+    def _pill(label: str, info: dict[str, Any] | None) -> dict[str, str]:
+        return {"k": label, "v": _ptxt(info), "tone": _tone(info)}
+
     # ================= 顶部 5 张观察角度卡 =================
     cards: list[dict[str, Any]] = []
 
@@ -615,9 +587,32 @@ def build_trade_glance(trade_df: pd.DataFrame | None = None,
             f'<span class="gl-hl-star">★</span>集中度前5% <b>{conc_last:.2f}%</b> · 3年 '
             f'<b>{_ptxt(_window_pct(conc, 36))}</b>/5年 '
             f'<b>{_ptxt(_window_pct(conc, 60))}</b> 分位')
+    card1_details: list[dict[str, Any]] = []
+    if below_ma is not None:
+        ma_lbl = (f"连续 {amt_streak} 日低于" if below_ma < 0 and amt_streak
+                  else "低于 20 日均线" if below_ma < 0
+                  else "高于 20 日均线")
+        ma_sub = (f"低 {abs(below_ma):.1f}%" if below_ma < 0 else f"高 {below_ma:.1f}%")
+        card1_details.append({"label": "20日均线", "value": ma_lbl, "sub": ma_sub})
+    else:
+        card1_details.append({"label": "20日均线", "value": "—", "sub": "暂无数据"})
+    card1_details.append({
+        "label": "换手率", "value": "—" if turn_last is None else f"{turn_last:.2f}%",
+        "pills": [_pill("3年", _window_pct(turn, 36)), _pill("5年", _window_pct(turn, 60))]
+                 if turn_last is not None else [],
+    })
+    card1_details.append({
+        "label": "集中度前5%", "value": "—" if conc_last is None else f"{conc_last:.2f}%",
+        "pills": [_pill("3年", _window_pct(conc, 36)), _pill("5年", _window_pct(conc, 60))]
+                 if conc_last is not None else [],
+        "hl": True,
+    })
     cards.append({
         "no": "①", "title": "量能", "tag": tag1, "tag_class": tag1_cls, "accent": "#5b9bff",
         "main": _fmt(amt_last, 2), "unit": "万亿元", "label": "全A成交额", "label_hl": True,
+        "main_label": "全A成交额", "main_hl": True,
+        "chg_label": "较前日", "chg_html": _chg_html(amt_d1, 2) + ' 万亿',
+        "details": card1_details,
         "sub_html": _chg_html(amt_d1, 2) + ' <span class="gl-dim">万亿</span>',
         "lines_html": card1_lines,
         "spark": {"points": _spark(amt), "color": "#5b9bff"},
@@ -649,9 +644,28 @@ def build_trade_glance(trade_df: pd.DataFrame | None = None,
                            f'<b>{collat_last - 240:.2f} pp</b>')
     else:
         card2_lines.append(_dim("平均维持担保比例暂无数据"))
+    card2_details: list[dict[str, Any]] = []
+    pct_d1_chg: float | None = None
+    if margin_last is not None:
+        if margin_d1 is not None and len(margin_bal) > 1 and margin_bal[-2][1]:
+            pct_d1_chg = margin_d1 / margin_bal[-2][1] * 100.0
+        card2_details.append({"label": "较前日", "value": "—" if pct_d1_chg is None else f"{pct_d1_chg:+.2f}%"})
+        card2_details.append({"label": "近20日", "value": "—" if margin_d20 is None else f"{_signed(margin_d20, 0)} 亿"})
+    else:
+        card2_details.append({"label": "较前日", "value": "—"})
+        card2_details.append({"label": "近20日", "value": "—"})
+    card2_details.append({
+        "label": "担保比例",
+        "value": "—" if collat_last is None else f"{collat_last:.2f}%",
+        "sub": "" if collat_last is None else f"距 240% 线 {collat_last - 240:.2f} pp",
+        "hl": True,
+    })
     cards.append({
         "no": "②", "title": "杠杆资金", "tag": tag2, "tag_class": tag2_cls, "accent": "#f5b85c",
         "main": _fmt(margin_last, 2), "unit": "亿元", "label": "两融余额", "label_hl": True,
+        "main_label": "两融余额", "main_hl": True,
+        "chg_label": "较前日", "chg_html": _chg_html(margin_d1, 2) + ' 亿',
+        "details": card2_details,
         "sub_html": _chg_html(margin_d1, 2) + ' <span class="gl-dim">亿</span>',
         "lines_html": card2_lines,
         "spark": {"points": _spark(margin_bal), "color": "#f5b85c"},
@@ -686,9 +700,34 @@ def build_trade_glance(trade_df: pd.DataFrame | None = None,
         label3 = "涨跌家数"
     card3_sub = (f'下跌占比 <b>{down_share:.1f}%</b> <span class="gl-dim">· 下跌家数占涨跌合计</span>'
                  if down_share is not None else _dim("涨跌家数暂无数据"))
+    card3_details: list[dict[str, Any]] = [{
+        "label": "下跌占比",
+        "value": "—" if down_share is None else f"{down_share:.1f}%",
+        "sub": "下跌家数占涨跌合计",
+    }]
+    card3_details.append({
+        "label": "20日新高 / 新低",
+        "value": "—" if (nh20_last is None or nl20_last is None)
+                 else f"{nh20_last:,.0f} / {nl20_last:,.0f}",
+        "sub": "" if nl_nh_ratio is None else f"新低为新高 {nl_nh_ratio:.1f} 倍",
+        "hl": True,
+    })
+    p_txt3 = " / ".join("—" if v is None else f"{v:.1f}%" for v in p_vals[0]) if p_known else "—"
+    ma_sub3 = {"below": "均 < 50%", "above": "均 > 50%",
+               "mixed": "低于与高于 50% 并存"}.get(ma_side or "mixed", "")
+    card3_details.append({
+        "label": "均线上方占比", "value": p_txt3,
+        "sub": f"5/20/60日 · {ma_sub3}" if p_known else "",
+        "hl": True,
+    })
+    card3_chg = (f"{up_last:,.0f} / {down_last:,.0f}"
+                 if up_last is not None and down_last is not None else "—")
     cards.append({
         "no": "③", "title": "市场宽度", "tag": tag3, "tag_class": tag3_cls, "accent": "#35c98b",
         "main": _fmt(up_down_ratio, 2), "unit": "涨跌比", "label": label3, "label_hl": False,
+        "main_label": "涨跌比", "main_hl": False,
+        "chg_label": "涨跌家数", "chg_html": card3_chg,
+        "details": card3_details,
         "sub_html": card3_sub, "lines_html": card3_lines,
         "spark": {"points": _spark(p20), "color": "#35c98b"},
     })
@@ -727,10 +766,35 @@ def build_trade_glance(trade_df: pd.DataFrame | None = None,
         cur_lab = fg_mood["label"] if fg_mood else "—"
         card4_lines.append(
             f'恐贪指数 <b>{fg_cur:.2f}</b>（{prev_lab}→{cur_lab}）· 日 <b>{_signed(fg_d1, 2)}</b>')
+    card4_details: list[dict[str, Any]] = []
+    if dd_last is not None:
+        side_lbl = "高于 · " if dd_last > 20 else "低于 · "
+        extra_lbl = f"连续 {dd_streak} 日上升" if dd_streak > 0 else "未连续上升"
+        cnt_sub = ""
+        if _last_val(dd50_cnt) is not None and _last_val(dd50_valid) is not None:
+            cnt_sub = f"{_last_val(dd50_cnt):,.0f}/{_last_val(dd50_valid):,.0f} 只"
+        card4_details.append({"label": "20% 阈值线", "value": side_lbl + extra_lbl, "sub": cnt_sub})
+        dd3_txt = _ptxt(_window_pct(dd50, 36))
+        dd5_txt = _ptxt(_window_pct(dd50, 60))
+        zone = ("区间高位" if (_window_pct(dd50, 36) or {}).get("pct", 0) >= 80
+                else "区间低位" if (_window_pct(dd50, 36) or {}).get("pct", 100) <= 20
+                else "区间中位")
+        card4_details.append({"label": "3 / 5年分位", "value": f"{dd3_txt} / {dd5_txt}",
+                              "sub": zone, "val_cls": "gold"})
+    if fg_cur is not None:
+        prev_lab = fg_prev_mood["label"] if fg_prev_mood else "—"
+        cur_lab = fg_mood["label"] if fg_mood else "—"
+        card4_details.append({
+            "label": "恐贪指数", "value": f"{fg_cur:.2f}",
+            "sub": f"{prev_lab}→{cur_lab} · 日 {_signed(fg_d1, 2)}",
+        })
     cards.append({
         "no": "④", "title": "出清与情绪", "tag": tag4, "tag_class": tag4_cls, "accent": "#ff5b52",
         "main": "—" if dd_last is None else f"{dd_last:.2f}%", "unit": "",
         "label": "沪深300 回撤超50%占比", "label_hl": True,
+        "main_label": "沪深300 回撤超50%占比", "main_hl": True,
+        "chg_label": "较前日", "chg_html": _chg_html(dd_d1, 2, pp=True),
+        "details": card4_details,
         "sub_html": _chg_html(dd_d1, 2, pp=True) + (
             f' <span class="gl-dim">· 连续 {dd_streak} 日上升</span>' if dd_streak > 0 else ""),
         "lines_html": card4_lines,
@@ -773,10 +837,33 @@ def build_trade_glance(trade_df: pd.DataFrame | None = None,
                 f'（{names} {tail}）')
     else:
         card5_lines.append(_dim("股指期货暂无数据"))
+    card5_details: list[dict[str, Any]] = []
+    if net_sum is not None:
+        if net_sum < 0:
+            d20_sub = ""
+            if net_d20 is not None:
+                d20_sub = (f"20日净空扩大 {abs(net_d20):,.0f} 手" if net_d20 < 0
+                           else f"20日净空收窄 {abs(net_d20):,.0f} 手")
+            card5_details.append({"label": "净空合计", "value": f"{abs(net_sum):,.0f} 手", "sub": d20_sub})
+        elif net_sum > 0:
+            d20_sub = "" if net_d20 is None else f"20日变动 {_signed(net_d20, 0)} 手"
+            card5_details.append({"label": "净多合计", "value": f"{abs(net_sum):,.0f} 手", "sub": d20_sub})
+        else:
+            card5_details.append({"label": "净仓位合计", "value": "0 手"})
+        if basis_rates:
+            names = " / ".join(r["code"] for r in fut_rows_data if r["basis_rate"] is not None)
+            tail = "均贴水" if all_discount else ("均升水" if all_premium else "升贴水互现")
+            card5_details.append({
+                "label": "基差率", "value": f"{min(basis_rates):.2f}% ~ {max(basis_rates):.2f}%",
+                "sub": f"{names} {tail}",
+            })
     cards.append({
         "no": "⑤", "title": "期指定价", "tag": tag5, "tag_class": tag5_cls, "accent": "#c084fc",
         "main": "—" if net_sum is None else f"{net_sum:,.0f}", "unit": "手",
         "label": "四品种净仓位合计", "label_hl": False,
+        "main_label": "四品种净仓位合计", "main_hl": False,
+        "chg_label": "较前日", "chg_html": _chg_html(net_d1, 0),
+        "details": card5_details,
         "sub_html": (f'较前日 {_chg_html(net_d1, 0)} <span class="gl-dim">· 20日 '
                      f'{_chg_html(net_d20, 0)}</span>'),
         "lines_html": card5_lines,
@@ -1199,19 +1286,23 @@ def build_trade_glance(trade_df: pd.DataFrame | None = None,
     # ================= 组装 =================
     sections = [
         {"no": "①", "accent": "#5b9bff", "title": "量能：成交额、换手率与参与度",
+         "main_title": "量能", "subtitle": "成交额、换手率与参与度",
          "sub": "观察成交是否放大、市场活跃度处于区间什么位置",
          "map": "对应原图：市场成交与两融 图1 / 图2（参与投资者数）/ 图5",
          "read_html": read1, "columns": cols, "rows": sec1_rows, "foot_html": foot1},
         {"no": "②", "accent": "#f5b85c", "title": "杠杆资金：余额、融资买入与担保",
+         "main_title": "杠杆资金", "subtitle": "余额、融资买入与担保",
          "sub": "观察两融杠杆是在加还是在减、融资买入强度与风险缓冲",
          "map": "对应原图：市场成交与两融 图2 / 图3 / 图4 / 图6",
          "read_html": read2, "columns": cols, "rows": sec2_rows, "foot_html": foot2},
         {"no": "③", "accent": "#35c98b", "title": "市场宽度：涨跌、新高新低与均线位置",
+         "main_title": "市场宽度", "subtitle": "涨跌、新高新低与均线位置",
          "sub": "观察上涨/下跌的扩散程度、创新高与新低的相对强弱、多少股票在均线上方",
          "map": ("对应原图：市场宽度与出清度 图1（新高）/ 图2（新低）/ 图3（均线比例）/ "
                  "图4（均线家数）· 市场成交与两融 图1（涨跌家数）"),
          "read_html": read3, "columns": cols, "rows": sec3_rows, "foot_html": foot3},
         {"no": "④", "accent": "#ff5b52", "title": "出清与情绪：回撤出清程度、恐贪指数与指数位置",
+         "main_title": "出清与情绪", "subtitle": "回撤出清程度、恐贪指数与指数位置",
          "sub": "观察市场是否进入深度出清区间、情绪冷热及其边际变化",
          "map": ("对应原图：市场宽度与出清度 图5（回撤占比）/ 图1（恐贪指数、上证指数）"
                  "· 沪深300 叠加指数"),
@@ -1219,6 +1310,7 @@ def build_trade_glance(trade_df: pd.DataFrame | None = None,
     ]
     futures_section = {
         "no": "⑤", "accent": "#c084fc", "title": "期指定价：净仓位、基差与多空比",
+        "main_title": "期指定价", "subtitle": "净仓位、基差与多空比",
         "sub": "观察衍生品端的多空持仓变化与期货贴水/升水幅度",
         "map": "对应原图：股指期货 图1–图4（IF / IH / IC / IM，当前主力单合约口径）",
         "read_html": read5, "rows": fut_rows_data, "foot_html": foot5,
@@ -1298,16 +1390,12 @@ def build_trade_glance(trade_df: pd.DataFrame | None = None,
         {"no": "颜色", "html": color_html},
         {"no": "实现", "html": impl_html},
     ]
-    inventory = [{"tab": t, "chart": c, "indicators": ind, "angle": a}
-                 for t, c, ind, a in GLANCE_INVENTORY]
-
     return {
         "index_strip": index_strip,
         "focus_names": list(GLANCE_FOCUS_NAMES),
         "cards": cards,
         "sections": sections,
         "futures": futures_section,
-        "inventory": inventory,
         "notes": notes,
         "updated": {
             "index": a_date, "trade": amt_date, "margin": margin_date,

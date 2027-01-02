@@ -1665,7 +1665,7 @@ async function loadPreview(kind, opts={}){
 }
 const DASH_GROUP_BY_VIEW = {
   dashmacro:'macro', dashmacro_us:'macro_us', dashfund:'fund', dashetf:'etf',
-  dashtrade:'trade', dashfutures:'futures', dashbreadth:'breadth', dashbond:'bond',
+  dashtrade:'trade', dashglance:'glance', dashfutures:'futures', dashbreadth:'breadth', dashbond:'bond',
   dashval:'valuation', dashfinancing:'financing',
 };
 // 前端分组标识与 URL 片段的映射：macro_us 在 REST 路径里用连字符
@@ -1689,6 +1689,7 @@ async function loadDashboardMeta(force){
 }
 function dashGroupParams(group){
   if(group==='financing') return '';  // 年度序列：不随日期区间/时间窗口筛选
+  if(group==='glance') return '';  // 市场速览：固定最新快照，不随日期区间/时间窗口变化
   const view = activeView();
   const months = readQuickMonths(view, 12);
   const range = chartRange(view);
@@ -1737,7 +1738,9 @@ async function _loadDashboardGroupOnce(group, key, force){
       ? {charts:res.charts||[], terms:res.terms||[], default_terms:res.default_terms||[]}
       : group==='valuation'
         ? {charts:res.charts||[], summary:res.summary||{}, meta:res.meta||{}, overview:res.overview||null}
-        : {charts:res.charts||[]};
+        : group==='glance'
+          ? {charts:res.charts||[], glance:res.glance||null}
+          : {charts:res.charts||[]};
     State.DB[group] = data;
     State.DASH_GROUP_KEYS[group] = key;
     renderDash();

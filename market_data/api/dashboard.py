@@ -26,6 +26,7 @@ from ..processors.dashboard import (
     valuation_payload_for_dim,
 )
 from ..processors.financing import build_financing_charts
+from ..processors.glance import build_trade_glance
 
 router = APIRouter()
 
@@ -307,6 +308,20 @@ def _dash_group_futures(loader, p, db, cfg):
         loader.index_futures(), loader.index_futures_contracts(),
         months=p["months"], start=p.get("start"), end=p.get("end"))}
 
+def _dash_group_glance(loader, p, db, cfg):
+    """日交易「市场速览」：固定最新快照，跨原 3 个 Tab 的 15 张图指标按 5 个观察角度归并。"""
+    return {"charts": [], "glance": build_trade_glance(
+        trade_df=loader.trade(),
+        high_low_df=loader.high_low(),
+        ma_stats_df=loader.ma_stats(),
+        hs300_dd_df=loader.hs300_dd(),
+        index_df=loader.index(0),
+        fear_greed_df=loader.fear_greed(),
+        futures_df=loader.index_futures(),
+        futures_contracts_df=loader.index_futures_contracts(),
+        risk_premium_df=loader.risk_premium(),
+    )}
+
 def _dash_group_bond(loader, p, db, cfg):
     return {
         "charts": build_bond_charts(loader.trade(), months=p["months"],
@@ -367,6 +382,7 @@ DASH_GROUP_BUILDERS = {
     "etf_daily": _dash_group_etf_daily,
     "etf_daily_day": _dash_group_etf_daily_day,
     "trade": _dash_group_trade,
+    "glance": _dash_group_glance,
     "breadth": _dash_group_breadth,
     "futures": _dash_group_futures,
     "bond": _dash_group_bond,
@@ -533,6 +549,7 @@ def _build_book(db, cfg):
     put("macro_us", _dash_group_macro_us(loader, {"months": 0}, db, cfg))
     put("fund", _dash_group_fund(loader, {"months": 0}, db, cfg))
     put("trade", _dash_group_trade(loader, {"months": 0, "days": None}, db, cfg))
+    put("glance", _dash_group_glance(loader, {"months": 0}, db, cfg))
     put("breadth", _dash_group_breadth(loader, {"months": 0}, db, cfg))
     put("futures", _dash_group_futures(loader, {"months": 0}, db, cfg))
     put("bond", _dash_group_bond(loader, {"months": 0}, db, cfg))
@@ -626,7 +643,7 @@ def _resolve_group(group: str, params: dict):
         return 0, "", "", "", "", ""
     if group == "etf_flow":
         return 6, "", "", dim, "", ""
-    if group == "financing":
+    if group in ("financing", "glance"):
         return 0, "", "", "", "", ""
     if group == "etf_daily":
         win, s2, e2 = dash_snapshot.pick_window(months, start, end, last)
@@ -768,6 +785,11 @@ def api_dash_trade(request: Request, response: Response,
         "months": months, "days": days, "start": start, "end": end,
         "pct_range": pct_range,
     }, request, response)
+
+@router.get("/api/dashboard/glance")
+def api_dash_glance(request: Request, response: Response):
+    """日交易看板「市场速览」：固定最新快照（不随日期区间变化），跨原 3 个 Tab 指标归并。"""
+    return _serve_group("glance", {}, request, response)
 
 @router.get("/api/dashboard/breadth")
 def api_dash_breadth(request: Request, response: Response,

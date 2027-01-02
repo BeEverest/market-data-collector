@@ -1021,3 +1021,131 @@ body,.app-shell,.layout,.main,#views{background:var(--bg)!important;color:var(--
 .vo-nrow{display:flex;gap:8px}
 .vo-nrow .no{color:#5b9bff;font-weight:700;flex:none}
 @media(max-width:1100px){.vo-summary{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* ===== 日交易看板 · 市场速览 Tab（指数表现 + 5 观察角度卡 + 5 组指标表） ===== */
+.glance-root .gl-wrap{color:#e8f0fb}
+.glance-root .gl-wrap *{box-sizing:border-box}
+.glance-root .gl-hl-star{color:#f5b85c;font-size:11.5px;margin-right:3px;vertical-align:1px}
+.glance-root .gl-dim{color:#8fa6c4;font-size:10px}
+.glance-root .gl-na{color:#5d7594}
+/* 指数表现卡 */
+.glance-root .gl-idx-card{background:rgba(9,26,46,.55);border:1px solid rgba(155,176,204,.16);border-radius:10px;padding:10px 14px 8px;margin-bottom:12px}
+.glance-root .gl-idx-head{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:7px;padding-bottom:7px;border-bottom:1px dashed rgba(155,176,204,.16)}
+.glance-root .gl-idx-head h3{font-size:12.5px;margin:0;font-weight:700;color:#f3f8ff;letter-spacing:.2px}
+.glance-root .gl-idx-sub{font-size:10px;color:var(--muted);line-height:1.6}
+.glance-root .gl-idx-hl-tag{display:inline-flex;align-items:center;gap:3px;font-size:10px;color:#ffd98a;background:rgba(245,184,92,.14);border:1px solid rgba(245,184,92,.40);border-radius:999px;padding:1px 8px;white-space:nowrap}
+.glance-root table.gl-idx-table{width:100%;min-width:820px;border-collapse:collapse;table-layout:fixed;font-size:11.5px}
+.glance-root .gl-idx-table th{font-size:10.5px;font-weight:600;color:#8fa6c4;padding:3px 10px 6px;text-align:center;border-bottom:1px solid rgba(155,176,204,.16);white-space:nowrap;letter-spacing:.2px;background:transparent}
+.glance-root .gl-idx-table th:first-child{text-align:left}
+.glance-root .gl-idx-table td{padding:7px 10px;border-bottom:1px solid rgba(155,176,204,.09);text-align:center;vertical-align:middle;white-space:nowrap;overflow:hidden;color:#e8f0fb}
+.glance-root .gl-idx-table tbody tr:last-child td{border-bottom:none}
+.glance-root .gl-idx-table tbody tr.gl-idx-sep td{border-top:2px solid rgba(129,160,207,.36)}
+.glance-root .gl-idx-table tbody tr:hover td{background:rgba(91,155,255,.055)}
+.glance-root .gl-idx-name-td{text-align:left!important}
+.glance-root .gl-idx-name-td i{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px;vertical-align:1px}
+.glance-root .gl-idx-name{font-size:12px;font-weight:700;color:#f3f8ff;letter-spacing:.2px}
+.glance-root .gl-idx-close-td{font-size:12.5px;font-weight:750;font-variant-numeric:tabular-nums;color:#e8f0fb;text-align:left!important}
+.glance-root .gl-idx-close-td .unit{font-size:9.5px;color:var(--muted);font-weight:500;margin-left:2px}
+.glance-root .gl-idx-ret-td .gl-chg{font-size:12px;font-weight:750;white-space:nowrap}
+.glance-root .gl-idx-date-td{font-size:10.5px;color:#7f95b3;font-variant-numeric:tabular-nums}
+.glance-root .gl-idx-table tbody tr.gl-idx-hl td{background:rgba(245,184,92,.20)!important;border-top:2px solid rgba(245,184,92,.88);border-bottom:2px solid rgba(245,184,92,.88)}
+.glance-root .gl-idx-table tbody tr.gl-idx-hl:hover td{background:rgba(245,184,92,.27)!important}
+.glance-root .gl-idx-table tbody tr.gl-idx-hl .gl-idx-name{color:#ffe2ad;font-weight:800}
+.glance-root .gl-idx-table tbody tr.gl-idx-hl .gl-idx-close-td{color:#fff0d2;font-weight:800}
+.glance-root .gl-idx-table tbody tr.gl-idx-hl .gl-idx-name-td i{box-shadow:0 0 0 2px rgba(245,184,92,.55)}
+/* 工具栏 / 聚焦条 */
+.glance-root .gl-toolbar{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:9px 11px;margin-bottom:12px;background:rgba(9,26,46,.45);border:1px solid rgba(155,176,204,.13);border-radius:8px;font-size:11px;color:var(--muted)}
+.glance-root .gl-toolbar b{color:#e8f0fb;font-weight:600}
+.glance-root .gl-sp{flex:1}
+.glance-root .gl-legend{display:inline-flex;align-items:center;gap:12px;flex-wrap:wrap}
+.glance-root .gl-lg{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+.glance-root .gl-lg i{width:9px;height:9px;border-radius:2px;display:inline-block}
+.glance-root .gl-focus-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:7px 11px;margin-bottom:12px;background:rgba(245,184,92,.08);border:1px solid rgba(245,184,92,.30);border-radius:8px;font-size:11px;color:#d8c39d;line-height:1.8}
+.glance-root .gl-focus-bar b{color:#ffe2ad;font-weight:700}
+.glance-root .gl-focus-bar .gl-sep{color:rgba(245,184,92,.45);margin:0 2px}
+/* 5 张观察角度卡 */
+.glance-root .gl-cards{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin-bottom:6px}
+.glance-root .gl-acard{display:flex;flex-direction:column;background:rgba(9,26,46,.6);border:1px solid rgba(155,176,204,.15);border-top:2px solid var(--blue);border-radius:10px;padding:10px 12px 8px;min-width:0}
+.glance-root .gl-ac-top{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px}
+.glance-root .gl-ac-no{font-size:14px;font-weight:750;line-height:1}
+.glance-root .gl-ac-title{font-size:12px;font-weight:700;color:#f3f8ff;letter-spacing:.2px}
+.glance-root .gl-ac-tag{margin-left:auto;font-size:9.5px;line-height:1.7;padding:0 7px;border-radius:999px;border:1px solid;white-space:nowrap;font-weight:600}
+.glance-root .gl-ac-tag-warn{color:#ffd28a;background:rgba(245,184,92,.12);border-color:rgba(245,184,92,.38)}
+.glance-root .gl-ac-tag-info{color:#9fc0e8;background:rgba(91,155,255,.10);border-color:rgba(91,155,255,.28)}
+.glance-root .gl-ac-tag-danger{color:#ffb3ae;background:rgba(239,68,68,.15);border-color:rgba(239,68,68,.44)}
+.glance-root .gl-ac-main{display:flex;align-items:baseline;gap:4px;flex-wrap:wrap}
+.glance-root .gl-ac-val{font-size:21px;font-weight:750;letter-spacing:.2px;font-variant-numeric:tabular-nums;line-height:1.15;color:#e8f0fb}
+.glance-root .gl-ac-unit{font-size:10.5px;color:var(--muted)}
+.glance-root .gl-ac-label{font-size:10.5px;color:#b8c9e0;margin-top:2px}
+.glance-root .gl-ac-sub{font-size:10.5px;color:#b8c9e0;margin-top:5px;line-height:1.6}
+.glance-root .gl-ac-lines{font-size:10px;color:#a9bed9;line-height:1.75;margin-top:5px;min-height:36px}
+.glance-root .gl-ac-lines b{color:#e8f0fb;font-weight:700}
+.glance-root .gl-ac-lines .gl-dim{color:#8fa6c4}
+.glance-root .gl-ac-label .gl-hl-star,.glance-root .gl-ac-lines .gl-hl-star{font-size:10.5px;margin-right:2px}
+.glance-root .gl-spark{width:100%;height:30px;display:block;margin-top:5px}
+.glance-root .gl-acard .gl-spark{margin-top:auto;padding-top:4px}
+/* 观察角度区块 */
+.glance-root .gl-sec{margin-top:18px}
+.glance-root .gl-sec-head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin-bottom:6px}
+.glance-root .gl-sec-no{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:7px;border:1px solid;font-size:12px;font-weight:750;flex:none;align-self:center}
+.glance-root .gl-sec-head h3{font-size:13.5px;margin:0;font-weight:700;color:#f3f8ff;letter-spacing:.2px}
+.glance-root .gl-sec-sub{font-size:11px;color:var(--muted)}
+.glance-root .gl-sec-map{margin-left:auto;font-size:10px;color:#8fa6c4;background:rgba(9,26,46,.45);border:1px solid rgba(155,176,204,.16);padding:2px 8px;border-radius:8px;white-space:normal;text-align:right;max-width:60%;line-height:1.6}
+.glance-root .gl-read{padding:8px 12px;margin-bottom:7px;background:rgba(9,26,46,.55);border:1px solid rgba(155,176,204,.16);border-left:3px solid var(--gl-ac,#5b9bff);border-radius:7px;font-size:11px;line-height:1.85;color:#b9cbe2}
+.glance-root .gl-read b{color:#eef5ff;font-weight:700}
+.glance-root .gl-foot{font-size:10.5px;color:#cbc0a8;line-height:1.75;margin:6px 0 0}
+.glance-root .gl-tbl-wrap{overflow-x:auto}
+.glance-root table.gl-table{width:100%;min-width:1080px;border-collapse:collapse;table-layout:fixed;font-size:11.5px;color:#e8f0fb}
+.glance-root .gl-table thead th{position:sticky;top:0;z-index:1;background:#122b49;color:#b8c9e0;font-weight:600;text-align:center;padding:8px 6px;border-bottom:1px solid rgba(155,176,204,.22);white-space:nowrap;font-size:11px;letter-spacing:.2px}
+.glance-root .gl-table thead th.l{text-align:left}
+.glance-root .gl-table td{padding:5px 6px;border-bottom:1px solid rgba(155,176,204,.10);text-align:center;vertical-align:middle;overflow:hidden;color:#e8f0fb}
+.glance-root .gl-table tbody tr.gl-body-row:hover td{background:rgba(91,155,255,.055)}
+.glance-root .gl-table tr.gl-tab-sep td{border-top:3px solid rgba(129,160,207,.40)}
+.glance-root .gl-table tr.gl-band-alt td{background:rgba(36,80,135,.34)}
+.glance-root .gl-table tr.gl-band-alt:hover td{background:rgba(36,80,135,.46)}
+.glance-root .gl-table tr.gl-hl-row td{background:rgba(245,184,92,.16)!important;border-top:2px solid rgba(245,184,92,.78);border-bottom:2px solid rgba(245,184,92,.78)}
+.glance-root .gl-table tr.gl-hl-row:hover td{background:rgba(245,184,92,.24)!important}
+.glance-root .gl-table tr.gl-hl-row .gl-ind-td{color:#ffd98a;font-weight:750}
+.glance-root .gl-table tr.gl-hl-row .gl-val-td{color:#ffe9c2;font-weight:750}
+.glance-root .gl-ind-td{text-align:left!important;white-space:nowrap;font-weight:650;color:#dbe7f7}
+.glance-root .gl-val-td{font-variant-numeric:tabular-nums;font-weight:650;white-space:nowrap;text-align:left!important;padding-left:9px!important}
+.glance-root .gl-val-td .unit{font-size:10px;color:var(--muted);font-weight:500;margin-left:2px}
+.glance-root .gl-chg-td{font-variant-numeric:tabular-nums;white-space:nowrap}
+.glance-root .gl-chg{font-weight:650;font-variant-numeric:tabular-nums;white-space:nowrap}
+.glance-root .gl-chg.gl-up{color:#ff675e}
+.glance-root .gl-chg.gl-down{color:#2fcf96}
+.glance-root .gl-chg.gl-flat{color:#7f95b3}
+.glance-root .gl-pct{min-width:0}
+.glance-root .gl-pct-wrap{display:flex;align-items:center;gap:6px}
+.glance-root .gl-pct-track{flex:1;height:7px;border-radius:99px;background:rgba(148,163,184,.16);overflow:hidden;min-width:46px}
+.glance-root .gl-pct-track i{display:block;height:100%;border-radius:99px}
+.glance-root .gl-pct-num{width:52px;text-align:right;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+.glance-root .gl-short{color:#f5b85c;font-weight:700;margin-left:1px;font-size:9px;vertical-align:super}
+.glance-root .gl-spark-td{padding:2px 6px!important}
+.glance-root .gl-spark-td .gl-spark{height:26px;margin:0}
+.glance-root .gl-note-td{text-align:left!important;white-space:normal;line-height:1.5;font-size:10.5px}
+.glance-root .gl-date-td{font-size:10.5px;color:#7f95b3;white-space:nowrap;font-variant-numeric:tabular-nums}
+.glance-root .gl-tag{display:inline-block;font-size:10px;line-height:1.7;padding:0 6px;border-radius:999px;border:1px solid;white-space:nowrap;font-weight:600}
+.glance-root .gl-tag-warn{color:#ffd28a;background:rgba(245,184,92,.12);border-color:rgba(245,184,92,.38)}
+.glance-root .gl-tag-info{color:#9fc0e8;background:rgba(91,155,255,.10);border-color:rgba(91,155,255,.28)}
+.glance-root .gl-tag-danger{color:#ffb3ae;background:rgba(239,68,68,.15);border-color:rgba(239,68,68,.44)}
+.glance-root .gl-tag-good{color:#8fe3bf;background:rgba(53,201,139,.12);border-color:rgba(53,201,139,.36)}
+.glance-root .gl-mood{display:inline-block;font-size:10.5px;line-height:1.7;padding:0 8px;border-radius:999px;font-weight:700;letter-spacing:.2px}
+.glance-root .gl-fut-name{text-align:left!important;white-space:nowrap}
+.glance-root .gl-fut-name b{font-size:12.5px;color:#f3f8ff;margin-right:5px}
+.glance-root .gl-fut-idx{font-size:10.5px;color:#9fb6d4;margin-right:5px}
+.glance-root .gl-fut-contract{font-size:9.5px;color:#ffd28a;background:rgba(245,184,92,.10);border:1px solid rgba(245,184,92,.26);padding:0 4px;border-radius:3px;line-height:1.6}
+.glance-root .gl-sub-rate{display:inline-block;margin-left:5px;font-size:10px;color:#ffd28a;font-weight:600}
+.glance-root .gl-inv-chart{text-align:left!important;font-weight:650;color:#eaf3ff;white-space:normal;line-height:1.55}
+.glance-root .gl-inv-ind{text-align:left!important;color:#c8d8ee;white-space:normal;line-height:1.6}
+.glance-root .gl-inv-desc{text-align:left!important;color:#9fb6d4;font-size:10.5px;white-space:normal;line-height:1.6}
+.glance-root .gl-tab-td{text-align:left!important;font-weight:700;color:#f3f8ff;background:rgba(9,26,46,.35);vertical-align:top!important;padding-top:9px!important;line-height:1.6}
+.glance-root .gl-tab-td span{display:block;font-size:10px;font-weight:500;color:#8fa6c4;margin-top:2px}
+.glance-root .gl-notes{background:rgba(9,26,46,.42);border:1px dashed rgba(155,176,204,.22);border-radius:10px;padding:11px 14px;font-size:11.5px;color:var(--muted);line-height:1.9;margin-top:16px}
+.glance-root .gl-notes b{color:#e8f0fb}
+.glance-root .gl-notes code{color:#f5b85c;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:10.5px}
+.glance-root .gl-note-row{display:flex;gap:8px}
+.glance-root .gl-note-row .no{color:#5b9bff;font-weight:700;flex:none}
+.glance-root .gl-notes .gl-hl-star{font-size:11.5px}
+@media(max-width:1280px){.glance-root .gl-cards{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:860px){.glance-root .gl-cards{grid-template-columns:repeat(2,minmax(0,1fr))}}

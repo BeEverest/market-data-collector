@@ -23,7 +23,7 @@ const State = {
        today_new:{}, scheduler:{enabled:false,time:'',run_type:'full',macro_lookback_months:2,next_run:'-',history:[]},
        running:false, server_time:'', last_trade_date:'' },
   DB: { macro:{charts:[]}, macro_us:{charts:[]}, fund:{charts:[]}, etf:{charts:[]},
-        trade:{charts:[]}, breadth:{charts:[]}, bond:{charts:[],terms:[],default_terms:[]},
+        trade:{charts:[]}, glance:{charts:[],glance:null}, breadth:{charts:[]}, bond:{charts:[],terms:[],default_terms:[]},
         valuation:{charts:[],summary:{},overview:null} },
   LAST: '', WEEK_START: '',
   // 股指期货看板口径：current=当前主力单合约（默认）/ rolling=滚动主力
@@ -2332,7 +2332,7 @@ async function loadPreview(kind, opts={}){
 }
 const DASH_GROUP_BY_VIEW = {
   dashmacro:'macro', dashmacro_us:'macro_us', dashfund:'fund', dashetf:'etf',
-  dashtrade:'trade', dashfutures:'futures', dashbreadth:'breadth', dashbond:'bond',
+  dashtrade:'trade', dashglance:'glance', dashfutures:'futures', dashbreadth:'breadth', dashbond:'bond',
   dashval:'valuation', dashfinancing:'financing',
 };
 // 前端分组标识与 URL 片段的映射：macro_us 在 REST 路径里用连字符
@@ -2356,6 +2356,7 @@ async function loadDashboardMeta(force){
 }
 function dashGroupParams(group){
   if(group==='financing') return '';  // 年度序列：不随日期区间/时间窗口筛选
+  if(group==='glance') return '';  // 市场速览：固定最新快照，不随日期区间/时间窗口变化
   const view = activeView();
   const months = readQuickMonths(view, 12);
   const range = chartRange(view);
@@ -2404,7 +2405,9 @@ async function _loadDashboardGroupOnce(group, key, force){
       ? {charts:res.charts||[], terms:res.terms||[], default_terms:res.default_terms||[]}
       : group==='valuation'
         ? {charts:res.charts||[], summary:res.summary||{}, meta:res.meta||{}, overview:res.overview||null}
-        : {charts:res.charts||[]};
+        : group==='glance'
+          ? {charts:res.charts||[], glance:res.glance||null}
+          : {charts:res.charts||[]};
     State.DB[group] = data;
     State.DASH_GROUP_KEYS[group] = key;
     renderDash();
@@ -3265,7 +3268,7 @@ function hydrateTables(){
   Object.keys(State.PREVIEW_STATE).forEach(k=>{ renderPreviewTable(k); renderPreviewPager(k); });
   renderEtfCfgTable();
 }
-const DASH_TITLE = {macro:'中国宏观',macro_us:'美国宏观',fund:'基金行业',etf:'ETF 维度',trade:'市场成交与两融',futures:'股指期货',breadth:'市场宽度与出清度',bond:'债券',valuation:'估值',financing:'融资回报'};
+const DASH_TITLE = {macro:'中国宏观',macro_us:'美国宏观',fund:'基金行业',etf:'ETF 维度',trade:'市场成交与两融',glance:'市场速览',futures:'股指期货',breadth:'市场宽度与出清度',bond:'债券',valuation:'估值',financing:'融资回报'};
 const DASH_SUB = {
   macro:'17 张图 · 统一日期联动 · 含图11 巴菲特指标（80% 分界线 / 100% 警戒线 + 下方合理区间）/ 图12 中美实际利率（0 分界线）/ 图13–图17 产成品存货、规上工业增加值、PMI、PMI剪刀差、工业产能利用率 · 自适应非0起点留白',
   macro_us:'4 张图 · 东方财富美国经济数据口径 · 统一日期联动',
@@ -3406,7 +3409,7 @@ function valChartDim(c){
   return '';
 }
 // 日交易维度顶部标签：市场成交与两融 / 股指期货（与宏观/ETF 顶部标签同形式）
-const TRADE_DIMS = [['trade','市场成交与两融'],['futures','股指期货'],['breadth','市场宽度与出清度']];
+const TRADE_DIMS = [['glance','市场速览'],['trade','市场成交与两融'],['futures','股指期货'],['breadth','市场宽度与出清度']];
 // 股指期货双口径：默认当前主力单合约（无换月跳变），可切滚动主力（逐日主力拼接 + 换月标记）
 const FUTURES_MODE_DIMS = [['current','当前主力单合约'],['rolling','滚动主力']];
 // 同步标签高亮：renderDash 与切换时共用，确保任何时刻只有一个维度处于激活态
@@ -3429,7 +3432,8 @@ function syncValDimTabs(view){
   });
 }
 function syncTradeDimTabs(view){
-  const grp = State.curView==='dashfutures' ? 'futures'
+  const grp = State.curView==='dashglance' ? 'glance'
+            : State.curView==='dashfutures' ? 'futures'
             : State.curView==='dashbreadth' ? 'breadth'
             : State.curView==='dashtrade' ? 'trade' : '';
   (view||$('.view.active'))?.querySelectorAll('.trade-dim-tab').forEach(b=>{
@@ -3476,8 +3480,8 @@ function dashShell(grp){
     ? `<div class="val-dim-tabs" style="display:flex;gap:6px;margin-bottom:10px">${VAL_DIMS.map(([k,l])=>
         `<button type="button" class="btn btn-sm val-dim-tab ${k===State.valDim?'active':''}" data-val-dim="${k}">${l}</button>`).join('')}</div>`
     : '';
-  // 日交易顶部维度标签：市场成交与两融 / 股指期货 / 市场宽度与出清度
-  const tradeTabs = (grp==='trade'||grp==='futures'||grp==='breadth')
+  // 日交易顶部维度标签：市场速览 / 市场成交与两融 / 股指期货 / 市场宽度与出清度
+  const tradeTabs = (grp==='glance'||grp==='trade'||grp==='futures'||grp==='breadth')
     ? `<div class="trade-dim-tabs" style="display:flex;gap:6px;margin-bottom:10px">${TRADE_DIMS.map(([k,l])=>
         `<button type="button" class="btn btn-sm trade-dim-tab ${k===grp?'active':''}" data-trade-dim="${k}">${l}</button>`).join('')}</div>`
     : '';
@@ -3513,11 +3517,12 @@ function dashShell(grp){
     : grp==='futures' ? '数据来源：中金所会员持仓排名（前20合计）+ 期指日行情 + 新浪基准指数（akshare）· IF 沪深300 / IH 上证50 / IC 中证500 / IM 中证1000 · 主力合约（东财主力连续规则）；当前主力单合约取全合约表该合约完整历史，滚动主力取主力表逐日拼接'
     : grp==='bond' ? '中国 / 美国国债收益率各一图 + 中美国债利差（美 − 中）+ 美债 10Y−2Y 利差 · 1/2/5/10/30 年 · 单位 % · 期限多选共用 · 刻度步长自适应纵轴'
     : grp==='valuation' ? ''
-    : grp==='trade' ? '图1–图6 共用所选日期区间 · 图5/图6 按所选区间全部样本计算 10/50/90 分位与当前百分位（融资不跨 2023-08-28 断点）' : '';
+    : grp==='trade' ? '图1–图6 共用所选日期区间 · 图5/图6 按所选区间全部样本计算 10/50/90 分位与当前百分位（融资不跨 2023-08-28 断点）'
+    : '';
   const macroSnapBox = (grp==='macro'||grp==='macro_us'||grp==='fund')
     ? '<div data-macro-snap style="margin-bottom:12px"></div>' : '';
-  const ctl = grp==='financing'
-    ? ''  // 融资回报为年度序列，不随日期区间/时间窗口筛选
+  const ctl = (grp==='financing'||grp==='glance')
+    ? ''  // 融资回报为年度序列；市场速览为固定最新快照，均不随日期区间/时间窗口筛选
     : `${overlay}${grp==='bond'?bondTermPicker():''}${grp==='fund'?fundTypePicker():''}
        <label class="prec-field">开始 <input class="prec-input" type="date" data-range-start value="" style="width:125px"></label>
        <label class="prec-field">结束 <input class="prec-input" type="date" data-range-end value="${State.LAST}" style="width:125px"></label>
@@ -3526,7 +3531,7 @@ function dashShell(grp){
   return `<div class="card"><div class="card-header"><h3><i class="ti ti-chart-line" style="color:var(--blue)"></i> ${title}</h3>
       <div style="flex:1"></div><button class="btn btn-sm" data-act="dash-refresh"><i class="ti ti-refresh"></i> 刷新图表</button><span class="hint" data-dash-meta></span></div>
     <div class="card-body">${dimTabs}${valTabs}${tradeTabs}${futuresModeTabs}${flowCards}${ctl?`<div class="ctl-params" style="margin-bottom:12px">${ctl}</div>`:''}
-      ${macroSnapBox}<div class="grid-2 ${(grp==='trade'||grp==='futures'||grp==='breadth')?'one-col':''}" data-dash-charts></div>${valNotes}</div></div>`;
+      ${macroSnapBox}<div class="${grp==='glance'?'glance-root':'grid-2 '+((grp==='trade'||grp==='futures'||grp==='breadth')?'one-col':'')}" data-dash-charts></div>${valNotes}</div></div>`;
 }
 ;
 
@@ -3908,7 +3913,7 @@ const VIEWS = {
 
   /* ---------------- 数据看板 ---------------- */
   dashmacro:()=>dashShell('macro'), dashmacro_us:()=>dashShell('macro_us'), dashfund:()=>dashShell('fund'),
-  dashetf:()=>dashShell('etf'), dashtrade:()=>dashShell('trade'), dashfutures:()=>dashShell('futures'), dashbreadth:()=>dashShell('breadth'), dashbond:()=>dashShell('bond'),
+  dashetf:()=>dashShell('etf'), dashtrade:()=>dashShell('trade'), dashglance:()=>dashShell('glance'), dashfutures:()=>dashShell('futures'), dashbreadth:()=>dashShell('breadth'), dashbond:()=>dashShell('bond'),
   dashval:()=>dashShell('valuation'), dashfinancing:()=>dashShell('financing'),
 
   /* ---------------- 运维监控 ---------------- */
@@ -4263,10 +4268,10 @@ function switchView(id, forceDash=false){
   $$('.view').forEach(x=>x.classList.remove('active'));
   const el = byId('v-'+id); if(el) el.classList.add('active');
   // 宏观顶部中国/美国/基金行业标签切换视图时，左侧导航仍统一高亮「宏观指标」
-  const navId = (id==='dashmacro_us'||id==='dashfund') ? 'dashmacro' : (id==='dashfutures'||id==='dashbreadth') ? 'dashtrade' : id;
+  const navId = (id==='dashmacro_us'||id==='dashfund') ? 'dashmacro' : (id==='dashglance'||id==='dashfutures'||id==='dashbreadth') ? 'dashtrade' : id;
   $$('.fn').forEach(x=>x.classList.toggle('active',x.dataset.view===navId));
   if(id==='dashmacro'||id==='dashmacro_us'||id==='dashfund') syncMacroDimTabs(byId('v-'+id));
-  if(id==='dashtrade'||id==='dashfutures'||id==='dashbreadth') syncTradeDimTabs(byId('v-'+id));
+  if(id==='dashglance'||id==='dashtrade'||id==='dashfutures'||id==='dashbreadth') syncTradeDimTabs(byId('v-'+id));
   if(id.startsWith('dash')) setTimeout(()=>{ loadDashboard(forceDash); }, 30);
   if(id==='ovCollect') setTimeout(()=>{ renderOverview(); loadOverviewFlow(); loadOverviewMarketWatch(); }, 60);
   // 进入采集控制台立即补最新状态并回放日志，不等 15s 定时周期
@@ -6683,6 +6688,21 @@ function renderDash(){
   if(!State.DB[grp]) return;
   const view = $('.view.active'); if(!view) return;
   const box = view.querySelector('[data-dash-charts]'); if(!box) return;
+  // 市场速览：固定最新快照（指数表现 + 5 观察角度卡 + 5 组指标表 + 对照附表），非 ECharts 图表
+  if(grp==='glance'){
+    const g = State.DB.glance?.glance || null;
+    box.innerHTML = glanceHtml(g);
+    const meta = view.querySelector('[data-dash-meta]');
+    if(meta){
+      const u = (g && g.updated) || {};
+      const dates = Object.values(u).filter(Boolean).sort();
+      meta.textContent = dates.length
+        ? `固定最新快照 · 5 个观察角度 · 数据日 ${dates[0]} ~ ${dates[dates.length - 1]}`
+        : '暂无市场速览数据';
+    }
+    syncTradeDimTabs(view);
+    return;
+  }
   // 估值总览：固定近3/5/10年窗口的汇总表格（非图表）；隐藏日期区间工具栏与旧口径说明
   if(grp==='valuation'){
     const vdim = VAL_DIMS.some(x=>x[0]===State.valDim) ? State.valDim : 'overview';
@@ -8410,6 +8430,259 @@ function renderBreadthSplitNode(node, chart, months){
 }
 ;
 
+/* ===== 13-glance.js ===== */
+/* ===== 13-glance.js · 日交易看板「市场速览」 =====
+ * 数据来自后端 /api/dashboard/glance 的 glance（固定最新快照）：
+ *   指数表现条（8 行：A 股 5 指数 + 纳斯达克100 / 美元指数 / COMEX黄金）
+ *   + 5 张观察角度卡 + 4 组指标表（各行：最新值/较前日/较5日/较20日/近3年分位/近5年分位/近60日走势/观察要点）
+ *   + 股指期货矩阵 + 原 15 图对照附表 + 口径注释。
+ * 文案片段（read_html / note_html / lines_html / foot_html）由后端按真实数据生成，
+ * 本文件只负责按结构拼装 HTML 与渲染迷你走势。 */
+function glNum(v){
+  const n = (v == null || v === '') ? NaN : Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+function glFmt(v, dp){
+  const n = glNum(v);
+  if(n == null) return '—';
+  const d = dp == null ? 2 : dp;
+  return n.toLocaleString('en-US', {minimumFractionDigits:d, maximumFractionDigits:d});
+}
+function glChg(delta, dp, pp){
+  const n = glNum(delta);
+  if(n == null) return '<span class="gl-chg gl-flat">—</span>';
+  const d = dp == null ? 2 : dp;
+  const eps = d ? 0.5 * Math.pow(10, -d) : 0.5;
+  const suffix = pp ? ' pp' : '';
+  if(Math.abs(n) < eps) return `<span class="gl-chg gl-flat">0.00${suffix}</span>`;
+  const up = n > 0;
+  const abs = Math.abs(n).toLocaleString('en-US', {minimumFractionDigits:d, maximumFractionDigits:d});
+  return `<span class="gl-chg ${up ? 'gl-up' : 'gl-down'}">${up ? '▲' : '▼'} ${up ? '+' : '−'}${abs}${suffix}</span>`;
+}
+function glRet(r){
+  const n = glNum(r);
+  if(n == null) return '<span class="gl-chg gl-flat">—</span>';
+  if(Math.abs(n) < 0.005) return '<span class="gl-chg gl-flat">0.00%</span>';
+  const up = n > 0;
+  return `<span class="gl-chg ${up ? 'gl-up' : 'gl-down'}">${up ? '▲' : '▼'} ${up ? '+' : '−'}${Math.abs(n).toFixed(2)}%</span>`;
+}
+function glSpark(spark, w, h){
+  const raw = (spark && Array.isArray(spark.points)) ? spark.points : [];
+  const pts = raw.map(Number).filter(Number.isFinite);
+  const color = (spark && spark.color) || '#5b9bff';
+  if(pts.length < 2) return `<svg class="gl-spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true"></svg>`;
+  const mn = Math.min(...pts), mx = Math.max(...pts);
+  const span = mx === mn ? 1 : mx - mn;
+  const pad = 2, n = pts.length;
+  const xy = pts.map((v, i)=>[
+    pad + (w - 2 * pad) * i / (n - 1),
+    pad + (h - 2 * pad) * (1 - (v - mn) / span),
+  ]);
+  const line = xy.map(p=>`${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
+  const area = `${xy[0][0].toFixed(1)},${h} ${line} ${xy[n - 1][0].toFixed(1)},${h}`;
+  const lx = xy[n - 1][0].toFixed(1), ly = xy[n - 1][1].toFixed(1);
+  return `<svg class="gl-spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true">`
+    + `<polygon points="${area}" fill="${esc(color)}" opacity="0.10"/>`
+    + `<polyline points="${line}" fill="none" stroke="${esc(color)}" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>`
+    + `<circle cx="${lx}" cy="${ly}" r="2.3" fill="${esc(color)}"/></svg>`;
+}
+function glPctCell(info){
+  const p = info ? glNum(info.pct) : null;
+  if(p == null) return '<td class="gl-pct"><span class="gl-na">—</span></td>';
+  const cls = p <= 20 ? 'lo' : (p >= 80 ? 'hi' : 'mid');
+  const color = {lo:'#22d3ee', hi:'#f5b85c', mid:'#5b9bff'}[cls];
+  const short = !!info.short;
+  const label = info.label || '';
+  let tip = `${label}分位 ${p.toFixed(1)}% · 样本 ${info.n} 天（${info.start} ~ 最新）`;
+  if(short) tip += ' · 窗口样本不足，按已有样本计算';
+  const flag = short
+    ? `<sup class="gl-short" title="${esc(label)}窗口样本不足（${info.n} 天，自 ${esc(info.start)} 起），按已有样本计算">*</sup>`
+    : '';
+  return `<td class="gl-pct" title="${esc(tip)}"><div class="gl-pct-wrap">`
+    + `<div class="gl-pct-track"><i style="width:${Math.max(2, Math.min(100, p)).toFixed(1)}%;background:${color}"></i></div>`
+    + `<span class="gl-pct-num" style="color:${color}">${p.toFixed(1)}%${flag}</span></div></td>`;
+}
+function glIndexCard(strip){
+  const rows = (strip && strip.rows) || [];
+  const body = rows.map(r=>{
+    const cls = [r.sep ? 'gl-idx-sep' : '', r.highlight ? 'gl-idx-hl' : ''].filter(Boolean).join(' ');
+    const star = r.highlight ? '<span class="gl-hl-star">★</span>' : '';
+    const close = glNum(r.close) == null
+      ? '<span class="gl-na">—</span>'
+      : `${glFmt(r.close, r.dp)}<span class="unit">${esc(r.unit || '')}</span>`;
+    const hover = [r.t5, r.t20].filter(Boolean).join('；');
+    return `<tr class="${cls}"${hover ? ` title="${esc(hover)}"` : ''} data-gl-idx="${esc(r.name)}">`
+      + `<td class="gl-idx-name-td">${star}<i style="background:${esc(r.color)}"></i>`
+      + `<span class="gl-idx-name">${esc(r.name)}</span></td>`
+      + `<td class="gl-idx-close-td">${close}</td>`
+      + `<td class="gl-idx-ret-td"${r.t1 ? ` title="${esc(r.t1)}"` : ''}>${glRet(r.r1)}</td>`
+      + `<td class="gl-idx-ret-td"${r.t5 ? ` title="${esc(r.t5)}"` : ''}>${glRet(r.r5)}</td>`
+      + `<td class="gl-idx-ret-td"${r.t20 ? ` title="${esc(r.t20)}"` : ''}>${glRet(r.r20)}</td>`
+      + `<td class="gl-idx-date-td">${esc(r.date || '—')}</td></tr>`;
+  }).join('');
+  const hlNames = (strip && strip.highlight_names) || [];
+  const hlTag = hlNames.length
+    ? `<span class="gl-idx-hl-tag"><span class="gl-hl-star" style="font-size:10.5px;margin-right:0">★</span> 重点突出：${esc(hlNames.join('、'))}</span>`
+    : '';
+  return `<div class="gl-idx-card" data-gl-index-card>`
+    + `<div class="gl-idx-head"><h3>指数表现</h3>${hlTag}`
+    + `<span class="gl-idx-sub">${(strip && strip.sub_html) || ''}</span></div>`
+    + `<table class="gl-idx-table"><colgroup>`
+    + `<col style="width:22%"><col style="width:16%"><col style="width:15%">`
+    + `<col style="width:15%"><col style="width:15%"><col style="width:17%"></colgroup>`
+    + `<thead><tr><th>指数</th><th style="text-align:left">收盘</th><th>最新涨幅</th>`
+    + `<th>近一周</th><th>近一个月</th><th>数据日期</th></tr></thead>`
+    + `<tbody>${body}</tbody></table></div>`;
+}
+function glToolbar(){
+  return `<div class="gl-toolbar">`
+    + `<span>观察框架：<b>① 量能</b> → <b>② 杠杆资金</b> → <b>③ 市场宽度</b> → `
+    + `<b>④ 出清与情绪</b> → <b>⑤ 期指定价</b> · <b>固定最新快照</b>，不随日期区间变化 · `
+    + `较前日 / 较5日 / 较20日 = 最新值 − N 个交易日前值 · 近3年 / 近5年分位 = 中位秩百分位</span>`
+    + `<span class="gl-sp"></span><span class="gl-legend">`
+    + `<span class="gl-lg"><span class="gl-chg gl-up">▲ 涨</span> / <span class="gl-chg gl-down">▼ 跌</span></span>`
+    + `<span class="gl-lg"><i style="background:#22d3ee"></i>≤20% 区间低位</span>`
+    + `<span class="gl-lg"><i style="background:#5b9bff"></i>中间</span>`
+    + `<span class="gl-lg"><i style="background:#f5b85c"></i>≥80% 区间高位</span></span></div>`;
+}
+function glFocusBar(names){
+  if(!names || !names.length) return '';
+  const items = names.map(n=>`<b>${esc(n)}</b>`).join('<span class="gl-sep">·</span>');
+  return `<div class="gl-focus-bar"><span class="gl-hl-star" style="font-size:12.5px">★</span>`
+    + `<b>重点观察指标（金色高亮行）：</b>${items}</div>`;
+}
+function glCard(c){
+  const lines = (c.lines_html || []).map(ln=>`<div>${ln}</div>`).join('');
+  const label = (c.label_hl ? '<span class="gl-hl-star">★</span>' : '') + esc(c.label || '');
+  return `<div class="gl-acard" style="border-top-color:${esc(c.accent)}" data-gl-card="${esc(c.title)}">`
+    + `<div class="gl-ac-top"><span class="gl-ac-no" style="color:${esc(c.accent)}">${esc(c.no)}</span>`
+    + `<span class="gl-ac-title">${esc(c.title)}</span>`
+    + `<span class="gl-ac-tag gl-ac-tag-${esc(c.tag_class || 'info')}">${esc(c.tag)}</span></div>`
+    + `<div class="gl-ac-main"><span class="gl-ac-val">${esc(c.main)}</span>`
+    + `<span class="gl-ac-unit">${esc(c.unit || '')}</span></div>`
+    + `<div class="gl-ac-label">${label}</div>`
+    + `<div class="gl-ac-sub">${c.sub_html || ''}</div>`
+    + `<div class="gl-ac-lines">${lines}</div>`
+    + glSpark(c.spark, 240, 36) + `</div>`;
+}
+function glRow(r){
+  const star = r.hl ? '<span class="gl-hl-star">★</span>' : '';
+  const val = glNum(r.value) == null
+    ? '<span class="gl-na">—</span>'
+    : `${glFmt(r.value, r.dp)}<span class="unit">${esc(r.unit || '')}</span>`;
+  return `<tr class="gl-body-row${r.hl ? ' gl-hl-row' : ''}" data-gl-row="${esc(r.label)}">`
+    + `<td class="gl-ind-td">${star}${esc(r.label)}</td>`
+    + `<td class="gl-val-td">${val}</td>`
+    + `<td class="gl-chg-td">${glChg(r.d1, r.dp, r.pp)}</td>`
+    + `<td class="gl-chg-td">${glChg(r.d5, r.dp, r.pp)}</td>`
+    + `<td class="gl-chg-td">${glChg(r.d20, r.dp, r.pp)}</td>`
+    + glPctCell(r.pct3) + glPctCell(r.pct5)
+    + `<td class="gl-spark-td">${glSpark(r.spark, 120, 26)}</td>`
+    + `<td class="gl-note-td">${r.note_html || ''}</td></tr>`;
+}
+function glSection(sec){
+  const cols = (sec.columns || []).map(w=>`<col style="width:${esc(w)}">`).join('');
+  const body = (sec.rows || []).map(glRow).join('');
+  return `<div class="gl-sec" style="--gl-ac:${esc(sec.accent)}" data-gl-sec="${esc(sec.no)}">`
+    + `<div class="gl-sec-head">`
+    + `<span class="gl-sec-no" style="background:${esc(sec.accent)}22;color:${esc(sec.accent)};border-color:${esc(sec.accent)}66">${esc(sec.no)}</span>`
+    + `<h3>${esc(sec.title)}</h3><span class="gl-sec-sub">${esc(sec.sub || '')}</span>`
+    + `<span class="gl-sec-map">${esc(sec.map || '')}</span></div>`
+    + `<div class="gl-read">${sec.read_html || ''}</div>`
+    + `<div class="gl-tbl-wrap"><table class="gl-table"><colgroup>${cols}</colgroup>`
+    + `<thead><tr><th class="l">指标</th><th class="l">最新值</th><th>较前日</th><th>较5日</th><th>较20日</th>`
+    + `<th>近3年分位</th><th>近5年分位</th><th>近60日走势</th><th class="l">观察要点</th></tr></thead>`
+    + `<tbody>${body}</tbody></table></div>`
+    + `<div class="gl-foot">${sec.foot_html || ''}</div></div>`;
+}
+function glFutures(f){
+  const rows = (f.rows || []).map((r, i)=>{
+    const cls = 'gl-body-row' + (i % 2 === 1 ? ' gl-band-alt' : '');
+    const rate = glNum(r.basis_rate);
+    let basis = glNum(r.basis) == null
+      ? '<span class="gl-na">—</span>'
+      : `${glFmt(r.basis, 2)}<span class="unit">点</span>`;
+    if(rate != null){
+      const word = rate > 0 ? '贴水' : (rate < 0 ? '升水' : '平水');
+      basis += `<span class="gl-sub-rate">${rate.toFixed(2)}% ${word}</span>`;
+    }
+    return `<tr class="${cls}" data-gl-fut="${esc(r.code)}">`
+      + `<td class="gl-fut-name"><b>${esc(r.code)}</b><span class="gl-fut-idx">${esc(r.idx_name)}</span>`
+      + (r.contract ? `<span class="gl-fut-contract">${esc(r.contract)}</span>` : '') + `</td>`
+      + `<td class="gl-val-td">${glFmt(r.settle, 2)}</td>`
+      + `<td class="gl-val-td">${basis}</td>`
+      + `<td class="gl-val-td">${glFmt(r.net, 0)}</td>`
+      + `<td class="gl-chg-td">${glChg(r.net_d1, 0)}</td>`
+      + `<td class="gl-chg-td">${glChg(r.net_d5, 0)}</td>`
+      + `<td class="gl-chg-td">${glChg(r.net_d20, 0)}</td>`
+      + `<td class="gl-val-td">${glFmt(r.ratio, 2)}</td>`
+      + `<td class="gl-spark-td">${glSpark(r.spark, 126, 26)}</td>`
+      + `<td class="gl-date-td">${esc(r.date || '—')}</td></tr>`;
+  }).join('');
+  const cols = (f.columns || []).map(w=>`<col style="width:${esc(w)}">`).join('');
+  return `<div class="gl-sec" style="--gl-ac:${esc(f.accent)}" data-gl-sec="futures">`
+    + `<div class="gl-sec-head">`
+    + `<span class="gl-sec-no" style="background:${esc(f.accent)}22;color:${esc(f.accent)};border-color:${esc(f.accent)}66">${esc(f.no)}</span>`
+    + `<h3>${esc(f.title)}</h3><span class="gl-sec-sub">${esc(f.sub || '')}</span>`
+    + `<span class="gl-sec-map">${esc(f.map || '')}</span></div>`
+    + `<div class="gl-read">${f.read_html || ''}</div>`
+    + `<div class="gl-tbl-wrap"><table class="gl-table"><colgroup>${cols}</colgroup><thead><tr>`
+    + `<th class="l">品种 / 主力合约</th><th>期指结算价</th><th>基差 / 基差率</th><th>净仓位(手)</th>`
+    + `<th>较前日</th><th>较5日</th><th>较20日</th><th>多空比</th><th>近60日净仓位走势</th><th>数据日期</th>`
+    + `</tr></thead><tbody>${rows}</tbody></table></div>`
+    + `<div class="gl-foot">${f.foot_html || ''}</div></div>`;
+}
+function glInventory(rows){
+  if(!rows || !rows.length) return '';
+  const groups = [];
+  rows.forEach(r=>{
+    const last = groups[groups.length - 1];
+    if(last && last.tab === r.tab) last.count += 1;
+    else groups.push({tab:r.tab, count:1});
+  });
+  let gi = -1, seen = 0, lastTab = null, body = '';
+  rows.forEach((r, i)=>{
+    if(r.tab !== lastTab){ gi += 1; seen = 0; lastTab = r.tab; }
+    const tabTd = seen === 0
+      ? `<td class="gl-tab-td" rowspan="${groups[gi].count}">${esc(r.tab)}<span>${groups[gi].count} 图</span></td>`
+      : '';
+    seen += 1;
+    const cls = 'gl-body-row' + (i > 0 && rows[i - 1].tab !== r.tab ? ' gl-tab-sep' : '');
+    body += `<tr class="${cls}">${tabTd}<td class="gl-inv-chart">${esc(r.chart)}</td>`
+      + `<td class="gl-inv-ind">${esc(r.indicators)}</td><td class="gl-inv-desc">${esc(r.angle)}</td></tr>`;
+  });
+  return `<div class="gl-sec gl-inv-sec" data-gl-sec="inventory"><div class="gl-sec-head">`
+    + `<span class="gl-sec-no" style="background:rgba(155,176,204,.14);color:#b8c9e0;border-color:rgba(155,176,204,.34)">附</span>`
+    + `<h3>原 15 张图 ↔ 观察角度对照</h3>`
+    + `<span class="gl-sec-sub">原 3 个 Tab 15 张图全部指标仍可在原 Tab 查看完整图表；速览页只呈现跨 Tab 归并后的变化读数</span></div>`
+    + `<div class="gl-tbl-wrap"><table class="gl-table"><colgroup>`
+    + `<col style="width:11%"><col style="width:21%"><col style="width:41%"><col style="width:27%"></colgroup>`
+    + `<thead><tr><th class="l">所属 Tab</th><th class="l">图表</th><th class="l">指标 / 序列</th><th class="l">对应观察角度</th></tr></thead>`
+    + `<tbody>${body}</tbody></table></div></div>`;
+}
+function glNotes(notes){
+  if(!notes || !notes.length) return '';
+  const rows = notes.map(n=>`<div class="gl-note-row"><span class="no">${esc(n.no)}</span>`
+    + `<span>${n.html || ''}</span></div>`).join('');
+  return `<div class="gl-notes">${rows}</div>`;
+}
+function glanceHtml(g){
+  if(!g){
+    return '<div class="gl-empty" style="padding:42px 12px;text-align:center;color:var(--muted);font-size:13px">暂无市场速览数据</div>';
+  }
+  return `<div class="gl-wrap" data-glance>`
+    + glIndexCard(g.index_strip)
+    + glToolbar()
+    + glFocusBar(g.focus_names)
+    + `<div class="gl-cards">${(g.cards || []).map(glCard).join('')}</div>`
+    + (g.sections || []).map(glSection).join('')
+    + (g.futures ? glFutures(g.futures) : '')
+    + glInventory(g.inventory)
+    + glNotes(g.notes)
+    + `</div>`;
+}
+;
+
 /* ===== 12-actions.js ===== */
 /* ===== 12-actions.js · 动作辅助：从 UI 组装 payload + 事件委托 =====
  * 传统 script 顺序加载，共享 window 作用域；运行期状态见 00-state.js 的 State。
@@ -8498,7 +8771,11 @@ function bindEvents(){
     const mod = e.target.closest('.mod');
     if(mod){ switchMod(mod.dataset.mod); return; }
     const fn = e.target.closest('.fn');
-    if(fn){ switchView(fn.dataset.view); return; }
+    if(fn){
+      // 日交易默认进入「市场速览」（置顶默认 Tab）；其余 Tab 仍按各自视图切换
+      switchView(fn.dataset.view==='dashtrade' ? 'dashglance' : fn.dataset.view);
+      return;
+    }
     // 宏观顶部标签：中国 / 美国 / 基金行业，形式同 ETF 维度标签，切换对应看板视图
     const macroTab = e.target.closest('.macro-dim-tab');
     if(macroTab){
@@ -8519,11 +8796,13 @@ function bindEvents(){
       }else syncEtfCalcDimTabs(calcDim.closest('.view') || activeView());
       return;
     }
-    // 日交易顶部标签：市场成交与两融 / 股指期货 / 市场宽度与出清度（各自独立视图，按需加载分组）
+    // 日交易顶部标签：市场速览 / 市场成交与两融 / 股指期货 / 市场宽度与出清度（各自独立视图，按需加载分组）
     const tradeTab = e.target.closest('.trade-dim-tab');
     if(tradeTab){
       const next = tradeTab.dataset.tradeDim;
-      const viewId = next==='futures' ? 'dashfutures' : next==='breadth' ? 'dashbreadth' : 'dashtrade';
+      const viewId = next==='glance' ? 'dashglance'
+                   : next==='futures' ? 'dashfutures'
+                   : next==='breadth' ? 'dashbreadth' : 'dashtrade';
       if(viewId!==State.curView) switchView(viewId);
       else syncTradeDimTabs(tradeTab.closest('.view'));
       return;

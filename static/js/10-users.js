@@ -174,10 +174,10 @@ function switchView(id, forceDash=false){
   $$('.view').forEach(x=>x.classList.remove('active'));
   const el = byId('v-'+id); if(el) el.classList.add('active');
   // 宏观顶部中国/美国/基金行业标签切换视图时，左侧导航仍统一高亮「宏观指标」
-  const navId = (id==='dashmacro_us'||id==='dashfund') ? 'dashmacro' : (id==='dashfutures'||id==='dashbreadth') ? 'dashtrade' : id;
+  const navId = (id==='dashmacro_us'||id==='dashfund') ? 'dashmacro' : (id==='dashglance'||id==='dashfutures'||id==='dashbreadth') ? 'dashtrade' : id;
   $$('.fn').forEach(x=>x.classList.toggle('active',x.dataset.view===navId));
   if(id==='dashmacro'||id==='dashmacro_us'||id==='dashfund') syncMacroDimTabs(byId('v-'+id));
-  if(id==='dashtrade'||id==='dashfutures'||id==='dashbreadth') syncTradeDimTabs(byId('v-'+id));
+  if(id==='dashglance'||id==='dashtrade'||id==='dashfutures'||id==='dashbreadth') syncTradeDimTabs(byId('v-'+id));
   if(id.startsWith('dash')) setTimeout(()=>{ loadDashboard(forceDash); }, 30);
   if(id==='ovCollect') setTimeout(()=>{ renderOverview(); loadOverviewFlow(); loadOverviewMarketWatch(); }, 60);
   // 进入采集控制台立即补最新状态并回放日志，不等 15s 定时周期

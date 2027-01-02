@@ -395,6 +395,21 @@ function renderDash(){
   if(!State.DB[grp]) return;
   const view = $('.view.active'); if(!view) return;
   const box = view.querySelector('[data-dash-charts]'); if(!box) return;
+  // 市场速览：固定最新快照（指数表现 + 5 观察角度卡 + 5 组指标表 + 对照附表），非 ECharts 图表
+  if(grp==='glance'){
+    const g = State.DB.glance?.glance || null;
+    box.innerHTML = glanceHtml(g);
+    const meta = view.querySelector('[data-dash-meta]');
+    if(meta){
+      const u = (g && g.updated) || {};
+      const dates = Object.values(u).filter(Boolean).sort();
+      meta.textContent = dates.length
+        ? `固定最新快照 · 5 个观察角度 · 数据日 ${dates[0]} ~ ${dates[dates.length - 1]}`
+        : '暂无市场速览数据';
+    }
+    syncTradeDimTabs(view);
+    return;
+  }
   // 估值总览：固定近3/5/10年窗口的汇总表格（非图表）；隐藏日期区间工具栏与旧口径说明
   if(grp==='valuation'){
     const vdim = VAL_DIMS.some(x=>x[0]===State.valDim) ? State.valDim : 'overview';

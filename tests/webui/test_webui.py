@@ -3283,6 +3283,97 @@ class TestDashboardNewViews:
         assert icon_ok["icon"] == "ti-gauge"
         assert icon_ok["ok"] is True
 
+    def test_trade_glance_tab_cards_tables_and_default_entry(self, page):
+        """日交易「市场速览」Tab：置顶并设为日交易默认入口；指数表现 8 行（科创50/中证红利高亮）、
+        5 张观察角度卡、4 组指标表 + 股指期货矩阵 + 15 图对照附表 + 口径注释；隐藏日期工具栏。"""
+        page.locator('.mod[data-mod="dashboard"]').click()
+        page.wait_for_timeout(250)
+        # 左侧导航点「日交易」默认进入市场速览（置顶 Tab）
+        page.locator('.fn[data-view="dashtrade"]').click()
+        page.wait_for_function(
+            "() => document.querySelector('.view.active')?.id === 'v-dashglance'",
+            timeout=20000)
+        page.wait_for_function(
+            "() => !!(State.DB.glance && State.DB.glance.glance)", timeout=20000)
+        page.wait_for_selector('#v-dashglance [data-glance]', timeout=15000)
+        page.wait_for_timeout(300)
+        view = page.locator("#v-dashglance")
+        # 顶部 4 个 Tab，市场速览激活；左侧导航仍高亮「日交易」
+        tabs = view.locator(".trade-dim-tab")
+        assert [b.inner_text() for b in tabs.all()] == [
+            "市场速览", "市场成交与两融", "股指期货", "市场宽度与出清度"]
+        assert "active" in (view.locator('[data-trade-dim="glance"]').get_attribute("class") or "")
+        assert page.evaluate("document.querySelector('.fn.active')?.dataset.view") == "dashtrade"
+        assert "市场速览" in view.locator(".card-header h3").first.inner_text()
+        # 固定快照：无日期工具栏，请求不带参数
+        assert view.locator(".ctl-params").count() == 0
+        assert page.evaluate("State.DASH_GROUP_KEYS.glance") == ""
+        # 指数表现：8 行（5 A 股 + 纳斯达克100 + 美元指数 + COMEX黄金），高亮 科创50 / 中证红利
+        idx_rows = view.locator(".gl-idx-table tbody tr")
+        assert idx_rows.count() == 8
+        names = [x.strip() for x in view.locator(".gl-idx-name").all_inner_texts()]
+        assert names == [
+            "上证指数", "沪深300", "科创50", "创业板指", "中证红利",
+            "纳斯达克100", "美元指数", "COMEX黄金"]
+        hl = view.locator(".gl-idx-table tr.gl-idx-hl")
+        assert hl.count() == 2
+        assert [x.strip() for x in hl.locator(".gl-idx-name").all_inner_texts()] == [
+            "科创50", "中证红利"]
+        assert "重点突出：科创50、中证红利" in view.locator(".gl-idx-hl-tag").inner_text()
+        # 测试种子无 990001/990002：美元指数/COMEX黄金占位不报错
+        usd_row = view.locator('.gl-idx-table tr[data-gl-idx="美元指数"]')
+        assert "—" in usd_row.inner_text()
+        # 顶部聚焦条 + 5 张观察角度卡
+        focus = view.locator(".gl-focus-bar").inner_text()
+        for nm in ("全A成交额", "成交集中度前5%", "两融余额", "平均维持担保比例",
+                   "20日新高", "20日新低", "20日均线上方占比", "沪深300回撤超50%占比"):
+            assert nm in focus, nm
+        cards = view.locator(".gl-acard")
+        assert cards.count() == 5
+        assert [x.strip() for x in view.locator(".gl-ac-title").all_inner_texts()] == [
+            "量能", "杠杆资金", "市场宽度", "出清与情绪", "期指定价"]
+        for i in range(5):
+            assert cards.nth(i).locator(".gl-spark").count() == 1
+        # 4 组指标表：行数 5 / 7 / 14 / 6；高亮行合计 8（2+2+3+1）
+        for no, n in (("①", 5), ("②", 7), ("③", 14), ("④", 6)):
+            assert view.locator(
+                f'[data-gl-sec="{no}"] .gl-table tbody tr').count() == n, no
+        hl_rows = view.locator(".gl-table tr.gl-hl-row")
+        assert hl_rows.count() == 8
+        # 每个指标行 2 个分位列（3年/5年）且带样本不足 * 标注
+        assert view.locator('.gl-pct-wrap').count() >= 50
+        assert view.locator('.gl-short').count() >= 40
+        title = view.locator('.gl-pct[title]').first.get_attribute('title')
+        assert "分位" in title and "样本" in title
+        # 政策常量 / 有效样本数不展示分位（显示 —）
+        mg = view.locator('tr[data-gl-row="融资保证金比例"]')
+        assert mg.locator(".gl-pct-wrap").count() == 0
+        assert "不展示分位" in mg.inner_text()
+        # 股指期货矩阵 4 行 + 15 图对照附表 15 行
+        assert view.locator('[data-gl-sec="futures"] tbody tr').count() == 4
+        assert view.locator('[data-gl-sec="futures"] tr[data-gl-fut]').count() == 4
+        inv = view.locator('[data-gl-sec="inventory"] tbody tr')
+        assert inv.count() == 15
+        assert view.locator('[data-gl-sec="inventory"] .gl-tab-td').count() == 3
+        # 口径注释 4 条
+        notes = view.locator(".gl-notes .gl-note-row")
+        assert notes.count() == 4
+        assert [x.strip()[:2] for x in view.locator(".gl-notes .no").all_inner_texts()] == [
+            "组织", "口径", "颜色", "实现"]
+        assert "trade_risk_premium_raw.close" in view.locator(".gl-notes").inner_text()
+        # 切回「市场成交与两融」恢复日期工具栏与 6 张图；再切回市场速览
+        _click_tab_and_wait(
+            page, '#v-dashglance .trade-dim-tab[data-trade-dim="trade"]', "dashtrade")
+        assert page.locator("#v-dashtrade .ctl-params").is_visible()
+        page.wait_for_function(
+            "() => document.querySelectorAll('#v-dashtrade [data-chart-card]').length === 6",
+            timeout=15000)
+        _click_tab_and_wait(
+            page, '#v-dashtrade .trade-dim-tab[data-trade-dim="glance"]', "dashglance")
+        assert page.locator("#v-dashglance [data-glance]").count() == 1
+        assert view.locator(".trade-dim-tab.active").inner_text().strip() == "市场速览"
+        assert page._js_errors == []
+
     def test_trade_view_has_no_risk_chart(self, page):
         """风险溢价率在估值、国债收益率在债券；日交易下只保留图1/图2。"""
         _switch(page, "dashtrade")
@@ -3307,7 +3398,7 @@ class TestDashboardNewViews:
         bview = page.locator("#v-dashbreadth")
         assert "市场宽度与出清度" in bview.locator(".card-header h3").first.inner_text()
         assert [b.inner_text() for b in bview.locator(".trade-dim-tab").all()] == [
-            "市场成交与两融", "股指期货", "市场宽度与出清度"]
+            "市场速览", "市场成交与两融", "股指期货", "市场宽度与出清度"]
         assert "active" in (bview.locator('[data-trade-dim="breadth"]').get_attribute("class") or "")
         # 左侧导航仍高亮「日交易」
         assert page.evaluate("document.querySelector('.fn.active')?.dataset.view") == "dashtrade"
@@ -3426,12 +3517,12 @@ class TestDashboardNewViews:
         _switch(page, "dashtrade")
         view = page.locator("#v-dashtrade")
         assert [b.inner_text() for b in view.locator(".trade-dim-tab").all()] == [
-            "市场成交与两融", "股指期货", "市场宽度与出清度"]
+            "市场速览", "市场成交与两融", "股指期货", "市场宽度与出清度"]
         assert "active" in (view.locator('[data-trade-dim="trade"]').get_attribute("class") or "")
         assert "市场成交与两融" in view.locator(".card-header h3").first.inner_text()
         fut_view = page.locator("#v-dashfutures")
         assert [b.inner_text() for b in fut_view.locator(".trade-dim-tab").all()] == [
-            "市场成交与两融", "股指期货", "市场宽度与出清度"]
+            "市场速览", "市场成交与两融", "股指期货", "市场宽度与出清度"]
 
         _click_tab_and_wait(
             page, '#v-dashtrade .trade-dim-tab[data-trade-dim="futures"]', "dashfutures")

@@ -2285,6 +2285,7 @@ class TestDashboardGroups:
         "fund": "/api/dashboard/fund",
         "etf": "/api/dashboard/etf",
         "trade": "/api/dashboard/trade",
+        "glance": "/api/dashboard/glance",
         "futures": "/api/dashboard/futures",
         "bond": "/api/dashboard/bond",
         "valuation": "/api/dashboard/valuation",

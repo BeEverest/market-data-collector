@@ -85,7 +85,11 @@ function bindEvents(){
     const mod = e.target.closest('.mod');
     if(mod){ switchMod(mod.dataset.mod); return; }
     const fn = e.target.closest('.fn');
-    if(fn){ switchView(fn.dataset.view); return; }
+    if(fn){
+      // 日交易默认进入「市场速览」（置顶默认 Tab）；其余 Tab 仍按各自视图切换
+      switchView(fn.dataset.view==='dashtrade' ? 'dashglance' : fn.dataset.view);
+      return;
+    }
     // 宏观顶部标签：中国 / 美国 / 基金行业，形式同 ETF 维度标签，切换对应看板视图
     const macroTab = e.target.closest('.macro-dim-tab');
     if(macroTab){
@@ -106,11 +110,13 @@ function bindEvents(){
       }else syncEtfCalcDimTabs(calcDim.closest('.view') || activeView());
       return;
     }
-    // 日交易顶部标签：市场成交与两融 / 股指期货 / 市场宽度与出清度（各自独立视图，按需加载分组）
+    // 日交易顶部标签：市场速览 / 市场成交与两融 / 股指期货 / 市场宽度与出清度（各自独立视图，按需加载分组）
     const tradeTab = e.target.closest('.trade-dim-tab');
     if(tradeTab){
       const next = tradeTab.dataset.tradeDim;
-      const viewId = next==='futures' ? 'dashfutures' : next==='breadth' ? 'dashbreadth' : 'dashtrade';
+      const viewId = next==='glance' ? 'dashglance'
+                   : next==='futures' ? 'dashfutures'
+                   : next==='breadth' ? 'dashbreadth' : 'dashtrade';
       if(viewId!==State.curView) switchView(viewId);
       else syncTradeDimTabs(tradeTab.closest('.view'));
       return;
